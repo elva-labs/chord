@@ -65,7 +65,7 @@ ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-pro
 # The relay's MQTT 5 client, on rustls with ring and no OpenSSL, over TLS
 # with ALPN or over WebSockets; its TLS is this crate's own configuration,
 # checked against the operating system's trust store.
-tokio = { version = "1.54.1", default-features = false, features = ["io-util", "net"] }
+tokio = { version = "1.54.1", default-features = false, features = ["io-util", "net", "rt", "macros", "sync", "time"] }
 rumqttc = { package = "rumqttc-v5-next", version = "0.35.0", default-features = false, features = ["use-rustls-ring", "websocket"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7.1"
@@ -97,6 +97,7 @@ secret-service = "6.0.0"
 zbus-secret-service-keyring-store = { version = "2.0.0", features = ["crypto-rust"] }
 
 [dev-dependencies]
+tokio = { version = "1.54.1", features = ["test-util"] }
 chord-link = { path = ".", features = ["test-support"] }
 hex = "0.4.3"
 # Draws the QR code the pairing example prints.
