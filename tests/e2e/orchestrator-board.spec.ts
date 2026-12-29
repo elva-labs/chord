@@ -690,14 +690,8 @@ test.describe("the board for any session", () => {
     const name = (await row.getByTestId("board-name").boundingBox())!;
     expect((await row.getByTestId("board-send").boundingBox())!.x - name.x).toBeGreaterThan(40);
 
-    // Beside an open file the column can be drawn as narrow as it goes.
-    await page.getByTestId("file-tree").getByText("lib.rs").click();
-    const splitter = page.getByRole("separator", { name: "Resize the file tree" });
-    const handle = (await splitter.boundingBox())!;
-    await page.mouse.move(handle.x + handle.width / 2, handle.y + 200);
-    await page.mouse.down();
-    await page.mouse.move(handle.x - 300, handle.y + 200, { steps: 5 });
-    await page.mouse.up();
+    // How narrow the column gets depends on who draws the window's buttons.
+    await page.getByTestId("board-section").evaluate((node) => (node.style.width = "210px"));
     await row.hover();
     await expect(row.getByTestId("board-stop")).toBeHidden();
     await row.getByTestId("board-done").click();
