@@ -44,8 +44,7 @@
   import { MADE_ROOM } from "../attachments.svelte";
   import { core } from "../core";
   import { phone } from "../phone";
-  import { lock } from "../gate.svelte";
-  import { placeOf } from "../place.svelte";
+  import { beforeLock, placeOf } from "../place.svelte";
   import { back, current } from "../route.svelte";
   import { delayedNotice } from "../recovery.svelte";
   import { awayOf, display, following, machineName } from "../sessions.svelte";
@@ -277,17 +276,22 @@
     if (!current || !view) return;
     // Rows are keyed by their number from the top, which a cut changes. Only
     // a reader at the foot keeps their place through one.
-    current.canCutHistory = () => !view.spot();
-    return () => { current.canCutHistory = undefined; };
-  });
-  $effect(() => {
-    const reader = thread;
-    if (!reader) return;
     const spot = page.spot;
-    if (spot) void tick().then(() => reader.goToSpot(spot));
-  });
-  $effect.pre(() => {
-    if (lock.state === "locked" && thread) page.spot = untrack(() => thread?.spot() ?? null);
+    current.canCutHistory = () => !page.spot && !view.spot();
+    const stop = beforeLock(() => {
+      page.spot ??= view.spot();
+    });
+    let active = true;
+    if (spot) void tick().then(async () => {
+      if (!active) return;
+      await view.goToSpot(spot);
+      if (active) page.spot = null;
+    });
+    return () => {
+      active = false;
+      stop();
+      current.canCutHistory = undefined;
+    };
   });
   let sought = false;
   // A tapped notice opens the conversation at its message, once.

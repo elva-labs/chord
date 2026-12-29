@@ -60,6 +60,19 @@ export class Place {
   }
 }
 
+// Only App still runs its effects when the lock replaces the page.
+// Read positions while the outgoing elements are still laid out.
+const readers = new Set<() => void>();
+
+export function beforeLock(read: () => void) {
+  readers.add(read);
+  return () => { readers.delete(read); };
+}
+
+export function capturePlace() {
+  for (const read of readers) read();
+}
+
 let places = new WeakMap<Route, Place>();
 
 export function placeOf(route = current()) {

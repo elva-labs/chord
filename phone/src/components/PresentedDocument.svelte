@@ -8,8 +8,7 @@
   import { core } from "../core";
   import { dataUrl, relativeImage, type Files, type Presented } from "../presentations";
 
-  import { lock } from "../gate.svelte";
-  import { Zoom, type Position } from "../place.svelte";
+  import { beforeLock, Zoom, type Position } from "../place.svelte";
   let { point, step, text, diagram, files, id, file, online }: {
     point: Position;
     step?: (by: number) => void; text: string; diagram: boolean; files: Files; id: string; file: Presented; online: boolean;
@@ -103,9 +102,7 @@
     point.x = node.scrollLeft;
   }
   // The gate can close before the browser delivers the last scroll event.
-  $effect.pre(() => {
-    if (lock.state === "locked" && article) remember(article);
-  });
+  $effect(() => beforeLock(() => remember(article)));
 
   function links(node: HTMLElement) {
     if (!diagram) {

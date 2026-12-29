@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { machine, session, STUDIO, NOW } from "../lists";
 import { heard, installFakePhone, setConversation, setSessions, tellAgain, tellGate, type FakePhone } from "./fake";
 import type { Presentation } from "../../src/presentations";
-import type { SessionsList } from "../../src/phone";
+import type { GateView, SessionsList } from "../../src/phone";
 
 const row: Presentation = {
   id: "guide", caption: "Field guide", at: NOW,
@@ -59,6 +59,19 @@ for (const restart of [false, true]) {
     await expect(page.getByTestId("sessions")).toBeVisible();
   });
 }
+
+test("locking before the last scroll event preserves the visible paragraph", async ({ page }) => {
+  await open(page);
+  const doc = page.getByTestId("presented-document");
+  await doc.evaluate(el => {
+    el.scrollTop = 850;
+    (window as unknown as { __TELL_GATE__: (v: GateView) => void }).__TELL_GATE__({ state: "locked", ask: false });
+  });
+  await expect(page.getByTestId("locked")).toBeVisible();
+  await tellGate(page, { state: "open", ask: false });
+  await expect(doc).toContainText("Second");
+  await expect.poll(() => doc.evaluate(el => el.scrollTop)).toBe(850);
+});
 
 test("returning offline and rereading a shorter Media list keeps the open file", async ({ page }) => {
   await installFakePhone(page, options());

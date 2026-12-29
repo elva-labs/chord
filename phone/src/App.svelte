@@ -41,7 +41,7 @@
   import { phone } from "./phone";
   import { clearOutboxes, followOutgoing, outgoing } from "./outbox.svelte";
   import { current, followHistory, route } from "./route.svelte";
-  import { forgetPlace, restorePlace, savePlace } from "./place.svelte";
+  import { capturePlace, forgetPlace, restorePlace, savePlace } from "./place.svelte";
   import { followScreen, showStrip } from "./screen.svelte";
   import { accountCopy, followSettings, forgetSettings } from "./settings.svelte";
   import { display, followSessions, following } from "./sessions.svelte";
@@ -115,6 +115,9 @@
     if (open && paired.state === "paired" && follows) {
       return untrack(() => followOutgoing(phone(), () => following.list));
     }
+  });
+  $effect.pre(() => {
+    if (lock.state === "locked") untrack(capturePlace);
   });
   // Only a new web view needs to rebuild history. An explicit tap takes
   // precedence, including one waiting behind the unlock prompt.

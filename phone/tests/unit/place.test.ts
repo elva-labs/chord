@@ -1,9 +1,22 @@
 import { current, push, resetRoute, route } from "../../src/route.svelte";
-import { forgetPlace, placeOf, restorePlace, savePlace } from "../../src/place.svelte";
+import { beforeLock, capturePlace, forgetPlace, placeOf, restorePlace, savePlace } from "../../src/place.svelte";
 
 afterEach(() => {
   forgetPlace();
   resetRoute();
+});
+
+it("captures the underlying thread and only the viewer that is still open", () => {
+  const reads: string[] = [];
+  const leave = beforeLock(() => reads.push("thread"));
+  const close = beforeLock(() => reads.push("first"));
+  close();
+  const done = beforeLock(() => reads.push("second"));
+  capturePlace();
+  done();
+  leave();
+  capturePlace();
+  expect(reads).toEqual(["thread", "second"]);
 });
 
 it("keeps the selected row on its route and only identifiers and geometry on disk", () => {

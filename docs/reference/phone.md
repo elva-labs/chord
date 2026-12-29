@@ -650,7 +650,8 @@ first. When a repaired link puts a conversation between two saved scopes,
 the phone keeps the newer side and offers earlier messages. Paging up
 reads the missing conversations and then the older messages in order.
 While the reader is scrolled up, the phone keeps both sides until a later
-catch-up with the reader at the foot, or the next opening.
+catch-up with the reader at the foot, or the next opening. Unlocking
+while the conversation is still open keeps the same message in view.
 
 Paging up starts in the conversation that holds the `before` cursor.
 When the computer cannot read that conversation, the phone shows the
