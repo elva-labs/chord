@@ -3675,6 +3675,9 @@ impl Core {
                     && briefing.as_ref().is_some_and(|state| !state.alone)
             })
             .map(|store| (store, opened.clone()));
+        if let Some(session) = session.as_deref() {
+            self.phone_starts.offers.starting(agent, session);
+        }
         crate::integrated::start_for_account(
             sink,
             Arc::clone(&self.integrated),
@@ -4921,6 +4924,9 @@ impl Core {
             &crate::acp::results::file(ctx.home, agent, session),
             records.history(&ctx, project, cwd, session),
         )?;
+        self.phone_starts
+            .offers
+            .remember(&ctx, project, cwd, session, &history);
         self.history_senders(&mut history);
         self.history_written(&mut history);
         if crate::conversation_policy::ENABLED && registry.manifest_hash(agent).is_some() {
@@ -4949,6 +4955,9 @@ impl Core {
             &crate::acp::results::file(ctx.home, agent, session),
             records.history(&ctx, project, cwd, session),
         )?;
+        self.phone_starts
+            .offers
+            .remember(&ctx, project, cwd, session, &history);
         self.history_senders(&mut history);
         self.history_written(&mut history);
         if crate::conversation_policy::ENABLED && registry.manifest_hash(agent).is_some() {
@@ -13736,6 +13745,15 @@ pub(crate) mod tests {
         fn title(&self, _ctx: &crate::records::RecordsCtx, _session: &str) -> Option<String> {
             None
         }
+        fn command_file(
+            &self,
+            _: &crate::records::RecordsCtx,
+            project: &Path,
+            _: Option<&Path>,
+            _: &str,
+        ) -> Option<PathBuf> {
+            Some(project.join("reply"))
+        }
         fn history(
             &self,
             _ctx: &crate::records::RecordsCtx,
@@ -13754,6 +13772,7 @@ pub(crate) mod tests {
                         text,
                         parent: None,
                         done: true,
+                        complete_reply: false,
                         may_offer_command: true,
                     },
                 }],

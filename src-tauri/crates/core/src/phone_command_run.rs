@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    path::Path,
-    sync::{Mutex, Weak},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 use uuid::Uuid;
 
@@ -86,26 +86,174 @@ impl Scope {
             && (row.run.is_none() || row.run == self.run)
     }
 
-    fn history(&self, core: &Core) -> Result<Blocks, String> {
+    fn live(&self, core: &Core) -> Result<Blocks, String> {
+        match &self.run {
+            Some(id) => integrated::phone_blocks(&core.integrated, id, &self.conversation),
+            None => Ok(Blocks::default()),
+        }
+    }
+
+    /// The cache lock belongs to this conversation alone. No session or
+    /// ticket lock is held while locating, reading or parsing the record.
+    fn history(&self, core: &Core, live: &Blocks) -> Option<Saved> {
+        if live.before == Some(0) {
+            return None;
+        }
         let registry = core.registry.snapshot();
-        let mut blocks = Blocks::default();
-        if let Some((records, mut ctx)) =
-            core.records(&registry, &self.agent, self.config.as_deref())
+        let (records, mut ctx) = core.records(&registry, &self.agent, self.config.as_deref())?;
+        let project = Path::new(&self.project);
+        let cwd = self.cwd.as_deref().map(Path::new);
+        let manifest = registry.manifest_hash(&self.agent);
+        let caches = &core.phone_starts.offers;
+        if let Some(key) =
+            ReplayKey::new(&ctx, project, cwd, &self.conversation).filter(|_| self.run.is_none())
         {
-            ctx.images_apart = true;
-            let history = records.history(
-                &ctx,
-                Path::new(&self.project),
-                self.cwd.as_deref().map(Path::new),
-                &self.conversation,
-            )?;
-            for item in history.items {
-                blocks.read(&item.event);
+            let slot = caches.idle.lock().unwrap().entry(key).or_default().clone();
+            let blocks = slot.get_or_init(|| {
+                ctx.images_apart = true;
+                records
+                    .history(&ctx, project, cwd, &self.conversation)
+                    .map(|history| Arc::new(Blocks::saved(&history, false)))
+                    .unwrap_or_default()
+            });
+            return Some(Saved {
+                version: Version {
+                    file: None,
+                    before: None,
+                    manifest: manifest.map(str::to_owned),
+                },
+                blocks: blocks.clone(),
+            });
+        }
+        let slot = caches
+            .histories
+            .lock()
+            .unwrap()
+            .entry(self.token.clone())
+            .or_default()
+            .clone();
+        let mut cached = slot.lock().unwrap();
+        let file = if manifest.is_some() {
+            None
+        } else {
+            let path = records.command_file(&ctx, project, cwd, &self.conversation)?;
+            Some(Record::read(&path, ctx.held.at(&self.conversation, None))?)
+        };
+        let version = Version {
+            file,
+            before: live.before,
+            manifest: manifest.map(str::to_owned),
+        };
+        let mut source = self.clone();
+        if version.file.is_some() {
+            source.run = None;
+        }
+        if let Some((scope, saved)) = cached.as_ref() {
+            if *scope == source
+                && saved.version.file == version.file
+                && saved.version.manifest == version.manifest
+                && (version.file.is_some() || live.before == saved.version.before)
+            {
+                return Some(Saved {
+                    version,
+                    blocks: saved.blocks.clone(),
+                });
             }
         }
-        Ok(blocks)
+        let blocks = if manifest.is_some() {
+            // ACP gives no timestamps. Only this run's opening load can
+            // prove that a reply predates it.
+            Blocks::saved(live.replay.as_deref()?, false)
+        } else {
+            ctx.images_apart = true;
+            let history = records
+                .history(&ctx, project, cwd, &self.conversation)
+                .ok()?;
+            Blocks::saved(&history, true)
+        };
+        if !version.current(live, ctx.held, &self.conversation) {
+            return None;
+        }
+        let saved = Saved {
+            blocks: Arc::new(blocks),
+            version,
+        };
+        *cached = Some((source, saved.clone()));
+        Some(saved)
     }
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Record {
+    path: PathBuf,
+    stamp: crate::history_read_cache::Stamp,
+    at: Option<String>,
+}
+
+impl Record {
+    fn read(path: &Path, at: Option<String>) -> Option<Self> {
+        Some(Self {
+            path: path.into(),
+            stamp: crate::history_read_cache::Stamp::read(path)?,
+            at,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Version {
+    file: Option<Record>,
+    before: Option<u64>,
+    manifest: Option<String>,
+}
+
+impl Version {
+    fn current(&self, live: &Blocks, held: &crate::rewind::Held, session: &str) -> bool {
+        self.before == live.before
+            && self.file.as_ref().is_none_or(|stamp| {
+                Record::read(&stamp.path, held.at(session, None)).as_ref() == Some(stamp)
+            })
+    }
+}
+
+#[derive(Clone)]
+struct Saved {
+    version: Version,
+    blocks: Arc<Blocks>,
+}
+
+/// ACP has no transcript stamp. Ordinary history loads supply the idle
+/// snapshot. Starting a session invalidates it even when no phone observes
+/// the run. A saved command must match the new session's own opening load.
+#[derive(PartialEq, Eq, Hash)]
+struct ReplayKey {
+    harness: String,
+    manifest: String,
+    account: PathBuf,
+    folder: PathBuf,
+    session: String,
+}
+
+impl ReplayKey {
+    fn new(
+        ctx: &crate::records::RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+    ) -> Option<Self> {
+        let harness = ctx.harness.id.as_ref();
+        Some(Self {
+            manifest: ctx.registry.manifest_hash(harness)?.into(),
+            harness: harness.into(),
+            account: ctx.dir.clone(),
+            folder: cwd.unwrap_or(project).into(),
+            session: session.into(),
+        })
+    }
+}
+
+type IdleReplay = Arc<OnceLock<Arc<Blocks>>>;
+type HistorySlot = Arc<Mutex<Option<(Scope, Saved)>>>;
 
 fn directory(folder: &str) -> Option<Value> {
     let path = Path::new(folder);
@@ -130,6 +278,8 @@ struct Ticket {
 pub(super) struct Offers {
     host: String,
     tickets: Mutex<Tickets>,
+    histories: Mutex<HashMap<String, HistorySlot>>,
+    idle: Mutex<HashMap<ReplayKey, IdleReplay>>,
     updates: receipts::Updates,
 }
 
@@ -144,14 +294,39 @@ impl Default for Offers {
         Self {
             host: Uuid::new_v4().simple().to_string(),
             tickets: Default::default(),
+            histories: Default::default(),
+            idle: Default::default(),
             updates: Default::default(),
         }
     }
 }
 
 impl Offers {
-    fn issue(&self, scope: Scope, live: Blocks, mut history: Blocks) -> Vec<Value> {
-        history.shadow(&live);
+    pub(super) fn starting(&self, agent: &str, session: &str) {
+        self.idle
+            .lock()
+            .unwrap()
+            .retain(|key, _| key.harness != agent || key.session != session);
+    }
+
+    pub(super) fn remember(
+        &self,
+        ctx: &crate::records::RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+        history: &integrated::History,
+    ) {
+        if let Some(key) = ReplayKey::new(ctx, project, cwd, session) {
+            let blocks = Arc::new(Blocks::saved(history, false));
+            self.idle
+                .lock()
+                .unwrap()
+                .insert(key, Arc::new(OnceLock::from(blocks)));
+        }
+    }
+
+    fn issue(&self, scope: Scope, live: Blocks, history: &Blocks) -> Vec<Value> {
         let mut cache = self.tickets.lock().unwrap();
         let tickets = cache.issued.entry(scope.token.clone()).or_default();
         let now = super::now_secs();
@@ -163,11 +338,12 @@ impl Offers {
             .collect();
         let mut list = Vec::new();
         let mut bytes = 0;
-        for (is_live, line) in live
-            .lines()
-            .map(|l| (true, l))
-            .chain(history.lines().map(|l| (false, l)))
-        {
+        for (is_live, line) in live.lines().map(|l| (true, l)).chain(
+            history
+                .lines()
+                .filter(|l| !live.shadows(l))
+                .map(|l| (false, l)),
+        ) {
             bytes += line.block.len() + line.text.len();
             if bytes > 256 * 1024 || list.len() == 1024 {
                 break;
@@ -301,18 +477,16 @@ impl Core {
     pub(crate) fn phone_command_offers(&self, List { token }: List) -> Result<Value, String> {
         self.run_device()?;
         let scope = self.phone_scope(&token)?;
-        let history = scope.history(self);
-        let live = match &scope.run {
-            Some(id) => integrated::phone_blocks(&self.integrated, id, &scope.conversation)?,
-            None => Blocks::default(),
-        };
+        let initial = scope.live(self)?;
+        let history = scope.history(self, &initial);
+        let live = scope.live(self)?;
+        let history = history
+            .filter(|read| read.version.before == live.before)
+            .map(|read| read.blocks)
+            .unwrap_or_default();
         let mut result =
             json!({"folder":scope.folder, "run":scope.run, "conversation":scope.conversation});
-        result["offers"] = Value::Array(self.phone_starts.offers.issue(
-            scope,
-            live,
-            history.unwrap_or_default(),
-        ));
+        result["offers"] = Value::Array(self.phone_starts.offers.issue(scope, live, &history));
         Ok(result)
     }
 
@@ -395,9 +569,8 @@ impl Core {
                 return Err(REMOVED);
             }
             if !scope
-                .history(self)
-                .map_err(|_| STALE)?
-                .contains(&ticket.line)
+                .history(self, &Blocks::default())
+                .is_some_and(|saved| saved.blocks.contains(&ticket.line))
             {
                 return Err(STALE);
             }
@@ -412,7 +585,18 @@ impl Core {
         }
         let id = scope.run.clone().ok_or(CLOSED)?;
         self.goes_on_here(&id).map_err(|_| CLOSED)?;
+        let saved = if ticket.live {
+            None
+        } else {
+            let live = scope.live(self).map_err(|_| CLOSED)?;
+            let saved = scope.history(self, &live).ok_or(STALE)?;
+            if !saved.blocks.contains(&ticket.line) || live.shadows(&ticket.line) {
+                return Err(STALE);
+            }
+            Some(saved.version)
+        };
         let command = Command {
+            saved,
             core: self.phone_starts.host.get().ok_or(CLOSED)?.clone(),
             device: device.into(),
             dropped: None,
@@ -439,6 +623,7 @@ pub(crate) struct Command {
     pub(crate) device: String,
     dropped: Option<&'static str>,
     ticket: Ticket,
+    saved: Option<Version>,
     pub(crate) id: String,
 }
 
@@ -477,12 +662,12 @@ impl Command {
         {
             return Err(CLOSED);
         }
-        let valid = if self.ticket.live {
-            blocks.contains(&self.ticket.line)
-        } else {
-            let mut history = scope.history(&core).map_err(|_| STALE)?;
-            history.shadow(blocks);
-            history.contains(&self.ticket.line)
+        let valid = match &self.saved {
+            None => blocks.contains(&self.ticket.line),
+            Some(version) => {
+                !blocks.shadows(&self.ticket.line)
+                    && version.current(blocks, &core.held, &scope.conversation)
+            }
         };
         if !valid {
             return Err(STALE);

@@ -223,6 +223,7 @@ mod tests {
                     at,
                     model: None,
                     event: Event::Text {
+                        complete_reply: false,
                         may_offer_command: false,
                         block: at.to_string(),
                         text: format!("{id}{at}"),

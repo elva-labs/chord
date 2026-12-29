@@ -1685,12 +1685,23 @@ The phone can stop a running command or take back one still waiting,
 including one started on the desktop. Stopping cannot undo work already done.
 
 Only a finished reply that the harness identifies as the main model's
-own text can offer a command. An offer is a code span or one line of a
-code block beginning with `! `. Harness notices, errors, plans, thinking,
-tool output, subagents and earlier conversations supply no offers. Going
-back in the conversation clears live offers. Only replies still in the
-saved conversation can supply earlier offers, under the login the
-session resumes with.
+own text can offer a command. A live offer waits for the turn to finish
+successfully. A reply marked as cut short, cancelled or refused offers
+nothing. Harness notices, errors, plans, thinking, tool output, subagents
+and earlier conversations supply no offers.
+
+An offer is a code span or one line of a code block beginning with `! `.
+The last line of a fenced block needs a closing fence. An indented block
+at the end of a reply needs confirmation from the harness that the reply
+finished normally.
+
+During a run, saved offers come only from before the run began. A live
+reply hides its saved copy even when the live reply offers nothing. For
+ACP conversations without a local transcript, the computer uses the
+replay received when opening the session. Only text from that session
+counts. Going back clears live offers. Only replies still in the saved
+conversation can supply earlier offers, under the login the session
+resumes with.
 
 The session snapshot sets `phoneCommands` to true when the harness accepts
 command results. This includes Claude Code, Codex and ACP harnesses.
@@ -1720,7 +1731,8 @@ ended cannot start a new one.
 When a waiting command reaches the front, the computer asks the account
 whether the phone still has access. A refusal or no answer drops the
 command. The computer checks the session, folder and offer again before
-launch. A command taken back while the check is underway cannot start.
+launch. A changed transcript invalidates a waiting command from that
+record. A command taken back while the check is underway cannot start.
 
 One offer id authorizes one run across all devices. A deliberate repeat
 needs a fresh offer and a new request id. The computer reserves the

@@ -308,6 +308,7 @@ pub struct Trust {
 
 /// An agent that speaks ACP, as its profile describes it.
 pub struct Acp {
+    replay_records: bool,
     profile: &'static Profile,
     /// What the program's version output must match, for a program
     /// another of the same name could be.
@@ -319,6 +320,15 @@ impl Acp {
         Self {
             profile,
             identity: None,
+            replay_records: false,
+        }
+    }
+
+    /// A harness with no local transcript gets the pre-run record from load.
+    pub const fn replay_records(self, replay_records: bool) -> Self {
+        Self {
+            replay_records,
+            ..self
         }
     }
 
@@ -383,7 +393,9 @@ impl Protocol for Acp {
     }
 
     fn driver(&self, launch: &Launch) -> Box<dyn Driver> {
-        Box::new(AcpDriver::new(self.profile, launch))
+        let mut driver = AcpDriver::new(self.profile, launch);
+        driver.replay_records = self.replay_records;
+        Box::new(driver)
     }
 
     /// By the profile's record, where it keeps one; every folder starts
@@ -823,6 +835,9 @@ struct AcpDriver {
     /// ready.
     plan: Option<String>,
     ready: bool,
+    /// Only session/load has an authoritative, untimed pre-run replay.
+    replay: Option<crate::manifest_records::CommandReplay>,
+    replay_records: bool,
     /// The settings still to make before the session is ready.
     opening: VecDeque<Setting>,
     /// What the agent said when it did not take the mode it is to open
@@ -971,6 +986,8 @@ impl AcpDriver {
             session: None,
             plan: None,
             ready: false,
+            replay: None,
+            replay_records: false,
             opening: VecDeque::new(),
             mode_refused: None,
             config: Config::default(),
@@ -1078,6 +1095,7 @@ impl AcpDriver {
                 return;
             }
             None => Opening::New,
+            Some(_) if self.caps.load && self.replay_records => Opening::Load,
             Some(_) if self.caps.resume => Opening::Resume,
             Some(_) if self.caps.load => Opening::Load,
             Some(_) => {
@@ -1103,6 +1121,9 @@ impl AcpDriver {
                 params["_meta"] = nested(path, Value::String(text));
             }
         }
+        if matches!(opening, Opening::Load) && self.replay_records {
+            self.replay = Some(crate::manifest_records::CommandReplay::new());
+        }
         let (line, _) = self
             .rpc
             .request(opening.method(), params, Sent::Open(opening));
@@ -1118,6 +1139,11 @@ impl AcpDriver {
             ));
             return;
         };
+        if let Some(replay) = self.replay.take() {
+            if Some(&session) == self.resume.as_ref() {
+                out.command_history = Some(std::sync::Arc::new(replay.finish()));
+            }
+        }
         self.session = Some(session);
         self.plan = self
             .profile
@@ -2130,6 +2156,7 @@ impl AcpDriver {
             return;
         };
         self.close_requests(out);
+        out.refuse_offers |= !matches!(turn.stop.as_deref(), None | Some("end_turn"));
         let (outcome, said) = match (&turn.error, turn.stop.as_deref()) {
             (Some(error), _) => (Outcome::Failed, Some(error.clone())),
             (None, Some("end_turn") | None) => (Outcome::Done, None),
@@ -2389,6 +2416,9 @@ impl AcpDriver {
             self.log("skipped an update that names no kind");
             return;
         };
+        if let Some(replay) = &mut self.replay {
+            replay.update(update);
+        }
         // What a load sends again before it answers is the record's.
         let replaying = !self.ready;
         if !replaying {
@@ -2548,6 +2578,7 @@ impl AcpDriver {
             }
         } else {
             Event::Text {
+                complete_reply: false,
                 may_offer_command: false,
                 block: id,
                 parent: None,
@@ -2577,11 +2608,16 @@ impl AcpDriver {
             }
         } else {
             Event::Text {
+                complete_reply: self
+                    .turn
+                    .as_ref()
+                    .is_some_and(|t| t.stop.as_deref() == Some("end_turn")),
                 may_offer_command: may_offer_command
-                    && self
-                        .turn
-                        .as_ref()
-                        .is_some_and(|t| !t.harness_command && t.error.is_none())
+                    && self.turn.as_ref().is_some_and(|t| {
+                        !t.harness_command
+                            && t.error.is_none()
+                            && matches!(t.stop.as_deref(), None | Some("end_turn"))
+                    })
                     && !self
                         .profile
                         .failed_text

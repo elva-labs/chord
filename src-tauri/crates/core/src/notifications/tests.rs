@@ -1186,6 +1186,7 @@ fn presentation_is_bound_at_the_wait_and_user_input_breaks_the_link() {
         }
         if matches!(mode, "finish" | "answered" | "wide") {
             emit(Event::Text {
+                complete_reply: false,
                 may_offer_command: false,
                 parent: None,
                 block: "b".into(),

@@ -3187,17 +3187,46 @@ fn a_phone_message_set_aside_gets_the_briefing_when_released() {
     assert!(lines.contains("The notes\n\nOpen a PR"), "{lines}");
 }
 
+/// The account answers only after the test releases this request.
+pub(crate) struct CommandAccount {
+    account: Account,
+    asked: mpsc::Receiver<mpsc::Sender<()>>,
+}
+
+impl CommandAccount {
+    pub(crate) fn asked(&self) -> mpsc::Sender<()> {
+        self.asked.recv_timeout(Duration::from_secs(30)).unwrap()
+    }
+
+    pub(crate) fn remove(&self, id: Id) {
+        self.account.now().removed.push(id);
+    }
+    pub(crate) fn withhold(&self) {
+        self.account.now().phone = Phone::Withheld;
+    }
+    pub(crate) fn offline(&self) {
+        self.account.now().down = true;
+    }
+}
+
 impl Core {
-    /// A phone command waits in a real session, with the account in memory.
-    pub(crate) fn command_account(&self) -> impl Fn(Option<Id>) {
+    pub(crate) fn command_account(&self) -> CommandAccount {
+        struct Waiting(Account, mpsc::Sender<mpsc::Sender<()>>);
+        impl Post for Waiting {
+            fn open(&self) -> Result<Box<dyn Opened>, String> {
+                let (answer, wait) = mpsc::channel();
+                self.1.send(answer).map_err(|_| "closed")?;
+                wait.recv_timeout(Duration::from_secs(30))
+                    .map_err(|_| "no answer")?;
+                self.0.open()
+            }
+        }
         let account = Account::new();
+        let (send, asked) = mpsc::channel();
         self.has_mailbox(&Arc::new(Mailbox::new(
-            Arc::new(account.clone()),
+            Arc::new(Waiting(account.clone(), send)),
             Box::new(|| true),
         )));
-        move |removed| match removed {
-            Some(id) => account.now().removed.push(id),
-            None => account.now().down = true,
-        }
+        CommandAccount { account, asked }
     }
 }

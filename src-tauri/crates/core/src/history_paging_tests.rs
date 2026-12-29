@@ -25,6 +25,7 @@ fn ended() -> Event {
 }
 fn text(block: &str, text: String) -> Event {
     Event::Text {
+        complete_reply: false,
         may_offer_command: false,
         block: block.into(),
         text,

@@ -1219,6 +1219,7 @@ struct Turn {
     /// Calls of the main conversation started and not finished.
     open: Vec<String>,
     interrupted: bool,
+    refuse_offers: bool,
     duration: Option<u64>,
     /// The record says it is over: the agent stopped of its own accord, or
     /// how long the turn took was noted.
@@ -1347,6 +1348,7 @@ impl Reader {
             spoken: false,
             open: Vec::new(),
             interrupted: false,
+            refuse_offers: false,
             duration: None,
             over: false,
             limit: None,
@@ -1359,6 +1361,20 @@ impl Reader {
         let Some(turn) = self.turn.take() else {
             return;
         };
+        // Claude can save a reply in several entries, with the stop
+        // reason only in the last one.
+        if turn.refuse_offers {
+            for item in &mut self.items[turn.start..] {
+                if let Event::Text {
+                    parent: None,
+                    may_offer_command,
+                    ..
+                } = &mut item.event
+                {
+                    *may_offer_command = false;
+                }
+            }
+        }
         let next_at = self.at;
         self.at = self.items.last().map_or(self.at, |item| item.at);
         for call in turn.open {
@@ -1578,6 +1594,7 @@ impl Reader {
             }
             if let Some(turn) = &mut self.turn {
                 turn.limit = usage_limit(entry);
+                turn.refuse_offers |= !crate::claude_stream::normal_stop(&message["stop_reason"]);
             }
         }
         let id = message["id"]
@@ -1616,6 +1633,7 @@ impl Reader {
                         continue;
                     }
                     self.push(Event::Text {
+                        complete_reply: !message["stop_reason"].is_null(),
                         may_offer_command: crate::claude_stream::model_reply(entry)
                             && !crate::integrated::error_reply(block),
                         block: block_id,
@@ -1631,6 +1649,7 @@ impl Reader {
                     }
                     if reply {
                         self.push(Event::Text {
+                            complete_reply: false,
                             may_offer_command: false,
                             block: block_id,
                             parent: owner.clone(),

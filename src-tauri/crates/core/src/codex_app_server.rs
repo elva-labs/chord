@@ -1974,6 +1974,7 @@ pub(crate) fn call_of(item: &Value) -> Option<(String, ToolKind, Value)> {
 pub(crate) fn said(item: &Value, id: &str, streamed: impl Fn(&str) -> bool) -> Vec<Event> {
     match item["type"].as_str() {
         Some("agentMessage") => vec![Event::Text {
+            complete_reply: true,
             may_offer_command: !crate::integrated::error_reply(item),
             block: id.to_string(),
             parent: None,
@@ -4171,6 +4172,7 @@ impl AppServer {
                         return;
                     }
                     out.events.push(Event::Text {
+                        complete_reply: false,
                         may_offer_command: false,
                         block: block.to_string(),
                         parent: None,

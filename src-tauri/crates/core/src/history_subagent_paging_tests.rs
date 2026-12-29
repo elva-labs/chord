@@ -69,6 +69,7 @@ fn pages_of_a_split_turn_hold_every_item_once() {
                 })
                 .collect();
             push(Event::Text {
+                complete_reply: false,
                 may_offer_command: false,
                 block: format!("{turn}-{at}"),
                 text,
@@ -339,6 +340,7 @@ fn a_changed_prefix_returns_missing_even_when_the_last_item_survives() {
             at: n,
             model: None,
             event: Event::Text {
+                complete_reply: false,
                 may_offer_command: false,
                 block: n.to_string(),
                 text: n.to_string(),

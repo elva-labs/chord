@@ -4,7 +4,7 @@ use crate::{
     api::tests::{held_by_a_window, held_row},
     caller::{from_device, RelayDevice},
     events::testing::Waits,
-    integrated::tests::{offer, ready},
+    integrated::tests::{offer, ready, reply_block},
 };
 use std::sync::Arc;
 
@@ -378,19 +378,7 @@ fn rewind_invalidates_a_sheet_and_unshadows_the_surviving_history() {
     let core = Arc::new(core);
     let id = start(&core, &project);
     std::fs::write(project.join("reply"), "`! printf survived`").unwrap();
-    let live = || {
-        integrated::tell(
-            &core.integrated,
-            &id,
-            integrated::Event::Text {
-                may_offer_command: true,
-                block: "c-1".into(),
-                text: "`! touch unwanted`".into(),
-                done: true,
-                parent: None,
-            },
-        )
-    };
+    let live = || reply_block(&core.integrated, &id, "c-1", "`! touch unwanted`", true);
     let list = || {
         call(&core, 1, "phone_command_offers", json!({"token":"t-held"})).unwrap()["offers"].clone()
     };
@@ -416,18 +404,23 @@ fn rewind_invalidates_a_sheet_and_unshadows_the_surviving_history() {
 fn a_waiting_command_needs_a_current_account_answer_folder_and_offer() {
     for (case, reason) in [
         ("edited", "offer"),
+        ("saved edit", "offer"),
         ("rewound", "offer"),
         ("swapped", "folder"),
         ("symlink", "folder"),
         ("withdrawn", "withdrawn"),
         ("offline", "account"),
+        ("withheld", "account"),
+        ("no account", "account"),
+        ("timeout", "account"),
+        ("local removal", "removed"),
         ("remote removal", "removed"),
         ("closed", "removed"),
         ("unchanged", ""),
     ] {
         let (core, recorder, home, project) = held_by_a_window("command-wait");
         let core = Arc::new(core);
-        let change_account = core.command_account();
+        let account = (case != "no account").then(|| core.command_account());
         let id = start(&core, &project);
         let first = Uuid::new_v4().to_string();
         assert!(std::process::Command::new("mkfifo")
@@ -437,14 +430,24 @@ fn a_waiting_command_needs_a_current_account_answer_folder_and_offer() {
             .success());
         core.integrated_run(&id, &first, "read line < gate", false)
             .unwrap();
-        offer(&core.integrated, &id, "`! touch ran`");
-        let req = request(&core, 1);
+        let req = if case == "saved edit" {
+            std::fs::write(project.join("reply"), "`! touch ran`").unwrap();
+            let list = call(&core, 1, "phone_command_offers", json!({"token":"t-held"})).unwrap();
+            assert_eq!(list["offers"][0]["block"], "c-1");
+            json!({"token":"t-held","folder":project,"offer":list["offers"][0]["offer"],"id":Uuid::new_v4().to_string()})
+        } else {
+            offer(&core.integrated, &id, "`! touch ran`");
+            request(&core, 1)
+        };
         assert_eq!(
             call(&core, 1, "phone_command_run", req.clone()).unwrap()["state"],
             "queued"
         );
+        core.integrated_stop_command(&id, &first).unwrap();
+        let answer = account.as_ref().map(|account| account.asked());
         match case {
             "edited" => offer(&core.integrated, &id, "gone"),
+            "saved edit" => std::fs::write(project.join("reply"), "gone").unwrap(),
             "rewound" => rewind(&core, &id),
             "swapped" | "symlink" => {
                 std::fs::rename(&project, home.join("aside")).unwrap();
@@ -464,12 +467,16 @@ fn a_waiting_command_needs_a_current_account_answer_folder_and_offer() {
                 )
                 .unwrap();
             }
-            "offline" => change_account(None),
-            "remote removal" => change_account(Some(phone(1).id)),
+            "offline" => account.as_ref().unwrap().offline(),
+            "withheld" => account.as_ref().unwrap().withhold(),
+            "remote removal" => account.as_ref().unwrap().remove(phone(1).id),
+            "local removal" => core.phone_removed(&phone(1).id.to_string()),
             "closed" => core.phone_host_closed(),
             _ => {}
         }
-        core.integrated_stop_command(&id, &first).unwrap();
+        if let Some(answer) = answer.as_ref().filter(|_| case != "timeout") {
+            answer.send(()).unwrap();
+        }
         let events = Waits::default().until(
             || recorded(&recorder),
             |e| {
@@ -480,6 +487,9 @@ fn a_waiting_command_needs_a_current_account_answer_folder_and_offer() {
                     )
             },
         );
+        if case == "timeout" {
+            answer.unwrap().send(()).unwrap();
+        }
         let last = events.last().unwrap();
         let state = core
             .phone_starts
@@ -621,6 +631,7 @@ fn the_offer_limits_keep_the_newest_blocks_and_lines() {
             block: format!("{i:04}"),
             text: format!("`! run {i}`"),
             done: true,
+            complete_reply: false,
             may_offer_command: true,
             parent: None,
         });
@@ -628,7 +639,7 @@ fn the_offer_limits_keep_the_newest_blocks_and_lines() {
     let list = core
         .phone_starts
         .offers
-        .issue(scope.clone(), blocks.clone(), Blocks::default());
+        .issue(scope.clone(), blocks.clone(), &Blocks::default());
     assert_eq!(list.len(), 1024);
     assert_eq!(list[0]["command"], "run 1");
     assert_eq!(list.last().unwrap()["command"], "run 1024");
@@ -641,6 +652,7 @@ fn the_offer_limits_keep_the_newest_blocks_and_lines() {
                 format!("! {}\n", "x".repeat(8192)).repeat(17)
             ),
             done: true,
+            complete_reply: false,
             may_offer_command: true,
             parent: None,
         });
@@ -648,7 +660,7 @@ fn the_offer_limits_keep_the_newest_blocks_and_lines() {
     let list = core
         .phone_starts
         .offers
-        .issue(scope, blocks, Blocks::default());
+        .issue(scope, blocks, &Blocks::default());
     assert_eq!(list.len(), 33);
     assert_eq!(list[0]["index"], 3);
     assert_eq!(list.last().unwrap()["command"], "newest aa");
@@ -681,5 +693,124 @@ fn a_failed_final_update_is_retried_before_reporting_a_receipt() {
     assert_eq!(reply["state"], "ended");
     let records: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(records[0]["state"], "ended");
+    core.integrated_stop(&id).unwrap();
+}
+
+#[test]
+fn a_live_reply_shadows_other_record_ids_even_when_refused() {
+    let (core, recorder, _home, project) = held_by_a_window("phone-command-two-ids");
+    let core = Arc::new(core);
+    let id = start(&core, &project);
+    let words = "`! printf x >> ran`";
+    std::fs::write(project.join("reply"), words).unwrap();
+    let tell =
+        |may_offer_command| reply_block(&core.integrated, &id, "acp-1", words, may_offer_command);
+    let offers = |n| {
+        call(&core, n, "phone_command_offers", json!({"token":"t-held"})).unwrap()["offers"].clone()
+    };
+    let saved = offers(1);
+    assert_eq!(saved[0]["block"], "c-1");
+    let send = |n, list: &Value| {
+        let request = json!({"token":"t-held","folder":project,"offer":list[0]["offer"],"id":Uuid::new_v4().to_string()});
+        call(&core, n, "phone_command_run", request).unwrap()
+    };
+    tell(true);
+    assert_eq!(send(2, &saved)["reason"], "offer");
+    let live = offers(1);
+    assert_eq!(live.as_array().unwrap().len(), 1);
+    assert_eq!(live[0]["block"], "acp-1");
+    assert_eq!(live, offers(2));
+    assert_ne!(send(1, &live)["state"], "notRun");
+    assert_eq!(send(2, &live)["reason"], "spent");
+    Waits::default().until(|| recorded(&recorder), |e| e["state"] == "done");
+    assert_eq!(std::fs::read_to_string(project.join("ran")).unwrap(), "x");
+    tell(false);
+    assert_eq!(offers(1), json!([]));
+    core.integrated_stop(&id).unwrap();
+}
+
+#[test]
+fn unchanged_history_is_shared_and_a_slow_read_does_not_hold_the_run() {
+    let (core, _, _home, project) = held_by_a_window("phone-command-cache");
+    let core = Arc::new(core);
+    core.serve_phone_projects();
+    let file = project.join("reply");
+    std::fs::write(&file, "`! once`").unwrap();
+    let idle = core.phone_scope("t-held").unwrap();
+    let initial = idle.history(&core, &Blocks::default()).unwrap().blocks;
+    let id = start(&core, &project);
+    let scope = core.phone_scope("t-held").unwrap();
+    let live = scope.live(&core).unwrap();
+    let read = || scope.history(&core, &live).unwrap().blocks;
+    assert!(Arc::ptr_eq(&initial, &read()));
+    let slot = core.phone_starts.offers.histories.lock().unwrap()["t-held"].clone();
+    std::fs::write(&file, "`! changed`").unwrap();
+    let guard = slot.lock().unwrap();
+    std::thread::scope(|s| {
+        let refresh =
+            s.spawn(|| call(&core, 1, "phone_command_offers", json!({"token":"t-held"})).unwrap());
+        // The map and this test each hold a reference. A third means the
+        // refresh has acquired its history slot and cannot proceed.
+        Waits::default().until(|| vec![json!(Arc::strong_count(&slot))], |count| count == 3);
+        let (sent, received) = std::sync::mpsc::channel();
+        let snapshot = || core.integrated_snapshot(&id).is_ok();
+        s.spawn(move || {
+            sent.send(snapshot()).unwrap();
+        });
+        let snapshot = received.recv_timeout(std::time::Duration::from_secs(30));
+        drop(guard);
+        assert!(snapshot.unwrap());
+        assert_eq!(refresh.join().unwrap()["offers"][0]["command"], "changed");
+    });
+    assert!(!Arc::ptr_eq(&initial, &read()));
+    assert!(Arc::ptr_eq(&read(), &read()));
+    core.integrated_stop(&id).unwrap();
+}
+
+#[test]
+fn two_waiting_phones_need_independent_answers() {
+    let (core, recorder, _home, project) = held_by_a_window("two-command-checks");
+    let core = Arc::new(core);
+    let account = core.command_account();
+    let id = start(&core, &project);
+    let first = Uuid::new_v4().to_string();
+    assert!(std::process::Command::new("mkfifo")
+        .arg(project.join("gate"))
+        .status()
+        .unwrap()
+        .success());
+    core.integrated_run(&id, &first, "read line < gate", false)
+        .unwrap();
+    offer(&core.integrated, &id, "`! touch one` and `! touch two`");
+    let list = call(&core, 1, "phone_command_offers", json!({"token":"t-held"})).unwrap();
+    let ask = |n, at: usize| {
+        let req = json!({"token":"t-held","id":Uuid::new_v4().to_string(),"folder":project,"offer":list["offers"][at]["offer"]});
+        assert_eq!(
+            call(&core, n, "phone_command_run", req.clone()).unwrap()["state"],
+            "queued"
+        );
+        req
+    };
+    let a = ask(1, 0);
+    let b = ask(2, 1);
+    core.integrated_stop_command(&id, &first).unwrap();
+    account.asked().send(()).unwrap();
+    let answer = account.asked();
+    account.remove(phone(2).id);
+    answer.send(()).unwrap();
+    Waits::default().until(
+        || recorded(&recorder),
+        |e| e["command"] == b["id"] && e["state"] == "dropped",
+    );
+    assert_eq!(
+        call(&core, 1, "phone_command_state", json!({"id":a["id"]})).unwrap()["state"],
+        "ended"
+    );
+    assert_eq!(
+        call(&core, 2, "phone_command_state", json!({"id":b["id"]})).unwrap()["reason"],
+        "removed"
+    );
+    assert!(project.join("one").exists());
+    assert!(!project.join("two").exists());
     core.integrated_stop(&id).unwrap();
 }

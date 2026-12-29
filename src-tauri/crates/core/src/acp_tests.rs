@@ -4334,3 +4334,80 @@ fn acp_harness_commands_and_failure_text_cannot_offer_a_command() {
         )));
     }
 }
+
+#[test]
+fn command_offers_wait_for_the_whole_acp_turn() {
+    for reason in ["end_turn", "cancelled", "max_tokens", "refusal", "error"] {
+        for (text, expected) in [
+            ("`! whole`", true),
+            ("~~~sh\n! cut", false),
+            ("    ! indented", true),
+        ] {
+            let mut d = in_turn();
+            let mut blocks = crate::api::phone_command_offers::Blocks::default();
+            let mut read = |reading: Reading| {
+                if reading.refuse_offers {
+                    blocks.refuse_turn();
+                }
+                for event in reading.events {
+                    blocks.observe(&event);
+                }
+                blocks.lines().count()
+            };
+            let chunk = |words| {
+                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":words}}).to_string()
+            };
+            assert_eq!(read(update(&mut d, &chunk("`! early`"))), 0);
+            assert_eq!(
+                read(update(
+                    &mut d,
+                    r#"{"sessionUpdate":"tool_call","toolCallId":"t","title":"x","kind":"read","status":"completed"}"#
+                )),
+                0
+            );
+            assert_eq!(read(update(&mut d, &chunk(text))), 0);
+            let answer = if reason == "error" {
+                json!({"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"gone"}})
+            } else {
+                json!({"jsonrpc":"2.0","id":3,"result":{"stopReason":reason}})
+            };
+            assert_eq!(
+                read(d.read(&answer.to_string())),
+                if reason == "end_turn" {
+                    1 + usize::from(expected)
+                } else {
+                    0
+                },
+                "{text} {reason}"
+            );
+        }
+    }
+}
+
+#[test]
+fn replay_offers_only_literal_model_text() {
+    for (prompt, text) in [
+        ("hello", "~~~\n! cut"),
+        ("hello", "    ! unfinished"),
+        ("/context", "`! synthetic`"),
+        ("hello", "⚠ failure: `! warning`"),
+    ] {
+        let saved = crate::manifest_records::replayed(
+            crate::adapter::test_registry(),
+            &[
+                json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":prompt}}),
+                json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"`! thought`"}}),
+                json!({"sessionUpdate":"tool_call","toolCallId":"t","title":"`! title`","kind":"read","status":"completed","content":[{"type":"content","content":{"type":"text","text":"`! tool`"}}]}),
+                json!({"sessionUpdate":"plan","entries":[{"content":"`! plan`","status":"pending"}]}),
+                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"resource","text":"`! resource`"}}),
+                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}),
+            ],
+            true,
+        );
+        let mut blocks = crate::api::phone_command_offers::Blocks::default();
+        for item in saved.items {
+            blocks.observe(&item.event);
+        }
+        assert_eq!(blocks.lines().count(), 0, "{text}");
+    }
+}

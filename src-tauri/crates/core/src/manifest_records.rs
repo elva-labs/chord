@@ -184,7 +184,13 @@ impl Agent {
                     });
                     self.write(&refusal)?;
                 }
-                (None, Some("session/update")) => updates.push(message["params"]["update"].clone()),
+                (None, Some("session/update"))
+                    if method == "session/load"
+                        && params["sessionId"].is_string()
+                        && message["params"]["sessionId"] == params["sessionId"] =>
+                {
+                    updates.push(message["params"]["update"].clone());
+                }
                 (Some(answered), None) if answered.as_i64() == Some(id) => {
                     if let Some(error) = message.get("error") {
                         let said = error["message"].as_str().unwrap_or("no reason given");
@@ -358,57 +364,31 @@ pub(crate) fn replayed(
     let mut finished = std::collections::HashSet::new();
     let mut told = Told::default();
     for update in updates {
-        let text = update["content"]["text"].as_str().unwrap_or_default();
-        match update["sessionUpdate"].as_str() {
-            Some("user_message_chunk") => {
-                told.user(text);
-                let content = &update["content"];
-                if let (Some("image"), Some(kind), Some(data)) = (
-                    content["type"].as_str(),
-                    content["mimeType"].as_str(),
-                    content["data"].as_str(),
-                ) {
-                    if matches!(
-                        kind,
-                        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-                    ) && data.len() <= History::IMAGE_KEEP
-                    {
-                        told.images.push(crate::integrated::Image {
-                            media_type: kind.to_owned(),
-                            data: data.to_owned(),
-                            at: None,
-                            picture: None,
-                        });
-                    }
-                }
+        told.chunk(update);
+        if policies
+            && matches!(
+                update["sessionUpdate"].as_str(),
+                Some("tool_call" | "tool_call_update")
+            )
+        {
+            let Some(id) = update["toolCallId"]
+                .as_str()
+                .filter(|id| !id.is_empty() && !finished.contains(id))
+            else {
+                continue;
+            };
+            told.close();
+            told.begin();
+            let call = calls.entry(id).or_default();
+            let mut events = vec![];
+            if let Some(error) = call.update(registry, id, update, None, &mut events) {
+                events.push(crate::acp::finished(id, call, error));
+                calls.remove(id);
+                finished.insert(id);
             }
-            Some("agent_message_chunk") => {
-                told.said(false, text);
-                told.block_error |= crate::integrated::error_reply(update)
-                    || crate::integrated::error_reply(&update["content"]);
+            for event in events {
+                told.push(event);
             }
-            Some("agent_thought_chunk") => told.said(true, text),
-            Some("tool_call" | "tool_call_update") if policies => {
-                let Some(id) = update["toolCallId"]
-                    .as_str()
-                    .filter(|id| !id.is_empty() && !finished.contains(id))
-                else {
-                    continue;
-                };
-                told.close();
-                told.begin();
-                let call = calls.entry(id).or_default();
-                let mut events = vec![];
-                if let Some(error) = call.update(registry, id, update, None, &mut events) {
-                    events.push(crate::acp::finished(id, call, error));
-                    calls.remove(id);
-                    finished.insert(id);
-                }
-                for event in events {
-                    told.push(event);
-                }
-            }
-            _ => {}
         }
     }
     told.close();
@@ -428,13 +408,97 @@ struct Told {
     /// The block being read, whether it is a thought, and its text.
     block: Option<(bool, String)>,
     block_error: bool,
+    block_id: Option<String>,
+    offers_only: bool,
     harness_command: bool,
     turn: bool,
     count: usize,
 }
 
+/// The opening load already carries the pre-run transcript. Read the
+/// same block boundaries without retaining images, tools or user text.
+pub(crate) struct CommandReplay(Told);
+
+impl CommandReplay {
+    pub(crate) fn new() -> Self {
+        Self(Told {
+            offers_only: true,
+            ..Default::default()
+        })
+    }
+
+    pub(crate) fn update(&mut self, update: &Value) {
+        self.0.chunk(update);
+    }
+
+    pub(crate) fn finish(mut self) -> History {
+        self.0.close();
+        History {
+            items: self.0.items,
+            cut: false,
+        }
+    }
+}
+
 impl Told {
+    fn chunk(&mut self, update: &Value) {
+        let content = &update["content"];
+        let text = content["text"]
+            .as_str()
+            .filter(|_| content["type"] == "text");
+        match update["sessionUpdate"].as_str() {
+            Some("user_message_chunk") => {
+                if let Some(text) = text {
+                    self.user(text);
+                } else if content["type"] == "image" {
+                    self.user("");
+                    if self.offers_only {
+                        return;
+                    }
+                    if let (Some(kind), Some(data)) =
+                        (content["mimeType"].as_str(), content["data"].as_str())
+                    {
+                        if matches!(
+                            kind,
+                            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+                        ) && data.len() <= History::IMAGE_KEEP
+                        {
+                            self.images.push(crate::integrated::Image {
+                                media_type: kind.to_owned(),
+                                data: data.to_owned(),
+                                at: None,
+                                picture: None,
+                            });
+                        }
+                    }
+                }
+            }
+            Some(kind @ ("agent_message_chunk" | "agent_thought_chunk")) => {
+                let Some(text) = text else {
+                    return;
+                };
+                let message = update["messageId"].as_str().filter(|id| !id.is_empty());
+                if self.block_id.as_deref() != message {
+                    self.close();
+                }
+                let thinking = kind == "agent_thought_chunk";
+                self.said(thinking, text);
+                self.block_id = message.map(str::to_owned);
+                self.block_error |= crate::integrated::error_reply(update)
+                    || crate::integrated::error_reply(content);
+            }
+            Some("tool_call" | "plan") => self.close(),
+            Some("tool_call_update") if crate::conversation_policy::ENABLED => self.close(),
+            _ => {}
+        }
+    }
+
     fn push(&mut self, event: Event) {
+        if self.offers_only
+            && !matches!(&event, Event::Text { text, may_offer_command: true, .. } if text.contains("! "))
+        {
+            return;
+        }
         self.items.push(Said {
             at: 0,
             model: None,
@@ -498,6 +562,7 @@ impl Told {
         };
         self.count += 1;
         let block = format!("replayed-{}", self.count);
+        self.block_id = None;
         let error = std::mem::take(&mut self.block_error);
         self.push(if thinking {
             Event::Thinking {
@@ -508,7 +573,10 @@ impl Told {
             }
         } else {
             Event::Text {
-                may_offer_command: !error && !self.harness_command,
+                complete_reply: false,
+                may_offer_command: !error
+                    && !self.harness_command
+                    && !text.trim_start().starts_with('⚠'),
                 block,
                 parent: None,
                 text,
@@ -547,7 +615,7 @@ mod tests {
             &[
                 json!({"sessionUpdate":"user_message_chunk","content":{"type":"image","mimeType":"image/png","data":"AAAA"}}),
                 json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"here"}}),
-                json!({"sessionUpdate":"agent_message_chunk","content":{"text":"ok"}}),
+                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}),
                 json!({"sessionUpdate":"user_message_chunk","content":{"type":"image","uri":"file:///private"}}),
             ],
             false,

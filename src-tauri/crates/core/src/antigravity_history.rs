@@ -468,6 +468,7 @@ impl Reader {
         }
         if !content.trim().is_empty() {
             self.push_content(Event::Text {
+                complete_reply: true,
                 may_offer_command: !error
                     && !crate::integrated::error_reply(step)
                     && step["source"] == "MODEL"

@@ -311,6 +311,10 @@ pub enum Event {
         /// never carries permission to offer a command.
         #[serde(skip)]
         may_offer_command: bool,
+        /// The harness confirms the reply ended normally, even without
+        /// an explicit delimiter at the end of the last code block.
+        #[serde(skip)]
+        complete_reply: bool,
         block: String,
         parent: Option<String>,
         text: String,
@@ -1717,6 +1721,10 @@ pub enum Sending {
 /// What one line from the agent meant.
 #[derive(Debug, Default)]
 pub struct Reading {
+    /// A late stop reason can disqualify even text already delivered.
+    pub refuse_offers: bool,
+    /// Replay from the opening of this session, before any live prompts.
+    pub command_history: Option<Arc<History>>,
     pub events: Vec<Event>,
     /// Answers to control requests, by the key [`Sending::Request`] gave.
     pub replies: Vec<(String, Result<Value, String>)>,
@@ -2654,7 +2662,6 @@ impl Tracker {
     /// Takes an event from the driver, fills in what the tracker knows, and
     /// hands back what goes out.
     fn observe(&mut self, mut event: Event, out: &mut Vec<Event>) {
-        self.offers.observe(&event);
         let late: Vec<String> = match &event {
             Event::TurnStarted { messages } => messages
                 .iter()
@@ -2753,6 +2760,7 @@ impl Tracker {
                     }
                     return;
                 }
+                self.offers.observe(&event);
                 self.turn = true;
                 self.turned = true;
                 self.activity += 1;
@@ -2915,6 +2923,8 @@ impl Tracker {
             Event::Limits { .. } => self.limits = Some(event.clone()),
             _ => {}
         }
+        // An implicit turn must start before its first text can offer a line.
+        self.offers.observe(&event);
         // A session started reading only says so right after it is ready,
         // so every window learns it the same way.
         let ready = matches!(event, Event::Ready { .. });
@@ -4090,6 +4100,12 @@ impl Live {
 
     /// Acts on what the driver made of a line.
     fn absorb(&self, machine: &mut Machine, reading: Reading) {
+        if reading.refuse_offers {
+            machine.tracker.offers.refuse_turn();
+        }
+        if let Some(history) = reading.command_history {
+            machine.tracker.offers.replay = Some(history);
+        }
         if !reading.events.is_empty() || !reading.writes.is_empty() {
             machine.quiet_since = Instant::now();
         }
@@ -5456,6 +5472,7 @@ pub(crate) fn start_for_account(
     let opening = driver.opening();
     let mut machine = Machine::new(driver, Some(ready), sessions.deadlines);
     machine.tracker.resumed_at = launch.resume.then(now_millis);
+    machine.tracker.offers.before = Some(machine.tracker.resumed_at.unwrap_or(0));
     machine.tracker.settings.reads_only = launch.reads_only;
     machine.tracker.keeping = launch.home.map(|home| Keeping {
         file: crate::kept_asks::path(home),
@@ -8695,8 +8712,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_implicit_turn_must_succeed_before_its_first_text_can_offer_commands() {
+        let (mut tracker, _) = tracked(vec![Event::Text {
+            block: "b".into(),
+            parent: None,
+            text: "`! early`".into(),
+            done: true,
+            complete_reply: true,
+            may_offer_command: true,
+        }]);
+        assert_eq!(tracker.offers.lines().count(), 0);
+        let mut end = ended();
+        if let Event::TurnEnded { outcome, .. } = &mut end {
+            *outcome = Outcome::Interrupted;
+        }
+        tracker.observe(end, &mut Vec::new());
+        assert_eq!(tracker.offers.lines().count(), 0);
+    }
+
+    #[test]
     fn text_with_no_turn_running_starts_one() {
         let (_, out) = tracked(vec![Event::Text {
+            complete_reply: false,
             may_offer_command: false,
             block: "b".into(),
             parent: None,
@@ -8706,6 +8743,7 @@ pub(crate) mod tests {
         assert_eq!(out[0], turn(&[]));
         // A subagent's text does not: the main conversation may be idle.
         let (tracker, _) = tracked(vec![Event::Text {
+            complete_reply: false,
             may_offer_command: false,
             block: "b".into(),
             parent: Some("c".into()),
@@ -9232,6 +9270,7 @@ pub(crate) mod tests {
                     };
                 }
                 (Some("says"), Some(text)) => vec![Event::Text {
+                    complete_reply: false,
                     may_offer_command: false,
                     block: "b".into(),
                     parent: None,
@@ -11555,17 +11594,30 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     pub(crate) fn offer(sessions: &Sessions, id: &str, text: &str) {
+        reply_block(sessions, id, "b", text, true);
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn reply_block(
+        sessions: &Sessions,
+        id: &str,
+        block: &str,
+        text: &str,
+        may_offer_command: bool,
+    ) {
         tell(
             sessions,
             id,
             Event::Text {
-                may_offer_command: true,
-                block: "b".into(),
+                complete_reply: true,
+                may_offer_command,
+                block: block.into(),
                 parent: None,
                 text: text.into(),
                 done: true,
             },
         );
+        tell(sessions, id, ended());
     }
 
     /// Has a session started on [`Minting`] read `line` from its agent.
@@ -11714,6 +11766,7 @@ pub(crate) mod tests {
 
     fn piece_of(n: usize) -> Event {
         Event::Text {
+            complete_reply: false,
             may_offer_command: false,
             block: "b".into(),
             parent: None,
@@ -11736,6 +11789,7 @@ pub(crate) mod tests {
             outbox.put(Out::Event(piece_of(n)));
         }
         outbox.put(Out::Event(Event::Text {
+            complete_reply: false,
             may_offer_command: false,
             block: "b".into(),
             parent: None,
