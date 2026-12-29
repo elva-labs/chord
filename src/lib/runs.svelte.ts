@@ -201,6 +201,7 @@ export function leadGone(state: RunState): boolean {
 /** What the window shows of a run, which a waiver names. */
 export function seenOf(state: RunState): RunSeen {
   return {
+    ...(state.approvals ? { approvals: { ...state.approvals } } : {}),
     plan: state.plan?.hash ?? null,
     changes: state.places.map((place) => ({
       folder: place.folder,
@@ -255,19 +256,18 @@ export async function waive(key: string, gate: number, reason: string, seen: Run
 
 /** Allows another round of a gate of the session's run, in every place it
     waits for the user in, for `seen`, what the window showed of it.
-    Answers why the core refused, or null, as a waiver's answer does, the
-    run being read again behind it. */
-export async function allowRound(key: string, gate: number, seen: RunSeen): Promise<string | null> {
+    Says whether the lead already heard through a pending question. */
+export async function allowRound(key: string, gate: number, seen: RunSeen): Promise<{ error: string } | { answered: boolean }> {
   const session = byKey(key);
-  if (session === null) return "That session is gone.";
+  if (session === null) return { error: "That session is gone." };
   try {
-    await core().runAllowRound(session.project, session.token, gate, seen);
+    const grants = await core().runAllowRound(session.project, session.token, gate, seen);
+    void readRun(key);
+    return { answered: grants.some(grant => grant.answered) };
   } catch (error) {
     void readRun(key, true);
-    return error instanceof Error ? error.message : String(error);
+    return { error: error instanceof Error ? error.message : String(error) };
   }
-  void readRun(key);
-  return null;
 }
 
 /** Ends the run the session is in, by its lead's token. Answers why the
