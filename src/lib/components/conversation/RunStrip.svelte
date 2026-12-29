@@ -6,8 +6,9 @@
   import { coversBrowser } from "$lib/browser.svelte";
   import type { Conversation } from "$lib/conversation.svelte";
   import { core, type GateStanding, type RunGateState, type RunSeen, type Team } from "$lib/core";
+  import { overlayHoldsKeyboard } from "$lib/layout.svelte";
   import { clock } from "$lib/limits.svelte";
-  import { allowRound, endRun, hadRun, leadGone, readRun, rereading, runs, runSheet, seenOf, stepNow, unread, waive, workingOf } from "$lib/runs.svelte";
+  import { allowRound, endRun, hadRun, leadGone, readRun, rereading, runs, seenOf, stepNow, unread, waive, workingOf } from "$lib/runs.svelte";
   import {
     allowedRound,
     approvals,
@@ -35,6 +36,7 @@
   import TeamFlow from "../TeamFlow.svelte";
   import Icon from "./Icon.svelte";
   import Markdown from "./Markdown.svelte";
+  import { windowDialog } from "$lib/windowDialogs.svelte";
 
   /**
    * The line above the composer for a team. Before the first message of a
@@ -302,6 +304,23 @@
     ? `${said.what}: ${run.handedOver.line}`
     : `${said.who} ${said.what}`.trim());
 
+  let nowEl = $state<HTMLSpanElement | null>(null);
+  /** The bar has no room for its whole line. */
+  let cut = $state(false);
+  /** The bar says less than the whole line: cut off, or its links shortened. */
+  let short = $derived(cut || (said !== null && `${said.who} ${shortLinks(said.what)}`.trim() !== fullLine));
+
+  $effect(() => {
+    void fullLine;
+    if (nowEl === null) return;
+    const el = nowEl;
+    const measure = () => (cut = el.scrollWidth > el.clientWidth);
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    measure();
+    return () => watch.disconnect();
+  });
+
   /** The closed line as it is read out: where the run is, then what is said. */
   let spoken = $derived.by(() => {
     if (run === null || said === null) return "";
@@ -341,6 +360,16 @@
     await tick();
     sheet?.focus();
   }
+
+  // A sheet left open is there again when its conversation comes back to
+  // the front, and takes the keyboard after the composer has, unless
+  // another dialog holds it.
+  $effect(() => {
+    if (!active) return;
+    void tick().then(() => {
+      if (!overlayHoldsKeyboard()) sheet?.focus();
+    });
+  });
 
   function closePlan() {
     planOpen = false;
@@ -753,7 +782,7 @@
             {/if}
           {/each}
         </span>
-        <span class="now" title={fullLine} data-testid="gate-line-why">{#if said.who !== ""}<b>{said.who}</b>{" "}{/if}{shortLinks(said.what)}</span>
+        <span class="now" title={fullLine} bind:this={nowEl} data-testid="gate-line-why">{#if said.who !== ""}<b>{said.who}</b>{" "}{/if}{shortLinks(said.what)}</span>
       </button>
       {#if limit !== null && !open}
         <button type="button" class="wv shown" disabled={allowing !== null} onclick={() => void anotherRound(limit!, true)} data-testid="run-another-round">{allowing === limit!.gate.id ? "Allowing…" : "Another round"}</button>
@@ -801,8 +830,8 @@
       </div>
     {/if}
     {#if open}
-      {#if said.who || unreadWork(run)}
-        <div class="detail">{fullLine}</div>
+      {#if short && (said.who || unreadWork(run))}
+        <div class="detail" data-testid="gate-line-whole">{fullLine}</div>
       {/if}
       <ol class="flow" aria-label="The run's steps" data-testid="gate-rows">
         <li class={["fr", { todo: step !== null && mark("plan") === "todo" }]} aria-current={mark("plan") === "live" ? "step" : undefined} data-testid="run-step-plan">
@@ -879,7 +908,7 @@
 {#if planOpen && run?.plan}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="scrim" {@attach runSheet} onclick={closePlan} {@attach fromAction(coversBrowser)}>
+  <div class="scrim" {@attach windowDialog(closePlan)} onclick={closePlan} {@attach fromAction(coversBrowser)}>
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
       class="sheet"
@@ -904,7 +933,7 @@
 {#if shown !== null}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="scrim" {@attach runSheet} onclick={closeRecord} {@attach fromAction(coversBrowser)}>
+  <div class="scrim" {@attach windowDialog(closeRecord)} onclick={closeRecord} {@attach fromAction(coversBrowser)}>
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
       class="sheet"

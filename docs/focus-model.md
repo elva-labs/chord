@@ -295,20 +295,32 @@ While the palette is up it has the keyboard and no other shortcut reaches past
 it, except that Settings opened from the app's menu puts the palette away
 first.
 
-While a dialog, or an agent's question over the window, is up, neither
-shortcut opens a palette and <kbd>Cmd</kbd><kbd>.</kbd> does nothing, so the keyboard stays
-where the dialog has it. A new session, a new shell, a new untitled file and the shortcut to
-the status bar do nothing either while a dialog or a question in a strip
-holds the keyboard.
+While a dialog, the settings among them, or an agent's question over the
+window is up, no shortcut acts on what is behind it, so the keyboard stays
+where the dialog has it. Only the shortcuts that close what is in front, open
+the settings and change the theme still do something, and the settings open
+only over an agent's question, not under another dialog. The path asked for
+before a new file is saved keeps the shortcuts in the same way while it has the
+keyboard. A new session, a new shell, a new untitled file and the shortcut to the status bar
+do nothing either while a question in a strip holds the keyboard.
 Answering the question gives the keyboard back to
 the pane that has the focus.
+
+A plan or a review's record opened from a team's run belongs to its
+conversation. When another session comes to the front it goes out of sight with
+the conversation and holds nothing, and it is there again, with the keyboard,
+when that conversation comes back.
 
 ## Closing what is in front
 
 <kbd>Cmd</kbd><kbd>W</kbd> closes what is in front, wherever the keyboard is,
 and never more than that. It closes the first of these that holds:
 
-- the palette, or a dialog that holds the keyboard, as Escape does;
+- the palette;
+- the dialog in front, as Escape or its Cancel does, the one on top first where
+  one stands over another. An agent's question over the window is answered no,
+  once it takes an answer. A dialog that cannot be left yet, such as the
+  account key that waits to be saved, stays, and nothing behind it closes;
 - nothing, while a question in a strip holds the keyboard: a second press
   neither answers it nor reaches past it;
 - the shell in front, while the terminal panel has the keyboard;

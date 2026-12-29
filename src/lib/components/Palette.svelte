@@ -29,7 +29,7 @@
   import { dotAge, isLive } from "$lib/sessions.svelte";
   import { teamByName, teamsFor } from "$lib/teams.svelte";
   import TeamFlow from "$lib/components/TeamFlow.svelte";
-  import { conducting } from "$lib/orchestrator.svelte";
+  import { conducting, isAsking } from "$lib/orchestrator.svelte";
   import { switches } from "$lib/switches.svelte";
 
   /**
@@ -387,7 +387,7 @@
                     stale: dotAge(item.session, now) === "stale",
                     working: isLive(item.session) && conducting(item.session),
                     unread: item.session.unread,
-                    permission: item.session.needs === "permission",
+                    permission: isAsking(item.session),
                   }]}
                   data-testid="palette-dot"
                 ></span>

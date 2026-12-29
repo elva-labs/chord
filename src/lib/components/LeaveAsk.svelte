@@ -27,6 +27,7 @@
   import { localClones, leaving, runningAside, runningHere, runningQuestion } from "$lib/leaving.svelte";
   import { tabWithin } from "$lib/tabStops";
   import { machineName as machineOf } from "$lib/reconnect.svelte";
+  import { windowDialog } from "$lib/windowDialogs.svelte";
 
   let ask = $derived(editor.asking?.kind === "leave" ? editor.asking : null);
   let names = $derived(ask === null ? [] : unsavedNames());
@@ -174,7 +175,7 @@
 
 {#if ask !== null && (names.length > 0 || busy !== null)}
   <div class="scrim" aria-hidden="true" data-testid="leave-scrim"></div>
-  <div class="leave" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(heard, () => ask.generation)} {@attach fromAction(cancelFirst)} data-testid="leave-ask">
+  <div class="leave" data-card {@attach windowDialog(leaveCancelled)} {@attach fromAction(coversBrowser)} {@attach fromAction(heard, () => ask.generation)} {@attach fromAction(cancelFirst)} data-testid="leave-ask">
     <AskCard
       variant="sheet"
       role="alertdialog"

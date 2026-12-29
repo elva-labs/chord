@@ -140,7 +140,8 @@
   import ChordAccountTab from "$lib/components/ChordAccountTab.svelte";
   import RemoteMachinesTab from "$lib/components/RemoteMachinesTab.svelte";
   import SettingsAccountFoot from "$lib/components/SettingsAccountFoot.svelte";
-  import { ACCOUNT_SHOWN, forgetAnswered } from "$lib/chordAccount.svelte";
+  import { ACCOUNT_SHOWN, chordAccount, forgetAnswered, joinWords } from "$lib/chordAccount.svelte";
+  import { windowDialog } from "$lib/windowDialogs.svelte";
 
   /**
    * The settings, over the workbench. Reached from the native menu or its
@@ -244,6 +245,12 @@
                 ? "agents"
                 : remembered,
     ),
+  );
+
+  /** That a machine or phone asks to join, said at Your machines while
+      the tab shown is not one that holds the question. */
+  const joining = $derived(
+    ACCOUNT_SHOWN && tab !== "machines" && tab !== "chordAccount" ? joinWords(chordAccount.overview) : null,
   );
 
   /** The tab to land on for the one wanted: Sessions for the Agents tab
@@ -682,7 +689,7 @@
      the keyboard, so Escape is handled there. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <!-- svelte-ignore a11y_click_events_have_key_events -->
-<div class="scrim" onclick={closeSettings} {@attach fromAction(coversBrowser)} data-testid="settings-scrim">
+<div class="scrim" onclick={closeSettings} {@attach windowDialog(closeSettings)} {@attach fromAction(coversBrowser)} data-testid="settings-scrim">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
@@ -708,12 +715,15 @@
         {#each TABS as item, index (item.name)}
           {#if item !== FOOT_TAB}
             <button
-              class={["tab", { on: tab === item.name }]}
+              class={["tab", { on: tab === item.name, asks: item.name === "machines" && joining !== null }]}
               aria-current={tab === item.name ? "page" : undefined}
               tabindex={tab === item.name ? 0 : -1}
               onclick={() => show(item.name)}
               onkeydown={(e) => onTabKeys(e, index)}
-              data-testid="settings-tab-{item.name}">{item.label}</button
+              data-testid="settings-tab-{item.name}"
+              >{item.label}{#if item.name === "machines" && joining !== null}<small data-testid="settings-tab-joining"
+                  >{joining}</small
+                >{/if}</button
             >
           {/if}
         {/each}
@@ -1807,6 +1817,24 @@
   .tab:hover {
     background: color-mix(in srgb, var(--ink) 5%, transparent);
     color: var(--ink);
+  }
+
+  /* A second line under the tab's name, as the account at the foot has. */
+  .tab.asks {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    height: 42px;
+    line-height: 1.3;
+  }
+
+  .tab small {
+    font-size: 11px;
+    font-weight: 400;
+    letter-spacing: 0;
+    text-transform: none;
+    white-space: nowrap;
+    color: var(--accent);
   }
 
   .tab.on {

@@ -17,7 +17,7 @@ import {
   returnFocus,
   togglePane,
 } from "$lib/layout.svelte";
-import { files, refresh, treeSettled, clear as clearFiles } from "$lib/files.svelte";
+import { files, refresh, select as selectFile, setView, treeSettled, clear as clearFiles } from "$lib/files.svelte";
 
 /** Stands in for git. Reassigned per test rather than mocked per call. */
 const fake = {
@@ -1345,6 +1345,32 @@ describe("SessionsPane", () => {
     expect(elsewhere.querySelector(".where")).toHaveTextContent("other");
     expect(within(row()).getByTestId("orchestrator-summary")).toHaveTextContent("1 running, 1 asking, 1 done");
     expect(within(row()).getByTestId("session-model")).toHaveTextContent("Opus 4.1");
+    // A session whose turn is over is done though its process still runs,
+    // unless work it left in the background goes on.
+    here.turnEnd = "done";
+    await tick();
+    expect(within(row()).getByTestId("orchestrator-summary")).toHaveTextContent(/^1 asking, 2 done$/);
+    here.background = ["npm test"];
+    await tick();
+    expect(within(row()).getByTestId("orchestrator-summary")).toHaveTextContent(/^1 running, 1 asking, 1 done$/);
+    here.background = [];
+    // Nor while a session of its own works, whether it has been read or not.
+    const own = create("/repo", null, "claude-code", null, null, "sonnet");
+    started(own.key, "pty-5", "kid-4");
+    conductor.startedBy[own.key] = here.token;
+    own.working = true;
+    for (const unread of [false, true]) {
+      here.unread = unread;
+      await tick();
+      expect(within(row()).getByTestId("orchestrator-summary")).toHaveTextContent(/^1 running, 1 asking, 1 done$/);
+    }
+    own.working = false;
+    await tick();
+    expect(within(row()).getByTestId("orchestrator-summary")).toHaveTextContent(/^1 asking, 2 done$/);
+    closeStore(own.key);
+    here.unread = false;
+    here.turnEnd = null;
+    await tick();
 
     const chevron = within(row()).getByTestId("collapse-started");
     expect(chevron).toHaveAttribute("aria-expanded", "true");
@@ -2034,6 +2060,17 @@ describe("the changes toolbar", () => {
     expect(names.some((name) => name?.includes("lib.rs"))).toBe(false);
   });
 
+  it("says there are no changes once they are read, and not before", async () => {
+    fake.status = [];
+    files.readFrom = null;
+    render(ChangesPane);
+    expect(screen.queryByTestId("changes-none")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("changes-none")).toBeInTheDocument());
+    fake.status = [{ path: "src/lib.rs", status: "M", add: 1, del: 1, binary: false }];
+    await refresh();
+    await waitFor(() => expect(screen.queryByTestId("changes-none")).not.toBeInTheDocument());
+  });
+
   it("puts scope and view in the menu, with their chords", async () => {
     render(ChangesPane);
     await fireEvent.click(screen.getByTestId("changes-menu"));
@@ -2048,6 +2085,24 @@ describe("the changes toolbar", () => {
     expect(files.scope).toBe("all");
     // Choosing closes the menu.
     expect(screen.queryByTestId("changes-menu-items")).not.toBeInTheDocument();
+  });
+
+  it("names each key once in the menu, on what it goes to", async () => {
+    files.scope = "changed";
+    render(ChangesPane);
+    await waitFor(() => expect(screen.getAllByRole("treeitem").length).toBeGreaterThan(0));
+    await selectFile("src/lib.rs");
+    setView("diff");
+    await fireEvent.click(screen.getByTestId("changes-menu"));
+    const named = () =>
+      [...screen.getByTestId("changes-menu-items").querySelectorAll("kbd")].map((key) =>
+        key.closest("button")?.getAttribute("data-testid"),
+      );
+    expect(named()).toEqual(["menu-scope-all", "menu-view-content"]);
+    setView("content");
+    await waitFor(() => expect(named()).toEqual(["menu-scope-all", "menu-view-diff"]));
+    files.scope = "all";
+    await waitFor(() => expect(named()[0]).toBe("menu-scope-changed"));
   });
 
   // Lines mode: the hits stand in for the tree, and one opens the file there.

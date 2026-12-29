@@ -1265,7 +1265,9 @@ and Open, which goes to it.
 
 A starter's second line says in words what the sessions it started are
 doing, each counted once, `2 running, 1 asking, 1 done`, unless its agent
-has left a line there. The pointer resting on the line also says what the
+has left a line there. A session is done once its turn is over, with nothing
+left in the background and no session of its own at work, or once it has
+ended. The pointer resting on the line also says what the
 starter has and has not heard of them. While it is idle and holds no wait,
 that is which of them stopped, asked or ended since it last looked, and how
 it hears of them: on its next wait, or with your next message where it gets
@@ -1300,12 +1302,12 @@ to that one, across accounts. Clean up counts the worktrees the session's
 own starts left behind. It skips worktrees you or another session made. Stop all
 and Clean up ask first, the one saying how many of them still run and how
 many of those wait on you or are at work, the other naming each worktree
-that goes with its branch. The section is open until you fold it, and the
-fold is remembered. When one of them starts asking for a permission while
-you look at its starter, a folded section opens for a while so the row that
-asks is in sight, and folds again once none of them asks or you go to
-another session; your fold is what is kept. Coming back to the starter, or
-restarting, while one already asks leaves the section as you left it.
+that goes with its branch. The section is folded until you open it, and
+stays as you left it, over a restart too. It never opens by itself: the
+sessions pane lists the same sessions and says which of them asks. Folded,
+its header says how many run and how many ask, counted as on the starter's
+line, with the ring the sessions pane draws by one that asks. Open, the header has Stop all
+instead, and each row has the dot it has in the sessions pane.
 
 ![A session on screen with the sessions it started on the rail under it, and the board at the foot of the changes pane with a row for each, its step, what it is doing, and the project it may start in.](orchestrator-board.png)
 

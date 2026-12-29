@@ -283,7 +283,7 @@ test.describe("the orchestrator", () => {
     await event("stop");
     await expect(dot).not.toHaveClass(/working/);
     await expect(page.getByTestId("orchestrator-summary")).toHaveText(
-      "1 running",
+      "1 done",
     );
   });
 
@@ -1162,7 +1162,7 @@ for (const width of [300, 240, 180]) {
     await event("session-3", "prompt");
     await event("session-3", "stop");
     await expect(page.getByTestId("started-asking")).toHaveText("asking");
-    await expect(page.getByTestId("orchestrator-summary")).toHaveText("1 running, 1 asking");
+    await expect(page.getByTestId("orchestrator-summary")).toHaveText("1 asking, 1 done");
 
     const asking = page.getByTestId("started-asking");
     const askingRow = (await page.getByTestId("started-session").filter({ has: asking }).boundingBox())!;

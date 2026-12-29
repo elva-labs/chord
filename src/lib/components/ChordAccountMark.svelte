@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import {
     answerSaid,
     approveRequest,
@@ -24,7 +24,7 @@
   } from "$lib/chordAccount.svelte";
   import { chordFor, describe } from "$lib/keys.svelte";
   import { putAway } from "$lib/popover";
-  import { openChordAccount } from "$lib/settings.svelte";
+  import { openChordAccount, settings as settingsWindow } from "$lib/settings.svelte";
   import AccountGlyph from "./AccountGlyph.svelte";
   import AccountPicture from "./AccountPicture.svelte";
 
@@ -113,8 +113,8 @@
 
   /** The requests already seen, so each new one opens the popover once. */
   let seenRequests = new Set<string>();
-  /** A request came while the window did not have focus, and opens the
-      popover once it has. */
+  /** A request came while the window did not have focus or the settings
+      were over it, and opens the popover once it can be seen. */
   let held = false;
   /** The popover opened by itself, and the keyboard has not been in it. */
   let byItself = false;
@@ -123,21 +123,34 @@
     const fresh = ids.some((id) => !seenRequests.has(id));
     seenRequests = new Set(ids);
     if (!fresh || open || !overview.signedIn) return;
-    if (!document.hasFocus()) {
+    if (!document.hasFocus() || untrack(() => settingsWindow.open)) {
       held = true;
       return;
     }
     openByItself();
   });
 
+  // The settings lie over the popover: one that opened by itself waits
+  // under them, and one held for them opens as they close.
   $effect(() => {
-    const focused = () => {
-      if (!held) return;
-      held = false;
-      if (request !== null) openByItself();
-    };
-    window.addEventListener("focus", focused);
-    return () => window.removeEventListener("focus", focused);
+    if (settingsWindow.open)
+      untrack(() => {
+        if (!open || !byItself || request === null) return;
+        close();
+        held = true;
+      });
+    else untrack(tellHeld);
+  });
+
+  function tellHeld() {
+    if (!held || settingsWindow.open || !document.hasFocus()) return;
+    held = false;
+    if (request !== null) openByItself();
+  }
+
+  $effect(() => {
+    window.addEventListener("focus", tellHeld);
+    return () => window.removeEventListener("focus", tellHeld);
   });
 
   /** Opens the popover on a request without taking the keyboard. */

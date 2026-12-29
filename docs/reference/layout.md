@@ -452,7 +452,8 @@ rather than squeezes, and its shells are measured once it arrives. Opened
 with no shell to list, it mounts the new one first and rises once that frame
 is drawn, as smoothly as when its shells are already there. In the
 sessions pane a row that goes fades where it stands, and the rows below it
-close the gap rather than jump into it; a row that arrives fades in.
+close the gap rather than jump into it; a row that arrives fades in. A row
+that gets another line pushes the ones below it down at once.
 
 Flipping between agent mode and editor mode puts the panes in another
 order, so no column eases into it: the layout lands in a single step, the
@@ -575,7 +576,7 @@ any other width garbles what it shows.
 the terminal the keyboard is in a pixel larger or smaller, from 8 to 24,
 and <kbd>Cmd</kbd><kbd>0</kbd> puts it back at 12. That terminal is the
 panel's shell when the panel has the keyboard, and the agent on screen
-otherwise. On a keyboard where = needs Shift, or where + has a key of its
+otherwise. With an in-Chord conversation on screen they do nothing. On a keyboard where = needs Shift, or where + has a key of its
 own, <kbd>Cmd</kbd> with either zooms in as well.
 
 While the editor has the keyboard the same shortcuts step its text, over the
@@ -603,8 +604,12 @@ at a few hundred hits with a note saying so. Escape clears the field, then
 leaves it; Enter searches at once, or opens the first match in files mode;
 Down steps into what was found.
 
-Scope, view and reload sit in the menu at the field's end, each with its
-shortcut beside it. <kbd>Cmd</kbd><kbd>F</kbd> puts the keyboard in the field
+Where the scope is the changed files and there are none, the pane says "No
+uncommitted changes."
+
+Scope, view and reload sit in the menu at the field's end. One key switches
+the scope and one walks the views, and each stands beside the item it goes
+to next. <kbd>Cmd</kbd><kbd>F</kbd> puts the keyboard in the field
 in files mode when the changes pane has focus, and
 <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>F</kbd> in lines mode from anywhere,
 opening the pane if it was closed.
@@ -712,9 +717,9 @@ the computer can serve to a paired phone.
 of its own or worktrees they left behind. There is a row for each session,
 with the controls to stop
 them, send them a line and clean up after them; the
-[orchestrator](../orchestrator.md#in-the-panes) says what they are. It stands
-open until folded, and opens by itself when one of them asks for a
-permission. **Processes** is
+[orchestrator](../orchestrator.md#in-the-panes) says what they are. It is
+folded until you open it and never opens by itself; folded, its header says
+how many of them run and how many ask. **Processes** is
 what runs under the session on screen, its shells and the project's own
 shells listed beside them, named after the project, or with no session on
 screen under the project's own shells: the dev server the agent typed for
