@@ -140,16 +140,26 @@ export function followSent(): () => void {
       // A new transfer also clears the old home. Its arrival opens the
       // placed conversation instead of resuming the copy kept here.
       let current = true;
-      void core().accountMovedHere().then((arrivals) => {
-        if (!current) return;
-        for (const token of back) {
-          away.delete(token);
-          if (!arrivals.some((one) => one.token === token && one.here !== false)) comesBack(token);
-        }
-      }, () => {
-        // The next overview asks again.
-      });
-      return () => { current = false; };
+      let retry: ReturnType<typeof setTimeout>;
+      let tries = 0;
+      function checkArrivals() {
+        void core().accountMovedHere().then((arrivals) => {
+          if (!current) return;
+          for (const token of back) {
+            away.delete(token);
+            if (!arrivals.some((one) => one.token === token && one.here !== false)) comesBack(token);
+          }
+        }, () => {
+          if (!current) return;
+          const seconds = ASK_AGAIN[Math.min(tries++, ASK_AGAIN.length - 1)];
+          retry = setTimeout(checkArrivals, seconds * 1000);
+        });
+      }
+      checkArrivals();
+      return () => {
+        current = false;
+        clearTimeout(retry);
+      };
     });
     // Tie the saved line to the move once the overview lists it.
     $effect(() => {

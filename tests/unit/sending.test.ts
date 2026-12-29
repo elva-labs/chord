@@ -665,6 +665,44 @@ describe("a session that went", () => {
       expect(resumed).not.toHaveBeenCalled();
     });
 
+    it("waits for sync before treating a missing move as a return", async () => {
+      chordAccount.overview.sync = { state: "off" };
+      chordAccount.overview.movedAway = [];
+      await settled();
+      expect(fake.accountMovedHere).not.toHaveBeenCalled();
+      expect(sessions.active).toBe(live.key);
+      expect(resumed).not.toHaveBeenCalled();
+      chordAccount.overview.sync = { state: "running" };
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resumed).toHaveBeenCalledExactlyOnceWith(row.key);
+    });
+
+    it("retries a failed arrival check without waiting for another overview", async () => {
+      fake.accountMovedHere.mockRejectedValueOnce(new Error("unavailable"));
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.accountMovedHere).toHaveBeenCalledOnce();
+      expect(sessions.active).toBe(live.key);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(resumed).toHaveBeenCalledExactlyOnceWith(row.key);
+      expect(linkFor(row.key).draft).toBe("still writing");
+      await settled();
+      expect(fake.accountMovedHere).toHaveBeenCalledTimes(2);
+    });
+
+    it("stops retrying when the account lists the move again", async () => {
+      const error = new Error("unavailable");
+      fake.accountMovedHere.mockRejectedValueOnce(error).mockRejectedValueOnce(error);
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(fake.accountMovedHere).toHaveBeenCalledTimes(2);
+      chordAccount.overview.movedAway = [away()];
+      await settled();
+      expect(fake.accountMovedHere).toHaveBeenCalledTimes(2);
+      expect(sessions.active).toBe(live.key);
+      expect(resumed).not.toHaveBeenCalled();
+    });
+
     it("ignores a late answer after the account names another home", async () => {
       const read = Promise.withResolvers<MovedHere[]>();
       fake.accountMovedHere.mockReturnValueOnce(read.promise);
