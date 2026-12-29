@@ -408,6 +408,9 @@ export class Outbox {
   readonly attachments = new Attachments((image) => fits(this, [image]));
   get images() { return this.attachments.images; }
   set images(value: IntegratedImage[]) { this.attachments.images = value; }
+  /** What is written for the approvals of the team this session leads,
+      each under a name of its own. */
+  approvals = $state.raw<Record<string, string[]>>({});
   /** The session is being started again. */
   starting = $state(false);
   /** The conversation on screen, while the session's is. */
@@ -2238,6 +2241,7 @@ export class Outbox {
     void this.#cancels.length;
     void this.#gone.length;
     void this.unlistedSince;
+    void this.approvals;
   }
 
   /** Track attachment edits separately from typing so a new pick, removal
@@ -2261,6 +2265,7 @@ export class Outbox {
       ...(this.images.length ? { addedAt: this.attachments.addedAt } : {}),
       ...(this.attachments.released ? { released: true } : {}),
       ...(this.unlistedSince ? { unlistedSince: this.unlistedSince } : {}),
+      ...(Object.keys(this.approvals).length ? { approvals: this.approvals } : {}),
       missingImages: this.attachments.needsReattachment, unsent: this.#unsent, doubts, ...this.answers.saved() };
   }
 
@@ -2322,6 +2327,7 @@ export class Outbox {
     for (const image of this.images.slice(0, saved.images.length)) confirmed.add(image);
     this.attachments.addedAt ||= saved.addedAt ?? 0;
     if (saved.released) this.attachments.released = true;
+    this.approvals = { ...saved.approvals, ...this.approvals };
     this.unlistedSince ||= saved.unlistedSince ?? 0;
     if (saved.missingImages) this.attachments.failed = true;
     this.#removed = [...new Set([...(saved.removed ?? []), ...this.#removed])];
@@ -2377,6 +2383,7 @@ export class Outbox {
     this.#unsent = [];
     this.#doubts = [];
     this.#asks.clear();
+    this.approvals = {};
     this.answers.clear();
     this.#withdrawals.clear();
     this.deliveries.clear();

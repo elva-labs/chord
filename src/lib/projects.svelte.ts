@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { editStarts } from "$lib/startAsk.svelte";
 import type { InactiveAfter, Settings } from "$lib/core";
 import type { ProjectSort } from "$lib/layout.svelte";
@@ -88,7 +89,7 @@ export function foldProjects(paths: string[], folded: boolean) {
   if (next.size === projects.folded.length) return;
   projects.folded = [...next];
   try {
-    localStorage.setItem(FOLDS_KEY, JSON.stringify(projects.folded));
+    windowStorage.setItem(FOLDS_KEY, JSON.stringify(projects.folded));
   } catch {
     // The folds still hold for this run.
   }
@@ -140,7 +141,7 @@ export function forgetProject(path: string) {
 
 function save(key: string, times: Record<string, number>) {
   try {
-    localStorage.setItem(key, JSON.stringify(times));
+    windowStorage.setItem(key, JSON.stringify(times));
   } catch {
     // Non-fatal: the time does not survive a restart.
   }
@@ -151,7 +152,7 @@ function save(key: string, times: Record<string, number>) {
 export function loadUsed() {
   projects.folded = [];
   try {
-    const paths: unknown = JSON.parse(localStorage.getItem(FOLDS_KEY) ?? "[]");
+    const paths: unknown = JSON.parse(windowStorage.getItem(FOLDS_KEY) ?? "[]");
     if (Array.isArray(paths)) projects.folded = [...new Set(paths.filter(path => typeof path === "string"))];
   } catch {
     // An unreadable list leaves the projects open.
@@ -162,7 +163,7 @@ export function loadUsed() {
 
 function load(key: string): Record<string, number> | null {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = windowStorage.getItem(key);
     if (raw === null) return null;
     const stored: unknown = JSON.parse(raw);
     if (typeof stored !== "object" || stored === null) return null;

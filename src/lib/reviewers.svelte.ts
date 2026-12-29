@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { core, type ListedReviewer, type ReviewerChoice, type ReviewerContext, type ReviewerGrant, type ReviewerPin,
   type ReviewerRoute, type ReviewerStatus } from "$lib/core";
@@ -187,7 +188,7 @@ function cacheKey(project: string) {
 function restore(project: string) {
   const state = machine(hostOf(project));
   try {
-    const data: Preview = JSON.parse(localStorage.getItem(cacheKey(project)) ?? "null");
+    const data: Preview = JSON.parse(windowStorage.getItem(cacheKey(project)) ?? "null");
     if (data && ["rules", "automatic", "pinned"].includes(data.kind) &&
         typeof data.outcome === "string" && Number.isInteger(data.count) &&
         (data.kind !== "pinned" || typeof data.pin?.model === "string") &&
@@ -291,7 +292,7 @@ export class Reviewers {
             next.count = this.preview.count;
           }
           this.preview = state.preview = next;
-          try { localStorage.setItem(cacheKey(this.project), JSON.stringify(state.preview)); }
+          try { windowStorage.setItem(cacheKey(this.project), JSON.stringify(state.preview)); }
           catch { /* The in-memory preview still works. */ }
         }
         this.status = status;

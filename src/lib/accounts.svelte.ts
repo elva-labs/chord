@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import type { AccountDirs, HarnessId, Settings } from "$lib/core";
 import { HARNESSES, harnessDescriptor, harnessLabel } from "$lib/harness.svelte";
 import { persist } from "$lib/persist";
@@ -187,7 +188,7 @@ export function pickAccount(project: string, account: string | null) {
   if (accounts.picked[project] === account) return;
   accounts.picked[project] = account;
   try {
-    localStorage.setItem(PICKED_KEY, JSON.stringify(accounts.picked));
+    windowStorage.setItem(PICKED_KEY, JSON.stringify(accounts.picked));
   } catch {
     // Non-fatal: the pick does not survive a restart.
   }
@@ -196,7 +197,7 @@ export function pickAccount(project: string, account: string | null) {
 /** The picks kept from the last run. One that does not read is dropped. */
 export function loadPicked() {
   try {
-    const raw = localStorage.getItem(PICKED_KEY);
+    const raw = windowStorage.getItem(PICKED_KEY);
     if (raw === null) return;
     const stored: unknown = JSON.parse(raw);
     if (typeof stored !== "object" || stored === null) return;
@@ -321,7 +322,7 @@ export function removeAccount(name: string) {
   delete originals[name];
   for (const [project, choice] of Object.entries(accounts.picked))
     if (choice === name) delete accounts.picked[project];
-  try { localStorage.setItem(PICKED_KEY, JSON.stringify(accounts.picked)); } catch { /* The core keeps the accounts. */ }
+  try { windowStorage.setItem(PICKED_KEY, JSON.stringify(accounts.picked)); } catch { /* The core keeps the accounts. */ }
   if (accounts.everywhere === name) accounts.everywhere = null;
   for (const [project, choice] of Object.entries(accounts.overrides))
     if (choice === name) delete accounts.overrides[project];
@@ -382,7 +383,7 @@ export async function editAccount(previous: string, name: string, dirs: AccountD
   if (error !== null) return error;
   adoptAccounts(next);
   for (const project of Object.keys(accounts.picked)) if (accounts.picked[project] === previous) accounts.picked[project] = renamed;
-  try { localStorage.setItem(PICKED_KEY, JSON.stringify(accounts.picked)); } catch { /* Picks stay for this window. */ }
+  try { windowStorage.setItem(PICKED_KEY, JSON.stringify(accounts.picked)); } catch { /* Picks stay for this window. */ }
   return null;
 }
 

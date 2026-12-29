@@ -37,6 +37,7 @@
  * history with it.
  */
 
+import { windowStorage } from "$lib/windowStorage";
 import { tick, untrack } from "svelte";
 import { Transaction, type EditorState, type Extension, type Text, type TransactionSpec } from "@codemirror/state";
 import { isolateHistory } from "@codemirror/commands";
@@ -1700,7 +1701,7 @@ const SIZE_KEY = "chord.editorSize";
 /** The editor's text size as the window last had it. */
 export function loadEditorSize() {
   try {
-    const size = Number(localStorage.getItem(SIZE_KEY));
+    const size = Number(windowStorage.getItem(SIZE_KEY));
     if (Number.isInteger(size) && size >= MIN_SIZE && size <= MAX_SIZE) editor.size = size;
   } catch {
     // The default stands.
@@ -1713,7 +1714,7 @@ export function zoomEditor(step: 1 | -1 | 0) {
   editor.size =
     step === 0 ? DEFAULT_SIZE : Math.min(MAX_SIZE, Math.max(MIN_SIZE, editor.size + step));
   try {
-    localStorage.setItem(SIZE_KEY, String(editor.size));
+    windowStorage.setItem(SIZE_KEY, String(editor.size));
   } catch {
     // Non-fatal: the size lasts until the window closes.
   }

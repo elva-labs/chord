@@ -640,6 +640,21 @@ impl SessionData {
         if !detached.is_empty() {
             next["detached"] = Value::Object(detached);
         }
+        // Whether each started conversation is still its starter's. A window
+        // that has not read these marks says nothing of them, and they stand.
+        let mut links = self
+            .extra
+            .get("desktop")
+            .and_then(|desktop| desktop["links"].as_object())
+            .cloned()
+            .unwrap_or_default();
+        links.retain(|id, _| self.tokens.contains_key(id));
+        if let Some(said) = snapshot["links"].as_object() {
+            links.extend(said.clone());
+        }
+        if !links.is_empty() {
+            next["links"] = Value::Object(links);
+        }
         next
     }
 
@@ -2801,6 +2816,38 @@ mod tests {
         data.tokens.get_mut("first").unwrap().token = "new".into();
         assert!(data.apply(&closed));
         assert!(data.extra["desktop"].get("detached").is_none());
+    }
+
+    #[test]
+    fn a_starters_links_stand_until_a_window_says_otherwise() {
+        let mut data: SessionData = serde_json::from_value(serde_json::json!({
+            "tokens": {
+                "held":{"token":"a","project":"/work"},
+                "stopped":{"token":"b","project":"/work"}
+            }
+        }))
+        .unwrap();
+        let mut say = |links: Value| {
+            data.apply(&Change::Desktop {
+                snapshot: serde_json::json!({"rows":{"open":[]}, "links":links}),
+            });
+            data.extra["desktop"]["links"].clone()
+        };
+        let both = serde_json::json!({"held":true,"stopped":false});
+        assert_eq!(say(both.clone()), both);
+        assert_eq!(say(Value::Null), both);
+        assert_eq!(
+            say(serde_json::json!({"held":false})),
+            serde_json::json!({"held":false,"stopped":false})
+        );
+        data.tokens.remove("stopped");
+        data.apply(&Change::Desktop {
+            snapshot: serde_json::json!({"rows":{"open":[]}}),
+        });
+        assert_eq!(
+            data.extra["desktop"]["links"],
+            serde_json::json!({"held":false})
+        );
     }
 
     #[test]
