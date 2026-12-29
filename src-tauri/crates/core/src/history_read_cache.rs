@@ -5,12 +5,41 @@ use std::{
     sync::{Mutex, OnceLock},
     time::{Duration, Instant, SystemTime},
 };
-struct Entry {
-    path: PathBuf,
-    variant: String,
+
+/// History and the offers derived from it must agree on what invalidates
+/// a cached read, including a replacement with a preserved modification time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Stamp {
     size: u64,
     modified: SystemTime,
     created: Option<SystemTime>,
+    #[cfg(unix)]
+    changed: (u64, u64, i64, i64),
+}
+
+impl Stamp {
+    pub(crate) fn read(path: &Path) -> Option<Self> {
+        let meta = path.metadata().ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        Some(Self {
+            size: meta.len(),
+            modified: meta.modified().ok()?,
+            created: meta.created().ok(),
+            #[cfg(unix)]
+            changed: {
+                use std::os::unix::fs::MetadataExt;
+                (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+            },
+        })
+    }
+}
+
+struct Entry {
+    path: PathBuf,
+    variant: String,
+    stamp: Stamp,
     read: Instant,
     bytes: usize,
     history: History,
@@ -32,11 +61,7 @@ fn read_in(
     variant: String,
     load: impl FnOnce() -> Result<History, String>,
 ) -> Result<History, String> {
-    let stamp = || {
-        let m = std::fs::metadata(path).ok()?;
-        Some((m.len(), m.modified().ok()?, m.created().ok()))
-    };
-    let Some((size, modified, created)) = stamp() else {
+    let Some(stamp) = Stamp::read(path) else {
         return load();
     };
     {
@@ -44,13 +69,10 @@ fn read_in(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         entries.retain(|entry| entry.read.elapsed() < Duration::from_secs(5));
-        if let Some(at) = entries.iter().position(|e| {
-            e.path == path
-                && e.variant == variant
-                && e.size == size
-                && e.modified == modified
-                && e.created == created
-        }) {
+        if let Some(at) = entries
+            .iter()
+            .position(|e| e.path == path && e.variant == variant && e.stamp == stamp)
+        {
             let mut entry = entries.remove(at);
             entry.read = Instant::now();
             let history = entry.history.clone();
@@ -60,7 +82,7 @@ fn read_in(
     }
     let history = load()?;
     let bytes = serde_json::to_vec(&history).map_or(KEEP + 1, |v| v.len());
-    if bytes <= KEEP && stamp() == Some((size, modified, created)) {
+    if bytes <= KEEP && Stamp::read(path) == Some(stamp) {
         let mut entries = cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -73,9 +95,7 @@ fn read_in(
         entries.push(Entry {
             path: path.into(),
             variant,
-            size,
-            modified,
-            created,
+            stamp,
             read: Instant::now(),
             bytes,
             history: history.clone(),
@@ -87,6 +107,25 @@ fn read_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn a_replacement_with_the_same_length_and_time_is_a_new_record() {
+        let home = crate::scratch::Scratch::new("history-file-replacement");
+        let path = home.join("transcript");
+        std::fs::write(&path, "first").unwrap();
+        let original = Stamp::read(&path).unwrap();
+        let other = home.join("other");
+        std::fs::write(&other, "other").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&other)
+            .unwrap()
+            .set_modified(original.modified)
+            .unwrap();
+        std::fs::rename(other, &path).unwrap();
+        assert_ne!(Stamp::read(&path).unwrap(), original);
+    }
+
     #[test]
     fn unchanged_file_is_reused_and_an_append_invalidates_it() {
         let cache = Mutex::new(Vec::new());

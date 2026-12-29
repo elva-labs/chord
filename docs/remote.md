@@ -188,7 +188,8 @@ key could only run it, when its daemon starts, on `sign-in`, `update` and
 
 **Use this machine from my others** in Settings › Your machines lets
 your other machines and phones see sessions, start work and run commands
-here. When this desktop joins an account with another device, or a second
+here. A phone may [run a command offered by the agent](reference/phone.md#commands-offered-by-the-agent),
+take back a waiting command and stop a running one. When this desktop joins an account with another device, or a second
 device joins, Chord asks once. A desktop already signed in with other
 devices gets the same question. It appears above the composer or at the foot
 of the pane after three quiet seconds. It waits for menus, dialogs and other

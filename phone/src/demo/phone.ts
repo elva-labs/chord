@@ -205,6 +205,11 @@ export function demoPhone(): Phone & { dispose(): void } {
       pending.set(token, { timer: setTimeout(deliver, delay), deliver, land });
     }
     switch (method) {
+      case "phone_command_offers":
+      case "phone_command_run":
+      case "phone_command_state":
+      case "integrated_stop_command":
+        throw new Error("The demo has no computer to run commands on.");
       case "integrated_snapshot":
         return structuredClone({ ...snapshot, phoneComposer: true, phoneHarness: { modes: [], compact: false } });
       case "integrated_history":
