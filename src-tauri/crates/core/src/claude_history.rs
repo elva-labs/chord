@@ -95,9 +95,10 @@ fn never_written(claude_dir: &Path) -> bool {
 /// account's projects folder and each folder the session could be filed
 /// under were read and none holds it, or where Claude Code has run in the
 /// account's directory and made no projects folder, as before the first
-/// message to it is sent. An error where the project has no path, the id
-/// is not one Claude Code writes, a folder could not be read, the
-/// account's directory is not there or is not one Claude Code has run in,
+/// message to it is sent. A transcript found in one folder takes precedence
+/// over a lookup error in another. An error where the project has no path,
+/// the id is not one Claude Code writes, the account's directory is not
+/// there or is not one Claude Code has run in,
 /// or a path whose folder name Claude Code shortens has no folder under
 /// that name, which says nothing either way.
 pub fn locate(
@@ -123,6 +124,7 @@ pub fn locate(
     let cwd_folders = cwd.map(ProjectFolders::new);
     let file = format!("{session}.jsonl");
     let mut newest: Option<(Option<std::time::SystemTime>, PathBuf)> = None;
+    let mut folder_error = None;
     let folders = match std::fs::read_dir(claude_dir.join("projects")) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && never_written(claude_dir) => {
             return Ok(None)
@@ -147,9 +149,19 @@ pub fn locate(
                     std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
                 ) =>
             {
-                continue
+                // A link to an unmounted disk leaves absence uncertain.
+                // Another matching folder can still hold the transcript.
+                if entry.file_type()?.is_symlink() {
+                    if let Err(error) = std::fs::metadata(entry.path()) {
+                        folder_error.get_or_insert(error);
+                    }
+                }
+                continue;
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                folder_error.get_or_insert(error);
+                continue;
+            }
         };
         if !meta.is_file() {
             continue;
@@ -162,14 +174,20 @@ pub fn locate(
             newest = Some((modified, path));
         }
     }
+    if let Some((_, path)) = newest {
+        return Ok(Some(path));
+    }
+    if let Some(error) = folder_error {
+        return Err(error);
+    }
     // A shortened name is Claude Code's own form, read from it rather than
     // promised, so a look that never met the folder it names says nothing.
-    if newest.is_none() && !unsettled.is_empty() {
+    if !unsettled.is_empty() {
         return Err(std::io::Error::other(
             "no folder under the name Claude Code shortens the path to",
         ));
     }
-    Ok(newest.map(|(_, path)| path))
+    Ok(None)
 }
 
 /// The most of a transcript's end read for the mode it last ran in.
@@ -469,7 +487,15 @@ pub fn read_until(path: &Path, until: Option<&str>) -> History {
 /// image's data left out as it is read and a ref in its place that
 /// [`images_in`] reads it by.
 pub fn read_from(path: &Path, until: Option<&str>, images_apart: bool) -> History {
-    crate::history_read_cache::read(
+    try_read_from(path, until, images_apart).unwrap_or_default()
+}
+
+pub(crate) fn try_read_from(
+    path: &Path,
+    until: Option<&str>,
+    images_apart: bool,
+) -> Result<History, String> {
+    crate::history_read_cache::try_read(
         path,
         format!(
             "{until:?}:{images_apart}:{:?}",
@@ -505,20 +531,21 @@ fn subagent_stamp(folder: &Path) -> Vec<(PathBuf, u64, Option<std::time::SystemT
     found
 }
 
-fn read_uncached(path: &Path, until: Option<&str>, images_apart: bool) -> History {
+fn read_uncached(path: &Path, until: Option<&str>, images_apart: bool) -> Result<History, String> {
     let mut reader = Reader::new(Subagents::beside(path));
     reader.images_apart = images_apart;
-    let partial = replay(path, until, |value| reader.main(value));
+    let partial = replay(path, until, |value| reader.main(value))
+        .ok_or("Could not read the Claude Code transcript.")?;
     let mut history = reader.finish(modified_millis(path));
     history.cut |= partial;
-    history
+    Ok(history)
 }
 
 /// The task folder mixes every agent's tasks and keeps finished lists.
 /// Replay their creation and updates on the same branch as the history.
 pub(crate) fn resumed_lists(path: &Path, until: Option<&str>) -> crate::claude_steps::Lists {
     let mut reader = Reader::new(Subagents::beside(path));
-    replay(path, until, |entry| {
+    let _ = replay(path, until, |entry| {
         match entry["type"].as_str() {
             Some("assistant") => {
                 for block in entry["message"]["content"].as_array().into_iter().flatten() {
@@ -544,11 +571,9 @@ pub(crate) fn resumed_lists(path: &Path, until: Option<&str>) -> crate::claude_s
 
 /// Visits the entries on the selected branch. Returns whether its start
 /// falls outside the part of the transcript we can read.
-fn replay(path: &Path, until: Option<&str>, mut each: impl FnMut(&Value)) -> bool {
+fn replay(path: &Path, until: Option<&str>, mut each: impl FnMut(&Value)) -> Option<bool> {
     let found = survey(path);
-    let Some(span) = found.span else {
-        return false;
-    };
+    let span = found.span?;
     let partial = span.start > 0;
     let kept = conversation(&found.placed, &found.parents, partial, until);
     let mut index = 0;
@@ -565,8 +590,8 @@ fn replay(path: &Path, until: Option<&str>, mut each: impl FnMut(&Value)) -> boo
             return;
         }
         each(&value);
-    });
-    partial
+    })?;
+    Some(partial)
 }
 
 /// The images that refs of a history read with its images apart name, in
@@ -932,7 +957,7 @@ pub(crate) struct Span {
 /// of the end of that. Answers what was read, so a second reading reads the
 /// same lines; none for a file that is not a plain file, which is not
 /// opened, or that could not be read.
-pub(crate) fn lines(path: &Path, span: Option<Span>, mut each: impl FnMut(&[u8])) -> Option<Span> {
+pub(crate) fn lines(path: &Path, span: Option<Span>, each: impl FnMut(&[u8])) -> Option<Span> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() {
         return None;
@@ -945,8 +970,12 @@ pub(crate) fn lines(path: &Path, span: Option<Span>, mut each: impl FnMut(&[u8])
     if span.start > 0 && file.seek(SeekFrom::Start(span.start)).is_err() {
         return None;
     }
-    let mut reader =
+    let reader =
         BufReader::with_capacity(256 * 1024, file.take(span.end.saturating_sub(span.start)));
+    read_lines(reader, span, each)
+}
+
+fn read_lines(mut reader: impl BufRead, span: Span, mut each: impl FnMut(&[u8])) -> Option<Span> {
     let mut line = Vec::new();
     // Read from the middle, the first line is the end of one.
     let mut piece = span.start > 0;
@@ -956,7 +985,7 @@ pub(crate) fn lines(path: &Path, span: Option<Span>, mut each: impl FnMut(&[u8])
             let buffer = match reader.fill_buf() {
                 Ok(buffer) => buffer,
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
+                Err(_) => return None,
             };
             if buffer.is_empty() {
                 break;

@@ -347,6 +347,34 @@ fn draws_the_call_alone_when_its_subagent_left_no_transcript() {
 }
 
 #[test]
+#[cfg(unix)]
+fn an_unmounted_project_folder_cannot_confirm_a_missing_transcript() {
+    let home = Scratch::new("claude-unmounted");
+    let project = Path::new(PROJECT);
+    let folder = directory_for(&home, project);
+    std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    let disk = home.join("disk");
+    std::os::unix::fs::symlink(&disk, &folder).unwrap();
+    assert!(locate(&home, project, None, SESSION).is_err());
+    std::fs::create_dir(&disk).unwrap();
+    assert_eq!(locate(&home, project, None, SESSION).unwrap(), None);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_dead_project_link_does_not_hide_a_transcript_in_another_matching_folder() {
+    let (home, path) = transcript("claude-dead-link", PROJECT, REWOUND);
+    let project = Path::new(PROJECT);
+    let offline = directory_for(&home, &project.join("offline"));
+    std::os::unix::fs::symlink(home.join("disk"), &offline).unwrap();
+    assert_eq!(find(&home, project, None, SESSION).as_ref(), Some(&path));
+    let cycle = directory_for(&home, &project.join("cycle"));
+    std::os::unix::fs::symlink(&cycle, &cycle).unwrap();
+    assert_eq!(locate(&home, project, None, SESSION).unwrap(), Some(path));
+    assert!(locate(&home, project, None, "unknown").is_err());
+}
+
+#[test]
 fn finds_the_session_under_its_project_or_a_folder_under_it() {
     let home = Scratch::new("claude-history-find");
     let project = Path::new(PROJECT);
@@ -424,6 +452,23 @@ fn finds_nothing_for_a_project_with_no_path() {
     let (home, _) = transcript("no-project", PROJECT, REWOUND);
     assert_eq!(find(&home, Path::new(""), None, SESSION), None);
     assert!(read_session(&home, Path::new(""), None, SESSION).is_none());
+}
+
+#[test]
+fn a_transcript_read_error_after_a_complete_line_invalidates_the_span() {
+    struct Broken;
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("disk unavailable"))
+        }
+    }
+    let reader = BufReader::new(b"one\npart".as_slice().chain(Broken));
+    let mut lines = Vec::new();
+    let span = read_lines(reader, Span { start: 0, end: 12 }, |line| {
+        lines.push(line.to_vec())
+    });
+    assert_eq!(span, None);
+    assert_eq!(lines, [b"one".to_vec()]);
 }
 
 #[test]

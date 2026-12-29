@@ -2,9 +2,32 @@
 //! A transcript alone cannot establish that a conversation went on.
 use crate::going_on::{END, HEAD, RECORDS};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
+use std::sync::Mutex;
+
+const CHECKS: usize = 8;
+
+/// The first unchecked child for each recent head. A cursor only changes
+/// the order of work. Each pass reads the current links and proofs again.
+#[derive(Default)]
+pub(crate) struct Progress(Mutex<VecDeque<(String, String)>>);
+
+impl Progress {
+    fn take(&self, head: &str) -> Option<String> {
+        let mut pending = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let at = pending.iter().position(|(id, _)| id == head)?;
+        pending.remove(at).map(|(_, child)| child)
+    }
+
+    fn resume_at(&self, head: &str, child: &str) {
+        let mut pending = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        pending.retain(|(id, _)| id != head);
+        pending.push_front((head.into(), child.into()));
+        pending.truncate(256);
+    }
+}
 
 pub(crate) fn source(text: &str) -> Option<String> {
     let rest = text
@@ -67,6 +90,7 @@ impl crate::Core {
         let registry = self.registry();
         let records = self.records(&registry, agent, config_dir);
         let mut checked = HashSet::new();
+        let mut resume = self.history_checks.take(head);
         // A correction can turn the next predecessor into a split. Rebuild
         // the path after each write, starting at its oldest split. A skipped
         // sibling can itself be the proof needed for the next correction.
@@ -86,9 +110,6 @@ impl crate::Core {
                     .filter(|parent| !data.quarantined.contains(*parent));
             }
             chain.reverse();
-            if checked.len() >= 8 {
-                return Ok(chain);
-            }
             let mut children = std::collections::HashMap::<_, Vec<_>>::new();
             for (id, link) in &data.continuations {
                 if let Some(from) = link.from.as_deref().filter(|from| seen.contains(from)) {
@@ -96,7 +117,15 @@ impl crate::Core {
                 }
             }
             let mut changed = false;
-            // The requested path has priority over siblings at every split.
+            // Visit the requested path first, then its siblings. Resume in
+            // either group only while the saved child is still at a split.
+            let mut pending = resume.take().filter(|id| {
+                chain.windows(2).any(|pair| {
+                    children
+                        .get(pair[0].as_str())
+                        .is_some_and(|ids| ids.len() > 1 && ids.contains(&id))
+                })
+            });
             let splits = [true, false]
                 .into_iter()
                 .flat_map(|own| chain.windows(2).map(move |pair| (own, pair)));
@@ -109,15 +138,23 @@ impl crate::Core {
                     continue;
                 }
                 for &id in ids.iter().filter(|&&id| (id == &pair[1]) == own) {
+                    if pending.as_ref().is_some_and(|next| next != id) {
+                        continue;
+                    }
+                    pending = None;
                     let link = &data.continuations[id];
                     if link.back.is_some()
                         || link.took != link.from
                         || data.quarantined.contains(id)
-                        || checked.len() >= 8
-                        || !checked.insert(id.clone())
+                        || checked.contains(id)
                     {
                         continue;
                     }
+                    if checked.len() == CHECKS {
+                        self.history_checks.resume_at(head, id);
+                        return Ok(chain);
+                    }
+                    checked.insert(id.clone());
                     let state = data.tokens.get(id).and_then(|binding| {
                         crate::briefings::load(self.home()?, &binding.token, id)
                     });
@@ -257,6 +294,73 @@ mod tests {
     }
 
     #[test]
+    fn a_later_read_checks_the_ninth_split_on_the_requested_chain() {
+        let home = Scratch::new("repair-deep");
+        let project = home.join("project");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_owned());
+        let folder = crate::claude_records::directory_for(&home.join(".claude"), &project);
+        fs::create_dir_all(&folder).unwrap();
+        let mut links = json!({});
+        for i in 1..=9 {
+            let from = (i - 1).to_string();
+            links[i.to_string()] = json!({"from":from,"took":from});
+            links[format!("side-{i}")] = json!({"from":from,"took":from});
+            let actual = if i == 9 { "side-9" } else { &from };
+            fs::write(
+                folder.join(format!("{i}.jsonl")),
+                json!({"type":"user","message":{"content":briefing(actual)}}).to_string(),
+            )
+            .unwrap();
+        }
+        core.session_store_hand_over(
+            serde_json::from_value(json!({"continuations":links})).unwrap(),
+        )
+        .unwrap();
+        let read = || {
+            core.history_lineage("claude-code", &project, None, "9", None)
+                .unwrap()
+        };
+        assert_eq!(read(), ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+        assert_eq!(
+            read(),
+            ["0", "1", "2", "3", "4", "5", "6", "7", "8", "side-9", "9"]
+        );
+    }
+
+    #[test]
+    fn siblings_get_a_turn_after_eight_splits_on_the_requested_chain() {
+        let home = Scratch::new("repair-sibling-turn");
+        let project = home.join("project");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_owned());
+        let folder = crate::claude_records::directory_for(&home.join(".claude"), &project);
+        fs::create_dir_all(&folder).unwrap();
+        let mut links = json!({});
+        for i in 1..=8 {
+            let from = (i - 1).to_string();
+            links[i.to_string()] = json!({"from":from,"took":from});
+            links[format!("side-{i}")] = json!({"from":from,"took":from});
+        }
+        fs::write(
+            folder.join("side-8.jsonl"),
+            json!({"type":"user","message":{"content":briefing("8")}}).to_string(),
+        )
+        .unwrap();
+        core.session_store_hand_over(
+            serde_json::from_value(json!({"continuations":links})).unwrap(),
+        )
+        .unwrap();
+        let read = || {
+            core.history_lineage("claude-code", &project, None, "8", None)
+                .unwrap();
+            core.session_store_get().unwrap().data.continuations["side-8"]
+                .from
+                .clone()
+        };
+        assert_eq!(read().as_deref(), Some("7"));
+        assert_eq!(read().as_deref(), Some("8"));
+    }
+
+    #[test]
     fn consecutive_skips_recover_from_the_first_messages() {
         let home = Scratch::new("repair-consecutive");
         let project = home.join("project");
@@ -333,6 +437,62 @@ mod tests {
             assert_eq!(c.from, c.took);
             assert_eq!(c.extra["future"], 42);
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn paging_passes_an_unreadable_predecessor_without_confirming_it() {
+        let home = Scratch::new("retry-predecessor");
+        let project = home.join("project");
+        let core = setup(&home);
+        let folder = crate::claude_records::directory_for(&home.join(".claude"), &project);
+        fs::create_dir_all(&folder).unwrap();
+        let write = |id: &str| {
+            let item = json!({"type":"user","uuid":id,"parentUuid":null,"timestamp":"2026-03-04T10:00:00Z","message":{"role":"user","content":id}});
+            fs::write(folder.join(format!("{id}.jsonl")), format!("{item}\n")).unwrap();
+        };
+        write("a");
+        write("child");
+        core.sessions_held_here(vec![serde_json::from_value(json!({
+            "token":"row","project":project,"harness":"claude-code","conversation":"child"
+        }))
+        .unwrap()]);
+        let ask = |part| {
+            crate::protocol::dispatch(
+                &core,
+                "integrated_history",
+                json!({"heldToken":"row","can":["historyContinuations"],"part":part}),
+                |_| unreachable!(),
+            )
+        };
+        let tail = ask(json!({})).unwrap();
+        let before = json!({"before":tail["part"]["ids"][0]});
+        // A loop makes metadata fail even for a privileged test runner.
+        let path = folder.join("c.jsonl");
+        std::os::unix::fs::symlink("c.jsonl", &path).unwrap();
+        for _ in 0..2 {
+            let older = ask(before.clone()).unwrap();
+            assert_eq!(older["items"][0]["event"]["text"], "a");
+            assert!(older["part"].get("chain").is_none());
+            let delta = ask(json!({"after":tail["part"]["cursor"]})).unwrap();
+            assert_eq!(delta["part"]["chain"].as_array().unwrap().len(), 3);
+        }
+        // A confirmed deletion alongside the read error cannot confirm the gap.
+        assert!(core
+            .session_store()
+            .unwrap()
+            .link_briefing("c", "b", Some("a"), None)
+            .unwrap());
+        let mixed = ask(before.clone()).unwrap();
+        assert_eq!(mixed["items"][0]["event"]["text"], "a");
+        assert!(mixed["part"].get("chain").is_none());
+        // Without any older messages the error keeps the cursor retryable.
+        fs::remove_file(folder.join("a.jsonl")).unwrap();
+        assert!(ask(before.clone()).is_err());
+        fs::remove_file(path).unwrap();
+        write("c");
+        let retry = ask(before).unwrap();
+        assert_eq!(retry["items"][0]["event"]["text"], "c");
     }
 
     #[test]

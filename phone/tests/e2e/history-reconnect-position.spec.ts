@@ -39,12 +39,66 @@ for (const partItems of [undefined, 16]) test(`the text read stays put through a
   expect(Math.abs(box!.y - before)).toBeLessThan(3);
 });
 
-for (const reading of ["foot", "newer", "older"] as const) test(`a repaired gap waits for a safe cut, reading at the ${reading}`, async ({ page }) => {
-  const pageOf = (start: number, end: number, scope: string): ReadHistory => {
-    const items = history().items.slice(4 * start, 4 * end).map(item => ({ ...item, scope }));
-    return { items, cut: false, part: { head: "d", before: false, after: false, missing: false,
-      shortened: false, ids: items.map((_, n) => scope + (4 * start + n)) } };
+const pageOf = (start: number, end: number, scope: string): ReadHistory => {
+  const items = history().items.slice(4 * start, 4 * end).map(item => ({ ...item, scope }));
+  return { items, cut: false, part: { head: "d", before: false, after: false, missing: false,
+    shortened: false, ids: items.map((_, n) => scope + (4 * start + n)) } };
+};
+
+for (const confirmed of [true, false]) test(confirmed
+  ? "paging past empty and deleted conversations keeps the earlier answer"
+  : "paging past a read error shows older answers and offers a retry after catch-up", async ({ page }) => {
+  const turn = (n: number) => {
+    const read = pageOf(n, n + 1, n === 0 ? "a" : n === 1 ? "b" : "d");
+    for (const { event } of read.items) {
+      if (event.type === "message") event.text = `Question ${n}`;
+      if (event.type === "text") event.text = `Answer ${n}`;
+    }
+    return read;
   };
+  const tail = turn(2);
+  tail.part!.before = true;
+  await installFakePhone(page, { sessions: list(), conversations: { parts: { history: tail, snapshot: null } } });
+  await page.goto("/");
+  await page.locator('[data-testid="session-row"][data-token="parts"]').click();
+  const earlier = page.getByTestId("show-earlier-messages");
+  await expect(earlier).toBeVisible();
+  const first = turn(0);
+  const chain = ["d", "gone", "b", "a"];
+  if (confirmed) first.part!.chain = chain;
+  await setConversation(page, "parts", { history: first, snapshot: null });
+  await earlier.click();
+  const answer = page.getByText("Answer 0");
+  await expect(answer).toBeInViewport();
+  const delta = turn(3);
+  delta.part!.chain = chain;
+  await setConversation(page, "parts", { history: delta, snapshot: null });
+  await tellAgain(page);
+  await expect(page.getByText("Answer 3")).toBeInViewport();
+  // Paging keeps the reader on the anchored row until they return to the foot.
+  await expect(answer).toBeInViewport();
+  await page.getByTestId("jump-latest").click();
+  const atFoot = turn(4);
+  atFoot.part!.chain = chain;
+  await setConversation(page, "parts", { history: atFoot, snapshot: null });
+  await tellAgain(page);
+  await expect(page.getByText("Answer 4")).toBeInViewport();
+  if (confirmed) {
+    await expect(answer).toBeVisible();
+    await expect(earlier).toHaveCount(0);
+  } else {
+    await expect(answer).toHaveCount(0);
+    await expect(earlier).toBeVisible();
+    const recovered = turn(1);
+    recovered.part!.chain = ["d", "gone", "b"];
+    recovered.part!.before = true;
+    await setConversation(page, "parts", { history: recovered, snapshot: null });
+    await earlier.click();
+    await expect(page.getByText("Answer 1")).toBeInViewport();
+  }
+});
+
+for (const reading of ["foot", "newer", "older"] as const) test(`a repaired gap waits for a safe cut, reading at the ${reading}`, async ({ page }) => {
   const readingOlder = reading === "older";
   const saved = pageOf(0, 10, "a");
   const d = pageOf(30, readingOlder ? 40 : 80, "d");

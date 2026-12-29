@@ -277,7 +277,11 @@ function repaired(deleted = false) {
       delta.part!.chain = ["d", "c", "b", "a"];
       return delta;
     }
-    if (deleted) return turns(0, 16, "a");
+    if (deleted) {
+      const page = turns(0, 16, "a");
+      page.part!.chain = ["d", "c", "b", "a"];
+      return page;
+    }
     const end = Number(before.split(":")[0]);
     const page = turns(end - 8, end, end > 32 ? "c" : end > 16 ? "b" : "a");
     // The first page of C starts inside the oldest turn on that page.
@@ -346,4 +350,86 @@ test("paging across deleted transcripts remembers the crossing after reopening",
   expect(questions(again)[0]).toBe("Question 0");
   expect(again.hasEarlier).toBe(false);
   expect(requests).toEqual(["63:3", "48:0", "64:3"]);
+});
+
+test("a first page across a deletion survives catch-up until the chain changes", async () => {
+  const { fake, talk } = setup();
+  let chain = ["d", "b", "a"];
+  fake.answerCall("integrated_history", ({ part }) => {
+    const { before, after } = part as { before?: string; after?: string };
+    if (!before && !after) return turns(3, 4, "d");
+    const page = before ? turns(0, 1, "a") : turns(4, 4, "d");
+    page.part!.chain = chain;
+    return page;
+  });
+  await talk.open();
+  await talk.earlier();
+  await talk.retry();
+  expect(questions(talk)).toEqual(["Question 0", "Question 3"]);
+  expect(talk.hasEarlier).toBe(false);
+  chain = ["d", "c", "b", "a"];
+  await talk.retry();
+  expect(questions(talk)).toEqual(["Question 3"]);
+  expect(talk.hasEarlier).toBe(true);
+});
+
+test("an unconfirmed crossing is retried at each catch-up until the transcript can be read", async () => {
+  const { fake, talk } = setup();
+  const tail = turns(2, 3, "d");
+  tail.part!.chain = ["d", "b", "a"];
+  fake.phone.historyCache = async () => tail;
+  let available = false;
+  fake.answerCall("integrated_history", ({ part }) => {
+    if ((part as { before?: string }).before)
+      return available ? turns(1, 2, "b") : turns(0, 1, "a");
+    const delta = turns(3, 3, "d");
+    delta.part!.chain = tail.part!.chain;
+    return delta;
+  });
+  await talk.open();
+  for (let i = 0; i < 2; i++) {
+    await talk.earlier();
+    expect(questions(talk)).toEqual(["Question 0", "Question 2"]);
+    await talk.retry();
+    expect(questions(talk)).toEqual(["Question 2"]);
+    expect(talk.hasEarlier).toBe(true);
+  }
+  available = true;
+  await talk.earlier();
+  expect(questions(talk)).toEqual(["Question 1", "Question 2"]);
+});
+
+test("a new read across a trimmed gap supersedes its saved confirmation", async () => {
+  const { fake, talk } = setup();
+  const tail = turns(2, 3, "d");
+  Object.assign(tail.part!, { confirmedGaps: ["d/b/a"] });
+  fake.phone.historyCache = async () => tail;
+  fake.answerCall("integrated_history", ({ part }) => {
+    if ((part as { before?: string }).before) return turns(0, 1, "a");
+    const delta = turns(3, 3, "d");
+    delta.part!.chain = ["d", "b", "a"];
+    return delta;
+  });
+  await talk.open();
+  await talk.earlier();
+  await talk.retry();
+  expect(questions(talk)).toEqual(["Question 2"]);
+  expect(talk.hasEarlier).toBe(true);
+});
+
+test("a crossing saved without confirmation can be paged again after an upgrade", async () => {
+  const { fake, talk } = setup();
+  const saved = joinHistory(turns(2, 3, "d"), turns(0, 1, "a"), "before");
+  Object.assign(saved.part!, { crossed: ["d/b/a"] });
+  fake.phone.historyCache = async () => saved;
+  fake.answerCall("integrated_history", ({ part }) => {
+    if ((part as { before?: string }).before) return turns(1, 2, "b");
+    const delta = turns(3, 3, "d");
+    delta.part!.chain = ["d", "b", "a"];
+    return delta;
+  });
+  await talk.open();
+  expect(questions(talk)).toEqual(["Question 2"]);
+  await talk.earlier();
+  expect(questions(talk)).toEqual(["Question 1", "Question 2"]);
 });

@@ -16,10 +16,6 @@ struct Entry {
     history: History,
 }
 const KEEP: usize = 64 * 1024 * 1024;
-pub(crate) fn read(path: &Path, variant: String, load: impl FnOnce() -> History) -> History {
-    try_read(path, variant, || Ok(load())).unwrap_or_default()
-}
-
 pub(crate) fn try_read(
     path: &Path,
     variant: String,

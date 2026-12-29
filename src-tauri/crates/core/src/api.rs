@@ -168,6 +168,7 @@ pub struct Core {
     pub(crate) clone_keys: crate::cloning::Offers,
     pub(crate) presentations: crate::presentations::Transfers,
     pub(crate) pictures: crate::history_picture::Transfers,
+    pub(crate) history_checks: crate::history_repair::Progress,
     registry: adapter::SharedRegistry,
     desired_harnesses: adapter::SharedRegistry,
     saved_harnesses: Mutex<HashMap<String, (String, Arc<adapter::Registry>)>>,
@@ -807,6 +808,7 @@ impl Core {
             clone_keys: Default::default(),
             presentations: Default::default(),
             pictures: Default::default(),
+            history_checks: Default::default(),
             phone_starts: phone::Starts::new(daemon),
             phone_choices: Mutex::default(),
             questions: Arc::default(),
@@ -3215,17 +3217,8 @@ impl Core {
             .adapter_for(&run.agent)
             .ok_or_else(|| format!("no adapter for {}", run.agent))?;
         let records = self.records(&registry, &run.agent, run.config_dir.as_deref());
-        let none = |_| None;
-        let take = crate::records::TakeUp {
-            notes_on: false,
-            notes: &none,
-            now: crate::notes::now() as u64 * 1000,
-            always: false,
-        };
         let kept = records.as_ref().is_none_or(|(records, ctx)| {
-            !records
-                .going_on(ctx, &run.project, run.cwd.as_deref(), session, &take)
-                .missing
+            !records.missing(ctx, &run.project, run.cwd.as_deref(), session)
         });
         if kept {
             let at = self.held_at(&run, session);
@@ -8131,6 +8124,7 @@ pub(crate) mod tests {
             clone_keys: Default::default(),
             presentations: Default::default(),
             pictures: Default::default(),
+            history_checks: Default::default(),
             desired_harnesses: adapter::SharedRegistry::new((*registry.snapshot()).clone()),
             authors: crate::message_authors::Authors::new(Some(home)),
             registry,
@@ -8399,6 +8393,32 @@ pub(crate) mod tests {
         core.taken_up("codex", Path::new("/p"), None, session, dir, "token", false)
             .unwrap()
             .missing
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_rollout_path_does_not_prove_a_codex_thread_is_missing() {
+        let home = Scratch::new("codex-unreadable-path");
+        let (codex, rollout) = codex_account(&home, Some(CODEX_INDEX));
+        std::fs::create_dir(codex.join("sessions")).unwrap();
+        std::fs::remove_file(&rollout).unwrap();
+        assert!(crate::codex::thread_missing(&codex, "thread"));
+        std::os::unix::fs::symlink(&rollout, &rollout).unwrap();
+        assert!(!crate::codex::thread_missing(&codex, "thread"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_antigravity_path_does_not_prove_a_conversation_is_missing() {
+        let home = Scratch::new("antigravity-unreadable-path");
+        let core = core_at(&home);
+        let registry = core.registry();
+        let (records, ctx) = core.records(&registry, "antigravity", None).unwrap();
+        let record = antigravity_record(&home, "thread");
+        std::fs::remove_file(&record).unwrap();
+        assert!(records.missing(&ctx, home.path(), None, "thread"));
+        std::os::unix::fs::symlink(&record, &record).unwrap();
+        assert!(!records.missing(&ctx, home.path(), None, "thread"));
     }
 
     /// A Codex thread the index holds whose rollout is not on disk yet is

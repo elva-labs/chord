@@ -45,11 +45,9 @@ impl Records for AntigravityRecords {
                     crate::account::shown(ctx.home, &ctx.dir)
                 )
             })?;
-        Ok(crate::history_read_cache::read(
-            &path,
-            "antigravity".into(),
-            || crate::antigravity_history::read(ctx.registry, &path),
-        ))
+        crate::history_read_cache::try_read(&path, "antigravity".into(), || {
+            crate::antigravity_history::try_read(ctx.registry, &path)
+        })
     }
 
     /// Judged from the conversation's stored state and readable record.
@@ -73,7 +71,9 @@ impl Records for AntigravityRecords {
             return crate::going_on::whole();
         };
         if !path.is_file() {
-            return if crate::antigravity_index::conversations_kept(&ctx.dir) {
+            return if matches!(path.try_exists(), Ok(false))
+                && crate::antigravity_index::conversations_kept(&ctx.dir)
+            {
                 crate::going_on::missing(take.notes)
             } else {
                 crate::going_on::whole()

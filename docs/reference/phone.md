@@ -650,9 +650,27 @@ first. When a repaired link puts a conversation between two saved scopes,
 the phone keeps the newer side and offers earlier messages. Paging up
 reads the missing conversations and then the older messages in order.
 While the reader is scrolled up, the phone keeps both sides until a later
-catch-up with the reader at the foot, or the next opening. The saved copy
-remembers when paging crossed a gap with no readable messages. The
-same sequence of scopes then stays together on later catch-ups.
+catch-up with the reader at the foot, or the next opening.
+
+Paging up starts in the conversation that holds the `before` cursor.
+When the computer cannot read that conversation, the phone shows the
+error and keeps the cursor for another try. The computer can skip that
+conversation only when it confirms the conversation is gone.
+
+Farther back, paging past an unreadable conversation shows the next
+earlier messages the computer can read. The reply omits `chain`. At the next
+catch-up with the reader at the foot, or on reopening, the phone keeps
+the newer side of the gap and offers earlier messages again. Paging up
+then retries the unreadable conversation. When no earlier messages can
+be read, the phone shows the error and keeps its place for another try.
+
+Within the newest 256 scopes, a `before` reply includes `chain` when
+every intervening conversation is either gone or was read successfully
+and contained no messages. It lists the scopes from the requested one
+through the one returned. The phone remembers that sequence even before
+its first catch-up and keeps the messages together while it matches.
+Older computers may omit this confirmation.
+
 Even an empty catch-up can name the first retained item of a linked
 conversation in `start`. When that item starts the phone’s saved history,
 the phone offers earlier messages again. A new id with no recorded
