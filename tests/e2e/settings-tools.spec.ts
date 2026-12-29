@@ -160,9 +160,15 @@ test("changes nothing when the user declines, and tells the agent", async ({
     tool: "settings_change",
     arguments: { appearance: "dark" },
   });
-  await expect(page.getByTestId("settings-ask")).toBeVisible();
-  await page.getByTestId("settings-decline").click();
-  await expect(page.getByTestId("settings-ask")).toHaveCount(0);
+  const ask = page.getByTestId("settings-ask");
+  await expect(ask.locator("[data-choice]")).toHaveText(["1Allow", "3Don't allow"]);
+  await expect(page.getByTestId("settings-allow")).not.toHaveAttribute("aria-disabled", "true");
+  await ask.locator(".what").click();
+  await expect(page.getByTestId("settings-allow")).toBeFocused();
+  await page.keyboard.press("2");
+  await expect(ask.getByTestId("choice-means")).toHaveText("There is no 2 here. Don't allow is 3.");
+  await page.keyboard.press("3");
+  await expect(ask).toHaveCount(0);
   await expect.poll(() => answerTo(page, "c-2")).not.toBeNull();
   expect((await answerTo(page, "c-2"))!.error).toBe(
     "The user declined the change. Nothing changed.",

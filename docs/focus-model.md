@@ -520,7 +520,12 @@ is.
 The dock's choices are one stop for the keyboard. The arrow keys move
 between them, <kbd>Home</kbd> and <kbd>End</kbd> jump, <kbd>Enter</kbd> or a
 digit picks one, and the first is the choice that allows the call once and
-remembers nothing. The dock never takes the keyboard by itself, so nothing
+remembers nothing. The digits are the same in every request: <kbd>1</kbd>
+allow once, <kbd>2</kbd> for this session, <kbd>3</kbd> don't allow,
+<kbd>4</kbd> always and <kbd>5</kbd> don't allow, and stop. One that is not
+offered answers nothing and says which digit refuses, and <kbd>4</kbd> and
+<kbd>5</kbd>, where they stand behind More, take a second press. A click on
+the card gives it the keyboard too. The dock never takes the keyboard by itself, so nothing
 typed for something else answers it, and its digits answer only while it has
 the keyboard: the composer says Up reaches it, and a lone digit sent from the
 composer while it waits goes as a message only on a second Enter. With a

@@ -34,8 +34,8 @@
    * before answers it.
    *
    * Each is drawn as every ask is. The choices are one stop for the
-   * keyboard: the arrows move between them, a digit picks one, and the
-   * first is the one that remembers nothing. A permission's answers that
+   * keyboard: the arrows move between them, each kind of answer has its own
+   * digit, and the first is the one that remembers nothing. A permission's answers that
    * stand from now on, or stop the turn, wait behind More. The dock never
    * takes the keyboard by itself, so nothing typed for something else
    * answers it; Up from an empty composer reaches it.

@@ -67,6 +67,117 @@ describe("RequestCard", () => {
     expect(answers.answer).toHaveBeenCalledWith("p-1", "allow", undefined);
   });
 
+  type Offers = Extract<IntegratedEventBody, { type: "permissionAsked" }>["choices"];
+  const offers = (...choices: Offers[number]["choice"][]): Offers =>
+    choices.map((choice) => ({ choice, remembers: choice.startsWith("allow") && choice !== "allow" ? "Bash(ls:*)" : null, message: false }));
+  const permission = (choices: Offers, more: object = {}) =>
+    ({
+      type: "permissionAsked",
+      request: "p-1",
+      call: null,
+      parent: null,
+      tool: "Bash",
+      input: { command: "ls" },
+      truncated: false,
+      description: null,
+      path: null,
+      readsOnly: false,
+      choices,
+      ...more,
+    }) as IntegratedEventBody;
+  const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
+  const conduct = { title: "Planner wants to start a session", caller: "Planner", fact: "", prompt: "Go" };
+
+  // Whatever a request offers, and in whatever order, the digits mean the
+  // same: 2 and 4 never refuse, 3 and 5 never allow.
+  const kinds: [string, Offers, object][] = [
+    ["with every answer", offers("allow", "allowSession", "allowAlways", "deny", "cancel"), {}],
+    ["without the session's", offers("allow", "deny", "allowAlways", "cancel"), {}],
+    ["with yes and no alone", offers("allow", "deny"), {}],
+    ["with no first", offers("deny", "allow"), {}],
+    ["that can stop the turn and not always allow", offers("allow", "allowSession", "deny", "cancel"), {}],
+    ["to open a page", offers("allow", "deny"), { page: "https://example.com/sign-in" }],
+    ["to start a session", offers("allow", "allowAlways", "deny"), { conduct }],
+    ["for another round", offers("allow", "deny"), { conduct }],
+  ];
+  const KEYS = { allow: "1", allowSession: "2", deny: "3", allowAlways: "4", cancel: "5" } as const;
+  for (const [name, choices, more] of kinds)
+    for (const key of ["0", "1", "2", "3", "4", "5", "6", "9"])
+      it(`takes ${key} for its own answer or none, in a request ${name}`, async () => {
+        vi.useFakeTimers();
+        try {
+          const answers = given();
+          card(permission(choices, more), answers);
+          screen.getByTestId("choice-allow").focus();
+          const offer = choices.find((each) => KEYS[each.choice] === key);
+          await press(key);
+          flushSync();
+          if (offer === undefined) {
+            expect(screen.getByTestId("choice-means").textContent?.trim()).toBe(
+              `There is no ${key} here. ${"page" in more ? "Skip" : "Don't allow"} is 3.`,
+            );
+            await vi.advanceTimersByTimeAsync(1_000);
+            await press(key);
+            expect(answers.answer).not.toHaveBeenCalled();
+            expect(answers.openPage).not.toHaveBeenCalled();
+            return;
+          }
+          if (!("conduct" in more) && (offer.choice === "allowAlways" || offer.choice === "cancel")) {
+            expect(answers.answer).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1_000);
+            await press(key);
+          }
+          if ("page" in more && offer.choice === "allow") expect(answers.openPage).toHaveBeenCalledTimes(1);
+          else expect(answers.answer.mock.calls.map((call) => call[1])).toEqual([offer.choice]);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+  it("forgets the digit it said something of once the keyboard is on another answer", async () => {
+    vi.useFakeTimers();
+    try {
+      const answers = given();
+      card(permission(offers("allow", "deny", "allowAlways")), answers);
+      screen.getByTestId("choice-allow").focus();
+      await press("2");
+      flushSync();
+      expect(screen.getByTestId("choice-means")).toHaveTextContent("There is no 2 here. Don't allow is 3.");
+      await press("ArrowRight");
+      flushSync();
+      expect(screen.getByTestId("choice-means")).toHaveTextContent("Refuses this call and the turn goes on.");
+      await press("4");
+      await vi.advanceTimersByTimeAsync(1_000);
+      flushSync();
+      expect(screen.getByTestId("choice-means")).toHaveTextContent("Press 4 again to take it.");
+      await press("ArrowLeft");
+      flushSync();
+      // Marked anew, not taken.
+      await press("4");
+      expect(answers.answer).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await press("4");
+      expect(answers.answer).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts the digits anywhere on the card but in a field, and a click on it gives it the keyboard", async () => {
+    const answers = given();
+    const choices = offers("allow", "deny");
+    choices[1].message = true;
+    card(permission(choices, { input: { command: "ls", timeout: 5 } }), answers);
+    await fireEvent.click(screen.getByTestId("permission-object"));
+    await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("choice-allow")));
+    screen.getByTestId("permission-whole").focus();
+    await press("3");
+    const words = await screen.findByTestId("deny-words");
+    await vi.waitFor(() => expect(document.activeElement).toBe(words));
+    expect(await press("1")).toBe(true);
+    expect(answers.answer).not.toHaveBeenCalled();
+  });
+
   it("keeps a question's picks through what it is given, and sends them", async () => {
     const answers = given();
     card(

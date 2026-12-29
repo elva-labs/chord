@@ -700,11 +700,11 @@ test.describe("what the agent waits on the user for", () => {
       "1Allow once",
       "2Allow for this session",
       "3Don't allow",
-      "More",
       "4Always allow",
       "5Don't allow, and stop",
+      "Less",
     ]);
-    // More stays where it was, open, with the keyboard on it.
+    // Less stands in More's place at the end, with the keyboard on it.
     await expect(page.getByTestId("choice-more")).toHaveAttribute("aria-expanded", "true");
     await expect(page.getByTestId("choice-more")).toBeFocused();
     await page.getByTestId("choice-allowAlways").hover();
@@ -732,11 +732,12 @@ test.describe("what the agent waits on the user for", () => {
     await page.keyboard.press("ArrowLeft");
     await expect(page.getByTestId("choice-more")).toBeFocused();
     await expect(page.getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled", "true");
-    // A digit of an answer behind More shows it and answers nothing, and
-    // the keyboard stays where it was.
+    // A digit of an answer behind More shows it with the keyboard on it,
+    // and answers nothing.
     await page.keyboard.press("5");
     await expect(page.getByTestId("choice-cancel")).toBeVisible();
-    await expect(page.getByTestId("choice-more")).toBeFocused();
+    await expect(page.getByTestId("choice-cancel")).toBeFocused();
+    await expect(page.getByTestId("choice-means")).toHaveText("Refuses this call and stops the turn. Press 5 again to take it.");
     await expect(page.getByTestId("permission-dock")).toHaveCount(1);
     expect((await calls(page)).find((call) => call.method === "answer")).toBeUndefined();
     await expect(page.getByTestId("choice-allowSession")).not.toHaveAttribute("aria-disabled", "true");
@@ -747,7 +748,7 @@ test.describe("what the agent waits on the user for", () => {
 
   // The digits: 1 Allow once, 2 Allow for this session, 3 Don't allow, and
   // behind More 4 Always allow and 5 Don't allow, and stop. A digit behind
-  // More only opens it; what follows at once answers nothing.
+  // More only brings that answer forward; what follows at once answers nothing.
   for (const [name, keys] of [
     ["4 pressed twice", async (page: Page) => (await page.keyboard.press("4"), await page.keyboard.press("4"))],
     ["4 held down", async (page: Page) => (await page.keyboard.down("4"), await page.keyboard.down("4"), await page.keyboard.up("4"))],
@@ -762,12 +763,39 @@ test.describe("what the agent waits on the user for", () => {
       await keys(page);
       const always = page.getByTestId("choice-allowAlways");
       await expect(always).toBeVisible();
-      await expect(page.getByTestId("choice-allow")).toBeFocused();
+      await expect(page.getByTestId(name.startsWith("4") ? "choice-allowAlways" : "choice-cancel")).toBeFocused();
       await expect(always).not.toHaveAttribute("aria-disabled", "true");
       await expect(page.getByTestId("permission-dock")).toHaveCount(1);
       expect((await calls(page)).find((call) => call.method === "answer")).toBeUndefined();
     });
   }
+
+  test("says a number that is not there, and where no is, once a click gave the card the keyboard", async ({ page }) => {
+    await openIntegrated(page);
+    await agent(
+      page,
+      `f.send("${H}", crypto.randomUUID(), "clean"); f.startTurn("${H}");
+       const c = f.startTool("${H}", "Bash", { command: "rm -rf dist" }, { kind: "command" });
+       f.ask("${H}", "Bash", { command: "rm -rf dist" }, { call: c, always: "Bash(rm:*) in this project's uncommitted local settings" });`,
+    );
+    const dock = page.getByTestId("permission-dock");
+    await expect(dock.locator("[data-choice]")).toHaveText(["1Allow once", "3Don't allow", "More"]);
+    await expect(page.getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled", "true");
+    await page.getByTestId("permission-object").click();
+    await expect(page.getByTestId("choice-allow")).toBeFocused();
+    await expect(page.getByTestId("choice-allow")).toHaveCSS("outline-style", "solid");
+    const means = page.getByTestId("choice-means");
+    const before = (await dock.boundingBox())!;
+    await page.keyboard.press("2");
+    await expect(means).toHaveText("There is no 2 here. Don't allow is 3.");
+    // The line changes and the card stays as it was.
+    expect((await dock.boundingBox())!).toEqual(before);
+    expect((await calls(page)).find((call) => call.method === "answer")).toBeUndefined();
+    await page.keyboard.press("3");
+    await page.getByTestId("deny-words").press("Enter");
+    await expect(dock).toHaveCount(0);
+    expect((await calls(page)).find((call) => call.method === "answer")).toMatchObject({ choice: "deny" });
+  });
 
   test("takes the user's words with a denial", async ({ page }) => {
     await openIntegrated(page);

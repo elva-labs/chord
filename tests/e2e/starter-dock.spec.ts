@@ -116,7 +116,7 @@ test.describe("a started session's request in the starter's dock", () => {
       "Allows this call in Fix the cache and remembers Bash(cargo test:*) for the rest of that session.",
     );
     await dock.getByTestId("choice-more").click();
-    await expect(dock.getByTestId("choice-cancel")).toHaveText("4Don't allow, and stop");
+    await expect(dock.getByTestId("choice-cancel")).toHaveText("5Don't allow, and stop");
     await dock.getByTestId("choice-cancel").hover();
     await expect(means).toHaveText("Refuses this call and stops Fix the cache's turn.");
     // Over the composer, under the thread, and the composer says Up reaches it.

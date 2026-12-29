@@ -463,6 +463,7 @@ describe("the dock of a session that started others", () => {
     flushSync();
     // A key held since before answers nothing either.
     await fireEvent.keyDown(allow, { key: "1", repeat: true });
+    expect(await fireEvent.keyDown(allow, { key: "Enter", repeat: true })).toBe(false);
     expect(answers()).toEqual([]);
     await fireEvent.keyDown(allow, { key: "1" });
     expect(answers()).toMatchObject([{ choice: "allow" }]);
@@ -502,7 +503,7 @@ describe("the dock of a session that started others", () => {
     );
   });
 
-  it("keys the answers in the order shown, and a digit of one behind More only shows it", async () => {
+  it("moves to an answer behind More on its digit, and takes it on a second press", async () => {
     const { cache } = await setup();
     fake.startTurn(handleOf(cache.key)!);
     command(handleOf(cache.key)!, "cargo test", {
@@ -511,34 +512,49 @@ describe("the dock of a session that started others", () => {
     });
     flushSync();
     await armed();
-    const shown = [...screen.getByTestId("permission-dock").querySelectorAll("[data-choice]")].map((each) => each.textContent);
-    expect(shown).toEqual(["1Allow once", "2Allow for this session", "3Don't allow", "More"]);
+    const shown = () =>
+      [...screen.getByTestId("permission-dock").querySelectorAll("[data-choice]")].map((each) => each.textContent);
+    expect(shown()).toEqual(["1Allow once", "2Allow for this session", "3Don't allow", "More"]);
     const allow = screen.getByTestId("choice-allow");
     allow.focus();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     await fireEvent.keyDown(allow, { key: "4" });
+    await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("choice-allowAlways")));
     flushSync();
     expect(answers()).toEqual([]);
-    // The keyboard stays where it was, and More stays open in its place.
-    expect(document.activeElement).toBe(allow);
-    expect(screen.getByTestId("choice-more")).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByTestId("choice-cancel")).toHaveTextContent("5Don't allow, and stop");
+    expect(shown()).toEqual([
+      "1Allow once",
+      "2Allow for this session",
+      "3Don't allow",
+      "4Always allow",
+      "5Don't allow, and stop",
+      "Less",
+    ]);
+    const always = screen.getByTestId("choice-allowAlways");
     expect(screen.getByTestId("choice-means").textContent?.trim()).toBe(
-      "Allows this call in Fix the cache and remembers nothing.",
+      "Allows this call in Fix the cache and remembers Bash(cargo test:*) in one's uncommitted local settings, for every session in one. Press 4 again to take it.",
     );
-    // Pressed again, held, or followed by Enter while the row settles, it
-    // answers nothing.
-    expect(screen.getByTestId("choice-allowAlways")).toHaveAttribute("aria-disabled", "true");
-    await fireEvent.keyDown(allow, { key: "4" });
-    await fireEvent.keyDown(allow, { key: "5" });
-    await fireEvent.click(allow);
+    // Pressed again too soon, or followed by Enter, it answers nothing.
+    expect(always).toHaveAttribute("aria-disabled", "true");
+    await fireEvent.keyDown(always, { key: "4" });
+    await fireEvent.click(always);
     expect(answers()).toEqual([]);
     vi.advanceTimersByTime(500);
     flushSync();
-    expect(screen.getByTestId("choice-allowAlways")).not.toHaveAttribute("aria-disabled");
-    await fireEvent.keyDown(allow, { key: "4", repeat: true });
+    // Held down it answers nothing.
+    await fireEvent.keyDown(always, { key: "4", repeat: true });
     expect(answers()).toEqual([]);
-    await fireEvent.keyDown(allow, { key: "4" });
+    // The digit of the other one behind More marks that one.
+    await fireEvent.keyDown(always, { key: "5" });
+    expect(answers()).toEqual([]);
+    vi.advanceTimersByTime(500);
+    flushSync();
+    expect(document.activeElement).toBe(screen.getByTestId("choice-cancel"));
+    await fireEvent.keyDown(screen.getByTestId("choice-cancel"), { key: "4" });
+    expect(answers()).toEqual([]);
+    vi.advanceTimersByTime(500);
+    flushSync();
+    await fireEvent.keyDown(always, { key: "4" });
     expect(answers()).toMatchObject([{ choice: "allowAlways" }]);
   });
 

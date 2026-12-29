@@ -266,7 +266,7 @@ test.describe("the conductor", () => {
       `Trust ${OTHER} in Claude Code? This includes folders inside it.`,
       { useInnerText: true },
     );
-    await expect(card.getByTestId("conduct-no")).toContainText("Don't trust");
+    await expect(card.getByTestId("conduct-no")).toHaveText("3Don't trust");
     await expect(page.getByTestId("session-trust")).toBeVisible();
     await expect(page.getByTestId("started-session").getByTestId("started-trust")).toBeVisible();
     await expect(card.getByTestId("conduct-trust")).toBeInViewport();
@@ -1228,7 +1228,7 @@ test.describe("a round of review past the workflow's limit", () => {
       "Review has run twice on Fix the cache, as many times as the workflow allows. Allow another round?",
     );
     await expect(page.getByTestId("conduct-allow-round")).toHaveText("1Allow one more");
-    await expect(page.getByTestId("conduct-no")).toHaveText("2Stop here");
+    await expect(page.getByTestId("conduct-no")).toHaveText("3Stop here");
     await expect(ask).toContainText("Look once more");
     await expect(page.getByTestId("conduct-allow")).toHaveCount(0);
     await page.getByTestId("conduct-allow-round").click();

@@ -3,7 +3,7 @@
   import { onDestroy, untrack } from "svelte";
   import Plain from "$lib/components/conversation/Plain.svelte";
   import AskCard from "$lib/components/AskCard.svelte";
-  import AskChoices, { SETTLE, type AskChoice } from "$lib/components/AskChoices.svelte";
+  import AskChoices, { SETTLE, type AskChoice, type AskNote } from "$lib/components/AskChoices.svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { aboveFoot } from "$lib/aboveFoot.svelte";
   import { conductor } from "$lib/conductor.svelte";
@@ -19,6 +19,7 @@
     type HarnessShown,
   } from "$lib/settingsTools.svelte";
   import type { ManifestCommands } from "$lib/core";
+  import { ANSWER_KEY } from "$lib/thread";
   import { shorten } from "$lib/paths";
 
   /**
@@ -37,6 +38,8 @@
   let undo = $derived(settingsAsk.undo);
 
   let pointed = $state<string | null>(null);
+  /** What the choices say of the digit last pressed. */
+  let note = $state<AskNote | null>(null);
 
   let armed = $state(false);
   let settling: ReturnType<typeof setTimeout> | null = null;
@@ -47,6 +50,7 @@
       settling = null;
       armed = false;
       pointed = null;
+      note = null;
       if (now === null) return;
       settling = setTimeout(() => {
         settling = null;
@@ -59,8 +63,8 @@
   });
 
   const choices: AskChoice[] = [
-    { id: "allow", label: "Allow", testid: "settings-allow", key: 1, primary: true, run: allowChange },
-    { id: "decline", label: "Don't allow", testid: "settings-decline", key: 2, run: declineChange },
+    { id: "allow", label: "Allow", testid: "settings-allow", key: ANSWER_KEY.allow, primary: true, run: allowChange },
+    { id: "decline", label: "Don't allow", testid: "settings-decline", key: ANSWER_KEY.deny, run: declineChange },
   ];
 
   /** The commands a harness starts a session with, by the settings'
@@ -234,9 +238,9 @@
           </div>
         {/if}
         {#snippet actions()}
-          <AskChoices {choices} {armed} bind:pointed describedby="settings-ask-means" />
+          <AskChoices {choices} {armed} bind:pointed bind:note describedby="settings-ask-means" />
         {/snippet}
-        {#snippet means()}{#if pointed === "decline"}{ask.harness === null ? "Changes nothing" : "Writes nothing"}, and
+        {#snippet means()}{#if note !== null}<Plain text={note.text} />{:else if pointed === "decline"}{ask.harness === null ? "Changes nothing" : "Writes nothing"}, and
             <Plain text={ask.caller} /> is told you did not allow it.{:else if ask.harness === null}Makes the change
             now. It can be undone for {UNDO_FOR / 1000} seconds after.{:else if ask.harness.checked.previous === null}Writes
             the file, switched off. It can be taken back for {UNDO_FOR / 1000} seconds after.{:else}Writes the

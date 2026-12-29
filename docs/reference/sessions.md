@@ -1440,12 +1440,19 @@ the harness suggested for the session, which stay for the session alone.
 The offer says which rules it keeps in settings and which for the rest of
 the session. Always allow and
 Don't allow, and stop, which refuses it and stops the turn, wait behind
-More. The keys follow the order shown: 1 Allow once, 2 Allow for this
-session, 3 Don't allow, 4 Always allow and 5 Don't allow, and stop. A key
-for one behind More only opens More, leaving the keyboard where it was,
-and for half a second after the choices take no answer, so a key pressed
-again, held down or followed by Enter answers nothing; a held key answers
-once at most. More stays open where it was until it is pressed again. A
+More. Each answer has one number in every request: 1 Allow once, 2 Allow for
+this session, 3 Don't allow, 4 Always allow and 5 Don't allow, and stop. One
+a request does not offer leaves a gap, and its number answers nothing: the
+line under the choices says that it is not there and which number refuses.
+A number behind More opens More and moves the keyboard to that answer, the
+line says to press it again, and the second press takes it. For half a
+second after the first the choices take no answer, so a key pressed again
+too soon or followed by Enter answers nothing; a held key never answers.
+Less, last in the row, hides them again. The numbers count while the
+keyboard is anywhere on the card but in a field, and a click on the card
+gives it the keyboard. A question to start a session, for one more round of
+review, to change a setting, to trust a folder or to open a page has the
+same numbers: 1 is its yes, 3 its no and 4 a yes that stands. A
 line under the choices says what the one in focus or under the pointer
 does. A question docks the same way with its options, answered by
 picking one where one is all it takes, with room for the user's own words
