@@ -126,6 +126,25 @@ export function forgetSeen(token: string) {
   save();
 }
 
+/** Where a session stands now, as what puts it back there: just ahead of
+    the one that followed it, under its own token or the one its row has
+    `now`. One not seen stays unseen. */
+export function seenPlace(token: string): (now?: string) => void {
+  const list = seen.tokens.includes(token) ? "tokens" : seen.before.includes(token) ? "before" : null;
+  const after = list === null ? [] : seen[list].slice(seen[list].indexOf(token) + 1);
+  return (now = token) => {
+    if (passing === now) stopWaiting();
+    seen.tokens = seen.tokens.filter((one) => one !== now);
+    seen.before = seen.before.filter((one) => one !== now);
+    if (list !== null) {
+      const next = seen[list].findIndex((one) => after.includes(one));
+      const at = next < 0 ? seen[list].length : next;
+      seen[list] = [...seen[list].slice(0, at), now, ...seen[list].slice(at)].slice(0, MOST_KEPT);
+    }
+    save();
+  };
+}
+
 /** A row came back from the last quit. */
 export function cameBack(token: string) {
   if (!first || seen.tokens.includes(token) || seen.before.includes(token)) return;

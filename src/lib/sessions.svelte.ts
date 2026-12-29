@@ -2723,6 +2723,7 @@ export function create(
   if (missing !== null) live.error = missing;
   live.ownWay = runsAs !== kindFor(runs);
   if (resolving) pending.add(live.key);
+  if (resumedFrom !== null) resumed(live, resumedFrom);
   sessions.active = live.key;
   return live;
 }
@@ -2776,7 +2777,6 @@ export function resumeStopped(stopped: Session, at: number, front: boolean): Ses
 export function openPast(project: string, entry: HistoryEntry, startIn = entry.cwd ?? null, kind?: SessionKind): Session {
   const session = create(project, entry.id, entry.agent, startIn, null, null, entry.account, undefined, kind);
   if (wentOnFromConversation(project, entry.id)) session.detached = true;
-  resumed(session, entry.id);
   return session;
 }
 
@@ -3234,6 +3234,7 @@ export function reopened(
   );
   live.ownWay = ownWay;
   if (resolve && id !== null) pending.add(live.key);
+  if (id !== null) resumed(live, id);
   cameBack(live.token);
   return live;
 }
@@ -4065,8 +4066,8 @@ export function onStartingAgain(handler: (key: string) => boolean) {
   startingAgain = handler;
 }
 
-/** What stops an integrated session's agent and keeps its row, whose run
-    then ends as any run does. */
+/** What has the core stop an integrated session's run before its row
+    closes, and answers whether it did. */
 let stopIntegratedFirst: (session: Session) => Promise<boolean> = async () => true;
 
 export function onIntegratedStopFirst(handler: (session: Session) => Promise<boolean>) {
@@ -4080,6 +4081,27 @@ export function onResumed(handler: (session: Session, id: string) => void) {
   resumed = handler;
 }
 
+/** Hears of each new session the user starts in a project. */
+let startedNew: (session: Session) => void = () => {};
+
+export function onStartedNew(handler: (session: Session) => void) {
+  startedNew = handler;
+}
+
+export function userStarted(session: Session) {
+  startedNew(session);
+}
+
+/** The rows whose stop the core has been asked for and has not answered.
+    Nothing is sent to one, since its run would not take it. */
+const stopsAsked = new SvelteSet<string>();
+
+export function isStopping(key: string): boolean {
+  return stopsAsked.has(key);
+}
+
+/** What stops an integrated session's agent and keeps its row, whose run
+    then ends as any run does. */
 let haltIntegrated: (session: Session) => void = () => {};
 
 export function onIntegratedHalt(handler: (session: Session) => void) {
@@ -4421,14 +4443,21 @@ export function stopAndClose(key: string) {
 
 /** Stops a session, whichever window started its run, and closes its row
     once the core has the stop. False when the stop failed: the run goes on
-    and its row stands as it was. */
-export async function stopSession(key: string): Promise<boolean> {
+    and its row stands as it was. `closed` runs as the row goes, before
+    anything is drawn without it. */
+export async function stopSession(key: string, closed?: () => void): Promise<boolean> {
   const session = byKey(key);
   if (session === null) return true;
-  const stopped = session.kind === "integrated" ? await stopIntegratedFirst(session) : await stopTerminalFirst(session);
-  if (!stopped) return false;
+  stopsAsked.add(key);
+  try {
+    const stopped = session.kind === "integrated" ? await stopIntegratedFirst(session) : await stopTerminalFirst(session);
+    if (!stopped) return false;
+  } finally {
+    stopsAsked.delete(key);
+  }
   session.following = false;
   close(key);
+  closed?.();
   return true;
 }
 
@@ -4592,6 +4621,7 @@ export function unprompted(session: Session): boolean {
 /** The word shown in the pane header. */
 export function statusLabel(session: Session | null): string {
   if (session === null) return "no session";
+  if (isStopping(session.key)) return "stopping";
   // A session whose workflow is lost has not started: it waits on the
   // user to say how it goes on.
   if (session.workflowLost !== null) return "waiting for your choice";

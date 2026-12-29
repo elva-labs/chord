@@ -33,6 +33,7 @@ import { lastSegment } from "$lib/paths";
 import { isChatsFolder } from "$lib/chats.svelte";
 import { inEarlier } from "$lib/earlier.svelte";
 import {
+  restIsTold,
   activeShown, everyPast, historyLabel, isLive, knownActive, lastActive, mainOrActive, pastStarter,
   rowStarter, shownName, sessions, since, statusLabel, turnAt, type HistoryEntry, type Session,
 } from "$lib/sessions.svelte";
@@ -141,13 +142,15 @@ export function conducting(session: Session): boolean {
 /** Whether a session has nothing more to do until it is told something: it
     is not running, or its last turn is over with nothing left in the
     background, no session of its own at work and no turn it goes on with
-    by itself. Where nothing says a turn ended, a running session is not
-    done. Whether it is unread has no say in it. */
+    by itself. One resumed that no turn has begun in since is at rest too.
+    Where nothing says a turn ended, a running session is not done. Whether it is unread has no say in it. */
 export function isDone(session: Session): boolean {
   if (isAsking(session)) return false;
   if (!isLive(session)) return true;
+  const untouched =
+    session.resumedFrom !== null && session.status === "running" && session.turns === 0 && session.prompt === null && restIsTold(session);
   return (
-    session.turnEnd !== null &&
+    (session.turnEnd !== null || untouched) &&
     session.background.length === 0 &&
     !session.working &&
     !summary(session).working &&
@@ -441,10 +444,11 @@ export function startedRows(session: Session): Session[] {
 }
 
 /** The session whose section stands at the changes pane's foot: the one
-    on screen, while it has sessions it started or worktrees they left behind. */
+    on screen, while it has sessions it started that are not put away, or
+    worktrees they left behind. */
 export function boardOf(session: Session | null): Session | null {
   if (session === null) return null;
-  return startedRows(session).length > 0 || treesFor(session).length > 0 ? session : null;
+  return startedRows(session).some((row) => !isPutAway(row)) || treesFor(session).length > 0 ? session : null;
 }
 
 /** Whether the worktrees left behind are worth reading for a session: one

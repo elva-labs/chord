@@ -165,6 +165,8 @@ import {
   onIntegratedClose,
   onIntegratedStopFirst,
   onResumed,
+  onStartedNew,
+  isStopping,
   runGone,
   resumable,
   onIntegratedHalt,
@@ -1883,11 +1885,11 @@ function upAgain(link: Link, error: unknown = null) {
   link.restarting = false;
 }
 
-/** Whether a row takes a message now: its run is up, or starting again,
-    when the message waits for the new run. */
+/** Whether a row takes a message now: its run is up and not being
+    stopped, or starting again, when the message waits for the new run. */
 export function takesMessage(key: string): boolean {
   const link = links.get(key);
-  if (link === undefined) return false;
+  if (link === undefined || isStopping(key)) return false;
   return link.handle !== null || (link.restarting && byKey(key)?.status === "running");
 }
 
@@ -4805,13 +4807,16 @@ function takeWaiting(session: Session, link: Link, waiting: string[]): Unsent {
 async function stopFirst(session: Session): Promise<boolean> {
   const link = links.get(session.key);
   if (link === undefined) return true;
-  const waiting = link.conversation.order.filter((id) => {
+  const waitingNow = () => link.conversation.order.filter((id) => {
     const said = link.conversation.messages[id];
     return (
       said !== undefined && senderOf(said) === null && here(said.by) &&
       (said.state === "sending" || said.state === "sent" || waitsForTurn(said))
     );
   });
+  // Read before the stop, whose end settles them, and after it for one
+  // that came in between.
+  const before = waitingNow();
   const handle = link.handle;
   if (handle !== null) {
     closingRuns.set(handle, false);
@@ -4828,7 +4833,8 @@ async function stopFirst(session: Session): Promise<boolean> {
     byHandle.delete(handle);
     link.handle = null;
   }
-  const unsent = takeWaiting(session, link, waiting);
+  const both = new Set([...before, ...waitingNow()]);
+  const unsent = takeWaiting(session, link, link.conversation.order.filter((id) => both.has(id)));
   if (holdsNothing(unsent)) return true;
   unsentOf.set(resumable(session) ? unsentKey(session.project, session.id!) : session.key, unsent);
   return true;
@@ -4851,6 +4857,28 @@ export function takeLeftUnsent(from: string, to: string) {
   unsentOf.delete(from);
   putDraft(to, [unsent]);
 }
+
+/** What was left by stopped rows nothing was said to that no line can
+    resume any more, by project, for the next new session there. */
+const forNext = new Map<string, Unsent[]>();
+
+/** Keeps the words such a row left for the next new session the user
+    starts in its project. */
+export function keepForNext(key: string, project: string) {
+  const unsent = unsentOf.get(key);
+  if (unsent === undefined) return;
+  unsentOf.delete(key);
+  forNext.set(project, [...(forNext.get(project) ?? []), unsent]);
+}
+
+onStartedNew((session) => {
+  // A terminal has no composer to put them in.
+  if (session.kind !== "integrated") return;
+  const kept = forNext.get(session.project);
+  if (kept === undefined) return;
+  forNext.delete(session.project);
+  putDraft(session.key, kept);
+});
 
 onIntegratedStopFirst(stopFirst);
 

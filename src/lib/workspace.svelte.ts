@@ -10,6 +10,7 @@ import { capsOf, harnessLoad } from "$lib/harness.svelte";
 import { accountToStart } from "$lib/accounts.svelte";
 import { focusPane, layout } from "$lib/layout.svelte";
 import {
+  userStarted,
   activeSession,
   byKey,
   closeProject,
@@ -478,6 +479,7 @@ export function startSession(
     live.profile = profile;
     live.model = null;
   }
+  userStarted(live);
   focusPane("agent");
   return live;
 }

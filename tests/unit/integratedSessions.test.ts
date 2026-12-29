@@ -9,6 +9,7 @@ import { chordAccount } from "$lib/chordAccount.svelte";
 import { cameOnScreen, forgetSeen, resetSeen, seenAt } from "$lib/seen.svelte";
 import { keepLine, lineFor, rereadLines, takeLine } from "$lib/continuedLines";
 import {
+  keepForNext,
   answer,
   cancelSignIn,
   compact,
@@ -90,6 +91,8 @@ import { setAgentsOn, switches } from "$lib/switches.svelte";
 import { readsOnlyByHand, resetReadsOnly } from "$lib/readsOnly.svelte";
 import { forgetAgentRow, keepLastAgent, lastAgent, resetSessionAgents, startAs } from "$lib/sessionAgents.svelte";
 import {
+  userStarted,
+  isStopping,
   agentNamed,
   byKey,
   close,
@@ -4271,6 +4274,42 @@ describe("a session reopened the other way", () => {
     takeLeftUnsent(key, again.key);
     expect(linkFor(again.key).draft).toBe("Not sent yet");
     expect(leftUnsent(key)).toBe(false);
+  });
+
+  it("keeps a message that comes in while the stop is on its way, and takes none itself", async () => {
+    const seam = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    const { session, key } = await spoken();
+    const id = session.id!;
+    let through = () => {};
+    const stop = seam.integratedStop as (handle: string) => Promise<void>;
+    seam.integratedStop = async (handle: string) => {
+      await new Promise<void>((done) => (through = done));
+      return stop(handle);
+    };
+    const stopping = stopSession(key);
+    expect(isStopping(key)).toBe(true);
+    expect(send(key, "Too late")).toBeNull();
+    linkFor(key).conversation.sending("late", "On its way already", [], undefined);
+    linkFor(key).draft = "Typed meanwhile";
+    through();
+    expect(await stopping).toBe(true);
+    expect(isStopping(key)).toBe(false);
+    const again = reopened(PROJECT, id, "claude-code", null, null, null, "integrated");
+    expect(linkFor(again.key).draft).toBe("On its way already\n\nTyped meanwhile");
+  });
+
+  it("puts words no line can bring back in the next new session of the project", async () => {
+    const { key } = await started();
+    linkFor(key).draft = "A long first message";
+    expect(await stopSession(key)).toBe(true);
+    keepForNext(key, PROJECT);
+    const next = create(PROJECT, null, "claude-code", null, null, null, null, null, "integrated");
+    expect(linkFor(next.key).draft).toBe("");
+    userStarted(next);
+    expect(linkFor(next.key).draft).toBe("A long first message");
+    const later = create(PROJECT, null, "claude-code", null, null, null, null, null, "integrated");
+    userStarted(later);
+    expect(linkFor(later.key).draft).toBe("");
   });
 
   it("stands as it was when its stop fails, still hearing the run, and closes when the run had gone", async () => {

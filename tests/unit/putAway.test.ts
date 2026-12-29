@@ -3,7 +3,8 @@ import type { MachineList, MachineRow } from "$lib/core";
 import { conductor, resetConductor } from "$lib/conductor.svelte";
 import { moveToEarlier, resetEarlier } from "$lib/earlier.svelte";
 import { ALL, machineGroups } from "$lib/machineGroups";
-import { asWindowRow, drawnUnder, listedInEarlier, standsInEarlier } from "$lib/putAway.svelte";
+import { asWindowRow, drawnUnder, listedInEarlier, setAside, standsInEarlier } from "$lib/putAway.svelte";
+import { cameOnScreen, resetSeen, seen } from "$lib/seen.svelte";
 import { create, reset, sessions, started, type Session } from "$lib/sessions.svelte";
 import "$lib/orchestrator.svelte";
 
@@ -14,6 +15,7 @@ const away = (session: Session) => standsInEarlier(session, drawnUnder(session, 
 beforeEach(() => {
   reset();
   resetEarlier();
+  resetSeen();
   resetConductor();
 });
 
@@ -75,6 +77,15 @@ describe("a session on another machine moved into Earlier", () => {
     expect(listedInEarlier(listed(one, kid({})), undefined)).toBe(true);
   });
 
+  it("comes out as soon as the window's own row of it asks, before the list says so", () => {
+    const held = create(A);
+    started(held.key, "pty-1", "sid-1");
+    const one = listed(row("one", { earlier: true }));
+    expect(listedInEarlier(one, held)).toBe(true);
+    held.needs = "permission";
+    expect(listedInEarlier(one, held)).toBe(false);
+  });
+
   it("is judged by the window's own row where the window started it", () => {
     const held = create(A);
     started(held.key, "pty-1", "sid-1");
@@ -82,5 +93,22 @@ describe("a session on another machine moved into Earlier", () => {
     held.status = "dormant";
     expect(asWindowRow(held, () => true)).toBe(false);
     expect(asWindowRow(undefined, () => true)).toBe(false);
+  });
+});
+
+describe("setting a session aside", () => {
+  it("comes back unread and in its place among those last seen", () => {
+    const [one, two, three] = [create(A), create(A), create(A)];
+    for (const session of [one, two, three]) cameOnScreen(session.token);
+    cameOnScreen(null);
+    two.unread = true;
+    const back = setAside(two);
+    expect(two.unread).toBe(false);
+    expect(seen.tokens).toEqual([three.token, one.token]);
+    expect(away(two)).toBe(true);
+    back();
+    expect(two.unread).toBe(true);
+    expect(away(two)).toBe(false);
+    expect(seen.tokens).toEqual([three.token, two.token, one.token]);
   });
 });

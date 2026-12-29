@@ -9,16 +9,47 @@
  */
 
 import { continuing } from "$lib/continuing.svelte";
-import { inEarlier } from "$lib/earlier.svelte";
+import { core } from "$lib/core";
+import { inEarlier, moveToEarlier, takeFromEarlier } from "$lib/earlier.svelte";
+import { waitsOn } from "$lib/integrated.svelte";
 import { activeAt, needs, running, type Listed } from "$lib/machineGroups";
 import { movedAwayOf, movedHost } from "$lib/movedAway.svelte";
 import { childrenOf, isAsking, isPutAway, parentOf } from "$lib/orchestrator.svelte";
 import { hostOf } from "$lib/remotePath";
-import { isLive, knownActive, removedHere, rowStarter, sessions, type Session } from "$lib/sessions.svelte";
+import { seenPlace } from "$lib/seen.svelte";
+import { isLive, knownActive, readForNow, removedHere, rowStarter, sessions, type Session } from "$lib/sessions.svelte";
 
 /** Whether a session is unread or waits on the user. */
 export function asksForUser(session: Session): boolean {
   return session.unread || session.needs !== null || isAsking(session);
+}
+
+/** Whether a session waits on an answer from the user. */
+export function awaitsAnswer(session: Session): boolean {
+  return session.needs !== null || isAsking(session) || waitsOn(session) !== null;
+}
+
+/** Whether an ended session can be put in its starter's Done. */
+export function endedToDone(session: Session): boolean {
+  return !isLive(session) && parentOf(session) !== null && !awaitsAnswer(session) && !childrenOf(session).some(awaitsAnswer);
+}
+
+/** Puts a session away, in Earlier or under its starter's Done, and hands
+    back what brings it back just as it was. Doing so counts as having read
+    it, and the sessions it started with it. Nothing stops. */
+export function setAside(session: Session): () => void {
+  const seen = seenPlace(session.token);
+  const unread = [session, ...childrenOf(session)].filter((row) => row.unread).map((row) => ({ row, back: readForNow(row.key) }));
+  moveToEarlier(session);
+  return () => {
+    takeFromEarlier(session);
+    seen();
+    for (const { row, back } of unread) {
+      back();
+      // Its machine was told it was read.
+      if (hostOf(row.project)) void core().sessionsHeldUnread(row.project, row.token).catch(() => {});
+    }
+  };
 }
 
 /** A read failure stays listed but lets its row and starter fold. */
@@ -78,8 +109,10 @@ export function standsInEarlier(session: Session, kids: Session[]): boolean {
 }
 
 /** The same of a session on another machine, with the window's own row of
-    it where it `held` one. */
+    it where it `held` one. What a live one asks counts before the
+    machine's list says it. */
 export function listedInEarlier(item: Listed, held: Session | undefined): boolean {
   const moved = item.row.earlier === true || (held !== undefined && inEarlier(held, activeAt(item.row)));
-  return moved && !needs(item.row) && !item.children.some(({ row }) => needs(row));
+  const asks = held !== undefined && isLive(held) && [held, ...childrenOf(held)].some(asksForUser);
+  return moved && !asks && !needs(item.row) && !item.children.some(({ row }) => needs(row));
 }
