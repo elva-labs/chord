@@ -361,6 +361,20 @@ fn an_unmounted_project_folder_cannot_confirm_a_missing_transcript() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_dead_project_link_does_not_hide_a_transcript_in_another_matching_folder() {
+    let (home, path) = transcript("claude-dead-link", PROJECT, REWOUND);
+    let project = Path::new(PROJECT);
+    let offline = directory_for(&home, &project.join("offline"));
+    std::os::unix::fs::symlink(home.join("disk"), &offline).unwrap();
+    assert_eq!(find(&home, project, None, SESSION).as_ref(), Some(&path));
+    let cycle = directory_for(&home, &project.join("cycle"));
+    std::os::unix::fs::symlink(&cycle, &cycle).unwrap();
+    assert_eq!(locate(&home, project, None, SESSION).unwrap(), Some(path));
+    assert!(locate(&home, project, None, "unknown").is_err());
+}
+
+#[test]
 fn finds_the_session_under_its_project_or_a_folder_under_it() {
     let home = Scratch::new("claude-history-find");
     let project = Path::new(PROJECT);

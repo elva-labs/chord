@@ -95,9 +95,10 @@ fn never_written(claude_dir: &Path) -> bool {
 /// account's projects folder and each folder the session could be filed
 /// under were read and none holds it, or where Claude Code has run in the
 /// account's directory and made no projects folder, as before the first
-/// message to it is sent. An error where the project has no path, the id
-/// is not one Claude Code writes, a folder could not be read, the
-/// account's directory is not there or is not one Claude Code has run in,
+/// message to it is sent. A transcript found in one folder takes precedence
+/// over a lookup error in another. An error where the project has no path,
+/// the id is not one Claude Code writes, the account's directory is not
+/// there or is not one Claude Code has run in,
 /// or a path whose folder name Claude Code shortens has no folder under
 /// that name, which says nothing either way.
 pub fn locate(
@@ -123,6 +124,7 @@ pub fn locate(
     let cwd_folders = cwd.map(ProjectFolders::new);
     let file = format!("{session}.jsonl");
     let mut newest: Option<(Option<std::time::SystemTime>, PathBuf)> = None;
+    let mut folder_error = None;
     let folders = match std::fs::read_dir(claude_dir.join("projects")) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && never_written(claude_dir) => {
             return Ok(None)
@@ -147,14 +149,19 @@ pub fn locate(
                     std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
                 ) =>
             {
-                // A project link can lead to an unmounted disk. Only an
-                // accessible folder can establish that the file is absent.
+                // A link to an unmounted disk leaves absence uncertain.
+                // Another matching folder can still hold the transcript.
                 if entry.file_type()?.is_symlink() {
-                    std::fs::metadata(entry.path())?;
+                    if let Err(error) = std::fs::metadata(entry.path()) {
+                        folder_error.get_or_insert(error);
+                    }
                 }
                 continue;
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                folder_error.get_or_insert(error);
+                continue;
+            }
         };
         if !meta.is_file() {
             continue;
@@ -167,14 +174,20 @@ pub fn locate(
             newest = Some((modified, path));
         }
     }
+    if let Some((_, path)) = newest {
+        return Ok(Some(path));
+    }
+    if let Some(error) = folder_error {
+        return Err(error);
+    }
     // A shortened name is Claude Code's own form, read from it rather than
     // promised, so a look that never met the folder it names says nothing.
-    if newest.is_none() && !unsettled.is_empty() {
+    if !unsettled.is_empty() {
         return Err(std::io::Error::other(
             "no folder under the name Claude Code shortens the path to",
         ));
     }
-    Ok(newest.map(|(_, path)| path))
+    Ok(None)
 }
 
 /// The most of a transcript's end read for the mode it last ran in.
