@@ -1015,3 +1015,22 @@ trust_level='trusted'
     assert_eq!(key(&doc).unwrap(), r"c:\repo");
     assert_eq!(lookup_key(&doc, r"C:\Repo", false).unwrap(), r"C:\Repo");
 }
+
+#[cfg(windows)]
+#[test]
+fn exact_trust_updates_the_lowercase_record_codex_uses() {
+    let home = Scratch::new("codex-lower");
+    let config = home.join("config.toml");
+    let folder = home.join("Project");
+    std::fs::create_dir(&folder).unwrap();
+    let folder = dunce::canonicalize(folder).unwrap();
+    let lower = folder.to_str().unwrap().to_ascii_lowercase();
+    let key = serde_json::Value::String(lower).to_string();
+    std::fs::write(
+        &config,
+        format!("[projects.{key}]\ntrust_level='untrusted'\n"),
+    )
+    .unwrap();
+    record_exact(&config, &folder, &mut || Ok(())).unwrap();
+    assert!(codex_trusts(&config, &folder));
+}

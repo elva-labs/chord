@@ -1983,8 +1983,11 @@ projects and its home folder. The most recent project’s parent comes
 first. The same places apply to making, cloning and opening. They
 exclude hidden folders other than home, Chord’s own folders, every
 ancestor of home, `/` and drive roots. A mounted home or a mounted
-folder holding projects can be a place. When a project already has
-that name there, you can use it.
+folder holding projects can be a place. The computer leaves out
+`/Volumes` on macOS and folders on other disks that directly contain
+mount points. A project at `/Volumes/Work` does not make `/Volumes` a
+place. A project inside `/Volumes/Work` can make `Work` a place.
+When a project already has that name there, you can use it.
 
 **Clone a repository** lists repositories on other connected computers
 that this one lacks. You can also type a GitHub owner and repository
@@ -2036,8 +2039,9 @@ Downloads unless they hold projects. On Linux the computer uses the
 configured XDG user directories and defaults for missing entries.
 Listing home counts reported projects in system folders without
 looking inside. When you enter one, macOS can ask for permission on
-the computer. A refusal or a stale report gives an empty list. Other
-places stay available.
+the computer. A system folder that no longer holds a reported project
+gives an empty list. Denied access gives `noAccess` and a missing
+folder gives `gone`. Other places stay available.
 
 Picking a folder changes nothing. Starting there opens it as a project.
 The phone asks whether you trust the folder for the selected agent,
@@ -2126,6 +2130,11 @@ settings or phone access changes during the start. A `trustRequired`
 job includes the selected agent’s current names in `has`. Inspect the
 folder again before a new attempt.
 
+When a drive stops answering after the computer saves an `open` job,
+the job can stay `starting` until the drive answers or Chord restarts.
+It cannot be removed while starting. Repeat the same request with
+the same id to check the job without starting another session.
+
 A refusal returns `{state:"error", kind, message?, has?}`. Kinds are
 `invalidName`, `taken`, `invalidPlace`, `invalidAddress`, `refused`
 (with Git's diagnostic in message), `changedKey`, `wrongKey`,
@@ -2135,9 +2144,13 @@ A refusal returns `{state:"error", kind, message?, has?}`. Kinds are
 `gone`. A read denied by the computer gives `noAccess`. After five
 seconds a pending listing or folder inspection gives `noAnswer`.
 This includes the inspection before `open` saves a job. Requests for
-the same list or the same folder share one pending read. The computer
-allows eight pending reads and sixteen concurrent `folders`, `folder`
-and `open` requests in total. Further requests give `noAnswer`.
+the same list or the same folder share one pending read. A place
+allows two pending reads across its list and all its names. Places on
+the same identifiable disk outside the home disk share four reads.
+The computer allows 64 pending reads in total. Across connections it
+accepts four simultaneous `folders`, `folder` and `open` requests per
+place and 128 in total. A saved `open` releases its request slot
+before launch. Requests over a limit give `noAnswer`.
 A rejected call can mean the connection was lost.
 
 Each phone can run three clones at once and keep 4,096 jobs for 30 days.

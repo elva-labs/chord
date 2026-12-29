@@ -16,27 +16,36 @@ use std::{
 const MAX_FOLDERS: usize = 2000;
 const WAIT: Duration = Duration::from_secs(5);
 
-pub(in crate::api::phone) struct Private(Vec<PathBuf>);
+#[path = "phone_mounts.rs"]
+mod mounts;
+use mounts::Mounts;
+
+pub(in crate::api::phone) struct Private {
+    roots: Vec<PathBuf>,
+    mounts: Mounts,
+}
 
 impl Private {
     pub(in crate::api::phone) fn new(home: &Path) -> Self {
         let paths = [crate::home::dir(home), crate::chats::path(home)];
-        Self(
-            paths
+        Self {
+            roots: paths
                 .into_iter()
                 .map(|p| crate::trust::resolved(&p))
                 .collect(),
-        )
+            mounts: Mounts::current(),
+        }
     }
 
     pub(in crate::api::phone) fn contains(&self, path: &Path) -> bool {
-        self.0.iter().any(|root| path.starts_with(root))
+        self.roots.iter().any(|root| path.starts_with(root))
     }
 
     pub(super) fn place(&self, path: &Path, home: &Path) -> bool {
         path.parent().is_some()
             && (path == home || !home.starts_with(path))
             && !self.contains(path)
+            && !self.mounts.container(path, home)
             && identity(path).is_some()
             && (path == home
                 || path
@@ -305,6 +314,9 @@ impl Place {
     }
 
     fn check(&self) -> Result<Identity, Value> {
+        if self.system(&self.path) {
+            self.path.symlink_metadata().map_err(refusal)?;
+        }
         if !self.private.place(&self.path, &self.home) {
             return Err(error("invalidPlace"));
         }
@@ -325,8 +337,14 @@ impl Place {
     fn entry(&self, name: &str) -> Result<(PathBuf, Identity), Value> {
         let path = child(self.path.to_str().unwrap(), name).ok_or_else(|| error("invalidName"))?;
         if self.private.contains(&path)
-            || self.private.0.iter().any(|root| root.starts_with(&path))
+            || self
+                .private
+                .roots
+                .iter()
+                .any(|root| root.starts_with(&path))
             || self.home.starts_with(&path)
+            || self.private.mounts.container(&path, &self.home)
+            || (self.private.mounts.is_mount(&path) && !self.nested.contains_key(&path))
             || (self.system(&path) && self.count(&path).is_none())
         {
             return Err(error("gone"));
@@ -342,7 +360,7 @@ impl Place {
     fn pick(&self, name: &str) -> Result<(PathBuf, Identity), Value> {
         let parent = self.check()?;
         let (path, stamp) = self.entry(name)?;
-        if self.count(&path).is_some() {
+        if self.private.mounts.is_mount(&path) || self.count(&path).is_some() {
             return Err(error("invalidPlace"));
         }
         // Case folding, Unicode normalization and short aliases must not
@@ -362,7 +380,9 @@ impl Place {
 
     fn list(&self, limit: usize) -> Result<Value, Value> {
         match self.rows(limit) {
-            Err(_) if self.system(&self.path) => Ok(json!({"folders":[], "cut":false})),
+            Err(e) if e["kind"] == "invalidPlace" && self.system(&self.path) => {
+                Ok(json!({"folders":[], "cut":false}))
+            }
             result => result,
         }
     }
@@ -379,6 +399,9 @@ impl Place {
                 continue;
             };
             let count = self.count(&path);
+            if count.is_none() && self.private.mounts.is_mount(&path) {
+                continue;
+            }
             let mut modified = None;
             let (rank, kind) = if count.is_some() {
                 (1, "place")
@@ -431,12 +454,15 @@ impl Place {
     }
 }
 
-const MAX_READS: usize = 8;
+const READS_PER_PLACE: usize = 2;
+const READS_PER_EXTERNAL_DISK: usize = 4;
+const MAX_READS: usize = 64;
 type Key = (String, Option<String>);
 type Answer = Result<(Value, Option<Identity>), Value>;
 
 #[derive(Default)]
 struct Read {
+    disk: Option<PathBuf>,
     result: Mutex<Option<Answer>>,
     ready: Condvar,
 }
@@ -448,6 +474,7 @@ impl Listings {
     fn get(
         &self,
         key: Key,
+        disk: Option<PathBuf>,
         wait: Duration,
         inspect: impl FnOnce() -> Answer + Send + 'static,
     ) -> Answer {
@@ -460,10 +487,22 @@ impl Listings {
             drop(active);
             read
         } else {
-            if active.len() >= MAX_READS {
+            if active.len() >= MAX_READS
+                || active.keys().filter(|(p, _)| p == &key.0).count() >= READS_PER_PLACE
+                || (disk.is_some()
+                    && active
+                        .values()
+                        .filter_map(Weak::upgrade)
+                        .filter(|read| read.disk == disk)
+                        .count()
+                        >= READS_PER_EXTERNAL_DISK)
+            {
                 return Err(error("noAnswer"));
             }
-            let read = Arc::new(Read::default());
+            let read = Arc::new(Read {
+                disk,
+                ..Read::default()
+            });
             active.insert(key, Arc::downgrade(&read));
             drop(active);
             let worker = read.clone();
@@ -618,10 +657,17 @@ impl Core {
             .and_then(Weak::upgrade)
             .ok_or_else(|| error("failed"))?;
         let key = (path.clone(), name.clone());
+        let mounts = Mounts::current();
+        let disk = mounts
+            .external(
+                Path::new(&path),
+                core.home().ok_or_else(|| error("failed"))?,
+            )
+            .map(Path::to_owned);
         let answer = self
             .phone_starts
             .listings
-            .get(key, WAIT, move || match name {
+            .get(key, disk, WAIT, move || match name {
                 None => Place::new(&core, &path)?
                     .list(MAX_FOLDERS)
                     .map(|rows| (rows, None)),
@@ -906,27 +952,30 @@ mod tests {
     fn a_timed_out_read_is_shared_and_pending_reads_are_bounded() {
         let listings = Listings::default();
         let mut gates = Vec::new();
-        for n in 0..MAX_READS {
+        for n in 0..READS_PER_PLACE {
             let key = ("one".into(), Some(n.to_string()));
             let (send, recv) = std::sync::mpsc::channel();
-            let answer = listings.get(key.clone(), Duration::ZERO, move || {
+            let answer = listings.get(key.clone(), None, Duration::ZERO, move || {
                 recv.recv().unwrap();
                 Ok((json!(1), None))
             });
             gates.push(send);
             assert_eq!(answer.err(), Some(error("noAnswer")));
             assert_eq!(
-                listings.get(key, Duration::ZERO, || unreachable!()).err(),
+                listings
+                    .get(key, None, Duration::ZERO, || unreachable!())
+                    .err(),
                 Some(error("noAnswer"))
             );
             if n == 0 {
-                let other = listings.get(("two".into(), None), Duration::from_secs(30), || {
-                    Ok((json!(2), None))
-                });
+                let other =
+                    listings.get(("two".into(), None), None, Duration::from_secs(30), || {
+                        Ok((json!(2), None))
+                    });
                 assert_eq!(other.unwrap().0, json!(2));
             }
         }
-        let full = listings.get(("other".into(), None), Duration::from_secs(30), || {
+        let full = listings.get(("one".into(), None), None, Duration::from_secs(30), || {
             Ok((json!(3), None))
         });
         for gate in gates {
@@ -937,6 +986,74 @@ mod tests {
             refusal(io::ErrorKind::PermissionDenied.into()),
             error("noAccess")
         );
+    }
+
+    #[test]
+    fn places_on_a_stalled_disk_leave_room_for_other_disks() {
+        let listings = Listings::default();
+        let disk = Some(PathBuf::from("stalled"));
+        let mut gates = Vec::new();
+        for n in 0..READS_PER_EXTERNAL_DISK {
+            let (send, recv) = std::sync::mpsc::channel();
+            let answer = listings.get(
+                (n.to_string(), None),
+                disk.clone(),
+                Duration::ZERO,
+                move || {
+                    recv.recv().unwrap();
+                    Ok((json!(1), None))
+                },
+            );
+            assert_eq!(answer.err(), Some(error("noAnswer")));
+            gates.push(send);
+        }
+        let read = |disk| {
+            listings.get(
+                ("another".into(), None),
+                disk,
+                Duration::from_secs(30),
+                || Ok((json!(2), None)),
+            )
+        };
+        assert_eq!(read(disk).err(), Some(error("noAnswer")));
+        assert_eq!(read(Some("healthy".into())).unwrap().0, json!(2));
+        for gate in gates {
+            gate.send(()).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refused_system_folders_report_no_access_and_missing_ones_report_gone() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = Scratch::new("phone-no-access");
+        let core = host(&home);
+        let root = core.home().unwrap();
+        let docs = root.join("Documents");
+        let places = [docs.clone(), docs.join("plans"), root.join("dev")];
+        let mut projects = Vec::new();
+        for place in &places {
+            let project = place.join("project");
+            fs::create_dir_all(&project).unwrap();
+            projects.push(project.to_str().unwrap().into());
+        }
+        core.plugin_projects(projects).unwrap();
+        for place in &places {
+            assert!(list(&core, place)["folders"].is_array());
+            let original = fs::metadata(place).unwrap().permissions();
+            for mode in [0o000, 0o111, 0o311] {
+                fs::set_permissions(place, fs::Permissions::from_mode(mode)).unwrap();
+                let denied = place.read_dir().is_err();
+                let answer = list(&core, place);
+                fs::set_permissions(place, original.clone()).unwrap();
+                // A privileged test process can read past ordinary permission bits.
+                if denied {
+                    assert_eq!(answer, error("noAccess"), "{place:?} {mode:o}");
+                }
+            }
+        }
+        fs::rename(&docs, root.join("moved")).unwrap();
+        assert_eq!(list(&core, &docs), error("gone"));
     }
 
     #[test]
@@ -1072,6 +1189,9 @@ mod tests {
             .unwrap()
             .success());
         let _mount = Mount(volume.clone());
+        let mounts = Mounts::current();
+        assert_eq!(mounts.external(&volume, &root), Some(volume.as_path()));
+        assert!(mounts.container(Path::new("/Volumes"), &root));
         let core = host(&volume);
         fs::create_dir(volume.join("notes")).unwrap();
         assert_eq!(
@@ -1092,10 +1212,12 @@ mod tests {
             "ready"
         );
         let other = host(&base);
+        assert_eq!(pick(&other, "home")["kind"], "gone");
         other
             .plugin_projects(vec![volume.join("notes").to_str().unwrap().into()])
             .unwrap();
         assert!(list(&other, &volume)["folders"].is_array());
+        assert_eq!(pick(&other, "home")["kind"], "invalidPlace");
     }
 
     #[test]
@@ -1403,6 +1525,145 @@ mod tests {
         assert!(rx.try_recv().is_err());
         assert!(Book::read(&core, false).unwrap().jobs.is_empty());
         assert!(!home.join("local.toml").exists());
+    }
+
+    #[test]
+    fn a_dead_place_cannot_exhaust_another_phones_reads() {
+        let home = Scratch::new("phone-dead");
+        let (core, agent, _) = local(&home);
+        let drive = Scratch::new("phone-drive");
+        let place = dunce::canonicalize(&drive).unwrap();
+        fs::create_dir(place.join("project")).unwrap();
+        core.plugin_projects(vec![place.join("project").to_str().unwrap().into()])
+            .unwrap();
+        let (entered, blocked) = std::sync::mpsc::channel();
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let dead = place.clone();
+        let _ = agent.reading.set(Box::new(move |path| {
+            if path.starts_with(&dead) {
+                entered.send(()).unwrap();
+                let _ = gate.lock().unwrap().recv();
+            }
+        }));
+        let mut workers = Vec::new();
+        for n in 0..READS_PER_PLACE {
+            let name = n.to_string();
+            fs::create_dir(place.join(&name)).unwrap();
+            let request = json!({"op":"folder","path":place,"name":name});
+            let host = core.clone();
+            workers.push(std::thread::spawn(move || call(&host, 1, request)));
+            blocked.recv_timeout(Duration::from_secs(30)).unwrap();
+        }
+        for worker in workers {
+            assert_eq!(worker.join().unwrap(), error("noAnswer"));
+        }
+        let reads: Vec<_> = core
+            .phone_starts
+            .listings
+            .0
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(Weak::upgrade)
+            .collect();
+        let full = list(&core, &place);
+        let healthy = call(&core, 2, json!({"op":"folders","path":core.home()}));
+        let choice = call(
+            &core,
+            2,
+            json!({"op":"folder","path":core.home(),"name":"notes"}),
+        );
+        drop(release);
+        for read in reads {
+            let (result, _) = read
+                .ready
+                .wait_timeout_while(read.result.lock().unwrap(), Duration::from_secs(30), |r| {
+                    r.is_none()
+                })
+                .unwrap();
+            assert!(result.is_some());
+        }
+        assert_eq!(full, error("noAnswer"));
+        assert!(healthy["folders"].is_array(), "{healthy}");
+        assert_eq!(choice["state"], "folder");
+    }
+
+    #[test]
+    fn saved_opens_release_the_servers_request_slots_before_launch() {
+        use crate::{account_crypto::wire::Platform, caller::RelayDevice, served::Served};
+        use std::sync::mpsc;
+
+        struct Output(Vec<u8>, mpsc::Sender<Value>);
+        impl io::Write for Output {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                self.0.extend_from_slice(data);
+                while let Some(end) = self.0.iter().position(|b| *b == b'\n') {
+                    let line: Vec<_> = self.0.drain(..=end).collect();
+                    let value: Value = serde_json::from_slice(&line).unwrap();
+                    if value["id"] == 1 {
+                        let _ = self.1.send(value);
+                    }
+                }
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let home = Scratch::new("phone-slots");
+        let (core, agent, open) = local(&home);
+        let hub = crate::hub::Hub::new(Default::default());
+        let served = Served::desktop(core.clone(), hub.clone());
+        let send = |phone: u8, params: Value| {
+            let (tx, rx) = mpsc::channel();
+            let request = json!({"id":1,"method":"phone_project","params":params}).to_string();
+            let client = served
+                .client_of(
+                    request.as_bytes(),
+                    Box::new(Output(Vec::new(), tx)),
+                    None,
+                    Some(RelayDevice {
+                        id: [phone; 16].into(),
+                        platform: Some(Platform::Android),
+                    }),
+                )
+                .unwrap();
+            (client, rx)
+        };
+        let (entered, blocked) = mpsc::channel();
+        let (release, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let seen = Mutex::new(HashSet::new());
+        let _ = agent.reading.set(Box::new(move |path| {
+            if !seen.lock().unwrap().insert(path.to_owned()) {
+                entered.send(()).unwrap();
+                let _ = gate.lock().unwrap().recv();
+            }
+        }));
+        let mut replies = Vec::new();
+        for n in 0..crate::served::REQUESTS_PER_PLACE {
+            let mut request = open.clone();
+            let name = n.to_string();
+            let folder = core.home().unwrap().join(&name);
+            fs::create_dir(&folder).unwrap();
+            request["name"] = json!(name);
+            request["stamp"] = json!(stamp(&folder, &identity(&folder).unwrap()));
+            request["id"] = json!(uuid::Uuid::new_v4().to_string());
+            replies.push(send(1, request));
+            blocked.recv_timeout(Duration::from_secs(30)).unwrap();
+        }
+        let (client, rx) = send(2, json!({"op":"folders","path":core.home()}));
+        let answer = rx.recv_timeout(Duration::from_secs(30));
+        drop(release);
+        for (client, reply) in replies {
+            reply.recv_timeout(Duration::from_secs(30)).unwrap();
+            hub.leave(client);
+        }
+        hub.leave(client);
+        let answer = answer.unwrap();
+        assert!(answer["result"]["folders"].is_array(), "{answer}");
     }
 
     #[test]

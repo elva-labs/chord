@@ -434,6 +434,9 @@ impl Book {
         self.save()?;
         let mut job = self.jobs.swap_remove(i);
         drop(self);
+        if job.existing() {
+            crate::served::folder_job_saved();
+        }
         core.jobs_changed();
         let project = job.project();
         let result = job.prepare_start(core, &project).and_then(|()| {

@@ -430,7 +430,12 @@ pub(crate) fn record_exact(
     check: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<(), String> {
     crate::hook::edit_checked_toml(config, check, |document| {
-        set_trusted(document, config, folder.to_string_lossy().into_owned())
+        // The folder is already canonical. Match Codex's spelling without
+        // resolving it again or following the worktree to another checkout.
+        let spelling = folder.to_string_lossy();
+        let key =
+            lookup_key(document, &spelling, cfg!(windows)).unwrap_or_else(|| spelling.into_owned());
+        set_trusted(document, config, key)
     })
 }
 

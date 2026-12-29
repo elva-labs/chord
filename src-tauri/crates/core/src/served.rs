@@ -17,7 +17,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 #[cfg(unix)]
 use std::sync::Condvar;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -126,7 +126,7 @@ pub struct Served {
     /// Set once a client has joined. The first is sent every event from
     /// the core's start, as stdout was before there was a daemon.
     pub(crate) joined: AtomicBool,
-    folder_requests: Mutex<Arc<()>>,
+    folder_requests: Mutex<Vec<(String, Weak<()>)>>,
     idle: Mutex<Duration>,
     /// What the idle limit stopped, latest last, for a client that was
     /// away.
@@ -197,6 +197,19 @@ struct Resume {
     pieces: std::collections::HashMap<String, u64>,
     instance: String,
     seq: u64,
+}
+
+pub(crate) const REQUESTS_PER_PLACE: usize = 4;
+const MAX_FOLDER_REQUESTS: usize = 128;
+
+thread_local! {
+    // Each request has its own thread. The slot expires on return or as
+    // soon as a saved job takes responsibility for the launch.
+    static FOLDER_REQUEST: std::cell::Cell<Option<Arc<()>>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn folder_job_saved() {
+    FOLDER_REQUEST.take();
 }
 
 impl Served {
@@ -574,15 +587,21 @@ impl Served {
                 return;
             }
             Some(Arc::clone(media))
-        } else if request.method == "phone_project"
+        } else {
+            None
+        };
+        let folder = if request.method == "phone_project"
             && matches!(
                 request.params["op"].as_str(),
                 Some("folders" | "folder" | "open")
-            )
-        {
+            ) {
             // Count across connections so reconnects cannot strand unlimited workers.
-            let slots = self.folder_requests.lock().unwrap();
-            if Arc::strong_count(&slots) > 16 {
+            let place = request.params["path"].as_str().unwrap_or_default();
+            let mut slots = self.folder_requests.lock().unwrap();
+            slots.retain(|(_, slot)| slot.strong_count() > 0);
+            if slots.len() >= MAX_FOLDER_REQUESTS
+                || slots.iter().filter(|(path, _)| path == place).count() >= REQUESTS_PER_PLACE
+            {
                 drop(slots);
                 self.hub.answer(
                     client,
@@ -590,13 +609,16 @@ impl Served {
                 );
                 return;
             }
-            Some(Arc::clone(&slots))
+            let slot = Arc::new(());
+            slots.push((place.to_owned(), Arc::downgrade(&slot)));
+            Some(slot)
         } else {
             None
         };
         let served = Arc::clone(self);
         std::thread::spawn(move || {
             let _slot = slot;
+            FOLDER_REQUEST.set(folder);
             #[cfg(unix)]
             if served.daemon && crate::daemon::own_request(&request.method) {
                 let (answer, quit) = served.own(&request.method);
