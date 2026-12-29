@@ -153,6 +153,17 @@ export interface Command {
   placed: boolean;
 }
 
+/** What is said under a command, with what can be done about it. */
+export interface CommandLine {
+  text: string;
+  /** A second line. */
+  more?: string;
+  /** Marked as at work. */
+  dot?: boolean;
+  bad?: boolean;
+  acts?: { label: string; name: string; testid: string; run: () => void }[];
+}
+
 /** Whether a command has run its course, or never will. */
 export function commandOver(state: CommandState): boolean {
   return state !== "sending" && state !== "queued" && state !== "running";
