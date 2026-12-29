@@ -89,6 +89,7 @@ import { draft as startDraft, forgetStart, type SavedStart } from "./newSession.
 import { untrack } from "svelte";
 import { Answers, wasSealed, type SentAnswer } from "./answers.svelte";
 import { Attachments, MADE_ROOM } from "./attachments.svelte";
+import { restoredCommands, type SavedCommands } from "./commandRuns";
 import { outOfReach, unsure, refused, accountPhone, connected } from "./phone";
 import type { Message } from "$lib/conversation.svelte";
 import type { MailOnward, MailOrphan, MailStand, MailState } from "./phone";
@@ -411,6 +412,9 @@ export class Outbox {
   /** What is written for the approvals of the team this session leads,
       each under a name of its own. */
   approvals = $state.raw<Record<string, string[]>>({});
+  /** The offered commands sent from here whose end is not known, or that
+      did not run, and what the computer offered last. */
+  commands = $state.raw<SavedCommands>({ runs: [], offers: null });
   /** The session is being started again. */
   starting = $state(false);
   /** The conversation on screen, while the session's is. */
@@ -2242,6 +2246,7 @@ export class Outbox {
     void this.#gone.length;
     void this.unlistedSince;
     void this.approvals;
+    void this.commands;
   }
 
   /** Track attachment edits separately from typing so a new pick, removal
@@ -2266,6 +2271,7 @@ export class Outbox {
       ...(this.attachments.released ? { released: true } : {}),
       ...(this.unlistedSince ? { unlistedSince: this.unlistedSince } : {}),
       ...(Object.keys(this.approvals).length ? { approvals: this.approvals } : {}),
+      ...(this.commands.runs.length || this.commands.offers ? { commands: this.commands } : {}),
       missingImages: this.attachments.needsReattachment, unsent: this.#unsent, doubts, ...this.answers.saved() };
   }
 
@@ -2328,6 +2334,7 @@ export class Outbox {
     this.attachments.addedAt ||= saved.addedAt ?? 0;
     if (saved.released) this.attachments.released = true;
     this.approvals = { ...saved.approvals, ...this.approvals };
+    this.commands = restoredCommands(saved.commands, this.commands);
     this.unlistedSince ||= saved.unlistedSince ?? 0;
     if (saved.missingImages) this.attachments.failed = true;
     this.#removed = [...new Set([...(saved.removed ?? []), ...this.#removed])];
@@ -2384,6 +2391,7 @@ export class Outbox {
     this.#doubts = [];
     this.#asks.clear();
     this.approvals = {};
+    this.commands = { runs: [], offers: null };
     this.answers.clear();
     this.#withdrawals.clear();
     this.deliveries.clear();
@@ -2721,6 +2729,12 @@ export function writtenTo(id: string): { machine: string; token: string; id: str
     if (message) return { machine, token, id: message.id };
   }
   return null;
+}
+
+/** Everything written, per session. */
+export function allOutboxes(): Outbox[] {
+  void revision;
+  return [...boxes.values()];
 }
 
 /** Sessions whose words still need the person, even when absent from the list. */
