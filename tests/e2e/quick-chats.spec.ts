@@ -72,7 +72,7 @@ test("an unread answer and a permission mark only their chat", async ({ page }) 
   const panel = page.getByTestId("quick-chats-window");
   await expect(panel.getByTestId("composer-input")).toBeFocused();
   await expect.poll(() => page.evaluate(() => (window as any).__integrated.calls.filter((c: any) => c.method === "start").length)).toBe(1);
-  await panel.getByRole("button", { name: "Put away" }).click();
+  await panel.getByRole("button", { name: "Close", exact: true }).click();
   await page.evaluate(() => {
     const fake = (window as any).__integrated;
     const id = fake.calls.find((c: any) => c.method === "start").id;
@@ -82,7 +82,7 @@ test("an unread answer and a permission mark only their chat", async ({ page }) 
   await bubble.click();
   await expect(panel).toContainText("An answer for you");
   await expect(page.getByTestId("quick-chats-unread")).toBeHidden();
-  await panel.getByRole("button", { name: "Put away" }).click();
+  await panel.getByRole("button", { name: "Close", exact: true }).click();
   await page.evaluate(() => {
     const fake = (window as any).__integrated;
     fake.ask(fake.calls.find((c: any) => c.method === "start").id, "Bash", { command: "pwd" });

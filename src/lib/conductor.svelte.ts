@@ -88,6 +88,7 @@ import {
 import { decided, dueToResume } from "$lib/reopen.svelte";
 import { waitingFor } from "$lib/terminalWork.svelte";
 import { startup } from "$lib/startup.svelte";
+import { offFor } from "$lib/reconnect.svelte";
 import { seenOf } from "$lib/runs.svelte";
 import { holds as gateHolds } from "$lib/runSteps";
 import { HOLD } from "$lib/hold";
@@ -100,7 +101,7 @@ import {
   rowStarter,
   lastActive,
   close,
-  stopAndClose,
+  stopSession as stopRow,
   accountSettled,
   create,
   disown,
@@ -166,6 +167,7 @@ import {
   effortRunsAt,
   effortScale,
   handleOf,
+  keepForNext,
   runIdOf,
   waitsOn,
   linkOf,
@@ -355,20 +357,27 @@ export async function typeLine(
 /** Stops a session another session started, and files it away: it was
     never the user's own to come back to, and a row for every piece of
     work an orchestrator finished would bury the ones that are. The caller
-    is done with it, so it is not offered back to resume either. */
-export function stopStarted(key: string): void {
+    is done with it, so it is not offered back to resume either. False when
+    it did not stop: it goes on, and stays on its starter's list. */
+export async function stopStarted(key: string): Promise<boolean> {
   const session = byKey(key);
-  if (session === null) return;
+  if (session === null) return true;
+  // A machine out of reach cannot be asked.
+  if (isLive(session) && offFor(session.project) !== null) return false;
   const { project, id } = session;
   const owner = startedFor(key);
   // What the caller's reports said of it keeps its name.
   keepName(session);
-  stopAndClose(key);
+  if (!(await stopRow(key))) return false;
+  // Words the user wrote to one nothing was said to go to their next new
+  // session in the project, since no row resumes it.
+  keepForNext(key, project);
   // Stopped for good, it does not go on from its notes.
   forgetNotes([{ project, token: session.token }]);
-  if (id === null) return;
+  if (id === null) return true;
   if (owner === null) disown(project, id);
   else forget(owner, project, id);
+  return true;
 }
 
 /**
@@ -4870,7 +4879,8 @@ async function stopSession(request: Placed): Promise<Answered> {
     );
   }
   if (!mine(request, session)) return notMine(id);
-  stopStarted(session.key);
+  if (!(await stopStarted(session.key)))
+    return refused(`Session ${id} did not stop. It goes on as it was, and is still on your list.`);
   return said(`Stopped session ${id}. It is off your list now, and not offered to resume.`);
 }
 
@@ -5740,9 +5750,9 @@ export function startedBy(sessionId: string): Session[] {
   );
 }
 
-/** Closes every session a session started. */
-export function stopAll(sessionId: string) {
-  for (const session of startedBy(sessionId)) stopStarted(session.key);
+/** Stops every session a session started. */
+export async function stopAll(sessionId: string): Promise<void> {
+  await Promise.all(startedBy(sessionId).map((session) => stopStarted(session.key)));
 }
 
 /**

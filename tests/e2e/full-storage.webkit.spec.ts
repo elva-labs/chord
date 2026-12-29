@@ -239,8 +239,9 @@ for (const links of [true, false])
       await expect(page.locator('[data-pane="sessions"]')).toContainText(`Work item ${n} with`, { timeout: 20_000 });
       await expect(rows.filter({ hasText: `Work item ${n} with` })).toHaveCount(links ? 0 : 1);
     }
-    if (links) await expect(lead).toContainText("3 running");
-    else await expect(lead).not.toContainText("running");
+    // Reopened and told nothing yet, they are at rest.
+    if (links) await expect(lead).toContainText("3 done");
+    else await expect(lead).not.toContainText(/running|done/);
     const list = await ask(page, "sessions", {});
     for (const n of [1, 2, 3]) {
       expect(list.includes(idOf(n))).toBe(links);

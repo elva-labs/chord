@@ -449,7 +449,7 @@ describe("opening a session on its machine", () => {
   it("the agent's stop ends even a followed remote session", async () => {
     const id = running();
     const row = (await openOnMachine(one()))!;
-    stopStarted(row.key);
+    await stopStarted(row.key);
     expect(fake.agent.calls).toContainEqual({ method: "stop", id });
   });
 

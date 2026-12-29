@@ -190,7 +190,7 @@
     </div>
     <div class="end">
       {#if !answer && conversation.turn !== null}
-        <button class="round stop tap" aria-label="Stop" data-testid="stop" disabled={conversation.interrupting || off !== null} onclick={onStop}><span class="stop-mark"></span></button>
+        <button class="round stop tap" aria-label="Stop the turn" data-testid="stop" disabled={conversation.interrupting || off !== null} onclick={onStop}><span class="stop-mark"></span></button>
       {/if}
       {#if answer || conversation.turn === null || text.trim() !== "" || images.length > 0}
       <button class={["round tap", { off: !canSend }]} aria-label="Send" disabled={!canSend} data-testid="send" onclick={send}
