@@ -1,16 +1,5 @@
 <script module lang="ts">
-  /** The columns of settings, one on screen at a time. */
-  type Tab =
-    | "appearance"
-    | "sessions"
-    | "agents"
-    | "setup"
-    | "harnesses"
-    | "chordAccount"
-    | "machines"
-    | "plugins"
-    | "keys"
-    | "notifications";
+  import type { SettingsTab as Tab } from "$lib/settings.svelte";
 
   /** The tab last chosen. It belongs to the module rather than the dialog, so
       closing the settings and opening them again lands where you were; a new
@@ -26,7 +15,7 @@
   let accountForm = $state<HarnessAccounts>();
   let accountFormOpen = $state(false);
   import { chats } from "$lib/chats.svelte";
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import {
     ACTIONS,
@@ -107,7 +96,6 @@
     setTheme,
     deleteTheme,
     theme,
-    type ThemeChoice,
   } from "$lib/theme.svelte";
   import { DEFAULTS } from "$lib/customThemes";
   import { setUserStyles, userStyles } from "$lib/userStyles.svelte";
@@ -128,9 +116,8 @@
   } from "$lib/compactAt.svelte";
   import { setAgentsOn, setNotesOn, setStepTools, switches } from "$lib/switches.svelte";
   import { anyChosen, chosenFor, forget as forgetChosen } from "$lib/lastChosen.svelte";
-  import { modelLabel } from "$lib/models";
-  import { modeName } from "$lib/modeFit";
-  import { effortName, ownWords } from "$lib/settingChoices";
+  import { ownWords } from "$lib/settingChoices";
+  import { SETTINGS_TABS, THEMES, chosenLine, shownTokens, tabsShown } from "$lib/settingsList.svelte";
   import { canStepText, stepText, textSizeWords } from "$lib/textSize.svelte";
   import Switch from "$lib/components/Switch.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
@@ -150,40 +137,14 @@
    * as it is changed and is kept, so there is nothing to save or cancel.
    */
 
-  const THEMES: { choice: ThemeChoice; label: string; hint: string }[] = [
-    { choice: "system", label: "System", hint: "Follows the desktop" },
-    { choice: "light", label: "Light", hint: "" },
-    { choice: "dark", label: "Dark", hint: "" },
-  ];
-
   const PRESET_NAMES = Object.keys(PRESETS) as PresetName[];
-
-  /** A tab: its name, and its label, which heads the page it shows. */
-  interface TabEntry {
-    name: Tab;
-    label: string;
-  }
 
   /** The Chord account's tab, which stands at the sidebar's foot after
       the list, in a build that shows the account. */
-  const FOOT_TAB: TabEntry | null = ACCOUNT_SHOWN ? { name: "chordAccount", label: "Chord account" } : null;
-
-  /** The tabs in the order the arrows walk them: the list, then the foot. */
-  const ALL_TABS: TabEntry[] = [
-    { name: "appearance", label: "Appearance" },
-    { name: "sessions", label: "Sessions" },
-    { name: "agents", label: "Agents" },
-    { name: "setup", label: "Setup" },
-    { name: "harnesses", label: "Harnesses" },
-    { name: "machines", label: "Your machines" },
-    { name: "plugins", label: "Plugins" },
-    { name: "keys", label: "Keys" },
-    { name: "notifications", label: "Notifications" },
-    ...(FOOT_TAB === null ? [] : [FOOT_TAB]),
-  ];
+  const FOOT_TAB = SETTINGS_TABS.find((item) => item.name === "chordAccount") ?? null;
 
   /** The tabs shown: the Agents tab only while agents are switched on. */
-  const TABS = $derived(ALL_TABS.filter((item) => item.name !== "agents" || switches.agents));
+  const TABS = $derived(tabsShown());
 
   let dialog: HTMLElement;
   /** The action whose shortcut is being recorded, if any. */
@@ -234,7 +195,7 @@
   });
   let tab = $state<Tab>(
     landing(
-      settings.reviewerProject !== null ? "harnesses" : settings.setup
+      settings.at !== null ? settings.at.tab : settings.reviewerProject !== null ? "harnesses" : settings.setup
         ? "setup"
         : settings.chordAccount
           ? "chordAccount"
@@ -272,6 +233,7 @@
   /** The tab picked again goes back to its top: the Agents tab to its lists. */
   let scroll: HTMLElement;
   function show(next: Tab) {
+    leaveRow();
     scroll.scrollTop = 0;
     if (next === tab && next === "agents") agentsTab?.home();
     if (next === "setup" && next !== tab) void checkSetup();
@@ -354,6 +316,100 @@
     settings.chordAccount = false;
     untrack(() => show("chordAccount"));
   });
+
+  /** Opened at a setting picked in the palette. */
+  $effect(() => {
+    const at = settings.at;
+    if (at === null) return;
+    settings.at = null;
+    untrack(() => void arrive(at.tab, at.row));
+  });
+
+  /** The row the settings were opened at, lit until the next key or click. */
+  let lit: HTMLElement | null = null;
+  /** Waits for a row that is not drawn yet. */
+  let waiting: MutationObserver | null = null;
+  /** The press that picked the setting may still be held or be the first
+      of a double click. Neither reaches a control here. */
+  let arriving = false;
+
+  function leaveRow() {
+    lit?.removeAttribute("data-lit");
+    lit = null;
+    waiting?.disconnect();
+    waiting = null;
+  }
+
+  $effect(() => leaveRow);
+
+  async function arrive(wanted: Tab, row: string | null) {
+    arriving = true;
+    show(landing(wanted));
+    await tick();
+    tabs?.querySelector<HTMLElement>("[aria-current='page']")?.focus({ preventScroll: true });
+    if (row === null || !scroll) return;
+    if (standAt(row)) return;
+    waiting = new MutationObserver(() => {
+      if (standAt(row)) waiting?.disconnect();
+    });
+    waiting.observe(scroll, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled"] });
+  }
+
+  /** Lights the row, brings it into view and puts the keyboard on its
+      control, changing nothing. A heading gives it to the first control
+      under it, and a row with none leaves it on the tab. False while the
+      row is not there, or its control cannot be used yet. */
+  function standAt(row: string): boolean {
+    const at = scroll.querySelector<HTMLElement>(`[data-setting="${CSS.escape(row)}"]`);
+    if (at === null) return false;
+    const heading = at.matches("h3");
+    if (lit !== at) {
+      lit = at;
+      at.setAttribute("data-lit", "");
+      const box = at.getBoundingClientRect();
+      const view = scroll.getBoundingClientRect();
+      // A heading is brought up with room for some of its rows.
+      if (box.top < view.top || box.bottom > view.bottom - (heading ? 220 : 20)) scroll.scrollTop += box.top - view.top - 90;
+    }
+    let control = at;
+    if (heading) {
+      const first = [...scroll.querySelectorAll<HTMLElement>("button, input, select")].find(
+        (one) => at.compareDocumentPosition(one) & Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+      control = first?.closest("[role='radiogroup']")?.querySelector<HTMLElement>("[aria-checked='true']") ?? first ?? at;
+    } else if (!at.matches("button")) {
+      control =
+        at.querySelector<HTMLElement>("[aria-checked='true'], [role='switch'], input, select") ??
+        at.querySelector<HTMLElement>("button") ??
+        at;
+    }
+    // One that is busy takes the keyboard once it can.
+    if (control.matches(":disabled")) return false;
+    control.focus({ preventScroll: true });
+    return true;
+  }
+
+  /** A key held since the palette repeats into here, and is not a press. */
+  function onKeyFirst(e: KeyboardEvent) {
+    if (arriving && e.repeat) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    arriving = false;
+    if (!["Shift", "Meta", "Control", "Alt"].includes(e.key)) leaveRow();
+  }
+
+  /** The second click of a double click on the palette's row lands here. */
+  function onClickFirst(e: MouseEvent) {
+    if (arriving && e.detail > 1) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    arriving = false;
+    leaveRow();
+  }
 
   /** Opened on the Chord account tab, from the status bar's mark. */
   onMount(() => {
@@ -512,14 +568,6 @@
   /** Each row's refusal, kept until a figure in that row is taken. */
   const compactProblems = $state<Record<"own" | "started", string | null>>({ own: null, started: null });
 
-  /** A choice as the field shows it: a figure with separators between its
-      thousands, None for the harness's own limit, and empty where none
-      was made, which the placeholder then shows. */
-  function shownTokens(choice: CompactChoice): string {
-    if (choice === null) return "";
-    return choice === NO_COMPACT_AT ? "None" : choice.toLocaleString("en");
-  }
-
   /** Sets where a kind of session compacts from what its field holds:
       empty for the default, none for the harness's own limit, or a whole
       number in range, with or without separators between its thousands.
@@ -545,23 +593,6 @@
     if (which === "own") setOwnCompactAt(choice);
     else setStartedCompactAt(choice);
     field.value = shownTokens(choice);
-  }
-
-  /** What new sessions of an agent start on, as its row says it. */
-  function chosenLine(agent: HarnessId): string {
-    const kept = chosenFor(agent);
-    const parts = [
-      kept.model === undefined ? null : modelLabel(agent, kept.model),
-      // A terminal takes no effort from the workbench.
-      kept.effort === undefined
-        ? null
-        : kindFor(agent) === "terminal"
-          ? `${effortName(kept.effort)} in conversations`
-          : effortName(kept.effort),
-      kept.mode === undefined ? null : modeName(agent, kept.mode),
-      ...ownWords(kept.agentSettings ?? {}),
-    ].filter((part) => part !== null);
-    return parts.length === 0 ? "Its own defaults" : parts.join(" · ");
   }
 
   /** What a terminal session of the agent starts with of its own settings
@@ -690,7 +721,7 @@
      the keyboard, so Escape is handled there. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <!-- svelte-ignore a11y_click_events_have_key_events -->
-<div class="scrim" onclick={closeSettings} {@attach windowDialog(closeSettings)} {@attach fromAction(coversBrowser)} data-testid="settings-scrim">
+<div class="scrim" onclickcapture={onClickFirst} onkeydowncapture={onKeyFirst} onclick={closeSettings} {@attach windowDialog(closeSettings)} {@attach fromAction(coversBrowser)} data-testid="settings-scrim">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
@@ -781,10 +812,10 @@
             <div class="s-grp">
               <UnreadEntries field={["appearance", "look", "compact", "wordWrap", "themes", "palette"]} />
               <div class="s-card">
-                <div class="s-row">
-                  <span class="s-name">Mode</span>
+                <div data-setting="mode" class="s-row">
+                  <span class="s-name">Light or dark</span>
                   <div class="s-ctl">
-                    <div class="s-seg" role="radiogroup" aria-label="Mode">
+                    <div class="s-seg" role="radiogroup" aria-label="Light or dark">
                       {#each THEMES as option (option.choice)}
                         <button
                           role="radio"
@@ -798,7 +829,7 @@
                     </div>
                   </div>
                 </div>
-                <div class="s-row">
+                <div data-setting="look" class="s-row">
                   <span class="s-name">Look</span>
                   <div class="s-ctl">
                     <div class="s-seg" role="radiogroup" aria-label="Look">
@@ -815,7 +846,7 @@
                     </div>
                   </div>
                 </div>
-                <div class="s-row">
+                <div data-setting="colour" class="s-row">
                   <span class="s-name">Colour</span>
                   <div class="s-ctl s-chips" role="radiogroup" aria-label="Colour">
                     {#each PALETTES as palette (palette.name)}
@@ -859,13 +890,13 @@
                     {/each}
                   </div>
                 </div>
-                <div class="s-row">
-                  <span class="s-name" id="compact-label">Compact</span>
+                <div data-setting="compact" class="s-row">
+                  <span class="s-name" id="compact-label">Compact window</span>
                   <div class="s-ctl">
                     <Switch on={compact.on} onchange={setCompact} labelledby="compact-label" testid="compact" />
                   </div>
                 </div>
-                <div class="s-row">
+                <div data-setting="wrap" class="s-row">
                   <span class="s-name" id="wrap-label">Wrap long lines in the editor</span>
                   <div class="s-ctl">
                     <Switch on={wrap.on} onchange={setWrap} labelledby="wrap-label" testid="wrap" />
@@ -877,7 +908,7 @@
             <div class="s-grp">
               <UnreadEntries field={["terminalFont", "interfaceFont"]} />
               <div class="s-card">
-                <div class="s-row">
+                <div data-setting="textSize" class="s-row">
                   <span class="s-name">Conversation text size</span>
                   <div class="s-ctl">
                     <span class="s-step" role="group" aria-label="Conversation text size">
@@ -899,7 +930,7 @@
                     </span>
                   </div>
                 </div>
-                <div class="s-row">
+                <div data-setting="terminalFont" class="s-row">
                   <span class="s-name"
                     >Terminal font{#each TERMINAL_FONTS.filter((font) => font.hint) as font (font.name)}<small
                         id="mono-hint-{font.name}"
@@ -922,7 +953,7 @@
                     </div>
                   </div>
                 </div>
-                <div class="s-row">
+                <div data-setting="interfaceFont" class="s-row">
                   <span class="s-name"
                     >Interface font{#each INTERFACE_FONTS.filter((font) => font.hint) as font (font.name)}<small
                         id="sans-hint-{font.name}"
@@ -951,7 +982,7 @@
             <div class="s-grp">
               <UnreadEntries field={["backgrounds", "userStyles"]} />
               <div class="s-card">
-                <button
+                <button data-setting="background"
                   class="s-row s-fold"
                   onclick={() => (backgroundOpen = !backgroundOpen)}
                   aria-expanded={backgroundOpen}
@@ -970,7 +1001,7 @@
                     <BackgroundPicker />
                   </div>
                 {/if}
-                <div class="s-row">
+                <div data-setting="styles" class="s-row">
                   <span class="s-name" id="styles-label"
                     ><span>Custom styles</span><small data-testid="styles-note">
                       {#if userStyles.problem !== null}
@@ -1002,8 +1033,8 @@
                 <div class="s-card">
                   <div class="s-wrap" data-testid="session-kinds">
                     {#each listedInSettings() as id (id)}
-                      <div class="s-row" data-testid="session-kind" data-agent={id}>
-                        <span class="s-name s-starred">{harnessLabel(id)}<span class="s-star" aria-hidden="true">*</span></span>
+                      <div data-setting="runs:{id}" class="s-row" data-testid="session-kind" data-agent={id}>
+                        <span class="s-name s-starred">How {harnessLabel(id)} runs<span class="s-star" aria-hidden="true">*</span></span>
                         <div class="s-ctl">
                           {#if canIntegrate(id)}
                             <div class="s-seg" role="radiogroup" aria-label="Where {harnessLabel(id)} sessions run">
@@ -1032,7 +1063,7 @@
                     {/each}
                   </div>
                   <div class="s-wrap" data-testid="settings-live">
-                    <div class="s-row" data-testid="hooks-everywhere-row">
+                    <div data-setting="hooks" class="s-row" data-testid="hooks-everywhere-row">
                       <span class="s-name"
                         ><span id="hooks-label">Let sessions talk to Chord</span
                         ><small id="hooks-hint">Shows when a session works, waits or asks.</small></span
@@ -1104,7 +1135,7 @@
                       <p class="s-problem alone" data-testid="hook-error">{hook.error}</p>
                     {/if}
                   </div>
-                  <div class="s-row" data-testid="notes-on-row">
+                  <div data-setting="notes" class="s-row" data-testid="notes-on-row">
                     <span class="s-name"
                       ><span id="notes-label">Keep notes</span
                       ><small id="notes-hint">Sessions keep notes, and a long conversation goes on from them.</small
@@ -1121,7 +1152,7 @@
                     </div>
                   </div>
                   {#if planner !== undefined}
-                    <div class="s-row">
+                    <div data-setting="steps" class="s-row">
                       <span class="s-name">
                         <span id="steps-label">Let {harnessLabel(planner)} list its steps</span>
                         <small id="steps-hint">Give newer models the list tools when a conversation starts or resumes. Using them takes time and tokens.</small>
@@ -1131,11 +1162,11 @@
                       </div>
                     </div>
                   {/if}
-                  <div class="s-row" data-testid="agents-on-row">
+                  <div data-setting="agentsOn" class="s-row" data-testid="agents-on-row">
                     <span class="s-name"
                       ><span id="agents-label">Agents and teams</span
                       ><small id="agents-hint"
-                        >Sessions can work as an agent, and teams hold a change to their gates.</small
+                        >Sessions can work as an agent, and teams hold a change until it is approved.</small
                       ></span
                     >
                     <div class="s-ctl">
@@ -1161,7 +1192,7 @@
                 <div class="s-card">
                   <div class="s-wrap" data-testid="chosen-list">
                     {#each listedInSettings() as id (id)}
-                      <div class="s-row" data-testid="chosen" data-agent={id}>
+                      <div data-setting="startsOn:{id}" class="s-row" data-testid="chosen" data-agent={id}>
                         <span class="s-name"
                           >Start {harnessLabel(id)} on{#if terminalNote(id) !== null}<small data-testid="chosen-terminal">{terminalNote(id)}</small>{/if}</span
                         >
@@ -1179,7 +1210,7 @@
                       </div>
                     {/each}
                   </div>
-                  <div class="s-row">
+                  <div data-setting="askStart" class="s-row">
                     <span class="s-name">Ask before a session starts another</span>
                     <div class="s-ctl">
                       <div class="s-seg" role="radiogroup" aria-label="Ask before a session starts another">
@@ -1223,7 +1254,7 @@
                 <UnreadEntries field={["ownCompactAt", "startedCompactAt"]} />
                 <div class="s-card">
                   {#each COMPACT_ROWS as row (row.which)}
-                    <div class={["s-row", { problem: compactProblems[row.which] !== null }]}>
+                    <div data-setting="compactAt:{row.which}" class={["s-row", { problem: compactProblems[row.which] !== null }]}>
                       <label class="s-name" for="compact-at-{row.which}">{row.label}<small>{row.hint}</small></label>
                       <div class="s-ctl">
                         <input
@@ -1281,7 +1312,7 @@
                       </select>
                     </div>
                   </div>
-                  <div class="s-row">
+                  <div data-setting="inactiveAfter" class="s-row">
                     <label class="s-name" for="inactive-after">Fold inactive projects after</label>
                     <div class="s-ctl">
                       <select
@@ -1316,7 +1347,7 @@
               <HarnessAccounts bind:this={accountForm} bind:formOpen={accountFormOpen} changed={() => void reapply(hookedProjects())} />
               {#if !accountFormOpen}
               <div class="s-grp">
-                <div class="s-head"><h3 class="s-title">Which account</h3></div>
+                <div class="s-head"><h3 class="s-title" data-setting="whichAccount">Which account</h3></div>
                 <div class="s-card">
                   <div class="s-row" data-testid="account-everywhere">
                     <span class="s-name">Every project</span>
@@ -1404,7 +1435,7 @@
               </div>
               <div class="s-grp" bind:this={reviewSection} data-testid="command-review">
                 <div class="s-head">
-                  <h3 class="s-title">Command review</h3>
+                  <h3 class="s-title" data-setting="commandReview">Command review</h3>
                   {#if reviewerMachines.length}
                     <select class="s-sel machine" aria-label="Reviewer machine" data-testid="reviewer-machine"
                       value={reviewerHost ?? ""} onchange={e => reviewerHost = e.currentTarget.value || null}>
@@ -1485,7 +1516,7 @@
                       {const state = $derived(rowState(source, plugin))}
                       {const hears = $derived(listensFor(plugin))}
                       {const writes = $derived(tellsFor(plugin))}
-                      <div class="s-row top plugin" data-testid="plugin-row" data-plugin={plugin.name}>
+                      <div data-setting="plugin:{source.id}:{plugin.name}" class="s-row top plugin" data-testid="plugin-row" data-plugin={plugin.name}>
                         <div class="s-name">
                           <span class="plugin-name" id="plugin-{source.id}-{plugin.name}"
                             >{plugin.name}
@@ -1599,7 +1630,7 @@
             <div class="s-grp">
               <UnreadEntries field={["notifications", "chime"]} />
               <div class="s-card">
-                <div class="s-row">
+                <div data-setting="notifications" class="s-row">
                   <span class="s-name" id="notifications-label">System notifications</span>
                   <div class="s-ctl">
                     <Switch
@@ -1610,7 +1641,7 @@
                     />
                   </div>
                 </div>
-                <div class="s-row">
+                <div data-setting="chime" class="s-row">
                   <span class="s-name" id="chime-label">Chime</span>
                   <div class="s-ctl">
                     <Switch on={notify.chime} onchange={setChime} labelledby="chime-label" testid="chime" />
@@ -1630,7 +1661,7 @@
             <div class="s-grp">
               <UnreadEntries field="keys" />
               <div class="s-card">
-                <div class="s-row">
+                <div data-setting="preset" class="s-row">
                   <span class="s-name">Preset</span>
                   <div class="s-ctl">
                     {#if keys.preset === "custom"}

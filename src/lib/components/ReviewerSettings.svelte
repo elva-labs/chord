@@ -304,7 +304,7 @@
     {#if page.error}
       <p role="alert">{unknown ? "Your choice was not saved." : page.error}</p>
     {/if}
-    <button class="s-row s-fold" aria-expanded={servicesOpen} data-testid="reviewer-services-toggle"
+    <button class="s-row s-fold" data-setting="endpoints" aria-expanded={servicesOpen} data-testid="reviewer-services-toggle"
       onclick={() => servicesOpen = !servicesOpen}>
       <span class="s-name"><span class={["s-chev", { rot: servicesOpen }]}><Icon name="chev" size={12} /></span>
         Your own endpoints and bridges</span>

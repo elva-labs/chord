@@ -214,7 +214,7 @@
     palette.mode === "goto"
       ? "Go to a session or project"
       : palette.mode === "commands"
-        ? "Run a command"
+        ? "Run a command, or find a setting"
         : palette.mode === "move" ? "Which machine"
         : palette.ready && palette.as
           ? AS_WHICH
@@ -438,6 +438,9 @@
               {:else if item.kind === "project"}
                 <span class="detail"></span>
                 <span class="end" data-testid="palette-end">{item.end}</span>
+              {:else if item.kind === "setting"}
+                <span class="detail" data-testid="palette-detail">{item.detail}</span>
+                <span class="end" data-testid="palette-end">{item.end}</span>
               {:else if item.kind === "plugin"}
                 <span class="detail" data-testid="palette-detail">{item.detail}</span>
               {:else if item.kind === "attention"}
@@ -496,7 +499,7 @@
         <span><kbd>⌫</kbd> back</span>
         <span><kbd>esc</kbd> close</span>
       {:else}
-        {#if items.length > 0}<span><kbd>↵</kbd> run</span>{/if}
+        {#if items[cursor]}<span><kbd>↵</kbd> {items[cursor].kind === "setting" ? "open" : "run"}</span>{/if}
         <span><kbd>esc</kbd> close</span>
       {/if}
     </div>

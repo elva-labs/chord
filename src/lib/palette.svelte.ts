@@ -49,7 +49,8 @@ import { catalogName } from "$lib/modelCatalog.svelte";
 import { chosenFor, defaultModelOf, modelToStart } from "$lib/lastChosen.svelte";
 import { newQuickChat } from "$lib/quickChats.svelte";
 import { core, type HarnessId } from "$lib/core";
-import { openSetup } from "$lib/settings.svelte";
+import { openSettingsAt, openSetup } from "$lib/settings.svelte";
+import { findSettings, type SettingEntry } from "$lib/settingsList.svelte";
 import { wrapApplies } from "$lib/editor.svelte";
 import { toggleWrap, wrap } from "$lib/wrap.svelte";
 import {
@@ -138,6 +139,9 @@ import { lead, workAs } from "$lib/integrated.svelte";
  * with its plugin's name beside it and matched by that name too. A plugin
  * cannot take a label the app's commands use: a command that would read as
  * one of the app's is left out.
+ *
+ * The settings a query finds follow the commands under a heading of their
+ * own. Picking one opens the settings at its row.
  *
  * A new session asks for the project when it is not known, then offers
  * one line: the session it would start, on the agent it used last and the
@@ -297,6 +301,18 @@ export type PaletteItem =
       command: PluginCommand;
     }
   | {
+      /** A setting, which picking opens and never changes. */
+      kind: "setting";
+      id: string;
+      label: string;
+      group: string;
+      /** The tab it is on. */
+      detail: string;
+      /** What it is set to. */
+      end: string;
+      setting: SettingEntry;
+    }
+  | {
       /** The session the defaults start, which Enter takes. */
       kind: "ready";
       id: "ready";
@@ -343,6 +359,7 @@ export const LAST_SEEN = "Last seen";
 export const NOT_OPENED = "Not opened yet";
 export const CHATS = "Chats";
 export const PROJECTS = "Projects";
+export const SETTINGS = "Settings";
 
 interface ProjectScope {
   paths: string[];
@@ -931,6 +948,19 @@ export function commandItems(query: string): PaletteItem[] {
   );
 }
 
+/** The settings a query finds. */
+function settingItems(query: string): PaletteItem[] {
+  return findSettings(query).map((setting) => ({
+    kind: "setting",
+    id: `setting:${setting.row ?? `tab:${setting.tab}`}`,
+    label: setting.label,
+    group: SETTINGS,
+    detail: setting.where,
+    end: setting.value,
+    setting,
+  }));
+}
+
 /** A label as two labels that read the same share it: lowercase, with any
     run of whitespace one space. */
 function normal(label: string): string {
@@ -1436,7 +1466,7 @@ export function paletteItems(): PaletteItem[] {
   if (palette.mode === "new") return stepItems(palette.query);
   return palette.mode === "goto"
     ? goToItems(palette.query)
-    : [...commandItems(palette.query), ...(palette.query.trim() && machineView.machines.length ? goToItems(palette.query).filter(item => item.kind === "listed" || item.kind === "session") : [])];
+    : [...commandItems(palette.query), ...settingItems(palette.query), ...(palette.query.trim() && machineView.machines.length ? goToItems(palette.query).filter(item => item.kind === "listed" || item.kind === "session") : [])];
 }
 
 /** Whether picking an item does anything: the jump with nothing waiting
@@ -1813,6 +1843,8 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
       palette.as = true;
       palette.query = "";
       return { type: "stay" };
+    case "setting":
+      return { type: "close", then: () => openSettingsAt(item.setting.tab, item.setting.row) };
     case "attention":
       return { type: "perform", action: { type: "attention" } };
     case "command":

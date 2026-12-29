@@ -233,6 +233,16 @@
   color: var(--ground-quiet);
 }
 
+/* The row the settings were opened at. */
+.s-dialog [data-lit] {
+  background: var(--accent-soft);
+}
+
+.s-dialog h3[data-lit] {
+  border-radius: var(--radius-sm);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+
 /* A figure with a step to either side of it. */
 .s-step {
   display: inline-flex;
