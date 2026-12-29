@@ -2599,9 +2599,9 @@ test.describe("the palettes", () => {
       await expect(field(page)).toHaveValue("");
       await expect(field(page)).toBeFocused();
       await expect(kind(page, "session")).toHaveCount(0);
-      await page.keyboard.type("reset zoom");
+      await page.keyboard.type("usual size");
       await expect(entries(page)).toHaveCount(1);
-      await expect(entries(page).first()).toContainText("Reset the terminal's zoom");
+      await expect(entries(page).first()).toContainText("Text at its usual size");
     });
 
     test("and the commands chord switch between each other, and the same one closes", async ({ page }) => {

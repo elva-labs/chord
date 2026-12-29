@@ -138,6 +138,7 @@
   import { isMac } from "$lib/platform";
   import { byName, closedName, emojiWord, find as findEmoji, LEAST, type Found as EmojiFound } from "$lib/emoji";
   import { emojis, loadEmojis } from "$lib/emojiList.svelte";
+  import { textSize } from "$lib/textSize.svelte";
 
   /**
    * Where the user writes to the agent. It takes several lines, files and
@@ -1437,6 +1438,7 @@
 
   $effect(() => {
     void link.draft;
+    void textSize.percent;
     untrack(grow);
   });
 

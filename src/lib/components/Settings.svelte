@@ -131,6 +131,7 @@
   import { modelLabel } from "$lib/models";
   import { modeName } from "$lib/modeFit";
   import { effortName, ownWords } from "$lib/settingChoices";
+  import { canStepText, stepText, textSizeWords } from "$lib/textSize.svelte";
   import Switch from "$lib/components/Switch.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import BackgroundPicker from "$lib/components/BackgroundPicker.svelte";
@@ -876,6 +877,28 @@
             <div class="s-grp">
               <UnreadEntries field={["terminalFont", "interfaceFont"]} />
               <div class="s-card">
+                <div class="s-row">
+                  <span class="s-name">Conversation text size</span>
+                  <div class="s-ctl">
+                    <span class="s-step" role="group" aria-label="Conversation text size">
+                      <button
+                        class="s-btn"
+                        onclick={() => stepText(-1)}
+                        aria-disabled={!canStepText(-1)}
+                        aria-label="Smaller"
+                        data-testid="text-smaller">−</button
+                      >
+                      <output data-testid="text-size">{textSizeWords()}</output>
+                      <button
+                        class="s-btn"
+                        onclick={() => stepText(1)}
+                        aria-disabled={!canStepText(1)}
+                        aria-label="Larger"
+                        data-testid="text-larger">+</button
+                      >
+                    </span>
+                  </div>
+                </div>
                 <div class="s-row">
                   <span class="s-name"
                     >Terminal font{#each TERMINAL_FONTS.filter((font) => font.hint) as font (font.name)}<small

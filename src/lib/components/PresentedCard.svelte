@@ -31,7 +31,7 @@
   iframe { position: absolute; width: 380px; height: 250px; transform: scale(.2); transform-origin: top left; border: 0; pointer-events: none; left: 0; top: 0; }
   .words { flex: 1; min-width: 0; }
   b { display: block; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-  .words span { display: block; color: var(--ink-3); font-size: 12px; }
+  .words span { display: block; color: var(--ink-3); font-size: calc(12px * var(--text-scale, 1)); }
   button { flex: none; height: 26px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--rule-strong); background: none; color: var(--ink); font: inherit; cursor: pointer; }
   button:hover { background: var(--surface-2); }
 </style>

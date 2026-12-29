@@ -165,8 +165,8 @@ describe("opening", () => {
     setQuery(">");
     expect(palette).toMatchObject({ mode: "commands", query: "" });
     openGoTo();
-    setQuery(">zoom in");
-    expect(palette).toMatchObject({ mode: "commands", query: "zoom in" });
+    setQuery(">larger text");
+    expect(palette).toMatchObject({ mode: "commands", query: "larger text" });
   });
 
   it("does not read a > later in the text, or in commands, as a switch", () => {
@@ -784,10 +784,10 @@ describe("commands", () => {
   });
 
   it("narrows by the words of the label", () => {
-    expect(commandItems("terminal zoom").map((item) => item.label)).toEqual([
-      "Zoom the terminal in",
-      "Zoom the terminal out",
-      "Reset the terminal's zoom",
+    expect(commandItems("text").map((item) => item.label)).toEqual([
+      "Larger text",
+      "Smaller text",
+      "Text at its usual size",
     ]);
     expect(commandItems("another machine").map((item) => item.label)).toEqual([]);
   });
@@ -803,7 +803,7 @@ describe("commands", () => {
   });
 
   it("does not match the jump to a word it has none of, and keeps ids unique", () => {
-    expect(commandItems("zoom").some((item) => item.kind === "attention")).toBe(false);
+    expect(commandItems("text").some((item) => item.kind === "attention")).toBe(false);
     const ids = commandItems("").map((item) => item.id);
     expect(new Set(ids).size).toBe(ids.length);
   });
@@ -830,7 +830,7 @@ describe("commands", () => {
     exact("session-pty-1", "stop");
     create(B);
     expect(pickItem(commandItems("")[0])).toEqual({ type: "perform", action: { type: "attention" } });
-    const zoom = commandItems("zoom in")[0];
+    const zoom = commandItems("larger text")[0];
     expect(pickItem(zoom)).toEqual({ type: "perform", action: { type: "zoom", step: 1 } });
     expect(pickItem(commandItems("go to")[0])).toEqual({ type: "perform", action: { type: "goto" } });
   });

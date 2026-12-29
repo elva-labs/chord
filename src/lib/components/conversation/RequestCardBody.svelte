@@ -1221,7 +1221,7 @@
     min-width: 180px;
   }
 
-  .question-note { margin: 0 0 8px; font-size: 13px; color: var(--ink-2); }
+  .question-note { margin: 0 0 8px; font-size: calc(13px * var(--text-scale, 1)); color: var(--ink-2); }
 
   .asked {
     container-type: inline-size;

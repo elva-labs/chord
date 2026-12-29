@@ -969,11 +969,12 @@
     background: var(--clear-surface);
     font-family: var(--chrome);
     /* The conversation's type scale, from the look's own sizes: what is
-       said, what goes beside it, what notes it, and the finest print. */
-    --conv-size: 13.5px;
-    --conv-small: var(--row-size);
-    --conv-meta: var(--meta-size);
-    --conv-fine: calc(var(--meta-size) - 0.5px);
+       said, what goes beside it, what notes it, and the finest print,
+       all at the size chosen for conversations. */
+    --conv-size: calc(13.5px * var(--text-scale, 1));
+    --conv-small: calc(var(--row-size) * var(--text-scale, 1));
+    --conv-meta: calc(var(--meta-size) * var(--text-scale, 1));
+    --conv-fine: calc((var(--meta-size) - 0.5px) * var(--text-scale, 1));
     /* How long a line of words grows before it wraps. */
     --conv-measure: 140ch;
   }
@@ -992,7 +993,7 @@
   }
 
   :global(:root:not([data-look="modern"])) .conv {
-    --conv-size: 12.5px;
+    --conv-size: calc(12.5px * var(--text-scale, 1));
   }
 
   /* A conversation not in front is out of layout, so a window that holds

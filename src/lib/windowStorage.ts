@@ -71,7 +71,7 @@ const SMALL = new Set(
   [
     // How the window looks, painted before the core answers.
     "backgrounds", "cards", "compact", "editorSize", "keys", "layout", "look", "mono", "palette",
-    "quickChatGeometry", "renderer", "sans", "theme", "themes", "userStyles", "wordWrap", "zoom",
+    "quickChatGeometry", "renderer", "sans", "textSize", "theme", "themes", "userStyles", "wordWrap", "zoom",
     // Answers and choices of a fixed size.
     "clones", "desktopRun", "hooks", "hostingOffer", "notices", "orchestratorFolder",
     "recordsInUse", "recordsUnread",

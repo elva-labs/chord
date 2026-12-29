@@ -35,6 +35,7 @@
   import { loadLayout } from "$lib/layout.svelte";
   import { loadCompact } from "$lib/compact.svelte";
   import { loadWrap } from "$lib/wrap.svelte";
+  import { loadTextSize } from "$lib/textSize.svelte";
   import { smallWindow } from "$lib/desktopSnapshot";
   import { onStorageTrouble } from "$lib/windowStorage";
   import { sayError } from "$lib/flash.svelte";
@@ -99,6 +100,7 @@
     loadLayout();
     loadCompact();
     loadWrap();
+    loadTextSize();
     onStorageTrouble((trouble, setAside) =>
       sayError(
         {

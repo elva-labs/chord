@@ -134,10 +134,10 @@
     background: var(--clear-surface);
     font-family: var(--chrome);
     color: var(--ink);
-    --conv-size: 13.5px;
-    --conv-small: var(--row-size);
-    --conv-meta: var(--meta-size);
-    --conv-fine: calc(var(--meta-size) - 0.5px);
+    --conv-size: calc(13.5px * var(--text-scale, 1));
+    --conv-small: calc(var(--row-size) * var(--text-scale, 1));
+    --conv-meta: calc(var(--meta-size) * var(--text-scale, 1));
+    --conv-fine: calc((var(--meta-size) - 0.5px) * var(--text-scale, 1));
     --conv-measure: 140ch;
   }
   .moved > :global(*) {
@@ -145,7 +145,7 @@
     --conv-wide: calc((100% - 520px) * 1000);
   }
   :global(:root:not([data-look="modern"])) .moved {
-    --conv-size: 12.5px;
+    --conv-size: calc(12.5px * var(--text-scale, 1));
   }
   .strip {
     display: flex;
