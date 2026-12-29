@@ -2106,6 +2106,7 @@ the fields shown. Paths are opaque strings returned by this computer.
   first. Each repository is `{name, remote, address}` with a normalized
   remote and a usable address. Combine the other computers' lists in
   project order, excluding remotes already here. Jobs are Job records.
+  An optional `cut: true` means some projects did not answer in time.
 * `{op:"folders", path}` takes an exact place path and returns
   `{folders, cut}`. Each entry is `{name, kind, count?}`. Git repositories
   (`git`) come first by the modification time of the `.git` directory,
@@ -2182,11 +2183,15 @@ A refusal returns `{state:"error", kind, message?, has?}`. Kinds are
 `gone`. A read denied by the computer gives `noAccess`. After five
 seconds a pending listing or folder inspection gives `noAnswer`.
 This includes the inspection before `open` saves a job and the checks
-for `target`, `make` and `clone`. The Git transfer can take longer.
+for `target`, `make` and `clone`. Those checks and the check before
+`start` include time spent waiting for a read slot. The Git transfer
+and the clone worker's check of the installed folder can take longer.
 The `choices` reply includes the places and repositories that answered
-within one five-second wait and the phone’s jobs. Requests for the same list or the same folder share one pending
-read. A place allows two pending reads across all operations. Places on
-the same identifiable disk outside the home disk share four reads.
+within one five-second wait and the phone’s jobs. Requests for the
+same list or the same folder share one pending read. Both project
+lists share a limit of one pending read per project. These reads
+leave the two slots for operations on the parent place free.
+Reads on the same identifiable disk outside the home disk share four slots.
 The computer allows 64 pending reads in total. Across connections it
 accepts four simultaneous `folders`, `folder`, `open`, `target`, `make`
 and `clone` requests per place and four `choices` requests. The total

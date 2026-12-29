@@ -489,12 +489,9 @@ impl Book {
     }
 }
 
-fn installed_folder(path: &Path) -> Result<(Value, Option<Identity>), Value> {
-    let stamp = identity(path).ok_or_else(|| error("invalidPlace"))?;
-    if identity(path).as_ref() != Some(&stamp) {
-        return Err(error("invalidPlace"));
-    }
-    Ok((Value::Null, Some(stamp)))
+fn installed_folder(path: &Path) -> Option<Identity> {
+    let stamp = identity(path)?;
+    (identity(path).as_ref() == Some(&stamp)).then_some(stamp)
 }
 
 struct Progress {
@@ -510,20 +507,13 @@ impl Sink for Progress {
             self.core.jobs_changed();
             return;
         }
+        // Git has already installed the checkout. Its worker owns the
+        // lease and can wait for the disk without holding the job lock.
         let installed = if update["state"] == "complete" {
-            let Some(path) = update["path"].as_str().map(PathBuf::from) else {
-                return;
-            };
-            let Some(parent) = path.parent().and_then(Path::to_str) else {
-                return;
-            };
-            let project = path.clone();
-            let stamp =
-                self.core
-                    .probe(parent, Probe::Complete(self.id.clone()), WAIT, move |_| {
-                        installed_folder(&project)
-                    });
-            Some((path, stamp))
+            update["path"]
+                .as_str()
+                .map(Path::new)
+                .and_then(|path| installed_folder(path).map(|id| (path, id)))
         } else {
             None
         };
@@ -535,10 +525,7 @@ impl Sink for Progress {
                 }
                 match update["state"].as_str() {
                     Some("complete") => match installed {
-                        Some((path, Ok((_, Some(id))))) if path == job.project() => {
-                            job.installed(&self.core, id)
-                        }
-                        Some((_, Err(e))) if e["kind"] == "noAnswer" => job.fail("noAnswer"),
+                        Some((path, id)) if path == job.project() => job.installed(&self.core, id),
                         _ => job.fail("invalidPlace"),
                     },
                     Some("cancelled") if self.core.clones.stopping() => job.fail("interrupted"),
@@ -683,7 +670,8 @@ impl Core {
             .map(|(p, id)| (PathBuf::from(p), Some(id)))
             .collect();
         Ok(self
-            .project_reads(paths, false)?
+            .project_reads(paths, folders::ProjectQuery::List)?
+            .rows
             .into_iter()
             .map(|(p, _)| p.to_string_lossy().into_owned())
             .collect())
@@ -692,6 +680,7 @@ impl Core {
     pub(super) fn phone_folders(&self) -> Result<Vec<PathBuf>, String> {
         Ok(self
             .available_projects(None, false)?
+            .rows
             .into_iter()
             .map(|(p, _)| p)
             .collect())
@@ -766,7 +755,10 @@ impl Core {
         let home =
             dunce::canonicalize(self.home().ok_or("Missing home")?).map_err(|e| e.to_string())?;
         let private = Private::new(&home);
-        let mut folders = self.available_projects(None, true)?;
+        let folders::Projects {
+            rows: mut folders,
+            cut,
+        } = self.available_projects(None, true)?;
         if !self.phone_allowed(owner) {
             return Ok(error("refused"));
         }
@@ -808,7 +800,12 @@ impl Core {
         if !places.iter().any(|p| p["home"] == true) && private.place(&home, &home) {
             places.push(json!({"path":home,"label":"~","count":0,"home":true}));
         }
-        Ok(json!({"places":places,"repositories":repositories,"jobs":self.phone_jobs()?}))
+        let mut answer =
+            json!({"places":places,"repositories":repositories,"jobs":self.phone_jobs()?});
+        if cut {
+            answer["cut"] = json!(true);
+        }
+        Ok(answer)
     }
 
     pub(crate) fn phone_project(&self, params: Value) -> Result<Value, String> {

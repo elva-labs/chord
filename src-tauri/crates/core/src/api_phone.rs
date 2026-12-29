@@ -339,7 +339,12 @@ impl Core {
         let folder = if created.is_some() {
             PathBuf::from(&project)
         } else {
-            self.available_projects(Some(&project), false)?
+            let projects = self.available_projects(Some(&project), false)?;
+            if projects.cut {
+                return Err("The project folder did not answer. Try again.".into());
+            }
+            projects
+                .rows
                 .into_iter()
                 .map(|(path, _)| path)
                 .next()
