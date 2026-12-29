@@ -23,6 +23,15 @@ install_apps() {
   done
 }
 
+# A virtual Mac can lose a simulator that had started. Only a list that was
+# read and does not have the device says so.
+iphone_gone() {
+  local devices
+  devices=$(simctl 60 list devices -j) || return 1
+  jq -e --arg device "$device" \
+    '[.devices[][] | select(.udid == $device)] | length == 0' > /dev/null <<< "$devices"
+}
+
 # Sets device to a fresh iPhone of this name with the given apps on it. A first
 # start, or the first install after it, can hang for good on a virtual Mac, so
 # one that takes too long gives way to another.
