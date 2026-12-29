@@ -935,7 +935,8 @@ In the sessions pane, the lead's row names the step the run is on, with how
 many of that step's approvals stand, and the team, and says Done · handed
 over once the lead recorded the hand-over or the work is merged, a
 recorded hand-over also while the lead is not running. While an approval
-waits for the user the row says that in place of the step and the count. A
+waits for the user the row says that in place of the step and the count,
+and its dot is a ring. A
 note of the lead's that is unread is shown instead. The row of a member
 says what it is doing in the run, such as reading the plan, builds next or
 approved the change.

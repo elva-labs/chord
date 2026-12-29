@@ -2720,10 +2720,10 @@
           working: went === null ? conducting(session) : went.turn === "running",
           cut: went?.turn === "cutOff",
           unread: went === null && session.unread,
-          permission: trust || session.needs === "permission" || secretWaits(session.token),
+          permission: trust || session.needs === "permission" || secretWaits(session.token) || due,
           moved: moved !== null && went === null,
         }]}
-        title={stays === null ? stateWord(session) : `${stateWord(session)}, ${stays.line}`}
+        title={due ? "waits for you" : stays === null ? stateWord(session) : `${stateWord(session)}, ${stays.line}`}
       ></span>
       <span class={["first", { away: moved === null && hostOf(session.project) !== null }]}>
         {#if isFork(session)}

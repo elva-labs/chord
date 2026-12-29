@@ -523,7 +523,8 @@ behind it, and a row older than 14 days that still shows, because it is
 unread or running, is yellow too. It is the accent while the session waits
 for you, it breathes while the agent works, and it is a quiet grey once the
 session is done or has ended; only a session asking for a permission has a
-ring. These states win over the colour of the age. The yellow is the
+ring, and a team's lead while an approval of its run waits for you. These
+states win over the colour of the age. The yellow is the
 terminal's, so a theme that sets its yellow sets this dot too. In the amber
 palette, whose accent is a yellow, it is a lemon instead, so it is never
 taken for an unread session. A row's first line is its name and, at the end,
