@@ -54,6 +54,8 @@ pub enum Follows {
 #[serde(rename_all = "camelCase")]
 pub struct MachineView {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub phone_approvals: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub phone_start: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub phone_make_projects: bool,
@@ -83,6 +85,8 @@ pub struct MachineView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_run: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conduct: Vec<serde_json::Value>,
     /// The token of the session that started this one, when known.
@@ -630,6 +634,7 @@ pub fn list(standing: &Standing, rows: &[Row], links: &HashMap<String, Link>) ->
             sessions.extend(held.iter().map(|session| told(&row.device, session)));
         }
         machines.push(MachineView {
+            phone_approvals: false,
             phone_start: false,
             phone_make_projects: false,
             phone_open_folders: false,
@@ -673,6 +678,7 @@ fn told(device: &str, session: &HeldRow) -> SessionView {
         earlier: session.earlier,
         inactive: session.inactive,
         terminal: session.terminal,
+        team_run: session.team_run.clone(),
         conduct: session.conduct.clone(),
         waits: session.waits,
         waits_for: session.waits_for.clone(),

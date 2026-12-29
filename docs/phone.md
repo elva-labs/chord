@@ -14,6 +14,10 @@ when the clone finishes. A computer that offers
 [existing folders](reference/phone.md#opening-an-existing-folder)
 can open one as a project when the session starts.
 
+Every paired phone can [answer a team approval](reference/phone.md#team-approvals)
+that has used up its rounds. Allow another round or waive the approval
+with a reason while connected to the computer.
+
 [The phone reference](reference/phone.md) covers installation, updates and
 the preview's capabilities. [Privacy](reference/phone.md#privacy) explains
 how Android and iPhone keep keys on the device. [Building](building.md#the-phone-app)
