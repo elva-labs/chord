@@ -14,6 +14,7 @@
  * same one line. A session that went keeps its row, which opens it live on
  * its machine, and can be undone until its first message there.
  */
+import { windowStorage } from "$lib/windowStorage";
 import { untrack } from "svelte";
 import { OWN_LABEL } from "$lib/accounts.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
@@ -70,7 +71,7 @@ const KEY = "chord.sent";
 
 function readSent(): Record<string, Sent> {
   try {
-    const read: unknown = JSON.parse(localStorage.getItem(KEY) ?? "{}");
+    const read: unknown = JSON.parse(windowStorage.getItem(KEY) ?? "{}");
     return read !== null && typeof read === "object" ? (read as Record<string, Sent>) : {};
   } catch {
     return {};
@@ -93,7 +94,7 @@ function save() {
   const at = (one: Sent) => one.at ?? Number.MAX_SAFE_INTEGER;
   const kept = Object.entries(sending.sent).sort(([, a], [, b]) => at(b) - at(a)).slice(0, KEPT);
   try {
-    localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(kept)));
+    windowStorage.setItem(KEY, JSON.stringify(Object.fromEntries(kept)));
   } catch {
     // The line lasts while the window does.
   }
@@ -591,7 +592,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
         // session whose history has no time for its last turn.
         if (ran) row.activeAt ??= lastActive(row);
         holding = true;
-        const claim = await holdOn(token, row.project, first.device, () => cancelled(token), first.takesMessages, first.takesNotes ? first.notesOn : undefined);
+        const claim = await holdOn(token, row.project, first.device, () => cancelled(token), first.takesMessages, first.takesNotes ? first.notesOn : undefined, first.takesCommandResults);
         held = claim !== undefined;
         offered = { claim: claim ?? "", target: first.device };
         if (claim !== undefined && !cancelled(token)) {

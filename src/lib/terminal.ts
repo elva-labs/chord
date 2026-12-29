@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { FitAddon } from "@xterm/addon-fit";
 import type { ITheme, Terminal } from "@xterm/xterm";
 
@@ -257,7 +258,7 @@ export const RENDERER_KEY = "chord.renderer";
 
 export function domRendererChosen(): boolean {
   try {
-    return localStorage.getItem(RENDERER_KEY) === "dom";
+    return windowStorage.getItem(RENDERER_KEY) === "dom";
   } catch {
     return false;
   }

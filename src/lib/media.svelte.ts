@@ -17,6 +17,7 @@
  * presented.
  */
 
+import { windowStorage } from "$lib/windowStorage";
 import { linkOf } from "$lib/integrated.svelte";
 import type { Conversation } from "$lib/conversation.svelte";
 import { quickChats } from "$lib/quickChats.svelte";
@@ -76,7 +77,7 @@ let loaded = false;
 export function loadMedia() {
   loaded = true;
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = windowStorage.getItem(KEY);
     const parsed: unknown = raw === null ? [] : JSON.parse(raw);
     media.items = Array.isArray(parsed)
       ? parsed.filter(
@@ -94,7 +95,7 @@ export function loadMedia() {
 
 function save() {
   try {
-    localStorage.setItem(KEY, JSON.stringify(media.items));
+    windowStorage.setItem(KEY, JSON.stringify(media.items));
     return true;
   } catch {
     return false;
@@ -110,7 +111,7 @@ export async function repairMedia(host: string | null) {
   if (project === undefined) return;
   const key = `chord.mediaTokens:${host ?? "local"}`;
   try {
-    if (localStorage.getItem(key) === "1") return;
+    if (windowStorage.getItem(key) === "1") return;
     const tokens = await core().usageTokens(project);
     let changed = false;
     for (const item of media.items) {
@@ -122,7 +123,7 @@ export async function repairMedia(host: string | null) {
       item.token = token;
       changed = true;
     }
-    if (!changed || save()) localStorage.setItem(key, "1");
+    if (!changed || save()) windowStorage.setItem(key, "1");
   } catch {
     // The machine may be offline or running a core without usage tokens.
   }

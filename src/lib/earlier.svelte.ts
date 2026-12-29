@@ -10,6 +10,7 @@
  */
 
 import { forgetSeen, usedOnScreen } from "$lib/seen.svelte";
+import { windowStorage } from "$lib/windowStorage";
 
 const KEY = "chord.earlierSessions";
 /** How many moved sessions the storage keeps. */
@@ -26,7 +27,7 @@ export const earlier = $state({
 export function loadEarlier() {
   earlier.ids = [];
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = windowStorage.getItem(KEY);
     if (raw === null) return;
     const stored: unknown = JSON.parse(raw);
     if (!Array.isArray(stored)) return;
@@ -43,7 +44,7 @@ export function loadEarlier() {
 
 function save() {
   try {
-    localStorage.setItem(KEY, JSON.stringify(earlier.ids));
+    windowStorage.setItem(KEY, JSON.stringify(earlier.ids));
   } catch {
     // Non-fatal: the move holds for this run.
   }

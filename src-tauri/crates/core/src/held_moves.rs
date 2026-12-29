@@ -207,7 +207,7 @@ pub(crate) fn read(home: &Path, token: &str) -> Result<Option<Mark>, String> {
 
 pub(crate) fn save(home: &Path, mark: &Mark) -> Result<(), String> {
     let text = serde_json::to_string(mark).map_err(|e| e.to_string())?;
-    crate::hook::write_whole_at(&file(home, &mark.token), &text, None).map(|_| ())
+    crate::kept_asks::write_own(&file(home, &mark.token), &text)
 }
 
 /// Every mark that reads.
@@ -252,7 +252,7 @@ fn write_queue(home: &Path, token: &str, queue: &Queue) -> Result<(), String> {
         };
     }
     let data = serde_json::to_string(queue).map_err(|e| e.to_string())?;
-    crate::hook::write_whole_at(&path, &data, None).map(|_| ())
+    crate::kept_asks::write_own(&path, &data)
 }
 
 /// The messages that wait for the session's next start here.
@@ -309,6 +309,28 @@ pub(crate) fn take_in(
     write_queue(home, token, &queue)
 }
 
+/// Results are durable before the claim is acknowledged. A retry of an
+/// acknowledged claim must not put a consumed result back.
+pub(crate) fn take_transfer(
+    home: &Path,
+    token: &str,
+    harness: &str,
+    conversation: &str,
+    claim: &str,
+    queue: &[Value],
+) -> Result<(), String> {
+    if took_in(home, token, claim)? {
+        return Ok(());
+    }
+    let (results, messages): (Vec<_>, Vec<_>) =
+        queue.iter().cloned().partition(crate::acp::results::result);
+    crate::acp::results::import(
+        &crate::acp::results::file(home, harness, conversation),
+        &results,
+    )?;
+    take_in(home, token, claim, &messages)
+}
+
 /// Settles the messages a mark holds: those that went with a claim no
 /// longer wait here, and the others wait for the next start here. Done
 /// again it changes nothing.
@@ -317,10 +339,27 @@ pub(crate) fn settle_queue(home: &Path, mark: &Mark, carried: bool) -> Result<()
         return Ok(());
     }
     let mut queue = queue(home, &mark.token)?;
+    if let Some(harness) = mark.extra.get("resultsHarness").and_then(Value::as_str) {
+        use crate::acp::results;
+        let path = results::file(home, harness, &mark.conversation);
+        if carried {
+            let takes = mark.extra.get("takesCommandResults") == Some(&Value::Bool(true));
+            results::moved(&path, &mark.queue, takes)?;
+        } else {
+            let saved: Vec<_> = mark
+                .queue
+                .iter()
+                .filter(|e| results::result(e))
+                .cloned()
+                .collect();
+            results::import(&path, &saved)?;
+        }
+    }
     if carried {
         queue.messages.retain(|held| !holds(&mark.queue, held));
     } else {
         queue.messages = joined(&mark.queue, &queue.messages);
+        queue.messages.retain(|e| !crate::acp::results::result(e));
     }
     write_queue(home, &mark.token, &queue)
 }

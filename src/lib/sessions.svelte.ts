@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { elsewhere } from "$lib/computers.svelte";
 import { YELLOW_FOR } from "$lib/sessionFold";
 export { earlierLabel, YELLOW_FOR } from "$lib/sessionFold";
@@ -1008,8 +1009,8 @@ function prefer(project: string, agent: HarnessId) {
   sessions.preferred[project] = agent;
   try {
     const kept = JSON.stringify(sessions.preferred);
-    localStorage.setItem(PREFERRED_KEY, kept);
-    localStorage.setItem(PREFERRED_KEY_BEFORE, kept);
+    windowStorage.setItem(PREFERRED_KEY, kept);
+    windowStorage.setItem(PREFERRED_KEY_BEFORE, kept);
   } catch {
     // Non-fatal: the choice does not survive a restart.
   }
@@ -1145,7 +1146,7 @@ export function loadRemembered() {
   inheritNames(false, false);
   loadWaiting();
   try {
-    const raw = localStorage.getItem(WORKFLOWS_KEY);
+    const raw = windowStorage.getItem(WORKFLOWS_KEY);
     if (raw !== null) {
       const stored: unknown = JSON.parse(raw);
       if (typeof stored === "object" && stored !== null) {
@@ -1171,9 +1172,9 @@ export function loadRemembered() {
     // No session follows a workflow, then.
   }
   try {
-    const before = localStorage.getItem(PREFERRED_KEY_BEFORE);
-    if (before !== null && localStorage.getItem(PREFERRED_KEY) === null) localStorage.setItem(PREFERRED_KEY, before);
-    const raw = localStorage.getItem(PREFERRED_KEY);
+    const before = windowStorage.getItem(PREFERRED_KEY_BEFORE);
+    if (before !== null && windowStorage.getItem(PREFERRED_KEY) === null) windowStorage.setItem(PREFERRED_KEY, before);
+    const raw = windowStorage.getItem(PREFERRED_KEY);
     if (raw !== null) {
       const stored: unknown = JSON.parse(raw);
       if (typeof stored === "object" && stored !== null) {
@@ -1216,7 +1217,7 @@ export function rememberWorkflow(session: Session) {
 
 function saveKept() {
   try {
-    localStorage.setItem(WORKFLOWS_KEY, JSON.stringify(sessions.workflows));
+    windowStorage.setItem(WORKFLOWS_KEY, JSON.stringify(sessions.workflows));
   } catch {
     // Non-fatal: a resumed session follows no workflow.
   }
@@ -1840,6 +1841,16 @@ export function everyPast(project: string): HistoryEntry[] {
     window no control over the sessions on that list. */
 const savedStarts = new SvelteMap<string | null, Map<string, string>>();
 
+/** The starts this machine's desktop recorded from its callers' own lists.
+    `savedStarts` also has what the core reads from its log and follows to
+    later conversations, which may be the user's by then: those only sort
+    the history, and are never written back as recorded. */
+let recordedStarts = $state.raw<ReadonlyMap<string, string>>(new Map());
+let startsRead = $state(false);
+/** Which of those the desktop recorded as still their starters', by a mark
+    kept beside them. A start with none was recorded before there were any. */
+let recordedLinks: ReadonlyMap<string, boolean> = new Map();
+
 const desktopDetachments = new SvelteMap<string | null, Set<string>>();
 
 // A window can open a remote conversation independently without changing
@@ -1867,6 +1878,10 @@ function sameIds(previous: Set<string> | undefined, next: Set<string>): boolean 
   return previous?.size === next.size && [...next].every(id => previous.has(id));
 }
 
+function sameStarts(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): boolean {
+  return a.size === b.size && [...b].every(([id, owner]) => a.get(id) === owner);
+}
+
 export function takeRemoteStarts(host: string | null, data: SessionStoreData) {
   if (host === null) {
     for (const [project, marks] of Object.entries(data.desktop?.remoteDetached ?? {}))
@@ -1890,8 +1905,14 @@ export function takeRemoteStarts(host: string | null, data: SessionStoreData) {
   for (const [id, starter] of Object.entries(data.desktop?.starters ?? {}))
     if (typeof starter === "string") starts.set(id, starter);
   for (const id of data.quarantined ?? []) starts.delete(id);
+  if (host === null) {
+    const recorded = new Map([...starts].filter(([id]) => typeof data.desktop?.starters?.[id] === "string"));
+    if (!sameStarts(recordedStarts, recorded)) recordedStarts = recorded;
+    recordedLinks = new Map(Object.entries(data.desktop?.links ?? {}).filter(([, linked]) => typeof linked === "boolean"));
+    startsRead = true;
+  }
   const previous = savedStarts.get(host);
-  if (previous?.size !== starts.size || [...starts].some(([id, owner]) => previous.get(id) !== owner))
+  if (previous === undefined || !sameStarts(previous, starts))
     savedStarts.set(host, starts);
 }
 
@@ -1899,10 +1920,48 @@ export function takeRemoteStarts(host: string | null, data: SessionStoreData) {
 export function rememberStart(project: string, id: string, owner: string) {
   const host = hostOf(project);
   savedStarts.set(host, new Map(savedStarts.get(host)).set(id, owner));
+  if (host === null) recordedStarts = new Map(recordedStarts).set(id, owner);
 }
 
+/** Whether this machine's session store has been read. */
+export function sessionStoreRead(): boolean {
+  return startsRead;
+}
+
+/** Who started each conversation of this machine, from the desktop's own
+    record alone. */
 export function localStarts(): ReadonlyMap<string, string> {
-  return savedStarts.get(null) ?? new Map();
+  return recordedStarts;
+}
+
+export function localLinks(): ReadonlyMap<string, boolean> {
+  return recordedLinks;
+}
+
+/** What names a session of this window's own projects: its token, or its
+    id from before there were tokens. */
+const namedHere = $derived.by(() => {
+  const names = new Set<string>();
+  for (const [id, { token, project }] of Object.entries(sessions.tokens))
+    if (hostOf(project) === null) names.add(id).add(token);
+  for (const row of sessions.all) if (hostOf(row.project) === null) names.add(row.token);
+  return names;
+});
+
+/** Whether the user opened the session as one of their own. */
+export function isDetached(session: Session): boolean {
+  return session.detached ?? (session.id !== null && isDetachedIn(session.project, session.id));
+}
+
+export function isDetachedIn(project: string, id: string): boolean {
+  return detachedIn(project)?.has(id) === true;
+}
+
+/** Makes a local row the user's own, also once it has closed. */
+export function standAlone(session: Session) {
+  session.detached = true;
+  if (session.id === null || isDetachedIn(session.project, session.id)) return;
+  desktopDetachments.set(null, new Set(desktopDetachments.get(null)).add(session.id));
 }
 
 const savedHistory = $derived.by(() => {
@@ -1942,13 +2001,23 @@ export function starterName(owner: string): string {
   return id ? sessions.names[id] ?? id : "another session";
 }
 
-/** Display ownership never grants control of another machine's session. */
+/** Whose a row is drawn and counted as. A starter in this window goes by
+    its link alone, as its tools do, whichever machine the row is on, so a
+    row they treat as the user's stands by itself. A starter on another
+    computer has its own list there, and the record of who started the
+    session says so here: that is display alone and gives nothing control.
+    An outside caller has no name in that record. On this machine a row with
+    no link to one is the user's; on another it may be another computer's,
+    so it is still told as started, under no row. */
 export function rowStarter(session: Session): string | null {
   const host = hostOf(session.project);
-  if (session.detached ?? (session.id !== null && detachedIn(session.project)?.has(session.id))) return null;
+  const linked = starterOf(session.key);
+  if (linked !== null) return linked;
+  if (session.id === null || isDetached(session)) return null;
   // An open row needs a direct link. A successor alone cannot identify
   // a manually opened earlier conversation as its child.
-  return starterOf(session.key) ?? (session.id === null ? null : savedStarts.get(host)?.get(session.id) ?? null);
+  const owner = savedStarts.get(host)?.get(session.id) ?? null;
+  return owner !== null && (owner === "" ? host === null : namedHere.has(owner)) ? null : owner;
 }
 
 export function removedHere(session: Session): boolean {
@@ -3545,12 +3614,12 @@ export function loadWaiting(snapshot?: SessionStoreData["desktop"]) {
   restoringRows.clear();
   restoredWaiting.clear();
   try {
-    const open: unknown = snapshot?.rows ?? JSON.parse(localStorage.getItem(OPEN_KEY) ?? "null");
+    const open: unknown = snapshot?.rows ?? JSON.parse(windowStorage.getItem(OPEN_KEY) ?? "null");
     if (typeof open !== "object" || open === null || (open as Record<string, unknown>).waiting !== true) return;
     const rows = (open as Record<string, unknown>).open;
     if (Array.isArray(rows)) for (const row of rows)
       if (typeof row?.id === "string") restoringRows.add(row.id);
-    const stored: unknown = snapshot?.waiting ?? JSON.parse(localStorage.getItem(WAITING_KEY) ?? "null");
+    const stored: unknown = snapshot?.waiting ?? JSON.parse(windowStorage.getItem(WAITING_KEY) ?? "null");
     if (typeof stored !== "object" || stored === null) return;
     const now = Date.now();
     for (const [id, kept] of Object.entries(stored)) {
@@ -3676,7 +3745,7 @@ export function followWaiting(): () => void {
     $effect(() => {
       const record = waitingRecord();
       try {
-        localStorage.setItem(WAITING_KEY, JSON.stringify(record));
+        windowStorage.setItem(WAITING_KEY, JSON.stringify(record));
       } catch {
         // Non-fatal: the rows come back read after a restart.
       }
@@ -5617,6 +5686,9 @@ export function reset() {
   dirtyMirror.clear();
   mirrorFlushScheduled = false;
   savedStarts.clear();
+  recordedStarts = new Map();
+  recordedLinks = new Map();
+  startsRead = false;
   desktopDetachments.clear();
   remoteDetached.clear();
   resetSessionStore();

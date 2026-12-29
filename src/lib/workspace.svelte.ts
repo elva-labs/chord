@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { closeElsewhere, isHosted, projectShowing, unhost } from "$lib/elsewhere.svelte";
 import { quickChats } from "$lib/quickChats.svelte";
 import type { SessionKind } from "$lib/sessionKind.svelte";
@@ -609,7 +610,7 @@ function save() {
       (restoring?.pending.has(wanted) || workspace.away.includes(wanted)))
     active = wanted;
   try {
-    localStorage.setItem(KEY, JSON.stringify({ open: [...open, ...workspace.leftover], active }));
+    windowStorage.setItem(KEY, JSON.stringify({ open: [...open, ...workspace.leftover], active }));
   } catch {
     // Non-fatal: the workspace simply does not survive a restart.
   }
@@ -717,7 +718,7 @@ export async function restore(): Promise<Map<string, Promise<void>>> {
   if (harnessLoad.error !== null) workspace.error = harnessLoad.error;
   let raw: string | null = null;
   try {
-    raw = localStorage.getItem(KEY);
+    raw = windowStorage.getItem(KEY);
   } catch {
     return arriving;
   }

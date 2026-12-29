@@ -4,7 +4,13 @@
   import Page from "./PresentedPage.svelte";
   import Document from "./PresentedDocument.svelte";
 
-  let { swipe, reason, row, file, files, online, place, step }: {
+  import { untrack, type Snippet } from "svelte";
+  import type { Position } from "../place.svelte";
+  let { gone, reached, point, swipe, reason, row, file, files, online, place, step }: {
+    /** The way on where the file cannot come back. */
+    gone?: Snippet;
+    reached: (state: "opening" | "waiting" | "shown") => void;
+    point: Position;
     swipe: Swipe; reason?: string; row: Presentation; file: Presented; files: Files; online: boolean; place: string; step: (by: number) => void;
   } = $props();
   let copy = $state.raw<Copy | null>(null);
@@ -16,6 +22,15 @@
   let attempt = $state(0);
   const many = $derived(row.files.length > 1);
   const what = $derived(many ? description(row).replace(/^\d+ /, "") : kind(file).toLowerCase());
+
+  const drawn = $derived(!!copy && (online || !placeholder));
+  const waits = $derived(file.kind === "unsupported" || (!drawn && (failed || checked)));
+  const shown = () => { if (!placeholder) reached("shown"); };
+  // Before the reads below begin.
+  $effect(() => {
+    const state = waits ? "waiting" : "opening";
+    untrack(() => reached(state));
+  });
 
   $effect(() => {
     void attempt;
@@ -63,24 +78,25 @@
 
 {#if file.kind === "unsupported"}
   <div class="notice">Open on the computer</div>
-{:else if copy && (online || !placeholder)}
+{:else if copy && drawn}
   {#if copy.changed}<small role="status">This file has changed since it was presented.</small>{/if}
   {#if failed}<small role="status">Couldn’t check the saved copy.</small>{/if}
   {#if file.kind === "image"}
     <div data-zoom>
-      <ZoomImage src={dataUrl(copy)} alt={file.name ?? title(row)} {step} failed={() => { copy = null; failed = true; }} />
+      <ZoomImage {point} src={dataUrl(copy)} alt={file.name ?? title(row)} {step} shown={placeholder ? undefined : shown} failed={() => { copy = null; failed = true; }} />
       {#if placeholder}<small class="loading" role="status">Loading…</small>{/if}
     </div>
   {:else if file.kind === "page"}
-    <Page html={contents(copy)} {files} id={row.id} {file} online={online && checked} {swipe} />
+    <Page {shown} {point} html={contents(copy)} {files} id={row.id} {file} online={online && checked} {swipe} />
   {:else}
-    <Document text={contents(copy)} {step} diagram={file.kind === "diagram"} {files} id={row.id} {file} online={online && checked} />
+    <Document reached={state => { if (!placeholder) reached(state); }} {point} text={contents(copy)} {step} diagram={file.kind === "diagram"} {files} id={row.id} {file} online={online && checked} />
   {/if}
 {:else if !online}
   <div class="notice" role="status">
     {#if reason && !reason.includes(" is asleep.")}<strong>{reason}</strong>{:else}
     <strong>{place} is asleep</strong>
     <small>The {what} {many ? "are" : "is"} on {place}, and {many ? "open" : "opens"} here when it wakes.</small>{/if}
+    {@render gone?.()}
   </div>
 {:else if failed}
   <div class="notice" role="alert">Couldn’t open this file.<button onclick={() => { if (stalled) smallParts = true; attempt++; }}>Try again</button></div>

@@ -266,7 +266,7 @@ test.describe("the conductor", () => {
       `Trust ${OTHER} in Claude Code? This includes folders inside it.`,
       { useInnerText: true },
     );
-    await expect(card.getByTestId("conduct-no")).toContainText("Don't trust");
+    await expect(card.getByTestId("conduct-no")).toHaveText("3Don't trust");
     await expect(page.getByTestId("session-trust")).toBeVisible();
     await expect(page.getByTestId("started-session").getByTestId("started-trust")).toBeVisible();
     await expect(card.getByTestId("conduct-trust")).toBeInViewport();
@@ -339,6 +339,40 @@ test.describe("the conductor", () => {
     expect(listed).toContain("session-2");
     expect(listed).not.toContain("session-1  ");
     expect(listed).toContain(OTHER);
+  });
+
+  test("answers nothing for what is typed after a click on the question, and Esc gives the keyboard back", async ({ page }) => {
+    const before = await page.evaluateHandle(() => document.activeElement);
+    const back = () => page.evaluate((was) => document.activeElement === was && was !== document.body, before);
+    expect(await back()).toBe(true);
+    await push(page, {
+      id: "c-1",
+      tool: "start",
+      arguments: { project: OTHER, prompt: "Fix the flaky test" },
+      session: "session-1",
+    });
+    const ask = page.getByTestId("conduct-ask");
+    await expect(page.getByTestId("conduct-once")).not.toHaveAttribute("aria-disabled", "true");
+    await page.getByTestId("conduct-allow").hover();
+    await page.locator("#conduct-ask-what").click();
+    await expect(ask).toBeFocused();
+    await page.keyboard.type("not now");
+    await page.keyboard.press("Enter");
+    await expect(ask).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect.poll(back).toBe(true);
+    await expect(ask).toBeVisible();
+    expect(await answers(page)).toHaveLength(0);
+    // From an answer too.
+    await page.getByTestId("conduct-no").focus();
+    await page.keyboard.press("Escape");
+    await expect.poll(back).toBe(true);
+    await expect(ask).toBeVisible();
+    // The digits count from the card.
+    await page.locator("#conduct-ask-what").click();
+    await page.keyboard.press("3");
+    await expect(ask).toHaveCount(0);
+    await expect(rows(page)).toHaveCount(1);
   });
 
   test("starts a session in its own project without asking, and asks for another open project", async ({
@@ -1247,7 +1281,7 @@ test.describe("a round of review past the workflow's limit", () => {
       "Review has run twice on Fix the cache, as many times as the workflow allows. Allow another round?",
     );
     await expect(page.getByTestId("conduct-allow-round")).toHaveText("1Allow one more");
-    await expect(page.getByTestId("conduct-no")).toHaveText("2Stop here");
+    await expect(page.getByTestId("conduct-no")).toHaveText("3Stop here");
     await expect(ask).toContainText("Look once more");
     await expect(page.getByTestId("conduct-allow")).toHaveCount(0);
     await page.getByTestId("conduct-allow-round").click();

@@ -225,6 +225,7 @@ pub mod watch;
     not(target_env = "musl")
 ))]
 pub mod web_images;
+pub mod window_records;
 pub mod work_snapshot;
 pub mod work_state;
 pub mod workflow;

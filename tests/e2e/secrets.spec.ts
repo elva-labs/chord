@@ -626,6 +626,33 @@ test.describe("an ask in a terminal session", () => {
     await valueNowhere(page);
   });
 
+  test("passes the keyboard to the next ask's card, or back, when one goes by itself", async ({ page }) => {
+    const inAgent = () => page.evaluate(() => document.activeElement?.closest("[data-pane='agent']") != null);
+    await expect.poll(inAgent).toBe(true);
+    await ask(page, { id: "s-1", name: "FIRST", session: "session-1" });
+    await ask(page, { id: "s-2", name: "SECOND", session: "session-1" });
+    const cancel = (id: string) =>
+      page.evaluate((id) => (window as unknown as { __secretCancel: (id: string) => void }).__secretCancel(id), id);
+    const card = page.getByTestId("secret-ask");
+    const decline = page.getByTestId("secret-decline");
+    await expect(page.getByTestId("secret-name")).toContainText("FIRST");
+    await expect(decline).not.toHaveAttribute("aria-disabled", "true");
+    await decline.focus();
+    await cancel("s-1");
+    await expect(page.getByTestId("secret-name")).toContainText("SECOND");
+    await expect(card).toBeFocused();
+    await expect(decline).not.toHaveAttribute("aria-disabled", "true");
+    await page.keyboard.press("Space");
+    await page.keyboard.press("Enter");
+    await expect(card).toBeFocused();
+    await expect(card).toHaveCount(1);
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByTestId("secret-field")).toBeFocused();
+    await cancel("s-2");
+    await expect(card).toHaveCount(0);
+    await expect.poll(inAgent).toBe(true);
+  });
+
   test("says where a remote session's value goes", async ({ page }) => {
     await page.evaluate(() =>
       (window as unknown as { __setRelay: (read: unknown) => void }).__setRelay({

@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { untrack } from "svelte";
 import { core } from "$lib/core";
 import { onRunMoved } from "$lib/runs.svelte";
@@ -54,7 +55,7 @@ const differ = (a: string[], b: string[]) => without(a, b).length > 0 || without
 
 function save() {
   try {
-    localStorage.setItem(KEY, JSON.stringify(leads.known));
+    windowStorage.setItem(KEY, JSON.stringify(leads.known));
   } catch {
     // Non-fatal: a window that comes back takes the agents as they are then
     // for known.
@@ -67,7 +68,7 @@ export function loadTeamNews() {
   leads.known = {};
   leads.now = {};
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(KEY) ?? "{}");
+    const stored: unknown = JSON.parse(windowStorage.getItem(KEY) ?? "{}");
     if (typeof stored !== "object" || stored === null) return;
     for (const [token, entry] of Object.entries(stored)) {
       const { team, agents } = (entry ?? {}) as Record<string, unknown>;

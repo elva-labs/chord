@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import type { SessionStoreData } from "$lib/core";
 
 /** Whole-value storage shared with older windows. The previous window view
@@ -6,7 +7,7 @@ import type { SessionStoreData } from "$lib/core";
 const previousView = new Map<string, string | null>();
 
 export function readSessionValue(key: string): string | null {
-  const text = localStorage.getItem(key);
+  const text = windowStorage.getItem(key);
   previousView.set(key, text);
   return text;
 }
@@ -45,7 +46,7 @@ function mergeUnchangedDomains(before: unknown, ours: unknown, theirs: unknown):
 
 export function writeSessionValue(key: string, value: unknown, merge = mergeUnchangedDomains): void {
   // Read at the write boundary: a storage event may still be queued.
-  const latest = localStorage.getItem(key);
+  const latest = windowStorage.getItem(key);
   const before = previousView.get(key);
   const intended = JSON.stringify(value);
   let next = value;
@@ -57,7 +58,7 @@ export function writeSessionValue(key: string, value: unknown, merge = mergeUnch
     }
   }
   const text = next === value ? intended : JSON.stringify(next);
-  if (text !== latest) localStorage.setItem(key, text);
+  if (text !== latest) windowStorage.setItem(key, text);
   previousView.set(key, intended);
 }
 

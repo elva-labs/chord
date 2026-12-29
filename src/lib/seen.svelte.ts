@@ -1,8 +1,7 @@
 /**
  * The sessions in the order they were last on screen, the latest first,
  * which go to lists them by. Kept by token, which a session keeps through a
- * restart and on every machine, in the app's local storage, which every
- * window of the app shares.
+ * restart and on every machine, among the window's records.
  *
  * A session stepped to counts once it stays on screen for `STOPS_AFTER`, or
  * once anything but another step takes its place. One stepped past does not.
@@ -11,6 +10,8 @@
  * answers what it asks, or opens it from Earlier, there.
  * Only the `MOST_KEPT` seen most recently are kept.
  */
+
+import { windowStorage } from "$lib/windowStorage";
 
 const KEY = "chord.seenSessions";
 /** How many sessions the storage keeps. */
@@ -32,8 +33,8 @@ let first = false;
 
 /** Where the order is kept. Nothing else here reads or writes it. */
 const kept = {
-  read: () => localStorage.getItem(KEY),
-  write: (text: string) => localStorage.setItem(KEY, text),
+  read: () => windowStorage.getItem(KEY),
+  write: (text: string) => windowStorage.setItem(KEY, text),
 };
 
 /** The session on screen in this window, counted or not. */

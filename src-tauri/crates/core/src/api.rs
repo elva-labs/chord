@@ -204,6 +204,7 @@ pub struct Core {
     reviewer_keys: Arc<crate::reviewer::services::Keys>,
     /// The machine's session store, none without a home directory.
     session_store: Option<Arc<crate::session_store::SessionStore>>,
+    window_records: Option<crate::window_records::WindowRecords>,
     /// Goal requests and engines' reports, in order per conversation.
     goal_lanes: Arc<crate::goals::Lanes>,
     /// Chord's goal loop, which hears the integrated sessions' turns.
@@ -786,6 +787,9 @@ impl Core {
             settings,
             secrets,
             session_store,
+            window_records: home
+                .as_deref()
+                .map(crate::window_records::WindowRecords::new),
             goal_lanes,
             goal_loop,
             reviews,
@@ -1192,6 +1196,24 @@ impl Core {
         self.session_store
             .as_ref()
             .ok_or_else(|| "no home directory".to_string())
+    }
+
+    fn window_records(&self) -> Result<&crate::window_records::WindowRecords, String> {
+        self.window_records
+            .as_ref()
+            .ok_or_else(|| "no home directory".to_string())
+    }
+
+    /// What the app's window on this machine remembers, by its own keys.
+    /// Only that window reads and writes it, so no request from another
+    /// machine reaches it.
+    pub fn window_records_read(&self) -> Result<crate::window_records::Read, String> {
+        self.window_records()?.read()
+    }
+
+    /// Writes some of them, and answers once they are on disk.
+    pub fn window_records_write(&self, write: &crate::window_records::Write) -> Result<(), String> {
+        self.window_records()?.write(write)
     }
 
     /// Reads this machine's session store without creating a file.
@@ -4913,7 +4935,10 @@ impl Core {
         let Some((records, ctx)) = self.records(&registry, agent, config_dir) else {
             return Ok(None);
         };
-        let mut history = records.history(&ctx, project, cwd, session)?;
+        let mut history = crate::acp::results::with_history(
+            &crate::acp::results::file(ctx.home, agent, session),
+            records.history(&ctx, project, cwd, session),
+        )?;
         self.history_senders(&mut history);
         self.history_written(&mut history);
         if crate::conversation_policy::ENABLED && registry.manifest_hash(agent).is_some() {
@@ -4938,7 +4963,10 @@ impl Core {
             return Ok(None);
         };
         ctx.images_apart = true;
-        let mut history = records.history(&ctx, project, cwd, session)?;
+        let mut history = crate::acp::results::with_history(
+            &crate::acp::results::file(ctx.home, agent, session),
+            records.history(&ctx, project, cwd, session),
+        )?;
         self.history_senders(&mut history);
         self.history_written(&mut history);
         if crate::conversation_policy::ENABLED && registry.manifest_hash(agent).is_some() {
@@ -8139,6 +8167,7 @@ pub(crate) mod tests {
                 home,
                 Arc::new(Recorder::default()),
             ))),
+            window_records: Some(crate::window_records::WindowRecords::new(home)),
             goal_lanes,
             goal_loop,
             reviews: None,

@@ -650,7 +650,8 @@ first. When a repaired link puts a conversation between two saved scopes,
 the phone keeps the newer side and offers earlier messages. Paging up
 reads the missing conversations and then the older messages in order.
 While the reader is scrolled up, the phone keeps both sides until a later
-catch-up with the reader at the foot, or the next opening.
+catch-up with the reader at the foot, or the next opening. Unlocking
+while the conversation is still open keeps the same message in view.
 
 Paging up starts in the conversation that holds the `before` cursor.
 When the computer cannot read that conversation, the phone shows the
@@ -1396,6 +1397,34 @@ Use **Media** in the conversation’s menu to see the latest presentations
 first. A row from another day includes the date. An older computer needs
 an update to show Media.
 
+Unlocking returns to the open file, even when the phone had to restart
+Chord. The viewer remembers the file number, reading position and zoom.
+Back returns to the conversation, or to **Media** when you opened the
+file there. A refresh of either list leaves the viewer open. When a file
+cannot be read, the viewer says so and stays open. Tapping a notification
+opens its destination instead.
+
+When the computer has been removed from your account, or the session is
+gone from it, the viewer and **Media** say so and offer **Go to
+sessions**. A file that ended the app before it could be shown again is
+left closed at the next start, and Chord opens the session or **Media**
+under it.
+
+The phone also remembers open sheets, Settings pages and where you were
+writing a draft. A sheet or a menu comes back only after a lock or a
+restart. One that a question takes the place of, or whose session leaves
+the list, stays closed. For half a second after a question has gone from
+the screen, only the bar at the top takes taps, so a quick second tap
+does not press what took its place. After an unlock nothing takes taps
+for the same half second.
+
+It keeps identifiers and positions in the web view. Opening something
+else is written at once, and a position at least every 300 milliseconds
+while you scroll or zoom and before the app is hidden or locked.
+It reads the file again from the saved copy or the computer and the draft
+from [sealed storage](#privacy). Signing out or removing the screen lock
+clears the remembered place.
+
 The phone keeps up to 64 previews in memory per open conversation,
 totalling at most 6 MiB of base64 data. Opening a file pauses background
 previews until the viewer closes. The viewer shows **Loading…** over the
@@ -1493,11 +1522,10 @@ blank and a line below the page says when something could not load.
 Pages use the browser’s own layout, SVG, canvas and event handling.
 External scripts do not load. Closing the viewer removes the frame.
 A loop or excessive memory use can freeze or stop the app. Force quit
-it if necessary. The phone remembers the last running page’s presentation
-identifier and file number while the viewer is visible. Hiding or
-closing the viewer clears that record. Returning to the page restores
-it. If the app stops while the record is present, the same page opens
-with scripts off. Choose **Run scripts** to
+it if necessary. A separate record marks a page running scripts while
+it is visible. Hiding or closing the viewer clears that mark. If the app
+stops with the mark in place, the page opens with scripts off.
+Choose **Run scripts** to
 try again. With scripts off the page shows only static markup, without
 folder files or the viewer’s zoom gestures. [Privacy](#privacy) describes
 what scripts can access.

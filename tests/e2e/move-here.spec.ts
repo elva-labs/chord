@@ -426,7 +426,10 @@ test("a move waits for the turn there, can be cancelled, and Move now interrupts
   await page.getByTestId("move-now").click();
   await expect(page.getByTestId("moved-here").filter({ visible: true })).toBeVisible();
   const holds = (await named(page, "sessionHold")).map(([, , request]) => request as { now?: boolean });
-  expect(holds.filter((request) => request.now)).toHaveLength(2);
+  expect(holds.filter((request) => request.now)).toEqual([
+    expect.objectContaining({ takesCommandResults: true }),
+    expect.objectContaining({ takesCommandResults: true }),
+  ]);
 });
 
 const leftOut = {

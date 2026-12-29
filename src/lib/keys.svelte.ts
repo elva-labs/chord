@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import type { KeyChord, StoredKeyChord } from "$lib/core";
 import { isMac } from "$lib/platform";
 import { persist } from "$lib/persist";
@@ -644,7 +645,7 @@ function followedPreset(stored: Partial<Keymap>): PresetName {
 export function loadKeys() {
   let raw: string | null = null;
   try {
-    raw = localStorage.getItem(KEY);
+    raw = windowStorage.getItem(KEY);
   } catch {
     return;
   }
@@ -724,7 +725,7 @@ export function storedTable(table: Partial<Keymap>): Record<string, StoredKeyCho
 
 function remember() {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ bindings: storedTable(keys.bindings) }));
+    windowStorage.setItem(KEY, JSON.stringify({ bindings: storedTable(keys.bindings) }));
   } catch {
     // Non-fatal: the next start uses the default until the core answers.
   }

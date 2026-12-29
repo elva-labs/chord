@@ -153,6 +153,12 @@ separate record of move questions and failures. Without a choice, Chord
 applies the usual rules for resuming a conversation. The local sync mirror
 names the device ids this machine had before, which older versions preserve.
 
+Chord keeps ACP command results beside the message queue, by harness
+and conversation. Earlier versions ignore that record. During a move
+the destination advertises support for command results in an optional
+field. Without it, the source leaves results out of the transfer and
+keeps them with a warning.
+
 The desktop snapshot can include starters by conversation id. Older
 versions ignore these and can replace the snapshot without them. The
 desktop rebuilds the list from its own records. The local sync mirror
@@ -202,9 +208,10 @@ is tried out without a tag.
 
 ## The databases
 
-The runs of teams and the notes sessions keep are each a database of
-Chord's own, used by every Chord on the machine: the app, its daemon, and
-the tool server of each session. An app that has been updated and a session
+The runs of teams, the notes sessions keep and the window's records are each
+a database of Chord's own. The runs and the notes are used by every Chord on
+the machine: the app, its daemon, and the tool server of each session. The
+window's records are used by the app alone. An app that has been updated and a session
 started before it have the same database open, and so do a pre-release and
 the stable app.
 
@@ -253,6 +260,79 @@ can be written and read. They also hold a digest of each migration and of
 the tables it leaves, so they fail when a migration is edited or the tables
 change without a new one. The failure prints the line to record for a new
 migration.
+
+### The window's records
+
+`window.db` keeps what the window remembers that grows with the user's
+sessions, one text for each key. Only the main window of the installed app
+uses it. A development window keeps everything in its own local storage.
+
+A key found in local storage that belongs in the database is taken in when
+the window starts. It is joined with what the database has, written there
+with a digest of the text it came from, and removed from local storage once
+the write is on disk. A start that was interrupted between these steps
+finishes them at the next one, and the digest keeps a text from being taken
+in twice. A text that does not parse gives way to one that does. When a
+write fails, the window says so once and tries again while it is open. When
+local storage refuses a small key, that key moves to the database too.
+
+When the database cannot be read, the window asks three times, for about ten
+seconds in all. It then starts without its records, says so, and marks the
+run in local storage, where that run keeps what it writes. Such a run brings
+no session back to its starter and changes no mark of whose a session is. The
+next start that can read the database joins what the marked run wrote with
+it, and replaces no record the database has.
+
+A damaged database is set aside in the same folder as
+`window.damaged-<time>.db`, and a new one is begun. The user is told once.
+What each session started then comes back from the session store as below.
+What only the database had, such as what sessions presented, does not. A
+database that is gone, or cut to nothing, is begun anew in the same way, and
+the user is told where the window had kept records before.
+
+Each running copy of the app reads the database once, when its window
+starts, and writes a changed key whole. Two copies open at once, such as a
+pre-release beside the stable app, therefore overwrite each other's keys,
+and the last one to write a key wins. Names and session tokens are safe in
+the session store. What sessions presented, briefings and workflow runs are
+not, so only one copy should be open at a time.
+
+A version from before the database does not read it. It starts with the
+sessions, names and tokens it gets from the session store, and with the
+projects, layout and looks in local storage. It does not have what sessions
+presented, briefings not yet delivered, the worktrees and workflow runs of
+each starter, or the lists the session tools go by, so an agent cannot
+reach the sessions it started before. What that version writes is joined in
+when a version with the database runs again, and nothing in the database is
+lost in between.
+
+The list of what each session started decides which sessions an agent may
+read, write to and stop. The sessions pane and the count of running sessions
+go by the same list, for sessions on this machine and on others, so an open
+session its starter cannot reach stands as a row of its own and is not
+counted under the starter. A session started from another computer is drawn
+by what its machine has on record, which gives no agent here control of it.
+
+The session store keeps a mark beside each started session that says whether
+it is still its starter's. The mark is taken away when the starter stops the
+session or lets go of it, and when the user takes it up, which is to have it
+open while no starter holds it. One the user took up is also marked as the
+user's own and stays among their sessions after it closes. Where the list is
+older than the marks, the marks win. Where the list is gone, it is filled in
+from them. Links the core works out from its usage log only sort the history.
+
+A version from before the marks does not write them, and removes the ones it
+finds. Links that are missing from the list when such a version was the last
+to run stay missing, also those a full local storage lost: nothing tells a
+session whose link was lost from one the user has taken up since, so none is
+handed back to an agent. An open one becomes the user's. A finished one is
+still drawn in its starter's history, but the starter cannot read it, write
+to it or resume it. The user can open it, and it is then the user's.
+
+A link that is whole stands. Opening a linked session by hand leaves it its
+starter's, also when that was done in a version that does not read the
+database, whose tools called the session the user's. When a version with the
+database runs again, the starter can read, write to and stop it as before.
 
 ## The protocol between the desktop and the daemon
 

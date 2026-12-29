@@ -1,4 +1,7 @@
 import { ACCOUNT_PAGES } from "$lib/accountPages";
+import type { WindowRecordsRead, WindowRecordsWrite } from "$lib/windowStorage";
+
+export type { WindowRecordsRead, WindowRecordsWrite } from "$lib/windowStorage";
 
 /**
  * The shapes the Rust core speaks in, and the `Core` interface that names
@@ -3707,7 +3710,7 @@ export type MovedBack =
     device id an offer to it names, before it is given a claim; then how
     far it is, and how it ended. `older` and `server` cannot take one in. */
 export type TakenIn =
-  | { state: "checks"; device: string; checks: ContinueChecks | null; prerequisites?: ContinueCheckLine[]; signedOut?: boolean; notesOn?: boolean; takesMessages?: boolean; takesNotes?: boolean }
+  | { state: "checks"; device: string; checks: ContinueChecks | null; prerequisites?: ContinueCheckLine[]; signedOut?: boolean; notesOn?: boolean; takesMessages?: boolean; takesCommandResults?: boolean; takesNotes?: boolean }
   | { state: "working"; progress: ContinueProgress | null; late: boolean }
   | { state: "ended"; outcome: ContinueOutcome }
   | { state: "failed"; reason: string }
@@ -4287,7 +4290,7 @@ export interface SessionStoreData {
   /** Conversations identified by the serving core's usage logs. */
   usageStarters?: string[];
   usageOwners?: Record<string, string>;
-  desktop?: { rows: unknown; waiting: unknown; models?: unknown; starters?: Record<string, string>; detached?: Record<string, string>; remoteDetached?: Record<string, Record<string, string>> };
+  desktop?: { rows: unknown; waiting: unknown; models?: unknown; starters?: Record<string, string>; links?: Record<string, boolean>; detached?: Record<string, string>; remoteDetached?: Record<string, Record<string, string>> };
   continuations?: Record<string, SessionContinuation>;
   sessionLogins?: Record<string, SessionLogin>;
   version?: number;
@@ -5228,6 +5231,11 @@ export interface Core {
   /** The settings file was there and is gone: the window hands over the
       settings it holds. A core that cannot say leaves it out. */
   onSettingsMissing?(handler: () => void): Promise<() => void>;
+  /** What this window remembers, kept by the core of its own machine. A
+      core that keeps none leaves both out. */
+  windowRecordsRead?(): Promise<WindowRecordsRead>;
+  /** Writes some of it, all or none, and answers once it is on disk. */
+  windowRecordsWrite?(write: WindowRecordsWrite): Promise<void>;
   /** Reads the session store of the core owning `project` (empty string for
       the local machine, `chord://<machine>/...` for a remote machine). */
   sessionLogin(project: string, request: SessionLoginRequest): Promise<SessionLogin>;
@@ -5366,7 +5374,7 @@ export interface Core {
   accountStayHere(token: string): Promise<void>;
   /** Holds a session for a move: one on the host of `project` for this
       machine, or this machine's own for the device `target`. */
-  sessionHold(project: string, request: { token: string; claim: string; target?: string; now?: boolean; cancel?: boolean; renew?: boolean; check?: boolean; reportsFailure?: boolean; takesMessages?: boolean; takesNotes?: boolean }):
+  sessionHold(project: string, request: { token: string; claim: string; target?: string; now?: boolean; cancel?: boolean; renew?: boolean; check?: boolean; reportsFailure?: boolean; takesMessages?: boolean; takesCommandResults?: boolean; takesNotes?: boolean }):
     Promise<{ state: "held" | "waiting" | "uploading" | "released" | "moved" | "legacy" | "ready"; reportsFailure?: boolean } | { state: "failed"; reason: string }>;
   /** Asks the machine `host` to take in a session of this one, or how far
       it is. */
