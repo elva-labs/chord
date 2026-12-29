@@ -22,6 +22,7 @@ import {
   quotedStarted,
   sendLine,
   startedDetail,
+  isDone,
   startedCounts,
   sessionState,
   stateWord,
@@ -735,6 +736,21 @@ describe("the board for any session", () => {
     other.status = "exited";
     expect(startedDetail(starter, other, now)).toBe("two · ended, now");
     expect(startedCounts([work, review, other])).toEqual({ running: 1, asking: 1, done: 1 });
+  });
+
+  it("counts a resumed one as done until a turn begins in it, where its rest is told", () => {
+    const starter = live(A, "pty-1", "sid-1");
+    const resumed = startedIn(A, starter, "pty-2", "sid-2");
+    resumed.exact = true;
+    expect(isDone(resumed)).toBe(false);
+    resumed.resumedFrom = "sid-2";
+    expect(isDone(resumed)).toBe(true);
+    resumed.exact = false;
+    expect(isDone(resumed)).toBe(false);
+    resumed.exact = true;
+    resumed.turns = 1;
+    resumed.working = true;
+    expect(isDone(resumed)).toBe(false);
   });
 
   it("cuts a long name to what a row holds, and quotes it with what is unseen written out", () => {

@@ -269,7 +269,7 @@ test("closing the floating chat returns to the project and keeps its terminal", 
   await startNew(page);
   await expect(page.locator(`${AGENT} [data-terminal]:visible`)).toBeVisible();
   await line(page).click();
-  await page.getByRole("button", { name: "Put away" }).click();
+  await page.getByRole("button", { name: "Close", exact: true }).click();
   await expect(page.locator(`${AGENT} [data-terminal]:visible`)).toBeVisible();
   await expect(page.getByTestId("chat-readout")).toBeHidden();
 });
