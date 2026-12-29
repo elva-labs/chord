@@ -6,6 +6,8 @@
   import { agoWords as accountAgo, ACCOUNT_SHOWN, countMachines, isPhone, machineLine, newKeyAfterRemoval, phonesToRemoveWith, removeMachine } from "$lib/chordAccount.svelte";
   import { listWords } from "$lib/accountChanges";
   import AccountAddPhone from "./AccountAddPhone.svelte";
+  import AccountPhoneAsks from "./AccountPhoneAsks.svelte";
+  import AccountRequests from "./AccountRequests.svelte";
   import { onMount, tick, untrack } from "svelte";
   import { type AccountMachine, type RelayMachine } from "$lib/core";
   import { agoWords } from "$lib/elsewhere.svelte";
@@ -67,11 +69,6 @@
 
   $effect(() => {
     if (signedIn) void loadMachines();
-  });
-
-  // Follow the code to its request while the instructions are on screen.
-  $effect(() => {
-    if (adding && phoneStatus === "request") openChordAccount();
   });
 
   let devices = $derived(signedIn ? chordAccount.machines ?? [] : []);
@@ -896,6 +893,9 @@
             </p>
           </div>
         {/if}
+        {#if signedIn && phoneStatus !== undefined && !["open", "expired", "unsupported"].includes(phoneStatus)}
+          <div class="s-wrap" {@attach fromAction(revealInstructions)}><AccountPhoneAsks {now} /></div>
+        {/if}
         {#if signedIn}
           <button class="s-row s-add" onclick={() => (adding = !adding)} aria-expanded={adding} data-testid="add-device">
             <span class="s-name">Add a computer, server or phone…</span>
@@ -917,9 +917,13 @@
         <p class="s-after bad" role="alert" data-testid="machines-error">{chordAccount.machinesError}</p>
       {/if}
       {#if phoneStatus === "open"}
-        <p class="s-after" data-testid="phone-after">The code only lets a phone ask. Check the digits in Chord account before adding it.</p>
+        <p class="s-after" data-testid="phone-after">The code only lets a phone ask. Check the digits here before adding it.</p>
       {/if}
     </div>
+  {/if}
+
+  {#if signedIn && (overview.requests.length > 0 || overview.answers.length > 0)}
+    <div class="s-grp" {@attach fromAction(revealInstructions)}><AccountRequests {now} /></div>
   {/if}
 
   {#if connectedRelay}
