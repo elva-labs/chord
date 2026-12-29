@@ -138,6 +138,7 @@ it("only the last read of the offers counts", async () => {
   const of = (folder: string) => ({ conversation: "c", run: "r", folder, offers: [{ ...offer(CI), index: 0 }] });
   const reads = [store.read(fake.phone), store.read(fake.phone)];
   answers[1](of("/new"));
+  await reads[1];
   answers[0](of("/old"));
   await Promise.all(reads);
   expect(store.look("b1", CI)).toMatchObject({ folder: "/new" });

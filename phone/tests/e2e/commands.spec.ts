@@ -120,7 +120,8 @@ test("a tap beside a mark is the nearest one's", async ({ page }) => {
   await open(page);
   await rested(page);
   const box = (await marks(page).nth(1).boundingBox())!;
-  await page.touchscreen.tap(box.x + box.width / 2 + 19, box.y + box.height / 2);
+  // A mouse, since an engine may move a touch to a button near it by itself.
+  await page.mouse.click(box.x + box.width / 2 + 19, box.y + box.height / 2);
   await expect(page.getByTestId("command-whole")).toHaveText(CI);
   await page.getByTestId("command-cancel").click({ force: true });
   await expect(sheet(page)).toBeVisible();
@@ -128,7 +129,7 @@ test("a tap beside a mark is the nearest one's", async ({ page }) => {
   await page.getByTestId("command-cancel").click();
   await expect(sheet(page)).toHaveCount(0);
   await rested(page);
-  await page.touchscreen.tap(box.x + box.width / 2 + 60, box.y + box.height / 2);
+  await page.mouse.click(box.x + box.width / 2 + 60, box.y + box.height / 2);
   await page.clock.runFor(300);
   await expect(sheet(page)).toHaveCount(0);
 });
@@ -308,6 +309,10 @@ test("a running command is stopped, says when it has gone quiet, and what is kno
   await look(page, LOGIN);
   await expect(page.getByTestId("command-note")).toHaveText("This is already running.");
   await page.keyboard.press("Escape");
+  // Before the page says that it is away as well.
+  await setSessions(page, gone());
+  await expect(page.getByTestId("stop-command")).toHaveCount(0);
+  await expect(says(page)).toHaveText("Running");
   await lose(page);
   await expect(says(page)).toHaveText("Was running when studio went away");
   await expect(page.getByTestId("stop-command")).toHaveCount(0);
