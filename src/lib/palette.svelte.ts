@@ -1,7 +1,7 @@
 import { loginLabel, folderForAccount, resolveChoices } from "$lib/logins.svelte";
 import { tick } from "svelte";
 import { asksThere } from "$lib/accountThere";
-import { ACTIONS, chordFor, describe, type ActionKey } from "$lib/keys.svelte";
+import { ACTIONS, chordFor, describe, inMode, type ActionKey } from "$lib/keys.svelte";
 import { wasMoved } from "$lib/earlier.svelte";
 import { seenAt } from "$lib/seen.svelte";
 import { elsewhere } from "$lib/elsewhere.svelte";
@@ -809,6 +809,12 @@ export function goToItems(query: string): PaletteItem[] {
   return first ? [...shown, ...rows, ...earlier, ...talks, ...projects] : [...rows, ...earlier, ...talks, ...projects, ...shown];
 }
 
+/** An action's chord as the window's mode has it: none for the one of a new
+    session and a new untitled file that the chord they share is not now. */
+function chordNow(action: ActionKey): string {
+  return inMode(action, layout.mode === "editing") === action ? describe(chordFor(action)) : "";
+}
+
 /** The commands a query leaves: the jump to who needs you, then the ones
     with no chord, then every action the keys can do. */
 export function commandItems(query: string): PaletteItem[] {
@@ -836,16 +842,19 @@ export function commandItems(query: string): PaletteItem[] {
   // Nothing new starts in the orchestrator folder, so with it on screen
   // only New session is offered, which asks for the project.
   const here = startsIn(onScreen()) ? onScreen() : null;
+  // The chord that starts a session is on the command that does the same.
+  const start = chordNow("session.new");
+  const known = projectForNew() !== null;
   const other = here === null ? null : otherWay(here);
   const view = viewCommand();
   const wrapping = wrapCommand();
   const move = moveCommand();
   const commands: PaletteItem[] = [
-    ...(workspace.open.length === 0 ? [] : [command("new", COMMAND_LABELS.new)]),
+    ...(workspace.open.length === 0 ? [] : [command("new", COMMAND_LABELS.new, known ? "" : start)]),
     ...(chats.dir === null ? [] : [command("newChat", "New chat")]),
     ...(here === null
       ? []
-      : [command("newHere", `${COMMAND_LABELS.new} in ${projectLabel(here)}`)]),
+      : [command("newHere", `${COMMAND_LABELS.new} in ${projectLabel(here)}`, known ? start : "")]),
     // The other way from New session's, for one session in the project on
     // screen, alone.
     ...(other === null
@@ -880,7 +889,7 @@ export function commandItems(query: string): PaletteItem[] {
   ];
   const actions = ACTIONS.filter(
     ({ key }) =>
-      key !== "palette" && key !== "session.attention" && key !== "editor.wrap" &&
+      key !== "palette" && key !== "session.attention" && key !== "session.new" && key !== "editor.wrap" &&
       (key !== "chat.new" || chats.dir !== null),
   ).map(({ key, label }): PaletteItem => ({
     kind: "action",
@@ -888,7 +897,7 @@ export function commandItems(query: string): PaletteItem[] {
     label,
     group: null,
     action: key,
-    chord: describe(chordFor(key)),
+    chord: chordNow(key),
   }));
   const app = [attention, ...commands, ...actions];
   const taken = new Set(app.map((item) => normal(item.label)));

@@ -146,7 +146,7 @@ test.describe("starting an untitled file", () => {
     await expect(page.getByTestId("editor-tab")).toHaveCount(1);
   });
 
-  test("opens one on the chord from the tree, and from agent mode flips to the editor", async ({ page }) => {
+  test("opens one on the chord from the tree, where in agent mode the chord asks for a session", async ({ page }) => {
     await treeRow(page, "README.md").click();
     await expect(page.locator(TREE)).toBeFocused();
     await page.keyboard.press(`${MOD}+n`);
@@ -160,6 +160,14 @@ test.describe("starting an untitled file", () => {
     await page.keyboard.press(`${MOD}+3`);
     await expect(page.getByTestId("status-bar")).toHaveAttribute("data-focus", "changes");
     await page.keyboard.press(`${MOD}+n`);
+    await expect(page.getByTestId("palette")).toHaveAttribute("data-mode", "new");
+    await expect(page.getByTestId("shell")).toHaveAttribute("data-mode", "working");
+    await page.keyboard.press("Escape");
+
+    // The command starts a file from there, in the editor.
+    await page.keyboard.press(`${MOD}+Shift+P`);
+    await page.keyboard.type("new untitled");
+    await page.keyboard.press("Enter");
     await expect(page.getByTestId("shell")).toHaveAttribute("data-mode", "editing");
     await expect(tab(page, "Untitled 2")).toHaveAttribute("aria-selected", "true");
     await expect(page.locator(".cm-content")).toBeFocused();

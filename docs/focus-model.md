@@ -36,7 +36,7 @@ may hold <kbd>Ctrl</kbd> on macOS too. The default preset:
 | <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>A</kbd>                              | Changed files or all files                                  |
 | <kbd>Cmd</kbd><kbd>F</kbd>                                              | Filter files, when a list pane has focus; find in the file, when the editor has it; find in the conversation, in an in-Chord session's pane |
 | <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>F</kbd>                              | Search in files                                             |
-| <kbd>Cmd</kbd><kbd>N</kbd>                                              | A new untitled file in the editor, from either mode         |
+| <kbd>Cmd</kbd><kbd>N</kbd>                                              | In agent mode, a new session in the project on screen; in the editor, a new untitled file |
 | <kbd>Alt</kbd><kbd>Cmd</kbd><kbd>N</kbd>                                | A new file in the tree, in editor mode                      |
 | <kbd>Cmd</kbd><kbd>S</kbd>                                              | Save the file in front, in editor mode                      |
 | <kbd>Cmd</kbd><kbd>W</kbd>                                              | Close what is in front: see [closing](#closing-what-is-in-front) |
@@ -55,6 +55,13 @@ emulator, and cycling the theme is
 for a new shell and the theme on <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>T</kbd>
 is read with the theme on <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>D</kbd> and the
 new shell on <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>T</kbd>.
+
+A new session and a new untitled file are the only two actions that may have
+one shortcut. The mode of the window decides which of them it is. Give either
+another shortcut in the settings and both work in both modes. A stored table
+with no shortcut for a new session keeps every shortcut it has: a new session
+is given <kbd>Cmd</kbd><kbd>N</kbd>, or, where another action has that,
+<kbd>Cmd</kbd><kbd>N</kbd> with <kbd>Shift</kbd> or <kbd>Alt</kbd> added.
 
 Unbound <kbd>Cmd</kbd> shortcuts pass through rather than being swallowed.
 
@@ -213,9 +220,12 @@ the plugin, which opens its page, an address or a new session's card; when
 the plugin is not running or does not answer, the status bar says so.
 
 **A new session** is asked for in the same field. It is the one way a session
-is started: the + in the sessions pane, a project's New session, the agent
-pane's button and the commands all open it here. First the project, unless
-it is known or only one is open: the one on screen above the others, then by
+is started: <kbd>Cmd</kbd><kbd>N</kbd> in agent mode, the + in the sessions
+pane, a project's New session, the agent pane's button and the commands all
+open it here. <kbd>Cmd</kbd><kbd>N</kbd> and the + take the project on
+screen, and <kbd>Backspace</kbd> takes it out to pick another. With no
+project on screen, or the orchestrator's folder or a chat there, the project
+is asked first, unless only one is open: the one on screen above the others, then by
 when they were last used. With the project known, one line reads `New
 session` with what it starts on, such as `Claude Code · Work`, and
 <kbd>Enter</kbd> starts it: the project's account and its workflow, else the
@@ -274,15 +284,16 @@ agent; with text in the field they move the caret in it.
 
 <kbd>Escape</kbd> puts the palette away from any step, and so does the shortcut
 of the list that is up: <kbd>Cmd</kbd><kbd>P</kbd> for go to,
-<kbd>Shift</kbd><kbd>Cmd</kbd><kbd>P</kbd> for the commands and a new session.
-The other shortcut switches to its list. The keyboard goes back where it was.
+<kbd>Shift</kbd><kbd>Cmd</kbd><kbd>P</kbd> for the commands and a new session,
+and <kbd>Cmd</kbd><kbd>N</kbd> in agent mode for a new session. The other
+shortcuts switch to their lists. Holding one down opens its list once. The keyboard goes back where it was.
 While the palette is up it has the keyboard and no other shortcut reaches past
 it, except that Settings opened from the app's menu puts the palette away
 first.
 
 While a dialog, or an agent's question over the window, is up, neither
 shortcut opens a palette and <kbd>Cmd</kbd><kbd>.</kbd> does nothing, so the keyboard stays
-where the dialog has it. A new shell, a new untitled file and the shortcut to
+where the dialog has it. A new session, a new shell, a new untitled file and the shortcut to
 the status bar do nothing either while a dialog or a question in a strip
 holds the keyboard.
 Answering the question gives the keyboard back to
@@ -697,12 +708,14 @@ only in editor mode; outside it it reaches the menu as from anywhere else.
 Close closes the tab in front from anywhere in editor mode, as
 [closing what is in front](#closing-what-is-in-front) says.
 
-A new untitled file, <kbd>Cmd</kbd><kbd>N</kbd>, is the app's in either
-mode and from anywhere on macOS, a terminal included, since a terminal has
-no use for Cmd. On Windows and Linux a terminal keeps
+<kbd>Cmd</kbd><kbd>N</kbd> starts an untitled file in the editor and a
+session in agent mode. It is the app's from anywhere on macOS, a terminal
+included, since a terminal has no use for Cmd. On Windows and Linux a terminal keeps
 <kbd>Ctrl</kbd><kbd>N</kbd>, the shell's next line of history, and the
-shortcut is the app's everywhere else: the editor, the tree, the lists and an
-in-Chord session's composer.
+shortcut is the app's everywhere else: the editor, the tree, the lists, the
+palette and an in-Chord session's composer. The settings say so beside the
+two actions. One with <kbd>Shift</kbd> or <kbd>Alt</kbd> added works from a
+terminal too.
 
 <kbd>Esc</kbd> in the tree, the sessions pane or an in-Chord session's
 composer with no turn running hands the keyboard back to the editor, where
