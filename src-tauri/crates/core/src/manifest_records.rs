@@ -382,7 +382,11 @@ pub(crate) fn replayed(
                     }
                 }
             }
-            Some("agent_message_chunk") => told.said(false, text),
+            Some("agent_message_chunk") => {
+                told.said(false, text);
+                told.block_error |= crate::integrated::error_reply(update)
+                    || crate::integrated::error_reply(&update["content"]);
+            }
             Some("agent_thought_chunk") => told.said(true, text),
             Some("tool_call" | "tool_call_update") if policies => {
                 let Some(id) = update["toolCallId"]
@@ -423,6 +427,8 @@ struct Told {
     images: Vec<crate::integrated::Image>,
     /// The block being read, whether it is a thought, and its text.
     block: Option<(bool, String)>,
+    block_error: bool,
+    harness_command: bool,
     turn: bool,
     count: usize,
 }
@@ -456,6 +462,7 @@ impl Told {
         self.count += 1;
         let id = format!("replayed-{}", self.count);
         let images = std::mem::take(&mut self.images);
+        self.harness_command = text.trim_start().starts_with('/');
         self.push(Event::Message {
             sender: None,
             message: id.clone(),
@@ -491,6 +498,7 @@ impl Told {
         };
         self.count += 1;
         let block = format!("replayed-{}", self.count);
+        let error = std::mem::take(&mut self.block_error);
         self.push(if thinking {
             Event::Thinking {
                 block,
@@ -500,7 +508,7 @@ impl Told {
             }
         } else {
             Event::Text {
-                from_thinking: false,
+                may_offer_command: !error && !self.harness_command,
                 block,
                 parent: None,
                 text,

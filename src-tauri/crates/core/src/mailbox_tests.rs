@@ -3186,3 +3186,18 @@ fn a_phone_message_set_aside_gets_the_briefing_when_released() {
     end(core);
     assert!(lines.contains("The notes\n\nOpen a PR"), "{lines}");
 }
+
+impl Core {
+    /// A phone command waits in a real session, with the account in memory.
+    pub(crate) fn command_account(&self) -> impl Fn(Option<Id>) {
+        let account = Account::new();
+        self.has_mailbox(&Arc::new(Mailbox::new(
+            Arc::new(account.clone()),
+            Box::new(|| true),
+        )));
+        move |removed| match removed {
+            Some(id) => account.now().removed.push(id),
+            None => account.now().down = true,
+        }
+    }
+}

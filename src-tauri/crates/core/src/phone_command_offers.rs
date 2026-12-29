@@ -1,13 +1,16 @@
 //! Only complete, literal code that the user can read in one direction.
 use crate::integrated::{Event, History};
-use pulldown_cmark::{Event as Markdown, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event as Markdown, Options, Parser, Tag, TagEnd};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 pub(super) fn visible(text: &str) -> bool {
     static HIDDEN: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]").unwrap()
+        regex::Regex::new(
+            r"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}[\p{Zs}&&[^ ]]\u{2800}\p{Default_Ignorable_Code_Point}]",
+        )
+        .unwrap()
     });
     !HIDDEN.is_match(text)
 }
@@ -31,8 +34,12 @@ fn commands(text: &str) -> Vec<String> {
         }
     };
     let mut block = None;
-    for (event, range) in Parser::new(text).into_offset_iter() {
+    let mut images = 0;
+    for (event, range) in Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter() {
         match event {
+            Markdown::Start(Tag::Image { .. }) => images += 1,
+            Markdown::End(TagEnd::Image) => images -= 1,
+            _ if images > 0 => {}
             Markdown::Code(code) if !text[range.clone()].contains('\n') => line(&code),
             Markdown::Start(Tag::CodeBlock(_)) => block = Some(String::new()),
             Markdown::Text(part) => {
@@ -64,11 +71,18 @@ pub(crate) struct Line {
 /// A replacement supersedes the whole block, including while it streams.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Blocks {
-    by_block: BTreeMap<String, Vec<Line>>,
+    by_block: BTreeMap<String, (u64, Vec<Line>)>,
+    sequence: u64,
     revision: u64,
 }
 
 impl Blocks {
+    /// A cut releases the shadow on saved history. Keep revision numbers
+    /// increasing even if the harness reuses a removed block id.
+    pub(crate) fn clear(&mut self) {
+        self.by_block.clear();
+    }
+
     pub(crate) fn observe(&mut self, event: &Event) {
         if matches!(
             event,
@@ -89,22 +103,25 @@ impl Blocks {
             parent: None,
             text,
             done,
-            from_thinking,
+            may_offer_command,
         } = event
         else {
             return;
         };
-        let lines = self.by_block.entry(block.clone()).or_default();
+        let (age, lines) = self.by_block.entry(block.clone()).or_default();
         lines.clear();
-        if *done && !from_thinking && block.len() <= 1024 {
+        if *done && *may_offer_command && block.len() <= 1024 {
             let found = commands(text);
             if !found.is_empty() {
+                self.sequence += 1;
+                *age = self.sequence;
                 let digest = Sha256::digest(text).into();
+                let skip = found.len().saturating_sub(1024);
                 lines.extend(
                     found
                         .into_iter()
-                        .take(1024)
                         .enumerate()
+                        .skip(skip)
                         .map(|(index, text)| Line {
                             block: block.clone(),
                             text,
@@ -117,14 +134,20 @@ impl Blocks {
         }
     }
 
-    pub(super) fn lines(&self) -> impl Iterator<Item = &Line> {
-        self.by_block.values().flatten()
+    pub(crate) fn lines(&self) -> impl Iterator<Item = &Line> {
+        let mut blocks: Vec<_> = self
+            .by_block
+            .values()
+            .filter(|(_, lines)| !lines.is_empty())
+            .collect();
+        blocks.sort_unstable_by_key(|(age, _)| std::cmp::Reverse(*age));
+        blocks.into_iter().flat_map(|(_, lines)| lines.iter().rev())
     }
 
     pub(super) fn contains(&self, line: &Line) -> bool {
         self.by_block
             .get(&line.block)
-            .is_some_and(|lines| lines.contains(line))
+            .is_some_and(|(_, lines)| lines.contains(line))
     }
 
     pub(super) fn shadow(&mut self, live: &Self) {
@@ -151,7 +174,8 @@ mod tests {
     fn only_whole_visible_lines() {
         for bad in [
             "\t", "\r", "\n", "\0", "\x1b", "\u{0085}", "\u{061c}", "\u{034f}", "\u{3164}",
-            "\u{2067}", "\u{202e}", "\u{200b}", "\u{2028}", "\u{2029}", "\u{feff}",
+            "\u{2067}", "\u{202e}", "\u{200b}", "\u{2028}", "\u{2029}", "\u{feff}", "\u{00a0}",
+            "\u{3000}", "\u{2800}",
         ] {
             assert!(commands(&format!("`! echo{bad}x`")).is_empty(), "{bad:?}");
         }
@@ -165,7 +189,7 @@ mod tests {
     fn only_the_last_finished_main_block_counts() {
         let mut blocks = Blocks::default();
         let event = |text: &str, parent, done| Event::Text {
-            from_thinking: false,
+            may_offer_command: true,
             block: "b".into(),
             text: text.into(),
             parent,
@@ -175,9 +199,23 @@ mod tests {
         blocks.observe(&Event::Text {
             block: "b".into(),
             text: "`! no`".into(),
-            from_thinking: true,
+            may_offer_command: false,
             parent: None,
             done: true,
+        });
+        blocks.observe(&Event::Plan {
+            call: None,
+            parent: None,
+            text: Some("`! x`".into()),
+            steps: vec![],
+        });
+        blocks.observe(&Event::ToolFinished {
+            call: "b".into(),
+            parent: None,
+            output: "`! x`".into(),
+            error: false,
+            truncated: false,
+            changes: vec![],
         });
         blocks.observe(&Event::Thinking {
             block: "b".into(),

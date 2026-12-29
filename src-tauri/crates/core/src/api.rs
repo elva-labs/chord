@@ -13754,7 +13754,7 @@ pub(crate) mod tests {
                         text,
                         parent: None,
                         done: true,
-                        from_thinking: false,
+                        may_offer_command: true,
                     },
                 }],
                 cut: false,

@@ -66,6 +66,9 @@ fn one_offer_two_phones_and_a_lost_reply_run_once() {
     } else {
         (2, second)
     };
+    assert!(replies
+        .iter()
+        .any(|r| r["state"] == "notRun" && r["reason"] == "spent"));
     let query = json!({"id":sent["id"]});
     Waits::default().until(
         || {
@@ -128,6 +131,32 @@ fn no_text_flag_cross_session_or_stale_sheet_can_run() {
         ))
         .is_err()
     );
+    for platform in [Some(Platform::Macos), None] {
+        let device = Some(RelayDevice {
+            id: [9; 16].into(),
+            platform,
+        });
+        for (method, params) in [
+            ("phone_command_run", original.clone()),
+            ("phone_command_offers", json!({"token":"t-held"})),
+            ("phone_command_state", json!({"id":original["id"]})),
+        ] {
+            assert!(from_device(device, || crate::protocol::dispatch(
+                &core,
+                method,
+                params,
+                |_| Box::new(|_| true)
+            ))
+            .is_err());
+        }
+    }
+    assert!(call(
+        &core,
+        1,
+        "integrated_run",
+        json!({"id":id,"command":Uuid::new_v4().to_string(),"text":"touch unwanted","offered":true})
+    )
+    .is_err());
     for key in ["text", "command", "offered", "device"] {
         let mut bad = original.clone();
         bad[key] = json!("another");
@@ -209,10 +238,32 @@ fn removing_a_phone_while_its_command_waits_prevents_launch() {
 
 #[test]
 fn saved_offer_is_checked_after_resume_and_a_query_can_close_it_during_startup() {
-    for case in ["edited", "queried", "removed", "unchanged"] {
+    for case in [
+        "edited",
+        "queried",
+        "removed",
+        "unchanged",
+        "other",
+        "login",
+    ] {
         let (core, recorder, _home, project) = held_by_a_window("phone-command-run-resume");
         let core = Arc::new(core);
         core.serve_phone_projects();
+        if case == "login" {
+            core.session_login(
+                "reforking",
+                Some("c-1"),
+                Some("t-held"),
+                Some("~/old"),
+                None,
+                false,
+            )
+            .unwrap();
+            assert_eq!(
+                core.phone_scope("t-held").unwrap().config.as_deref(),
+                Some("~/old")
+            );
+        }
         let reply = project.join("reply");
         std::fs::write(&reply, "`! printf ok > ran`").unwrap();
         let list = call(&core, 1, "phone_command_offers", json!({"token":"t-held"})).unwrap();
@@ -243,10 +294,14 @@ fn saved_offer_is_checked_after_resume_and_a_query_can_close_it_during_startup()
                 "removed" => core.phone_removed(&phone(1).id.to_string()),
                 _ => {}
             }
-            ready(&core.integrated, &run, "c-1");
+            ready(
+                &core.integrated,
+                &run,
+                if case == "other" { "c-2" } else { "c-1" },
+            );
             (run, sending.join().unwrap())
         });
-        if case == "unchanged" {
+        if matches!(case, "unchanged" | "login") {
             assert_ne!(answer["state"], "notRun", "{answer}");
             Waits::default().until(events, |e| {
                 e["command"] == request["id"] && e["state"] == "done"
@@ -254,6 +309,15 @@ fn saved_offer_is_checked_after_resume_and_a_query_can_close_it_during_startup()
             assert_eq!(std::fs::read_to_string(project.join("ran")).unwrap(), "ok");
         } else {
             assert_eq!(answer["state"], "notRun", "{case}");
+            assert_eq!(
+                answer["reason"],
+                match case {
+                    "queried" => "cancelled",
+                    "other" => "session",
+                    "removed" => "removed",
+                    _ => "offer",
+                }
+            );
             assert!(!project.join("ran").exists());
         }
         core.integrated_stop(&run).unwrap();
@@ -283,4 +347,339 @@ fn a_new_host_cannot_replay_an_interrupted_run_or_trust_broken_receipts() {
     assert!(call(&core, 1, "phone_command_run", request).is_err());
     core.integrated_stop(&id).unwrap();
     assert!(!project.join("unwanted").exists());
+}
+
+fn rewind(core: &Core, run: &str) {
+    integrated::tell(
+        &core.integrated,
+        run,
+        integrated::Event::Rewound {
+            briefing_returned: None,
+            message: Uuid::new_v4().to_string(),
+            conversation: true,
+            files: vec![],
+            by: None,
+        },
+    );
+}
+
+fn recorded(r: &crate::events::testing::Recorder) -> Vec<Value> {
+    r.events
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, e)| e.clone())
+        .collect()
+}
+
+#[test]
+fn rewind_invalidates_a_sheet_and_unshadows_the_surviving_history() {
+    let (core, _, _home, project) = held_by_a_window("offer-rewind");
+    let core = Arc::new(core);
+    let id = start(&core, &project);
+    std::fs::write(project.join("reply"), "`! printf survived`").unwrap();
+    let live = || {
+        integrated::tell(
+            &core.integrated,
+            &id,
+            integrated::Event::Text {
+                may_offer_command: true,
+                block: "c-1".into(),
+                text: "`! touch unwanted`".into(),
+                done: true,
+                parent: None,
+            },
+        )
+    };
+    let list = || {
+        call(&core, 1, "phone_command_offers", json!({"token":"t-held"})).unwrap()["offers"].clone()
+    };
+    live();
+    let before = list();
+    assert_eq!(before.as_array().unwrap().len(), 1);
+    let sheet = json!({"id":Uuid::new_v4().to_string(),"offer":before[0]["offer"],"folder":project,"token":"t-held"});
+    rewind(&core, &id);
+    assert_eq!(
+        call(&core, 1, "phone_command_run", sheet).unwrap()["reason"],
+        "offer"
+    );
+    let after = list();
+    assert_eq!(after.as_array().unwrap().len(), 1);
+    assert_eq!(after[0]["command"], "printf survived");
+    live();
+    assert_ne!(before[0]["offer"], list()[0]["offer"]);
+    core.integrated_stop(&id).unwrap();
+    assert!(!project.join("unwanted").exists());
+}
+
+#[test]
+fn a_waiting_command_needs_a_current_account_answer_folder_and_offer() {
+    for (case, reason) in [
+        ("edited", "offer"),
+        ("rewound", "offer"),
+        ("swapped", "folder"),
+        ("symlink", "folder"),
+        ("withdrawn", "withdrawn"),
+        ("offline", "account"),
+        ("remote removal", "removed"),
+        ("closed", "removed"),
+        ("unchanged", ""),
+    ] {
+        let (core, recorder, home, project) = held_by_a_window("command-wait");
+        let core = Arc::new(core);
+        let change_account = core.command_account();
+        let id = start(&core, &project);
+        let first = Uuid::new_v4().to_string();
+        assert!(std::process::Command::new("mkfifo")
+            .arg(project.join("gate"))
+            .status()
+            .unwrap()
+            .success());
+        core.integrated_run(&id, &first, "read line < gate", false)
+            .unwrap();
+        offer(&core.integrated, &id, "`! touch ran`");
+        let req = request(&core, 1);
+        assert_eq!(
+            call(&core, 1, "phone_command_run", req.clone()).unwrap()["state"],
+            "queued"
+        );
+        match case {
+            "edited" => offer(&core.integrated, &id, "gone"),
+            "rewound" => rewind(&core, &id),
+            "swapped" | "symlink" => {
+                std::fs::rename(&project, home.join("aside")).unwrap();
+                if case == "symlink" {
+                    std::fs::create_dir(home.join("other")).unwrap();
+                    std::os::unix::fs::symlink(home.join("other"), &project).unwrap();
+                } else {
+                    std::fs::create_dir(&project).unwrap();
+                }
+            }
+            "withdrawn" => {
+                call(
+                    &core,
+                    1,
+                    "integrated_withdraw",
+                    json!({"id":id,"message":req["id"]}),
+                )
+                .unwrap();
+            }
+            "offline" => change_account(None),
+            "remote removal" => change_account(Some(phone(1).id)),
+            "closed" => core.phone_host_closed(),
+            _ => {}
+        }
+        core.integrated_stop_command(&id, &first).unwrap();
+        let events = Waits::default().until(
+            || recorded(&recorder),
+            |e| {
+                e["command"] == req["id"]
+                    && matches!(
+                        e["state"].as_str(),
+                        Some("dropped" | "done" | "withdrawn" | "failed")
+                    )
+            },
+        );
+        let last = events.last().unwrap();
+        let state = core
+            .phone_starts
+            .offers
+            .updates
+            .access(
+                &home,
+                &phone(1).id.to_string(),
+                req["id"].as_str().unwrap(),
+                &core.phone_starts.offers.host,
+                |r, _| Ok(r.report(&core.phone_starts.offers.host, None)),
+            )
+            .unwrap();
+        if case == "unchanged" {
+            assert_eq!(last["state"], "done");
+            assert_eq!(state["state"], "ended");
+        } else {
+            assert_eq!(state, json!({"state":"notRun","reason":reason}), "{case}");
+            if case != "withdrawn" {
+                assert_eq!(last["state"], "dropped");
+                assert!(last["error"].is_string());
+            }
+        }
+        core.integrated_stop(&id).unwrap();
+        assert_eq!(project.join("ran").exists(), case == "unchanged", "{case}");
+        assert!(!home.join("aside/ran").exists());
+    }
+}
+
+#[test]
+fn eight_identical_sends_run_once_and_a_spent_id_needs_a_new_sheet() {
+    let (core, r, _home, project) = held_by_a_window("command-concurrent");
+    let core = Arc::new(core);
+    let id = start(&core, &project);
+    offer(&core.integrated, &id, "`! printf x >> ran`");
+    let mut req = request(&core, 1);
+    std::thread::scope(|s| {
+        let all: Vec<_> = (0..8)
+            .map(|_| s.spawn(|| call(&core, 1, "phone_command_run", req.clone()).unwrap()))
+            .collect();
+        for t in all {
+            assert_ne!(t.join().unwrap()["state"], "notRun");
+        }
+    });
+    Waits::default().until(
+        || recorded(&r),
+        |e| e["command"] == req["id"] && e["state"] == "done",
+    );
+    req["id"] = json!(Uuid::new_v4().to_string());
+    assert_eq!(
+        call(&core, 1, "phone_command_run", req).unwrap()["reason"],
+        "spent"
+    );
+    core.integrated_stop(&id).unwrap();
+    assert_eq!(std::fs::read_to_string(project.join("ran")).unwrap(), "x");
+}
+
+#[test]
+fn a_sheet_over_a_restart_and_a_replaced_folder_are_distinct() {
+    let (core, _, home, project) = held_by_a_window("command-sheet");
+    let core = Arc::new(core);
+    let id = start(&core, &project);
+    offer(&core.integrated, &id, "`! touch unwanted`");
+    let mut req = request(&core, 1);
+    std::fs::rename(&project, home.join("aside")).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    assert_eq!(
+        call(&core, 1, "phone_command_run", req.clone()).unwrap()["reason"],
+        "folder"
+    );
+    core.integrated_stop(&id).unwrap();
+    let again = Core::in_home(
+        Arc::new(crate::events::testing::Recorder::default()),
+        home.to_path_buf(),
+    );
+    req["id"] = json!(Uuid::new_v4().to_string());
+    assert_eq!(
+        call(&again, 1, "phone_command_run", req).unwrap()["reason"],
+        "restart"
+    );
+    assert!(!project.join("unwanted").exists());
+}
+
+#[test]
+fn lookups_have_a_private_quota_and_removal_preserves_run_records() {
+    use std::os::unix::fs::PermissionsExt;
+    let (core, r, home, project) = held_by_a_window("command-quota");
+    let core = Arc::new(core);
+    let id = start(&core, &project);
+    let path = crate::session_store::store_path(&home).with_file_name("phone-runs.json");
+    let lookup = |n| {
+        call(
+            &core,
+            n,
+            "phone_command_state",
+            json!({"id":Uuid::new_v4().to_string()}),
+        )
+    };
+    assert_eq!(lookup(2).unwrap(), json!({"state":"notRun","reason":null}));
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let read = || serde_json::from_slice::<Vec<Value>>(&std::fs::read(&path).unwrap()).unwrap();
+    let template = read().pop().unwrap();
+    let many: Vec<_> = (0..4096)
+        .map(|_| {
+            let mut e = template.clone();
+            e["id"] = json!(Uuid::new_v4().to_string());
+            e
+        })
+        .collect();
+    std::fs::write(&path, serde_json::to_vec(&many).unwrap()).unwrap();
+    assert!(lookup(2).is_err());
+    offer(&core.integrated, &id, "`! printf ok`");
+    let req = request(&core, 1);
+    call(&core, 1, "phone_command_run", req.clone()).unwrap();
+    Waits::default().until(
+        || recorded(&r),
+        |e| e["command"] == req["id"] && e["state"] == "done",
+    );
+    core.phone_removed(&phone(2).id.to_string());
+    core.phone_removed(&phone(1).id.to_string());
+    let left = read();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["user_command"], "printf ok");
+    core.integrated_stop(&id).unwrap();
+}
+
+#[test]
+fn the_offer_limits_keep_the_newest_blocks_and_lines() {
+    let (core, _, _home, project) = held_by_a_window("command-bounds");
+    let core = Arc::new(core);
+    let id = start(&core, &project);
+    let scope = core.phone_scope("t-held").unwrap();
+    let mut blocks = Blocks::default();
+    for i in 0..1025 {
+        blocks.observe(&integrated::Event::Text {
+            block: format!("{i:04}"),
+            text: format!("`! run {i}`"),
+            done: true,
+            may_offer_command: true,
+            parent: None,
+        });
+    }
+    let list = core
+        .phone_starts
+        .offers
+        .issue(scope.clone(), blocks.clone(), Blocks::default());
+    assert_eq!(list.len(), 1024);
+    assert_eq!(list[0]["command"], "run 1");
+    assert_eq!(list.last().unwrap()["command"], "run 1024");
+    // Each block fits in history, but together they exceed the list budget.
+    for block in ["zz", "aa"] {
+        blocks.observe(&integrated::Event::Text {
+            block: block.into(),
+            text: format!(
+                "```\n{}! newest {block}\n```",
+                format!("! {}\n", "x".repeat(8192)).repeat(17)
+            ),
+            done: true,
+            may_offer_command: true,
+            parent: None,
+        });
+    }
+    let list = core
+        .phone_starts
+        .offers
+        .issue(scope, blocks, Blocks::default());
+    assert_eq!(list.len(), 33);
+    assert_eq!(list[0]["index"], 3);
+    assert_eq!(list.last().unwrap()["command"], "newest aa");
+    core.integrated_stop(&id).unwrap();
+}
+
+#[test]
+fn a_failed_final_update_is_retried_before_reporting_a_receipt() {
+    let (core, _, home, project) = held_by_a_window("command-retry");
+    let core = Arc::new(core);
+    let id = start(&core, &project);
+    offer(&core.integrated, &id, "`! true`");
+    let req: Request = serde_json::from_value(request(&core, 1)).unwrap();
+    let offers = &core.phone_starts.offers;
+    let ticket = offers.take(&req).unwrap();
+    let device = phone(1).id.to_string();
+    receipts::edit(&home, &device, &req.id, &offers.host, |r, new| {
+        r.begin(new, &req, &offers.host)?;
+        r.reserve(&ticket)
+    })
+    .unwrap();
+    let path = crate::session_store::store_path(&home).with_file_name("phone-runs.json");
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::write(&path, "{").unwrap();
+    offers
+        .updates
+        .record(&home, &device, &req.id, &offers.host, State::Ended, None);
+    std::fs::write(&path, bytes).unwrap();
+    let reply = call(&core, 1, "phone_command_state", json!({"id":req.id})).unwrap();
+    assert_eq!(reply["state"], "ended");
+    let records: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(records[0]["state"], "ended");
+    core.integrated_stop(&id).unwrap();
 }

@@ -269,6 +269,7 @@ fn result(content: &str) -> String {
 
 /// The turn being read.
 struct Turn {
+    harness_command: bool,
     /// The item of its start.
     start: usize,
     /// Whether a model has been named on its start.
@@ -337,6 +338,7 @@ impl Reader {
         let start = self.items.len();
         self.push(Event::TurnStarted { messages });
         self.turn = Some(Turn {
+            harness_command: false,
             start,
             model: false,
             open: VecDeque::new(),
@@ -424,6 +426,7 @@ impl Reader {
             return;
         }
         let id = format!("step-{index}");
+        let harness_command = text.trim_start().starts_with('/');
         self.end();
         self.push_content(Event::Message {
             sender: None,
@@ -438,6 +441,9 @@ impl Reader {
             waits: None,
         });
         self.begin(vec![id]);
+        if let Some(turn) = &mut self.turn {
+            turn.harness_command = harness_command;
+        }
     }
 
     /// What the model said, thought and called in one step.
@@ -462,7 +468,15 @@ impl Reader {
         }
         if !content.trim().is_empty() {
             self.push_content(Event::Text {
-                from_thinking: false,
+                may_offer_command: !error
+                    && !crate::integrated::error_reply(step)
+                    && step["source"] == "MODEL"
+                    && step["status"] == "DONE"
+                    && !step["truncated_fields"]
+                        .as_array()
+                        .is_some_and(|fields| fields.iter().any(|field| field == "content"))
+                    && self.turn.as_ref().is_some_and(|t| !t.harness_command)
+                    && !content.trim_start().starts_with('\u{26a0}'),
                 block: format!("step-{index}#text"),
                 parent: None,
                 text: content.to_string(),

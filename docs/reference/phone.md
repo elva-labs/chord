@@ -1656,18 +1656,26 @@ and the agent gets the result [as on the desktop](../integrated.md#commands-the-
 The phone can stop a running command or take back one still waiting,
 including one started on the desktop. Stopping cannot undo work already done.
 
-Only a finished reply by the main agent counts. An offer is a code span
-or one line of a code block beginning with `! `. Earlier conversations,
-text removed by going back, plans, thinking, tools and subagents do not
-supply offers. The session snapshot sets `phoneCommands` to true when
-the harness accepts command results. Without saved history, only offers
-in the live run are available. Older computers and phones without these
-calls can still exchange messages.
+Only a finished reply that the harness identifies as the main model's
+own text can offer a command. An offer is a code span or one line of a
+code block beginning with `! `. Harness notices, errors, plans, thinking,
+tool output, subagents and earlier conversations supply no offers. Going
+back in the conversation clears live offers. Only replies still in the
+saved conversation can supply earlier offers, under the login the
+session resumes with.
+
+The session snapshot sets `phoneCommands` to true when the harness accepts
+command results. This includes Claude Code, Codex and ACP harnesses.
+Without saved history, only offers in the live run are available. Older
+computers and phones without these calls can still exchange messages.
 
 The phone and computer must agree on the exact text. The computer leaves
 out multiline spans, controls including tabs, invisible formatting and
-direction marks, and commands over 8,192 UTF-8 bytes. It discards a block
-that could have been cut by the history limit. The phone must display the
+direction marks, spaces other than ordinary spaces, blank braille cells
+and commands over 8,192 UTF-8 bytes. It skips image descriptions and
+discards a block that could have been cut by the history limit. The list
+keeps the newest offers up to 1,024 lines or 256 KiB of block ids and
+command text. The phone must display the
 whole line as plain text in left-to-right character order, preserving spaces.
 It cannot send a command line or mark a message as offered.
 
@@ -1680,23 +1688,48 @@ the offer id and the folder shown. The computer checks the paired device,
 held session, conversation, folder and offer. It can resume an idle
 session from its records before checking again. A sheet for a run that
 ended cannot start a new one.
-The computer checks again when a queued command reaches the front.
-Removal of the phone prevents a waiting command from starting.
+
+When a waiting command reaches the front, the computer asks the account
+whether the phone still has access. A refusal or no answer drops the
+command. The computer checks the session, folder and offer again before
+launch. A command taken back while the check is underway cannot start.
 
 One offer id authorizes one run across all devices. A deliberate repeat
 needs a fresh offer and a new request id. The computer reserves the
 request on disk before running anything. Its local record includes the
 device, session, conversation, time, exact user command and state. It keeps
-up to 4,096 receipts for 30 days. An unreadable or full record blocks new runs.
+up to 4,096 receipts per phone. They expire after 30 days and leave the
+disk on the next successful access to the record. Removing a phone
+clears its lookups of requests that never arrived and keeps its run
+records. A full record blocks new runs from that phone. An unreadable
+record blocks all new phone runs.
 
 A command never waits in the account or on the phone for a connection.
 After losing the reply, call `phone_command_state` on the original computer
 with the saved request id. Only the requesting phone can read the receipt.
-The computer closes an unseen request or one still being checked as
-`notRun`, so a late delivery cannot run. Other answers are `queued`,
-`running`, `ended` and `unknown`.
-An interrupted computer may know only that it reserved the run. Check
-what happened before deciding to run the command again.
+A lookup closes an unseen request or one still being checked as `notRun`,
+so a late delivery cannot run. For `notRun`, the reason tells the phone
+what happened.
+
+| Reason | Meaning |
+| --- | --- |
+| No reason | The request never arrived before the lookup. |
+| `cancelled` | The lookup closed a request still being checked. |
+| `withdrawn` | The user took back the waiting command. |
+| `offer` | The computer could no longer verify the line in the conversation. |
+| `folder` | The working folder changed or could not be verified. |
+| `session` | The session changed or could not accept the command. |
+| `restart` | The computer restarted Chord after issuing the offer. |
+| `spent` | A request already used the offer id, possibly on another phone. |
+| `expired` | The offer expired. |
+| `removed` | The phone no longer has access. |
+| `account` | The computer could not confirm access with the account. |
+
+Other answers are `queued`, `running`, `ended` and `unknown`. The computer
+retries a failed status write on the next access to that receipt. After
+a restart it may know only that it reserved the run. Check what happened
+before deciding to run the command again. Any new attempt needs a new
+review and request id.
 
 ## Composer controls
 

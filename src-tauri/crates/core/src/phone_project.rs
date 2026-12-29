@@ -463,7 +463,23 @@ impl Core {
         self.phone_peers(&crate::relay_host::Peers::default());
     }
     pub(crate) fn phone_peers(&self, peers: &crate::relay_host::Peers) {
-        *self.phone_starts.peers.lock().unwrap() = Some(peers.clone());
+        let previous = self
+            .phone_starts
+            .peers
+            .lock()
+            .unwrap()
+            .replace(peers.clone());
+        let log = peers.removals();
+        if log.removed().any(|id| {
+            log.removes_verified(id)
+                && previous
+                    .as_ref()
+                    .is_none_or(|old| !old.removals().removes_verified(id))
+        }) {
+            self.remove_command_lookups(|device| {
+                device.parse().is_ok_and(|id| log.removes_verified(&id))
+            });
+        }
         self.prune_phone_jobs();
     }
 
@@ -473,6 +489,7 @@ impl Core {
             .lock()
             .unwrap()
             .insert(owner.to_owned());
+        self.remove_command_lookups(|device| device == owner);
         self.prune_phone_jobs();
     }
 

@@ -178,7 +178,9 @@ export type PhoneCommandRun = {
 
 export interface PhoneCommandState {
   state: "queued" | "running" | "ended" | "notRun" | "unknown";
-  reason: "offer" | "session" | "folder" | null;
+  /** For notRun, null means the request never arrived. */
+  reason: "offer" | "session" | "folder" | "restart" | "spent" | "expired"
+    | "withdrawn" | "cancelled" | "removed" | "account" | null;
 }
 
 /** Project and start calls address the machine with an empty token.

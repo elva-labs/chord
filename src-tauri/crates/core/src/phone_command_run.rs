@@ -25,7 +25,19 @@ use uuid::Uuid;
 
 const STALE: &str = "offer";
 const MOVED: &str = "folder";
-const CLOSED: &str = "session";
+pub(crate) const CLOSED: &str = "session";
+pub(crate) const ACCOUNT: &str = "account";
+pub(crate) const REMOVED: &str = "removed";
+
+fn explanation(reason: &str) -> &'static str {
+    match reason {
+        MOVED => "The command folder changed.",
+        STALE => "The agent no longer offers this command.",
+        ACCOUNT => "The account could not confirm this phone.",
+        REMOVED => "This phone no longer has access.",
+        _ => "This session is no longer available.",
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -117,14 +129,22 @@ struct Ticket {
 /// authorize another run. A restart invalidates every outstanding sheet.
 pub(super) struct Offers {
     host: String,
-    issued: Mutex<HashMap<String, Vec<Ticket>>>,
+    tickets: Mutex<Tickets>,
+    updates: receipts::Updates,
+}
+
+#[derive(Default)]
+struct Tickets {
+    issued: HashMap<String, Vec<Ticket>>,
+    spent: HashMap<String, u64>,
 }
 
 impl Default for Offers {
     fn default() -> Self {
         Self {
-            host: Uuid::new_v4().to_string(),
-            issued: Default::default(),
+            host: Uuid::new_v4().simple().to_string(),
+            tickets: Default::default(),
+            updates: Default::default(),
         }
     }
 }
@@ -132,8 +152,8 @@ impl Default for Offers {
 impl Offers {
     fn issue(&self, scope: Scope, live: Blocks, mut history: Blocks) -> Vec<Value> {
         history.shadow(&live);
-        let mut issued = self.issued.lock().unwrap();
-        let tickets = issued.entry(scope.token.clone()).or_default();
+        let mut cache = self.tickets.lock().unwrap();
+        let tickets = cache.issued.entry(scope.token.clone()).or_default();
         let now = super::now_secs();
         // An offer id cannot outlive a refusal for a request using it.
         let mut prior: HashMap<_, _> = std::mem::take(tickets)
@@ -154,7 +174,7 @@ impl Offers {
             }
             let (id, issued) = prior
                 .remove(&(is_live, line.clone()))
-                .unwrap_or_else(|| (Uuid::new_v4().to_string(), now));
+                .unwrap_or_else(|| (format!("{}{}", self.host, Uuid::new_v4().simple()), now));
             list.push(
                 json!({"offer":id, "block":line.block, "index":line.index, "command":line.text}),
             );
@@ -166,15 +186,33 @@ impl Offers {
                 id,
             });
         }
+        list.reverse();
         list
     }
 
-    fn take(&self, request: &Request) -> Option<Ticket> {
-        let mut issued = self.issued.lock().unwrap();
-        let tickets = issued.get_mut(&request.token)?;
-        let at = tickets.iter().position(|t| t.id == request.offer)?;
+    fn take(&self, request: &Request) -> Result<Ticket, &'static str> {
+        if !request.offer.starts_with(&self.host) {
+            return Err("restart");
+        }
+        let mut cache = self.tickets.lock().unwrap();
+        let now = super::now_secs();
+        cache
+            .spent
+            .retain(|_, issued| now.saturating_sub(*issued) < receipts::LIFETIME);
+        if cache.spent.contains_key(&request.offer) {
+            return Err("spent");
+        }
+        let tickets = cache.issued.get_mut(&request.token).ok_or(STALE)?;
+        let at = tickets
+            .iter()
+            .position(|t| t.id == request.offer)
+            .ok_or(STALE)?;
         let ticket = tickets.swap_remove(at);
-        (super::now_secs().saturating_sub(ticket.issued) < receipts::LIFETIME).then_some(ticket)
+        if super::now_secs().saturating_sub(ticket.issued) >= receipts::LIFETIME {
+            return Err("expired");
+        }
+        cache.spent.insert(ticket.id.clone(), ticket.issued);
+        Ok(ticket)
     }
 }
 
@@ -228,10 +266,23 @@ impl Core {
             if self.token_live(token) {
                 return Err(CLOSED);
             }
-            match &row.harness_account {
-                Some(name) => self.account_dir(name, &row.harness).map_err(|_| CLOSED)?,
-                None => None,
-            }
+            let directory = row
+                .harness_account
+                .as_deref()
+                .map(|name| self.account_dir(name, &row.harness))
+                .transpose()
+                .map_err(|_| CLOSED)?
+                .flatten();
+            self.session_login(
+                &row.harness,
+                Some(&conversation),
+                Some(token),
+                directory.as_deref(),
+                None,
+                true,
+            )
+            .map_err(|_| CLOSED)?
+            .directory
         };
         Ok(Scope {
             token: row.token,
@@ -278,12 +329,24 @@ impl Core {
             .is_some_and(|p| p.takes_command_results()));
     }
 
+    pub(super) fn remove_command_lookups(&self, gone: impl Fn(&str) -> bool) {
+        if let Some(home) = self.home() {
+            if let Err(error) = receipts::removed(home, gone) {
+                eprintln!("chord: cannot remove phone lookups: {error}");
+            }
+        }
+    }
+
     pub(crate) fn phone_command_state(&self, Query { id }: Query) -> Result<Value, String> {
         let device = self.run_device()?;
         let host = &self.phone_starts.offers.host;
-        receipts::edit(self.home().ok_or(CLOSED)?, &device, &id, host, |r, _| {
-            Ok(r.report(host, None))
-        })
+        self.phone_starts.offers.updates.access(
+            self.home().ok_or(CLOSED)?,
+            &device,
+            &id,
+            host,
+            |r, _| Ok(r.report(host, None)),
+        )
     }
 
     pub(crate) fn phone_command_run(&self, request: Request) -> Result<Value, String> {
@@ -293,21 +356,29 @@ impl Core {
         }
         let home = self.home().ok_or(CLOSED)?;
         let host = &self.phone_starts.offers.host;
-        if let Some(answer) = receipts::edit(home, &device, &request.id, host, |r, new| {
-            r.begin(new, &request, host)
-        })? {
+        if let Some(answer) = self.phone_starts.offers.updates.access(
+            home,
+            &device,
+            &request.id,
+            host,
+            |r, new| r.begin(new, &request, host),
+        )? {
             return Ok(answer);
         }
         let reason = self.accept_offer(&request, &device).err();
         // A storage error after handoff is never a definite refusal.
-        Ok(receipts::edit(home, &device, &request.id, host, |r, _| {
-            Ok(r.report(host, reason))
-        })
-        .unwrap_or_else(|_| json!({"state":"unknown","reason":null})))
+        Ok(self
+            .phone_starts
+            .offers
+            .updates
+            .access(home, &device, &request.id, host, |r, _| {
+                Ok(r.report(host, reason))
+            })
+            .unwrap_or_else(|_| json!({"state":"unknown","reason":null})))
     }
 
     fn accept_offer(&self, request: &Request, device: &str) -> Result<(), &'static str> {
-        let mut ticket = self.phone_starts.offers.take(request).ok_or(STALE)?;
+        let mut ticket = self.phone_starts.offers.take(request)?;
         let scope = &mut ticket.scope;
         if request.folder != scope.folder {
             return Err(MOVED);
@@ -317,11 +388,11 @@ impl Core {
             return Err(MOVED);
         }
         if *scope != current {
-            return Err(STALE);
+            return Err(CLOSED);
         }
         if scope.run.is_none() {
             if !self.phone_allowed(device) {
-                return Err(CLOSED);
+                return Err(REMOVED);
             }
             if !scope
                 .history(self)
@@ -336,7 +407,7 @@ impl Core {
             let session = integrated::ready(&self.integrated, &started.id).map_err(|_| CLOSED)?;
             scope.run = Some(started.id);
             if scope.conversation != session || *scope != self.phone_scope(&request.token)? {
-                return Err(STALE);
+                return Err(CLOSED);
             }
         }
         let id = scope.run.clone().ok_or(CLOSED)?;
@@ -344,10 +415,18 @@ impl Core {
         let command = Command {
             core: self.phone_starts.host.get().ok_or(CLOSED)?.clone(),
             device: device.into(),
+            dropped: None,
             ticket,
             id: request.id.clone(),
         };
-        integrated::phone_command_run(&self.integrated, &id, command).map_err(|_| STALE)?;
+        integrated::phone_command_run(&self.integrated, &id, command).map_err(
+            |error| match error.as_str() {
+                STALE => STALE,
+                MOVED => MOVED,
+                REMOVED => REMOVED,
+                _ => CLOSED,
+            },
+        )?;
         self.fork_said(&id);
         Ok(())
     }
@@ -357,7 +436,8 @@ impl Core {
 #[derive(Debug)]
 pub(crate) struct Command {
     core: Weak<Core>,
-    device: String,
+    pub(crate) device: String,
+    dropped: Option<&'static str>,
     ticket: Ticket,
     pub(crate) id: String,
 }
@@ -367,12 +447,25 @@ impl Command {
         &self.ticket.line.text
     }
 
+    pub(crate) fn dropped(&mut self, reason: &'static str) -> integrated::Event {
+        self.dropped = Some(reason);
+        integrated::Event::Command {
+            command: self.id.clone(),
+            text: self.text().into(),
+            state: CommandState::Dropped,
+            exit_code: None,
+            output: None,
+            truncated: false,
+            error: Some(explanation(reason).into()),
+        }
+    }
+
     pub(crate) fn check(
         &self,
         conversation: Option<String>,
         blocks: &Blocks,
         reserve: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), &'static str> {
         let core = self.core.upgrade().ok_or(CLOSED)?;
         let home = core.home().ok_or(CLOSED)?;
         let scope = &self.ticket.scope;
@@ -382,27 +475,28 @@ impl Command {
                 .told_by_window()
                 .is_some_and(|rows| !rows.iter().any(|r| scope.matches(r)))
         {
-            return Err(CLOSED.into());
+            return Err(CLOSED);
         }
         let valid = if self.ticket.live {
             blocks.contains(&self.ticket.line)
         } else {
-            let mut history = scope.history(&core)?;
+            let mut history = scope.history(&core).map_err(|_| STALE)?;
             history.shadow(blocks);
             history.contains(&self.ticket.line)
         };
         if !valid {
-            return Err(STALE.into());
+            return Err(STALE);
         }
-        held_moves::check_conversation(home, &scope.conversation)?;
-        held_moves::check(home, &scope.token)?;
-        held_moves::check_claimed(home, &scope.token)?;
-        held_moves::check_returning(home, Some(&scope.token), Some(&scope.conversation))?;
+        held_moves::check_conversation(home, &scope.conversation).map_err(|_| CLOSED)?;
+        held_moves::check(home, &scope.token).map_err(|_| CLOSED)?;
+        held_moves::check_claimed(home, &scope.token).map_err(|_| CLOSED)?;
+        held_moves::check_returning(home, Some(&scope.token), Some(&scope.conversation))
+            .map_err(|_| CLOSED)?;
         if directory(&scope.folder).as_ref() != Some(&scope.identity) {
-            return Err(MOVED.into());
+            return Err(MOVED);
         }
         if !core.phone_allowed(&self.device) {
-            return Err(CLOSED.into());
+            return Err(REMOVED);
         }
         if reserve {
             receipts::edit(
@@ -411,7 +505,8 @@ impl Command {
                 &self.id,
                 &core.phone_starts.offers.host,
                 |r, _| r.reserve(&self.ticket),
-            )?;
+            )
+            .map_err(|_| CLOSED)?;
         }
         Ok(())
     }
@@ -421,22 +516,17 @@ impl Command {
             return;
         };
         let Some(home) = core.home() else { return };
-        let state = match state {
+        let (state, reason) = match state {
             CommandState::Queued => return,
-            CommandState::Running => State::Running,
-            CommandState::Dropped | CommandState::Withdrawn => State::NotRun,
-            _ => State::Ended,
+            CommandState::Running => (State::Running, None),
+            CommandState::Dropped => (State::NotRun, Some(self.dropped.unwrap_or(CLOSED))),
+            CommandState::Withdrawn => (State::NotRun, Some("withdrawn")),
+            _ => (State::Ended, None),
         };
-        let _ = receipts::edit(
-            home,
-            &self.device,
-            &self.id,
-            &core.phone_starts.offers.host,
-            |r, _| {
-                r.update(state);
-                Ok(())
-            },
-        );
+        let offers = &core.phone_starts.offers;
+        offers
+            .updates
+            .record(home, &self.device, &self.id, &offers.host, state, reason);
     }
 }
 

@@ -773,6 +773,18 @@ const STOP_FEEDBACK: &str = "Stop hook feedback:";
 /// to a command.
 const SYNTHETIC_MODEL: &str = "<synthetic>";
 
+/// Both the live stream and the transcript carry Claude Code's own
+/// notices as assistant messages. Only a named model can offer a line.
+pub(crate) fn model_reply(line: &Value) -> bool {
+    let message = &line["message"];
+    message["model"]
+        .as_str()
+        .is_some_and(|name| !name.trim().is_empty() && !name.trim_start().starts_with('<'))
+        && message["role"] == "assistant"
+        && !crate::integrated::error_reply(line)
+        && !crate::integrated::error_reply(message)
+}
+
 /// The main assistant's last reply. Its stop reason may arrive in the
 /// final message delta after the text.
 struct Answer {
@@ -2079,7 +2091,7 @@ impl Stream {
                     Some("text_delta") => {
                         if let Some(text) = delta["text"].as_str().filter(|t| !t.is_empty()) {
                             out.events.push(Event::Text {
-                                from_thinking: false,
+                                may_offer_command: false,
                                 block: id,
                                 parent,
                                 text: text.to_string(),
@@ -2091,7 +2103,7 @@ impl Stream {
                         if let Some(text) = delta["thinking"].as_str().filter(|t| !t.is_empty()) {
                             if paired {
                                 out.events.push(Event::Text {
-                                    from_thinking: true,
+                                    may_offer_command: false,
                                     block: id,
                                     parent,
                                     text: text.to_string(),
@@ -2200,7 +2212,8 @@ impl Stream {
                 Some("text") => {
                     let block_id = self.block_id(&id, Kind::Text);
                     out.events.push(Event::Text {
-                        from_thinking: false,
+                        may_offer_command: model_reply(line)
+                            && !crate::integrated::error_reply(block),
                         block: block_id,
                         parent: parent.clone(),
                         text: block["text"].as_str().unwrap_or_default().to_string(),
@@ -2215,7 +2228,7 @@ impl Stream {
                     }
                     if reply {
                         out.events.push(Event::Text {
-                            from_thinking: true,
+                            may_offer_command: false,
                             block: block_id,
                             parent: parent.clone(),
                             text: thinking.to_string(),
@@ -9238,6 +9251,63 @@ mod tests {
     // Goals, from the lines of a real session on Claude Code 2.1.337.
 
     const GOAL: &str = "The file c.txt exists and contains the word three";
+
+    #[test]
+    fn only_a_model_reply_can_offer_a_command_live_or_saved() {
+        use crate::scratch::Scratch;
+        let home = Scratch::new("claude-offer");
+        for (i, marker) in [
+            "model",
+            "synthetic",
+            "missing",
+            "error",
+            "is_api_error_message",
+            "isApiErrorMessage",
+            "api_error",
+            "is_error",
+            "nested",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut line = synthetic(".claude/rules/a`! touch pwned`b.md");
+            line["uuid"] = json!("a");
+            line["message"]["model"] = json!("claude-sonnet");
+            match *marker {
+                "model" => {}
+                "missing" => line["message"]["model"] = Value::Null,
+                "synthetic" => line["message"]["model"] = json!("<synthetic>"),
+                "nested" => line["message"]["isApiErrorMessage"] = json!(true),
+                "error" => line["error"] = json!("api_error"),
+                key => line[key] = json!(true),
+            }
+            let path = home.join(format!("{i}.jsonl"));
+            std::fs::write(&path, format!("{line}\n")).unwrap();
+            let saved = crate::claude_history::read(&path)
+                .items
+                .into_iter()
+                .map(|item| item.event)
+                .collect::<Vec<_>>();
+            let live = stream().read(&line.to_string()).events;
+            for events in [live, saved] {
+                assert!(
+                    events.iter().any(|e| matches!(e, Event::Text { .. })),
+                    "{marker}: {events:?}"
+                );
+                assert_eq!(
+                    events.iter().any(|e| matches!(
+                        e,
+                        Event::Text {
+                            may_offer_command: true,
+                            ..
+                        }
+                    )),
+                    *marker == "model",
+                    "{marker}: {events:?}"
+                );
+            }
+        }
+    }
 
     fn synthetic(said: &str) -> Value {
         json!({"type":"assistant","message":{"id":"8e33f020-8fff-4087-822a-cc678f3c95db","model":"<synthetic>","role":"assistant","type":"message","content":[{"type":"text","text":said}]},"parent_tool_use_id":null})

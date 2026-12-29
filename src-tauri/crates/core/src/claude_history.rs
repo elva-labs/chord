@@ -1616,7 +1616,8 @@ impl Reader {
                         continue;
                     }
                     self.push(Event::Text {
-                        from_thinking: false,
+                        may_offer_command: crate::claude_stream::model_reply(entry)
+                            && !crate::integrated::error_reply(block),
                         block: block_id,
                         parent: owner.clone(),
                         text: text.to_string(),
@@ -1630,7 +1631,7 @@ impl Reader {
                     }
                     if reply {
                         self.push(Event::Text {
-                            from_thinking: true,
+                            may_offer_command: false,
                             block: block_id,
                             parent: owner.clone(),
                             text: thinking.to_string(),

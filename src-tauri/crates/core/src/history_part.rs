@@ -577,7 +577,7 @@ mod tests {
             for event in [
                 Event::TurnStarted { messages: vec![] },
                 Event::Text {
-                    from_thinking: false,
+                    may_offer_command: false,
                     block: format!("b{at}"),
                     text,
                     done: true,

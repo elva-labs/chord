@@ -330,6 +330,10 @@ impl Acp {
 }
 
 impl Protocol for Acp {
+    fn takes_command_results(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &'static str {
         self.profile.name
     }
@@ -559,6 +563,8 @@ struct Caps {
 /// the last prompt in it.
 #[derive(Debug)]
 struct Turn {
+    /// A slash command can produce text from the harness itself.
+    harness_command: bool,
     /// The messages it answers, as the window named them.
     messages: Vec<String>,
     /// Whether its start was told.
@@ -595,6 +601,7 @@ struct Turn {
 /// Text or thinking streaming in one block.
 #[derive(Debug)]
 struct Block {
+    may_offer_command: bool,
     thinking: bool,
     id: String,
     /// The agent's id for the message the chunks belong to, where it gives
@@ -2259,6 +2266,12 @@ impl AcpDriver {
             Sent::Prompt,
         );
         self.turn = Some(Turn {
+            harness_command: compacting
+                || prompt.iter().any(|block| {
+                    block["text"]
+                        .as_str()
+                        .is_some_and(|s| s.trim_start().starts_with('/'))
+                }),
             messages,
             started: false,
             open: BTreeSet::from([id]),
@@ -2503,6 +2516,7 @@ impl AcpDriver {
             self.close_block(out);
             self.blocks += 1;
             self.block = Some(Block {
+                may_offer_command: !thinking,
                 thinking,
                 id: format!("acp-{}", self.blocks),
                 message,
@@ -2521,6 +2535,8 @@ impl AcpDriver {
             }
         }
         let block = self.block.as_mut().expect("a block");
+        block.may_offer_command &=
+            !crate::integrated::error_reply(update) && !crate::integrated::error_reply(content);
         block.text.push_str(piece);
         let id = block.id.clone();
         out.events.push(if thinking {
@@ -2532,7 +2548,7 @@ impl AcpDriver {
             }
         } else {
             Event::Text {
-                from_thinking: false,
+                may_offer_command: false,
                 block: id,
                 parent: None,
                 text: piece.to_string(),
@@ -2543,7 +2559,11 @@ impl AcpDriver {
 
     fn close_block(&mut self, out: &mut Reading) {
         let Some(Block {
-            thinking, id, text, ..
+            thinking,
+            id,
+            text,
+            may_offer_command,
+            ..
         }) = self.block.take()
         else {
             return;
@@ -2557,7 +2577,15 @@ impl AcpDriver {
             }
         } else {
             Event::Text {
-                from_thinking: false,
+                may_offer_command: may_offer_command
+                    && self
+                        .turn
+                        .as_ref()
+                        .is_some_and(|t| !t.harness_command && t.error.is_none())
+                    && !self
+                        .profile
+                        .failed_text
+                        .is_some_and(|prefix| text.trim_start().starts_with(prefix)),
                 block: id,
                 parent: None,
                 text,
@@ -4441,6 +4469,7 @@ impl Driver for AcpDriver {
                     Sent::Prompt,
                 );
                 let turn = self.turn.as_mut().expect("the turn");
+                turn.harness_command |= text.trim_start().starts_with('/');
                 turn.open.insert(id);
                 self.results.track(id, batch);
                 turn.steered.push((id, message.to_string()));

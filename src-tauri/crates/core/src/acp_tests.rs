@@ -144,6 +144,7 @@ fn a_typed_command_goes_before_the_next_message_without_starting_a_turn() {
 
 #[test]
 fn an_offered_result_starts_one_turn_and_keeps_typed_results_for_the_user() {
+    assert!(Acp::new(&ANTIGRAVITY).takes_command_results());
     let mut driver = driver();
     open(&mut driver);
     driver.ran("typed", &command_result(false)).unwrap();
@@ -4284,4 +4285,52 @@ fn check_remote_scope(daemon: bool) {
     assert!(allowed(), "connected");
     hub.leave(client);
     assert!(allowed(), "after the reporter dropped");
+}
+
+#[test]
+fn only_agent_text_without_error_markers_can_offer_a_command_live_or_replayed() {
+    for error in [true, false] {
+        let chunk = json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"`! test`"},"isError":error});
+        let mut driver = in_turn();
+        update(&mut driver, &chunk.to_string());
+        let live = driver.read(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#);
+        let history =
+            crate::manifest_records::replayed(crate::adapter::test_registry(), &[chunk], false);
+        let offers = |event: &Event| {
+            matches!(
+                event,
+                Event::Text {
+                    may_offer_command: true,
+                    done: true,
+                    ..
+                }
+            )
+        };
+        assert_eq!(live.events.iter().any(offers), !error);
+        assert_eq!(history.items.iter().any(|item| offers(&item.event)), !error);
+    }
+}
+
+#[test]
+fn acp_harness_commands_and_failure_text_cannot_offer_a_command() {
+    for (prompt, text) in [
+        ("/context", "rules/a`! touch file`.md"),
+        ("hello", "⚠ failure: `! touch file`"),
+    ] {
+        let mut d = driver();
+        open(&mut d);
+        d.message("m", prompt, &[]).unwrap();
+        let reply =
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}});
+        update(&mut d, &reply.to_string());
+        let out = d.read(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#);
+        assert!(out.events.iter().any(|e| matches!(
+            e,
+            Event::Text {
+                done: true,
+                may_offer_command: false,
+                ..
+            }
+        )));
+    }
 }

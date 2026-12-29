@@ -35,6 +35,7 @@ use serde_json::Value;
 pub use crate::caller::By;
 use crate::taken::{Asks, State, Taken, Vouched};
 
+use crate::api::phone_command_run;
 use crate::events::{self, Sink};
 use crate::user_command::{self, Decoder, ForAgent, Shell};
 
@@ -306,10 +307,10 @@ pub enum Event {
     /// `text` is the piece that just came; once the block is complete
     /// `done` is true and `text` is the whole of it.
     Text {
-        /// Some harness replies are drawn as text from a thinking block.
-        /// They are never authority for a shell command.
+        /// Only a source that identifies a model reply can opt in. Wire text
+        /// never carries permission to offer a command.
         #[serde(skip)]
-        from_thinking: bool,
+        may_offer_command: bool,
         block: String,
         parent: Option<String>,
         text: String,
@@ -1448,6 +1449,23 @@ pub(crate) fn check_trust_target(target: &Path, expected: &Path) -> Result<(), S
         return Err("The folder to trust changed. Start again to review it.".into());
     }
     Ok(())
+}
+
+/// Error markers on otherwise ordinary assistant messages.
+pub(crate) fn error_reply(value: &Value) -> bool {
+    [
+        "error",
+        "api_error",
+        "apiError",
+        "is_error",
+        "isError",
+        "is_api_error_message",
+        "isApiErrorMessage",
+    ]
+    .iter()
+    .any(|key| !value[*key].is_null() && value[*key] != false)
+        || value["model"] == "<synthetic>"
+        || matches!(value["status"].as_str(), Some("error" | "ERROR" | "failed"))
 }
 
 /// How one agent is started and spoken to as an integrated session.
@@ -2702,7 +2720,7 @@ impl Tracker {
                 if let Event::Ready { session_id, .. } = &event {
                     // Another conversation has none of this one's steps.
                     if self.keeps_for().is_some_and(|known| known != session_id) {
-                        self.offers = Default::default();
+                        self.offers.clear();
                         self.plan = None;
                     }
                     self.ready = Some(event.clone());
@@ -2888,6 +2906,7 @@ impl Tracker {
             Event::Rewound {
                 conversation: true, ..
             } => {
+                self.offers.clear();
                 self.plan = None;
                 self.answers.clear();
             }
@@ -3114,6 +3133,13 @@ impl Tracker {
                 Some(event)
             }
             other => Some(other),
+        }
+    }
+
+    fn drop_phone_command(&mut self, id: &str, reason: &'static str, out: &mut Vec<Event>) {
+        if let Some(phone) = self.phone_commands.get_mut(id) {
+            let event = phone.dropped(reason);
+            self.observe(event, out);
         }
     }
 
@@ -3501,6 +3527,7 @@ pub(crate) mod moving;
 
 /// What waits for the account to say whether a phone was removed.
 struct Checking {
+    command: Option<String>,
     /// The messages held go on into the running turn, not after it.
     steers: bool,
 }
@@ -4172,7 +4199,7 @@ impl Live {
             .collect();
         // A reply behind one whose phone is asked about is steered after.
         let checked: Vec<String> = match &machine.checking {
-            Some(Checking { steers: true }) => {
+            Some(Checking { steers: true, .. }) => {
                 let held = machine.held.iter();
                 held.map(|held| held.message.clone()).collect()
             }
@@ -4237,7 +4264,7 @@ impl Live {
             if new != Some(held.message.as_str()) {
                 if let Some(asks) = self.asks_first(machine, &held.message) {
                     machine.held.push_front(held);
-                    self.check(machine, asks, true);
+                    self.check(machine, asks, true, None);
                     return Ok(went);
                 }
             }
@@ -4293,11 +4320,11 @@ impl Live {
 
     /// Has the account asked what `asks` names on a thread of its own, after which
     /// what is held goes on, into the running turn where it `steers`.
-    fn check(&self, machine: &mut Machine, asks: Asks, steers: bool) {
+    fn check(&self, machine: &mut Machine, asks: Asks, steers: bool, command: Option<String>) {
         let (Some(live), Some(taken)) = (self.me.upgrade(), self.taken.clone()) else {
             return;
         };
-        machine.checking = Some(Checking { steers });
+        machine.checking = Some(Checking { steers, command });
         let asked = std::thread::Builder::new()
             .name("phone".into())
             .spawn(move || {
@@ -4324,7 +4351,22 @@ impl Live {
         }
         let mut out = Vec::new();
         let mut waiting = Vec::new();
-        if said != Vouched::Yes {
+        if let Some(id) = &checking.command {
+            if said != Vouched::Yes {
+                if let Some(at) = machine
+                    .held
+                    .iter()
+                    .position(|held| held.command && held.message == *id)
+                {
+                    machine.held.remove(at);
+                    let reason = match said {
+                        Vouched::Removed => phone_command_run::REMOVED,
+                        _ => phone_command_run::ACCOUNT,
+                    };
+                    machine.tracker.drop_phone_command(id, reason, &mut out);
+                }
+            }
+        } else if said != Vouched::Yes {
             let (of_phone, others) =
                 std::mem::take(&mut machine.held)
                     .into_iter()
@@ -4357,12 +4399,15 @@ impl Live {
                 }
             }
         }
-        machine.vouched = (said == Vouched::Yes).then(|| asks.clone());
+        machine.vouched =
+            (checking.command.is_none() && said == Vouched::Yes).then(|| asks.clone());
         if checking.steers && machine.tracker.turn {
             // One that cannot be steered stays held for the turn's end.
             let _ = self.steer(machine, None);
-        } else {
-            self.release(machine, &mut out);
+        }
+        if checking.command.is_some() || !checking.steers || !machine.tracker.turn {
+            let approved = checking.command.as_deref().filter(|_| said == Vouched::Yes);
+            self.release_checked(machine, &mut out, approved);
         }
         machine.vouched = None;
         machine.tracker.push_state(&mut out);
@@ -4468,6 +4513,11 @@ impl Live {
     /// A phone's message waited here, so it goes only once the account said
     /// that the phone was not removed meanwhile.
     fn release(&self, machine: &mut Machine, out: &mut Vec<Event>) {
+        self.release_checked(machine, out, None);
+    }
+
+    /// The answer covers only the command that was waiting when asked.
+    fn release_checked(&self, machine: &mut Machine, out: &mut Vec<Event>, approved: Option<&str>) {
         if machine.arm.is_some() || machine.checking.is_some() {
             return;
         }
@@ -4518,6 +4568,32 @@ impl Live {
                 if machine.driver.runs_commands() && (busy || machine.driver.recording()) {
                     return;
                 }
+                // Only a command that actually waited has a queued event.
+                // Ask outside the machine lock and recheck the offer on return.
+                let id = &front.message;
+                if let Some(phone) = machine.tracker.phone_commands.get(id) {
+                    let waited = machine
+                        .tracker
+                        .commands
+                        .iter()
+                        .any(|e| command_of(e) == Some(id));
+                    if waited && approved != Some(id.as_str()) {
+                        let asks = Asks {
+                            phone: phone.device.clone(),
+                            along: false,
+                        };
+                        let id = id.clone();
+                        self.check(machine, asks, false, Some(id.clone()));
+                        if machine.checking.is_some() {
+                            return;
+                        }
+                        machine.held.pop_front();
+                        machine
+                            .tracker
+                            .drop_phone_command(&id, phone_command_run::ACCOUNT, out);
+                        continue;
+                    }
+                }
                 let held = machine.held.pop_front().expect("held");
                 self.start_command(machine, held, out);
                 continue;
@@ -4530,7 +4606,7 @@ impl Live {
                 return;
             }
             if let Some(asks) = self.asks_first(machine, &front.message) {
-                self.check(machine, asks, false);
+                self.check(machine, asks, false, None);
                 return;
             }
             let held = machine.held.pop_front().expect("held");
@@ -4578,20 +4654,18 @@ impl Live {
             ..
         } = held;
         if let Some(phone) = machine.tracker.phone_commands.get(&command) {
-            if self.stopping.load(Ordering::SeqCst)
-                || machine.frozen
-                || machine.going_back
-                || phone
-                    .check(
+            let checked =
+                if self.stopping.load(Ordering::SeqCst) || machine.frozen || machine.going_back {
+                    Err(phone_command_run::CLOSED)
+                } else {
+                    phone.check(
                         machine.tracker.conversation(),
                         &machine.tracker.offers,
                         false,
                     )
-                    .is_err()
-            {
-                machine
-                    .tracker
-                    .observe(Event::command(&command, CommandState::Dropped, &text), out);
+                };
+            if let Err(reason) = checked {
+                machine.tracker.drop_phone_command(&command, reason, out);
                 return;
             }
         }
@@ -8093,7 +8167,7 @@ pub(crate) fn ready(sessions: &Sessions, id: &str) -> Result<String, String> {
 /// it, so that what answers after it answers after its events, as a change
 /// of settings does. A window too slow to take it in a request's time is
 /// not waited for longer.
-fn tell(sessions: &Sessions, id: &str, event: Event) {
+pub(crate) fn tell(sessions: &Sessions, id: &str, event: Event) {
     let Ok(live) = sessions.get(id) else {
         return;
     };
@@ -8623,7 +8697,7 @@ pub(crate) mod tests {
     #[test]
     fn text_with_no_turn_running_starts_one() {
         let (_, out) = tracked(vec![Event::Text {
-            from_thinking: false,
+            may_offer_command: false,
             block: "b".into(),
             parent: None,
             text: "hi".into(),
@@ -8632,7 +8706,7 @@ pub(crate) mod tests {
         assert_eq!(out[0], turn(&[]));
         // A subagent's text does not: the main conversation may be idle.
         let (tracker, _) = tracked(vec![Event::Text {
-            from_thinking: false,
+            may_offer_command: false,
             block: "b".into(),
             parent: Some("c".into()),
             text: "hi".into(),
@@ -9158,7 +9232,7 @@ pub(crate) mod tests {
                     };
                 }
                 (Some("says"), Some(text)) => vec![Event::Text {
-                    from_thinking: false,
+                    may_offer_command: false,
                     block: "b".into(),
                     parent: None,
                     text: text.to_string(),
@@ -11232,7 +11306,10 @@ pub(crate) mod tests {
     #[test]
     fn a_reply_behind_a_message_whose_phone_is_asked_about_still_settles_its_question() {
         let bench = steering(&["q1"]);
-        bench.live.machine.lock().unwrap().checking = Some(Checking { steers: false });
+        bench.live.machine.lock().unwrap().checking = Some(Checking {
+            steers: false,
+            command: None,
+        });
         reply_in_chat(
             &bench.sessions,
             "int-bench",
@@ -11482,7 +11559,7 @@ pub(crate) mod tests {
             sessions,
             id,
             Event::Text {
-                from_thinking: false,
+                may_offer_command: true,
                 block: "b".into(),
                 parent: None,
                 text: text.into(),
@@ -11637,7 +11714,7 @@ pub(crate) mod tests {
 
     fn piece_of(n: usize) -> Event {
         Event::Text {
-            from_thinking: false,
+            may_offer_command: false,
             block: "b".into(),
             parent: None,
             text: format!("{n} "),
@@ -11659,7 +11736,7 @@ pub(crate) mod tests {
             outbox.put(Out::Event(piece_of(n)));
         }
         outbox.put(Out::Event(Event::Text {
-            from_thinking: false,
+            may_offer_command: false,
             block: "b".into(),
             parent: None,
             text: "whole".into(),
