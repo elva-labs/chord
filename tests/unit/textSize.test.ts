@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { TEXT_SIZES, canStepText, loadTextSize, stepText, textSize } from "$lib/textSize.svelte";
+import { TEXT_SIZES, aroundTextSize, canStepText, loadTextSize, stepText, textSize } from "$lib/textSize.svelte";
 
 const KEY = "chord.textSize";
 const drawn = () => document.documentElement.style.getPropertyValue("--text-scale");
@@ -35,6 +35,18 @@ describe("the text size of conversations", () => {
       loadTextSize();
       expect(textSize.percent).toBe(100);
     }
+  });
+
+  it("lets what is drawn be held across a change", () => {
+    const seen: string[] = [];
+    const stop = aroundTextSize(() => {
+      seen.push(`before ${drawn()}`);
+      return () => seen.push(`after ${drawn()}`);
+    });
+    stepText(1);
+    stop();
+    stepText(1);
+    expect(seen).toEqual(["before ", "after 1.1"]);
   });
 
   it("follows another window", () => {

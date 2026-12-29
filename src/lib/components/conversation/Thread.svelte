@@ -1,5 +1,6 @@
 <script lang="ts">
   import InfoTip from "$lib/components/InfoTip.svelte";
+  import { aroundTextSize } from "$lib/textSize.svelte";
   import { setContext, tick, untrack } from "svelte";
   import { windowFrames, appFrames } from "$lib/mcpApp";
   import { waitsForTurn, waitsLine, type Command, type Conversation, type Entry, type Message } from "$lib/conversation.svelte";
@@ -408,6 +409,9 @@
   /** When the user last pressed or clicked in the thread: the thread
       growing then is a fold they opened, not something new to follow. */
   let touched = Number.NEGATIVE_INFINITY;
+  /** A fold the user opened at the foot grew the thread, which has not gone
+      on to its foot since. */
+  let foldGrew = false;
 
   // Marks new content as come while the user is scrolled up.
   $effect(() => {
@@ -438,6 +442,10 @@
       // browser puts the view where it was, and from there it goes on as
       // for any change of size: to the foot, if it followed its foot.
       if (!shown()) return;
+      if (resized) {
+        resized = false;
+        if (!pinned || (windowed && !atFoot())) putBack();
+      }
       reflowed();
       heard();
       // Which rows to draw is worked out again a frame on: drawing them
@@ -452,6 +460,7 @@
           keep();
           mark();
         }
+        noteLine();
         return;
       }
       // A fold the user opened in the thread grows it; the space shrinking
@@ -459,6 +468,7 @@
       const grew = seen.some((entry) => entry.target === inner);
       const shrank = seen.some((entry) => entry.target === scrolled);
       if (shrank || (grew && performance.now() - touched > 400)) toEnd(scrolled);
+      else if (grew) foldGrew = true;
     });
     observer.observe(col);
     observer.observe(scroller);
@@ -522,6 +532,7 @@
     node.scrollTop = node.scrollHeight;
     ownTop = node.scrollTop;
     footTop = node.scrollTop;
+    foldGrew = false;
     // The thread has the view now: a scroll that comes after this is the
     // user's only once they scroll again.
     scrolledBy = Number.NEGATIVE_INFINITY;
@@ -640,7 +651,8 @@
       last, and Escape goes back to the composer. The other keys that
       scroll scroll it. What is not drawn is drawn as the walk comes to it. */
   async function onThreadKey(e: KeyboardEvent) {
-    touched = performance.now();
+    // A shortcut of the app's opens no fold.
+    if (!e.metaKey && !e.ctrlKey) touched = performance.now();
     if (scroller === null) return;
     // Escape gives the keyboard back to the composer, as it does from the
     // palette, when there is one to type in.
@@ -1151,6 +1163,111 @@
     lookedTop += scroller.scrollTop - was;
   }
 
+  /** The first line that reaches into the view, by a character of it, and
+      how far below the top of the view that stands. */
+  let line: { text: Text; at: number; offset: number } | null = null;
+  /** The text size changed while the thread was out of view. */
+  let resized = false;
+
+  /** How far below the top of the view a character's line stands, or null
+      where it is not drawn. */
+  function lineOffset(text: Text, at: number): number | null {
+    if (scroller === null || !scroller.contains(text) || at >= text.length) return null;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, at + 1);
+    const last = [...range.getClientRects()].at(-1);
+    return last === undefined ? null : last.top - scroller.getBoundingClientRect().top;
+  }
+
+  /** Takes in the line at the top of the view. The character noted last
+      stays while it stands where it did, so stepping the size up and down
+      again ends at the line it began at. */
+  function noteLine() {
+    if (scroller === null) return;
+    if (line !== null) {
+      const now = lineOffset(line.text, line.at);
+      if (now !== null && Math.abs(now - line.offset) < 1) return;
+    }
+    line = null;
+    if (!windowed) mark();
+    const row = anchor === null ? null : box?.querySelector<HTMLElement>(`:scope > [data-row="${CSS.escape(anchor.key)}"]`);
+    if (!row) return;
+    const top = scroller.getBoundingClientRect().top + 2;
+    const range = document.createRange();
+    const reaches = (text: Text, end: number) => {
+      range.setStart(text, 0);
+      range.setEnd(text, end);
+      const drawnAt = range.getBoundingClientRect();
+      return drawnAt.height > 0 && drawnAt.bottom > top;
+    };
+    const texts = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    for (let next = texts.nextNode(); next !== null; next = texts.nextNode()) {
+      const text = next as Text;
+      if (text.data.trim() === "" || !reaches(text, text.length)) continue;
+      let low = 0;
+      let high = text.length - 1;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (reaches(text, middle + 1)) high = middle;
+        else low = middle + 1;
+      }
+      const offset = lineOffset(text, low);
+      if (offset !== null) line = { text, at: low, offset };
+      return;
+    }
+  }
+
+  /** Puts the line noted back where it stood, after a change that moved
+      the text and was no scroll of the user's, or where it is gone, what
+      `keep` holds. */
+  function putBack() {
+    if (scroller === null) return;
+    const now = line === null ? null : lineOffset(line.text, line.at);
+    if (line === null || now === null) {
+      lookedTop = scroller.scrollTop;
+      keep();
+    } else {
+      scroller.scrollTop += now - line.offset;
+      ownTop = scroller.scrollTop;
+      // A scroll lands on whole pixels in some engines. That is no new place,
+      // so many steps add up to none; the thread's own end is.
+      const there = lineOffset(line.text, line.at) ?? line.offset;
+      if (Math.abs(there - line.offset) >= 1) line.offset = there;
+    }
+    mark();
+  }
+
+  // A change of the conversations' text size leaves the reader where they
+  // were: at the foot, at the very top, or at the line they read.
+  $effect(() =>
+    aroundTextSize(() => {
+      const view = scroller;
+      if (view === null || !shown()) {
+        resized = true;
+        return () => {};
+      }
+      heard();
+      const away = view.scrollHeight - view.scrollTop - view.clientHeight >= 32;
+      if (pinned && !(foldGrew && away) && (!windowed || atFoot())) {
+        // What was pressed before is no fold opened: the thread follows
+        // its foot as the text and the field under it take their size.
+        touched = Number.NEGATIVE_INFINITY;
+        return () => toEnd(view);
+      }
+      if (foldGrew) pinned = false;
+      if (view.scrollTop <= 0)
+        return () => {
+          view.scrollTop = 0;
+          ownTop = 0;
+          mark();
+        };
+      if (windowed) mark();
+      noteLine();
+      return putBack;
+    }),
+  );
+
   // Once the rows drawn or the entries change: the foot while the thread
   // follows, what the reader looked at otherwise; then the rows for where
   // that leaves the view.
@@ -1508,6 +1625,7 @@
   onscroll={() => {
     onscroll();
     look();
+    if (!pinned) noteLine();
     if (autoEarlier && scroller !== null && scroller.scrollTop < 200 && !conversation.earlierMoreLoading && conversation.earlierMore) void showEarlier();
   }}
   onpointerdown={(e) => {
@@ -2242,10 +2360,12 @@
 {/snippet}
 
 <style>
+  /* Never shorter than the thread's own room above and below, which would
+     else be drawn over what stands under it. */
   .frame {
     position: relative;
     flex: 1;
-    min-height: 0;
+    min-height: 44px;
     display: flex;
     flex-direction: column;
   }

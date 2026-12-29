@@ -41,7 +41,7 @@ may hold <kbd>Ctrl</kbd> on macOS too. The default preset:
 | <kbd>Cmd</kbd><kbd>S</kbd>                                              | Save the file in front, in editor mode                      |
 | <kbd>Cmd</kbd><kbd>W</kbd>                                              | Close what is in front: see [closing](#closing-what-is-in-front) |
 | <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>T</kbd>                              | Cycle theme: light, dark, system                            |
-| <kbd>Cmd</kbd><kbd>=</kbd> / <kbd>-</kbd> / <kbd>0</kbd>                | Larger or smaller text, or its usual size, in the terminal, the editor or the conversations, by which has focus |
+| <kbd>Cmd</kbd><kbd>=</kbd> / <kbd>-</kbd> / <kbd>0</kbd>                | Larger or smaller text, or its usual size: in the terminal or the editor that has focus, and otherwise in the session on screen, a terminal alone or all conversations at once. See [zoom](reference/layout.md#zoom) |
 | <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>C</kbd>                              | Show or hide quick chats; <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>M</kbd> off macOS, where <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>C</kbd> copies in a terminal |
 | <kbd>Cmd</kbd><kbd>P</kbd>                                              | Go to a session, chat or project                            |
 | <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>P</kbd>                              | Open the command palette                                    |

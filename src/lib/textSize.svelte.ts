@@ -41,10 +41,22 @@ export function stepText(step: 1 | -1 | 0) {
   }
 }
 
+const holders = new Set<() => () => void>();
+
+/** Runs `hold` right before every change of the size, and what it answers
+    right after, before anything else is drawn: a thread keeps the reader's
+    place so. Answers the way to stop. */
+export function aroundTextSize(hold: () => () => void): () => void {
+  holders.add(hold);
+  return () => void holders.delete(hold);
+}
+
 function draw() {
   const root = document.documentElement;
+  const after = [...holders].map((hold) => hold());
   if (textSize.percent === USUAL) root.style.removeProperty("--text-scale");
   else root.style.setProperty("--text-scale", String(textSize.percent / 100));
+  for (const put of after) put();
 }
 
 /** Reads the size as a window last kept it, for the first frame. */

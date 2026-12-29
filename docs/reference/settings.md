@@ -109,7 +109,9 @@ row has a button for smaller and one for larger, and the
 [zoom shortcuts](layout.md#zoom) step through the same sizes. It sizes what is
 said, what stands beside it, the questions an agent asks and the field a
 message is written in. The controls under that field keep their size.
-Terminals and the editor have sizes of their own. The size is kept in the
+A change of size leaves the line at the top of the view where it is, and a
+conversation at its foot stays there. Terminals and the editor have sizes of
+their own. The size is kept in the
 window's storage and not in the settings file, so each machine has its own.
 
 ## Colour
