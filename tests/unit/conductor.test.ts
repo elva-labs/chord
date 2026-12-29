@@ -9991,6 +9991,39 @@ describe("a start of an agent whose team gate waits for the user", () => {
     expect(last().error).toContain("slash");
   });
 
+  it.each(["start", "resume", "send"])("tells the lead a waiver settles the approval on %s", async (action) => {
+    leading();
+    const caller = { session: "caller-1" };
+    if (action === "send") {
+      sessionKinds.integrated = [];
+      const row = byKey(own(A, "pty-review", "sid-rev", caller.session).key)!;
+      row.working = true;
+      flushSync();
+      row.working = false;
+      flushSync();
+    } else if (action === "resume") {
+      await startedAsLead(
+        call("start", { project: A, prompt: "Check it", agent: "Reviewer" }, caller),
+        "pty-review", "sid-rev",
+      );
+      ended({ id: "pty-review", code: 0, clean: true });
+      flushSync();
+    }
+    teamRun = waiting();
+    const asked = handle(action === "send"
+      ? call("send", { session: "sid-rev", text: "Check again" }, caller)
+      : call("start", action === "resume"
+        ? { session: "sid-rev", prompt: "Check again" }
+        : { project: A, prompt: "Check it", agent: "Reviewer" }, caller));
+    await settle();
+    expect(conductor.asking?.round?.gate?.id).toBe(1);
+    teamRun = waiting({ standing: "waived", atLimit: false, waiver: { gate: 1, reason: "Read it.", at: 1 } });
+    refuse();
+    await asked;
+    expect(last().error).toBe("The user waived the approval by Reviewer on the change. No new round is needed.");
+    expect(allowedRounds).toEqual([]);
+  });
+
   it("is put to the user as another round, refused on no and allowed in the core on yes", async () => {
     leading();
     teamRun = waiting();

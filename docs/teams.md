@@ -422,10 +422,14 @@ carried to it, since Chord cannot tell whether the work they came with is
 already there, so work moved in after it from a folder that asked fewer
 times than the limit starts with all its rounds unused.
 
-Gates are never taken away from a run, and none of the run's tools waives
-one or allows it a round: the user waives a gate in the window, with a
-reason, and allows a round with one click or by answering the start
-tool, as [in the window](#in-the-window) describes.
+Gates stay with a run. Only the user can waive a gate or allow another
+round. The [window](#in-the-window) accepts a waiver with a reason while
+the gate holds. Once it waits for the user, [any paired phone](reference/phone.md#team-approvals)
+can also waive it or allow another round. Each decision records the time
+and the work it covers, and a waiver records the user's reason. The
+record identifies a phone or a window and the device authenticated by
+the connection, where there is one. Device identifiers stay on the
+computer. Earlier records can lack that attribution.
 
 A waiver covers what the gate judged when it was given, the way an
 approval does: the plan, or the change in each folder the gate judged
@@ -653,8 +657,8 @@ allowance, and an ended run that begins again drops its allowances with
 its waivers. Once the gate lets the work through, its allowances end with
 the rounds they raised, and the next change starts with none.
 
-The user allows a round from the run's line in the window, or by
-answering the start tool: a lead that starts a member, resumes one with
+The user can also allow a round by answering the start tool. A lead
+that starts a member, resumes one with
 a prompt or sends a line to a finished one, where the member's agent
 approves a gate that waits for the user, is asked about first, the round
 named against the gate's own rounds: "Reviewer asked for changes to the
@@ -890,9 +894,11 @@ to open, each approval with how it stands, who builds and on which model,
 and the hand over, which once recorded names the lead, when it handed over
 and its line of what it handed over. A gate that holds offers Waive, which
 asks only why, in 500 characters at most, and one that waits for the user
-offers Another round before it, which allows a round at once and sends the
-lead "I allowed Reviewer another round on the change." as from the user,
-after its turn where it is at work. A gate that holds after asking for
+offers Another round before it. This lets a pending request for the
+round proceed. Without a pending request the lead hears "I allowed
+Reviewer another round on the change." from the user after its turn.
+Waiving closes a pending request and tells the lead the user waived
+the approval and no new round is needed. A gate that holds after asking for
 changes, short of its limit, says under its row the round it is in of its
 rounds, "Round 3 of 5". While the allowed round is read the line says so,
 the gate's row says "Round 4, allowed by you after it asked for changes 3

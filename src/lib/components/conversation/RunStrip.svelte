@@ -405,12 +405,12 @@
     allowAnswered = false;
     const said = await allowRound(sessionKey, gate.gate.id, seenOf(run));
     allowAnswered = true;
-    if (said !== null) {
+    if ("error" in said) {
       allowing = null;
-      roundRefused = { gate: gate.gate.id, line, why: said };
+      roundRefused = { gate: gate.gate.id, line, why: said.error };
       return;
     }
-    if (lead !== null) send(lead.key, roundLine(gate));
+    if (lead !== null && !said.answered) send(lead.key, roundLine(gate));
   }
 
   function back() {

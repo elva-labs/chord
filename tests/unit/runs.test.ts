@@ -76,7 +76,7 @@ describe("another round", () => {
     } as unknown as Core;
     const { key, stop } = await followed();
     const before = reads;
-    expect(await allowRound(key, 2, SEEN)).toBeNull();
+    expect(await allowRound(key, 2, SEEN)).toEqual({ answered: false });
     expect(asked).toEqual([[A, expect.any(String), 2, SEEN]]);
     expect(reads).toBe(before + 1);
     stop();
@@ -95,7 +95,7 @@ describe("another round", () => {
     } as unknown as Core;
     const { key, stop } = await followed();
     const before = reads;
-    expect(await allowRound(key, 2, SEEN)).toBe("The work changed since the gates were read, so no round is allowed.");
+    expect(await allowRound(key, 2, SEEN)).toEqual({ error: "The work changed since the gates were read, so no round is allowed." });
     expect(reads).toBe(before + 1);
     stop();
   });
@@ -278,7 +278,7 @@ describe("a waiver", () => {
     } as unknown as Core;
     const { key, stop } = await followed();
     runs.of[key] = gateRun("waiting");
-    expect(await allowRound(key, 1, SEEN)).toBeNull();
+    expect(await allowRound(key, 1, SEEN)).toEqual({ answered: false });
     expect(await endRun(key)).toBeNull();
     stop();
   });
