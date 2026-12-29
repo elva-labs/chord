@@ -2792,14 +2792,59 @@ export function create(
   if (missing !== null) live.error = missing;
   live.ownWay = runsAs !== kindFor(runs);
   if (resolving) pending.add(live.key);
+  if (resumedFrom !== null) resumed(live, resumedFrom);
   sessions.active = live.key;
   return live;
 }
 
+/** Whether anything was said in a row's conversation, so there is one to
+    resume. */
+export function resumable(session: Session): boolean {
+  return session.id !== null && (session.kind === "integrated" ? saidIn(session) : saidInTerminal(session));
+}
+
+/** Puts a session started in the place of one that was stopped where that
+    one's row stood. What is on screen stays, unless `front` says it was the
+    one there. */
+function inPlaceOf(make: () => Session, at: number, front: boolean): Session {
+  const active = sessions.active;
+  const session = make();
+  placeAt(session.key, at);
+  if (!front) sessions.active = active;
+  return session;
+}
+
+/** Starts a session like one that was stopped before anything was said to
+    it, which left no conversation to resume. */
+export function startLike(stopped: Session, at: number, front: boolean): Session {
+  const { project, agent, startIn, model, account, workflow, kind } = stopped;
+  return inPlaceOf(() => create(project, null, agent, startIn, null, model, account, workflow, kind), at, front);
+}
+
+/** Goes on with a session that was stopped, run the way it ran, in the
+    place its row had among the rows. What is on screen stays, unless
+    `front` says it was the one there. */
+export function resumeStopped(stopped: Session, at: number, front: boolean): Session | null {
+  const { id } = stopped;
+  if (id === null) return null;
+  const project = stopped.project;
+  const entry = sessions.history[project]?.find((one) => one.id === id && one.agent === stopped.agent);
+  const session = inPlaceOf(() => openPast(
+    project,
+    entry ?? { id, title: null, modified: Math.floor(lastActive(stopped) / 1000), size: 0, agent: stopped.agent, account: stopped.account },
+    stopped.startIn,
+    stopped.kind,
+  ), at, front);
+  session.madeTree = stopped.madeTree;
+  // It hangs under its starter again if it did.
+  session.detached = stopped.detached;
+  return session;
+}
+
 /** A user opening an earlier transcript creates an independent row.
     Resuming a whole conversation in its existing row keeps its starter. */
-export function openPast(project: string, entry: HistoryEntry, startIn = entry.cwd ?? null): Session {
-  const session = create(project, entry.id, entry.agent, startIn, null, null, entry.account);
+export function openPast(project: string, entry: HistoryEntry, startIn = entry.cwd ?? null, kind?: SessionKind): Session {
+  const session = create(project, entry.id, entry.agent, startIn, null, null, entry.account, undefined, kind);
   if (wentOnFromConversation(project, entry.id)) session.detached = true;
   return session;
 }
@@ -3258,6 +3303,7 @@ export function reopened(
   );
   live.ownWay = ownWay;
   if (resolve && id !== null) pending.add(live.key);
+  if (id !== null) resumed(live, id);
   cameBack(live.token);
   return live;
 }
@@ -3970,6 +4016,8 @@ export function bringBack(key: string) {
 /** The conversation each closed row's run had, by its pty, until that run
     is heard to end. */
 const closedRuns = new Map<string, string>();
+/** The ptys of rows that close once their stop is answered. */
+const stoppingRows = new Set<string>();
 
 /** The exit of an agent that shut down on a hang-up, as Claude Code does:
     128 and the signal's number. */
@@ -3995,6 +4043,13 @@ export function ended(event: SessionEnded): boolean {
   const session = sessions.all.find(
     (candidate) => candidate.ptyId === event.id,
   );
+  if (session !== undefined && stoppingRows.has(event.id)) {
+    // Its row closes as soon as the stop is answered.
+    closedRuns.delete(event.id);
+    session.ptyId = null;
+    if (session.id !== null) terminalEnded(session.id, shutDown(event));
+    return true;
+  }
   if (session === undefined) {
     // The run of a row closed while it went on.
     const id = closedRuns.get(event.id);
@@ -4078,6 +4133,40 @@ let startingAgain: (key: string) => boolean = () => false;
 
 export function onStartingAgain(handler: (key: string) => boolean) {
   startingAgain = handler;
+}
+
+/** What has the core stop an integrated session's run before its row
+    closes, and answers whether it did. */
+let stopIntegratedFirst: (session: Session) => Promise<boolean> = async () => true;
+
+export function onIntegratedStopFirst(handler: (session: Session) => Promise<boolean>) {
+  stopIntegratedFirst = handler;
+}
+
+/** Hears of each row that resumes a past conversation. */
+let resumed: (session: Session, id: string) => void = () => {};
+
+export function onResumed(handler: (session: Session, id: string) => void) {
+  resumed = handler;
+}
+
+/** Hears of each new session the user starts in a project. */
+let startedNew: (session: Session) => void = () => {};
+
+export function onStartedNew(handler: (session: Session) => void) {
+  startedNew = handler;
+}
+
+export function userStarted(session: Session) {
+  startedNew(session);
+}
+
+/** The rows whose stop the core has been asked for and has not answered.
+    Nothing is sent to one, since its run would not take it. */
+const stopsAsked = new SvelteSet<string>();
+
+export function isStopping(key: string): boolean {
+  return stopsAsked.has(key);
 }
 
 /** What stops an integrated session's agent and keeps its row, whose run
@@ -4384,11 +4473,75 @@ async function letGoOf(project: string, request: string) {
   }
 }
 
-/** The explicit Stop action also stops a run another window started. */
-export function stopAndClose(key: string) {
+/** Whether the core refused a stop because the run has ended already. */
+export function runGone(error: unknown): boolean {
+  return /no such session/i.test(String(error));
+}
+
+/** Has the core stop a terminal row's agent. False when it goes on. */
+async function stopTerminalFirst(session: Session): Promise<boolean> {
+  const pty = session.ptyId;
+  if (pty === null) return true;
+  if (session.id !== null) closedRuns.set(pty, session.id);
+  stoppingTerminal(pty, session.token);
+  stoppingRows.add(pty);
+  try {
+    await core().kill(pty);
+  } catch (error) {
+    // Null once its end was heard.
+    if (session.ptyId !== null && !runGone(error)) {
+      stoppedTerminal(pty);
+      closedRuns.delete(pty);
+      return false;
+    }
+    stoppedTerminal(pty);
+    closedRuns.delete(pty);
+  } finally {
+    stoppingRows.delete(pty);
+  }
+  session.ptyId = null;
+  return true;
+}
+
+/** Stops a session, whichever window started its run, and closes its row
+    once the core has the stop. False when the stop failed: the run goes on
+    and its row stands as it was. `closed` runs as the row goes, before
+    anything is drawn without it. A stop asked for while one is on its way
+    shares its answer. */
+export async function stopSession(key: string, closed?: () => void): Promise<boolean> {
   const session = byKey(key);
-  if (session) session.following = false;
+  if (session === null) return true;
+  const asked = stopsGoing.get(key);
+  if (asked !== undefined) {
+    const stopped = await asked;
+    if (stopped) closed?.();
+    return stopped;
+  }
+  const going = stopAndClose(session, closed);
+  stopsGoing.set(key, going);
+  try {
+    return await going;
+  } finally {
+    stopsGoing.delete(key);
+  }
+}
+
+/** The stops on their way, by row. */
+const stopsGoing = new Map<string, Promise<boolean>>();
+
+async function stopAndClose(session: Session, closed?: () => void): Promise<boolean> {
+  const { key } = session;
+  stopsAsked.add(key);
+  try {
+    const stopped = session.kind === "integrated" ? await stopIntegratedFirst(session) : await stopTerminalFirst(session);
+    if (!stopped) return false;
+  } finally {
+    stopsAsked.delete(key);
+  }
+  session.following = false;
   close(key);
+  closed?.();
+  return true;
 }
 
 /** Closes a row of a session on another machine, which runs on there. */
@@ -4551,6 +4704,7 @@ export function unprompted(session: Session): boolean {
 /** The word shown in the pane header. */
 export function statusLabel(session: Session | null): string {
   if (session === null) return "no session";
+  if (isStopping(session.key)) return "stopping";
   // A session whose workflow is lost has not started: it waits on the
   // user to say how it goes on.
   if (session.workflowLost !== null) return "waiting for your choice";
@@ -5181,6 +5335,30 @@ export function markRead(key: string) {
   if (atRest(session)) rested.add(key);
 }
 
+/** Marks a session read, and hands back what makes it wait for the user
+    again just as it did. */
+export function readForNow(key: string): () => void {
+  const session = byKey(key);
+  if (session === null) return () => {};
+  const { unread, note, notice, seenTurn, changedAt } = session;
+  const mark = marks.get(key);
+  const restored = restoredWaiting.get(key);
+  const held = markedOnScreen === key;
+  const wasRested = rested.has(key);
+  markRead(key);
+  return () => {
+    const row = byKey(key);
+    if (row === null) return;
+    Object.assign(row, { unread, note, notice, seenTurn, changedAt });
+    if (restored !== undefined) restoredWaiting.set(key, restored);
+    if (!wasRested) rested.delete(key);
+    if (held) markedOnScreen = key;
+    if (mark === undefined) return;
+    marks.set(key, mark);
+    marksChanged();
+  };
+}
+
 /** The line the row shows under the name, kept as its notice too. */
 function leaveLine(session: Session, line: string) {
   session.note = line;
@@ -5476,6 +5654,7 @@ export function reset() {
   onStart.clear();
   endings.clear();
   closedRuns.clear();
+  stoppingRows.clear();
   pressed.clear();
   lastKeys.clear();
   for (const key of Object.keys(drafts)) delete drafts[key];

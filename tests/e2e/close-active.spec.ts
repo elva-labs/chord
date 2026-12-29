@@ -63,7 +63,17 @@ test("closing the session on screen shows the empty state and resumes nothing", 
 test("closing a session that is not on screen leaves the screen as it is", async ({ page }) => {
   await open(page);
   const left = page.getByTestId("session-row").filter({ has: page.locator(".dot.dormant") });
+  // A row left from the quit runs nothing, so there is nothing to stop.
   await left.click({ button: "right" });
+  await expect(page.getByTestId("session-menu")).toBeVisible();
+  await expect(page.getByTestId("session-menu-stop")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  // Both running, the one not on screen is stopped.
+  await left.click();
+  await expect(page.locator(".dot.dormant")).toHaveCount(0);
+  await expect(page.getByTestId("status-bar")).toHaveAttribute("data-state", "running");
+  await page.locator(".session:not(.on)").getByTestId("session-row").click({ button: "right" });
   await page.getByTestId("session-menu-stop").click();
   await expect(page.getByTestId("session-row")).toHaveCount(1);
   await expect(page.locator(".session.on")).toHaveCount(1);

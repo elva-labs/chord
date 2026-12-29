@@ -517,13 +517,15 @@ it("puts what its computer moved into Earlier there, live or not, unless it or o
       session("ended", "Ended", { earlier: true, live: false }),
       session("asks", "Asks", { earlier: true, waits: "question" }),
       session("starter", "Starter", { earlier: true, live: false }),
-      session("child", "Child", { starter: "starter" }),
+      session("child", "Child", { starter: "starter", waits: "question" }),
+      session("busy", "Busy", { earlier: true }),
+      session("worker", "Worker", { starter: "busy" }),
     ],
   };
   const roots = (rows: { session: { token: string } }[]) => rows.map((row) => row.session.token).sort();
   const [group] = drawn(list, shown({ group: "project" }), NOW).projects;
   expect(roots(group.trees)).toEqual(["asks", "kept", "starter"]);
-  expect(roots(group.earlier)).toEqual(["ended", "moved"]);
+  expect(roots(group.earlier)).toEqual(["busy", "ended", "moved"]);
   const [found] = drawn(list, shown({ group: "project", query: "moved" }), NOW).projects;
   expect(roots(found.trees)).toEqual(["moved"]);
 });

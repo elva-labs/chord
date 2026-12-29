@@ -448,6 +448,20 @@
     });
   });
 
+  // A session that goes while its composer or terminal has the keyboard
+  // leaves it on the empty pane, where what is still being typed presses
+  // nothing.
+  let hadSession = false;
+  $effect(() => {
+    const went = hadSession && current === null;
+    hadSession = current !== null;
+    if (!went) return;
+    untrack(() => {
+      if (layout.focus !== "agent" || !agentVisible() || overlayHoldsKeyboard()) return;
+      if (document.activeElement === null || document.activeElement === document.body) wrap?.focus({ preventScroll: true });
+    });
+  });
+
   /** New session opens the palette on its step for the project on screen,
       where its defaults wait for Enter. */
   function startAnother() {
@@ -525,7 +539,7 @@
           ? head
           : undefined}
 >
-  <div class="wrap" bind:this={wrap}>
+  <div class="wrap" bind:this={wrap} tabindex="-1" data-agent-rest>
     <!-- Stands ahead of the empty state, so a screen reader hears it come. -->
     <p class="sr" role="status" data-testid="empty-said">{emptySaid}</p>
     {#if refusal !== null && current !== null}
@@ -776,6 +790,10 @@
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
+  }
+
+  .wrap:focus {
+    outline: none;
   }
 
   .wrap {

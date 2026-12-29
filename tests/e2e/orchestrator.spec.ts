@@ -585,11 +585,11 @@ test.describe("the orchestrator", () => {
     await page.keyboard.press("Backspace");
     await expect(started).toHaveCount(1);
 
-    // Its own × still stops it.
-    const stop = page.locator(".session.kid").getByTestId("close-session");
+    // At work it has no ×, since its starter waits on it. Its menu stops it.
     await page.locator(".session.kid").hover();
-    await expect(stop).toBeVisible();
-    await stop.click();
+    await expect(page.locator(".session.kid").getByTestId("close-session")).toHaveCount(0);
+    await started.click({ button: "right" });
+    await page.getByTestId("session-menu-stop").click();
     await expect(page.getByTestId("started-session")).toHaveCount(0);
   });
 
