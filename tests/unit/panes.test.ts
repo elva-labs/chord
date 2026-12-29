@@ -2596,7 +2596,7 @@ describe("ChangesPane head", () => {
     await chooseAll();
     await fireEvent.click(screen.getByText("Cargo.toml"));
     expect(screen.getByTestId("view-diff")).toBeDisabled();
-    expect(screen.getByTestId("view-diff")).toHaveAttribute("title", "Not changed");
+    expect(screen.getByTestId("view-diff")).toHaveAttribute("title", "No uncommitted changes");
     expect(screen.getByTestId("view-content")).toHaveAttribute(
       "aria-checked",
       "true",

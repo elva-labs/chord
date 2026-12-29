@@ -20,7 +20,7 @@ import {
 } from "$lib/browser.svelte";
 import { enterReview, exitReview, layout, togglePane } from "$lib/layout.svelte";
 import { lastSegment } from "$lib/paths";
-import type { TurnChange } from "$lib/thread";
+import type { TurnChange } from "$lib/turnChange";
 import { buildTree, type TreeNode } from "$lib/tree";
 import { pathOn } from "$lib/remote.svelte";
 import { unfollow, watchRoot, workspace } from "$lib/workspace.svelte";
@@ -726,16 +726,32 @@ export async function showNamed(
   if (!wanted()) return false;
   await widen(path);
   if (!wanted()) return false;
-  files.target = { path, line: named.lines?.from ?? 0, to: named.lines?.to, turn };
+  // Lines are pointed at in the file as it is where it has no diff: a
+  // rendered page has none to mark.
+  const view = named.lines !== null && turn === null && !isChanged(path) ? "content" : null;
+  files.target = { path, line: named.lines?.from ?? 0, to: named.lines?.to, turn, view };
   await choose(path);
   if (!wanted()) return false;
   enterReview();
   return true;
 }
 
-/** Whether the file has uncommitted changes. */
+/** Whether the file is known to have uncommitted changes. One renamed since
+    the last commit has them under the path it had. */
 export function isChanged(path: string): boolean {
   return files.changed.some((file) => file.path === path);
+}
+
+/** Whether a rename is not committed. Git names it by the path the file
+    had, so any other file may be the one renamed. */
+export function renaming(): boolean {
+  return files.changed.some((file) => file.status === "R");
+}
+
+/** Whether a file that is not among the changed ones is known to have no
+    uncommitted changes. */
+export function knownClean(): boolean {
+  return files.readFrom !== null && files.readFrom === watchRoot() && !renaming();
 }
 
 /** Lists every file when `path` is not among the changed ones. */
@@ -850,13 +866,15 @@ export function canPreview(entry: FileEntry | null): boolean {
 }
 
 /** A binary file the viewer shows as a picture rather than declining: an
-    image or a PDF, by its extension, read where it is. */
+    image or a PDF, by its extension, read where it is. The listing says of
+    a changed file whether it is binary, and what was read of any other. */
 export function isPicture(entry: FileEntry | null): boolean {
   return (
     entry !== null &&
     files.range === null &&
     entry.status !== "D" &&
-    entry.binary === true &&
+    (entry.binary === true ||
+      (entry.binary === undefined && files.selected === entry.path && files.content?.binary === true)) &&
     /\.(png|jpe?g|gif|webp|bmp|pdf)$/i.test(entry.path)
   );
 }
@@ -880,7 +898,8 @@ export function views(entry = selectedEntry()): View[] {
   if (files.range !== null) return ["diff"];
   const own: View[] = [];
   if (canDiff(entry)) own.push("diff");
-  own.push("content");
+  // Nothing is left of a deleted file but its diff.
+  if (entry?.status !== "D" || own.length === 0) own.push("content");
   if (canPreview(entry)) own.push("rendered");
   return own;
 }

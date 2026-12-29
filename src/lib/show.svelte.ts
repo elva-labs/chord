@@ -42,7 +42,7 @@ import {
 import { core } from "$lib/core";
 import { changesVisible, enterReview, focusPane, layout, terminalVisible, togglePane, toggleTerminal } from "$lib/layout.svelte";
 import { lastSegment } from "$lib/paths";
-import type { TurnChange } from "$lib/thread";
+import type { TurnChange } from "$lib/turnChange";
 import {
   agentNamed,
   byKey,

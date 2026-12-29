@@ -4,8 +4,6 @@ import { Conversation, type Command, type Part, type TextPart, type ToolCall } f
 import type { IntegratedEventBody, IntegratedToolKind, PermissionOffer } from "$lib/core";
 import { REPORTS_HEAD } from "$lib/instructions";
 import {
-  fileChangeIn,
-  stillThere,
   asks,
   clock,
   commandEnd,
@@ -1643,52 +1641,4 @@ it("places timed results before, inside and after runs and in an empty thread", 
   const complete = placeResults([run], results, () => run.at, () => 5, false);
   expect(complete.rows.map(row => row.key)).toEqual(["result-1", "run"]);
   expect(complete.within.get(run.key)).toEqual(results.slice(1));
-});
-
-describe("what a turn did to one file", () => {
-  const update = (path: string, lines: string[], start = 10, truncated = false) => ({
-    path,
-    kind: "update" as const,
-    to: null,
-    content: null,
-    truncated,
-    hunks: [{ oldStart: start, oldLines: 2, newStart: start, newLines: 2, lines }],
-  });
-  const is = (path: string) => path === "/a";
-
-  it("numbers the lines of every call that changed it, in order", () => {
-    const change = fileChangeIn(
-      [
-        call({ tool: "edit", changes: [update("/a", [" keep", "-old", "+new"]), update("/b", ["+other"])] }),
-        call({ tool: "edit", changes: [update("/a", ["+last"], 30, true)] }),
-      ],
-      is,
-    );
-    expect(change?.truncated).toBe(true);
-    expect(change?.lines.map(({ kind, text, old, new: now }) => [kind, text, old, now])).toEqual([
-      ["hunk", expect.any(String), null, null],
-      [expect.any(String), "keep", 10, 10],
-      ["del", "old", 11, null],
-      ["add", "new", null, 11],
-      ["hunk", expect.any(String), null, null],
-      ["add", "last", null, 30],
-    ]);
-  });
-
-  it("is nothing for a call that failed or a file no call changed", () => {
-    expect(fileChangeIn([call({ tool: "edit", error: true, changes: [update("/a", ["+x"])] })], is)).toBeNull();
-    expect(fileChangeIn([call({ tool: "edit", changes: [update("/b", ["+x"])] })], is)).toBeNull();
-  });
-
-  it("is still there while the file holds the lines it wrote", () => {
-    const change = fileChangeIn([call({ tool: "edit", changes: [update("/a", ["-old", "+new", "+"])] })], is)!;
-    expect(stillThere(change, ["top", "new"])).toBe(true);
-    expect(stillThere(change, ["top", "old"])).toBe(false);
-  });
-
-  it("is still there when it only took lines out and they are gone", () => {
-    const change = fileChangeIn([call({ tool: "edit", changes: [update("/a", ["-old"])] })], is)!;
-    expect(stillThere(change, ["top"])).toBe(true);
-    expect(stillThere(change, ["old"])).toBe(false);
-  });
 });

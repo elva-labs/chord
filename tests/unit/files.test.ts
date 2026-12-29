@@ -15,6 +15,7 @@ import {
   effectiveView,
   filtering,
   isPicture,
+  knownClean,
   openAt,
   leaveRange,
   pickFile,
@@ -50,6 +51,7 @@ import {
   toggleDir,
   toggleScope,
   toggleView,
+  turnOf,
   views,
 } from "$lib/files.svelte";
 import { buildTree } from "$lib/tree";
@@ -651,10 +653,46 @@ describe("the search field", () => {
     it("shows what the turn did to one that was committed since", async () => {
       await refresh();
       const lines = [{ kind: "add" as const, text: "one", old: null, new: 1 }];
-      await showNamed("src/main.rs", named({ turn: async () => ({ lines, truncated: false }) }));
+      await showNamed("src/main.rs", named({ turn: async () => ({ lines, truncated: false, committed: Promise.resolve(true) }) }));
       expect(effectiveView()).toBe("diff");
       await vi.waitFor(() => expect(files.diff?.lines).toEqual(lines));
       expect(fake.diffCalls).toBe(0);
+      // Changed again, the file's own changes go before the turn's.
+      fake.status = [...fake.status, { path: "src/main.rs", status: "M", add: 1, del: 0, binary: false }];
+      await refresh();
+      expect(turnOf(selectedEntry())).toBeNull();
+      expect(fake.diffCalls).toBe(1);
+    });
+
+    it("opens lines named in an unchanged Markdown file in its source, for that place only", async () => {
+      fake.fileList = [...fake.fileList, "README.md"];
+      await refresh();
+      await showNamed("README.md", named({ lines: { from: 2, to: 2 } }));
+      expect(effectiveView()).toBe("content");
+      await showNamed("README.md", named());
+      expect(effectiveView()).toBe("rendered");
+      expect(files.view).toBe("diff");
+    });
+
+    it("shows a deleted one by its diff, whatever view was picked, and keeps the pick", async () => {
+      fake.status = [...fake.status, { path: "src/gone.rs", status: "D", add: 0, del: 4, binary: false }];
+      await refresh();
+      await select("src/lib.rs");
+      setView("content");
+      await showNamed("src/gone.rs", named());
+      expect(views()).toEqual(["diff"]);
+      expect(effectiveView()).toBe("diff");
+      toggleView();
+      expect(effectiveView()).toBe("diff");
+      await showNamed("src/lib.rs", named());
+      expect(effectiveView()).toBe("content");
+    });
+
+    it("is not said to have no uncommitted changes while a rename is not committed", async () => {
+      await refresh();
+      expect(knownClean()).toBe(true);
+      files.changed = [...files.changed, { path: "src/before.rs", status: "R", add: 0, del: 0, binary: false }];
+      expect(knownClean()).toBe(false);
     });
 
     it("opens one with nothing to compare as it is", async () => {
@@ -1184,6 +1222,12 @@ describe("view", () => {
     expect(
       isPicture({ path: "docs/plan.PDF", status: "M", binary: true }),
     ).toBe(true);
+    // Of an unchanged file the listing does not say, but its content does.
+    expect(isPicture({ path: "shots/a.png", status: null })).toBe(false);
+    files.selected = "shots/a.png";
+    files.content = { lines: [], binary: true, truncated: false };
+    expect(isPicture({ path: "shots/a.png", status: null })).toBe(true);
+    expect(isPicture({ path: "shots/b.png", status: null })).toBe(false);
     expect(isPicture({ path: "shots/a.png", status: "D", binary: true })).toBe(
       false,
     );

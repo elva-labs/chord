@@ -10,6 +10,7 @@
     effectiveView,
     files,
     isPicture,
+    knownClean,
     pick,
     selectedEntry,
     setView,
@@ -52,7 +53,7 @@
     if (entry.binary && !picture) return [];
     const changed = canDiff(entry);
     return [
-      { view: "diff", label: "Diff", why: picture ? "A picture has no diff" : changed ? null : "Not changed" },
+      { view: "diff", label: "Diff", why: picture ? "A picture has no diff" : changed ? null : knownClean() ? "No uncommitted changes" : "No diff to show" },
       {
         view: "content",
         label: "Whole file",
@@ -233,7 +234,9 @@
     {/if}
   {/if}
   {#if view === "diff" && turnOf(entry) !== null && !files.loading && files.error === null}
-    <p class="said" data-testid="viewer-turn">Committed since. This is what this turn changed.</p>
+    <p class="said" data-testid="viewer-turn">
+      {#await turnOf(entry)!.committed then committed}{committed ? "Committed since. " : ""}{/await}This is what this turn changed.
+    </p>
   {/if}
   {#if files.pluginView !== null}
     <PluginView page={files.pluginView} />

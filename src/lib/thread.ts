@@ -4,7 +4,6 @@ import { spoken } from "$lib/instructions";
 import { namesSaid } from "$lib/secretText";
 import { EARLIER_SERVER_NAMES } from "$lib/migrate";
 import type {
-  DiffLine,
   IntegratedEventBody,
   IntegratedFileChange,
   IntegratedToolKind,
@@ -1594,56 +1593,6 @@ export function changeLines(change: IntegratedFileChange): ChangeLine[] {
     }
   }
   return out;
-}
-
-/** One turn's own change to a file, as lines of a diff. */
-export interface TurnChange {
-  lines: DiffLine[];
-  truncated: boolean;
-}
-
-/** What the calls did to one file, in the order made, as the lines of a
-    diff with their numbers; null when they say no line of it. `named` tells
-    whether a path they give is the file. */
-export function fileChangeIn(parts: Part[], named: (path: string) => boolean): TurnChange | null {
-  const lines: DiffLine[] = [];
-  let truncated = false;
-  for (const part of parts) {
-    if (part.kind !== "tool" || part.error) continue;
-    for (const change of part.changes) {
-      if (change.kind === "delete" || !named(change.to ?? change.path)) continue;
-      const drawn = changeLines(change);
-      if (drawn.length === 0) continue;
-      truncated ||= change.truncated;
-      if (change.hunks.length === 0) lines.push({ kind: "hunk", text: `@@ -0,0 +1,${drawn.length} @@`, old: null, new: null });
-      let at = 0;
-      let [from, to] = [1, 1];
-      for (const line of drawn) {
-        if (line.kind === "hunk") {
-          const hunk = change.hunks[at++];
-          [from, to] = [hunk.oldStart, hunk.newStart];
-          lines.push({ ...line, old: null, new: null });
-        } else
-          lines.push({
-            ...line,
-            old: line.kind === "add" ? null : from++,
-            new: line.kind === "del" ? null : to++,
-          });
-      }
-    }
-  }
-  return lines.length === 0 ? null : { lines, truncated };
-}
-
-/** Whether a turn's change is still what the file holds: every line it
-    wrote is there. Without uncommitted changes that says it was committed
-    since, where a change that was undone left none of it. */
-export function stillThere(change: TurnChange, content: string[]): boolean {
-  const there = new Set(content);
-  const wrote = change.lines.filter((line) => line.kind === "add" && line.text.trim() !== "");
-  if (wrote.length > 0) return wrote.every((line) => there.has(line.text));
-  const took = change.lines.filter((line) => line.kind === "del" && line.text.trim() !== "");
-  return took.length > 0 && !took.every((line) => there.has(line.text));
 }
 
 /** What opening a step shows of a call, in the order drawn: its input,

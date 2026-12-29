@@ -71,8 +71,8 @@
   import { mentionOpener, openNamed } from "$lib/show.svelte";
   import { fileLinks, type FileLinks } from "$lib/fileLinks";
   import { fileNamed, namesRead, readNames } from "$lib/fileNames.svelte";
-  import { fileChangeIn, stillThere } from "$lib/thread";
-  import { files, setScope, showDiff, showPicture, showRangeChanges } from "$lib/files.svelte";
+  import { turnChange } from "$lib/turnChange";
+  import { files, renaming, setScope, showDiff, showPicture, showRangeChanges } from "$lib/files.svelte";
   import { reviewedChanges, type ReviewedChanges } from "$lib/review";
   import { unsent } from "$lib/mention";
   import { mentionsOf } from "$lib/mentioned.svelte";
@@ -233,21 +233,18 @@
 
   /** What the turn of the run `row` did to a file, while the file still
       holds it. */
-  async function turnChange(row: string, path: string) {
+  async function changeIn(row: string, path: string) {
     const run = conversation.entries.find((entry) => entry.key === row);
     if (run?.kind !== "agent" || filesRoot === null) return null;
     const parts = conversation.entries.flatMap((entry) => (entry.kind === "agent" && entry.turn === run.turn ? entry.parts : []));
-    const change = fileChangeIn(parts, (named) => fileNamed(named, filesRoot!, runsIn)?.path === path);
-    if (change === null) return null;
-    const content = await core().gitContent(filesRoot, path).catch(() => null);
-    return content !== null && stillThere(change, content.lines) ? change : null;
+    return turnChange(filesRoot, path, parts, (named) => fileNamed(named, filesRoot!, runsIn)?.path === path, renaming());
   }
 
   setContext<FileLinks>(fileLinks, {
     find: (text) => (floating || filesRoot === null ? null : fileNamed(text, filesRoot, runsIn)),
     open: (file, row, from) => {
       clickOpened = true;
-      void openNamed(session.key, file, () => turnChange(row, file.path), {
+      void openNamed(session.key, file, () => changeIn(row, file.path), {
         hold: () => thread?.hold(from) === true,
         focus: () => {
           // The conversation is drawn again where the viewer had its place.
