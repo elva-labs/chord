@@ -347,8 +347,15 @@ test("nothing is cut off or too small to press at 320 px with large text", async
   await page.setViewportSize({ width: 320, height: 568 });
   const of = waitingRun({ approvals: [approval(1, "Security and permissions reviewer", "plan", "kept"), ...waitingRun().approvals.slice(1)] });
   await open(page, of);
-  if (onIphone(page)) { await sizeText(page, 28); await drawTextSize(page); }
-  else await page.addStyleTag({ content: "html { font-size: 26px }" });
+  const tall = async () => (await line(page).locator("small").boundingBox())!.height;
+  const before = await tall();
+  if (onIphone(page)) {
+    await sizeText(page, 28);
+    // The page follows the size once it has measured it.
+    await expect.poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--text-size"))).toBe("135%");
+    await drawTextSize(page);
+    await expect.poll(tall).toBeGreaterThan(before * 1.2);
+  } else await page.addStyleTag({ content: "html { font-size: 26px }" });
   const inside = (name: string) => page.getByTestId(name).evaluate((node) => {
     const at = node.getBoundingClientRect();
     return at.left >= 0 && at.right <= innerWidth && at.bottom <= innerHeight && at.height >= 48 && node.scrollWidth <= node.clientWidth + 1;

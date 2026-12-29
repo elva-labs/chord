@@ -208,7 +208,7 @@
 {/snippet}
 
 <button class="shade" tabindex="-1" aria-label="Close" data-testid="run-sheet-shade" onclick={() => go(null)}></button>
-<div bind:this={sheet} class="sheet" role="dialog" aria-modal="true" aria-labelledby="run-sheet-title" tabindex="-1" data-testid="run-sheet" data-view={kind}>
+<div bind:this={sheet} class="sheet" role="dialog" aria-modal="true" aria-labelledby="run-sheet-title" tabindex="-1" data-testid="run-sheet" data-view={kind} data-armed={armed ? "" : undefined}>
   <div class="grip"></div>
   <div class="hd">
     {#if kind !== "run"}<button class="bk" aria-label={kind === "waive" ? "Back to the approval" : "Back to the run"} data-testid="run-back" onclick={up}><Icon name="back" size={20} /></button>{/if}

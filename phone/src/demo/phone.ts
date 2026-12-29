@@ -2,16 +2,18 @@ import type { IntegratedEventBody as Event, IntegratedImage, PermissionChoice } 
 import type { Job } from "../projects.svelte";
 import type { ConversationItem, ConversationMethod, Phone, SessionsList } from "../phone";
 import { backgrounds, end, finish, firstReply, machine, nextReply, outcome, sample, session as fresh, text, tool } from "./sample";
+import { approvedReply, approves, LEAD, readAgain, REVIEWER, roundTold, sampleTeam, waivedReply, waiverTold } from "./team";
 
 const noop = () => {};
 const silent = async () => noop;
 const unavailable = async (): Promise<never> => { throw new Error("Unavailable in the demo."); };
 
 export function demoPhone(): Phone & { dispose(): void } {
-  const sessions = sample();
+  const team = sampleTeam();
+  const sessions = [...sample(), ...team.sessions];
   const lists = new Set<(list: SessionsList) => void>();
   const listeners = new Set<(item: ConversationItem) => void>();
-  const pending = new Map<string, { timer: ReturnType<typeof setTimeout>; deliver: () => void }>();
+  const pending = new Map<string, { timer: ReturnType<typeof setTimeout>; deliver: () => void; land: () => void }>();
   const sent = new Set<string>();
   let followed: string | null = null;
   let items: ConversationItem[] = [];
@@ -100,10 +102,26 @@ export function demoPhone(): Phone & { dispose(): void } {
     return {
       inAccount: true, relay: { state: "connected" },
       machines: [{ phoneMakeProjects: true, projectJobs: [...jobs.values()].filter(j => j.state !== "started").map(j => ({ ...j })),
-        phonePresentations: true, phoneStart: true, device: machine, name: "Sample computer", platform: "macos", state: "online",
+        phonePresentations: true, phoneApprovals: true, phoneStart: true, device: machine, name: "Sample computer", platform: "macos", state: "online",
         lastSeen: Math.floor(Date.now() / 1000), follows: "held" }],
-      sessions: sessions.map(({ row }) => ({ ...row })),
+      sessions: sessions.map(({ row }) => ({ ...row, ...team.row(row.token) })),
     };
+  }
+
+  /** Puts an event at the end of a session's conversation. */
+  function tell({ row: { token }, snapshot, history }: (typeof sessions)[number], event: Event) {
+    history.items.push({ event, at: Date.now(), model: snapshot.settings.model ?? undefined });
+    if (followed !== token) return;
+    const item = { machine, token, n: items.length + 1, event: { ...event, id: token } };
+    items.push(item);
+    listeners.forEach(hear => hear(item));
+  }
+
+  function work({ row, snapshot }: (typeof sessions)[number], running: boolean) {
+    row.running = snapshot.turn = running;
+    snapshot.state = running ? "working" : "idle";
+    row.lastTurn = Date.now();
+    publish();
   }
 
   function call(token: string, method: ConversationMethod | "sessions_held_unread", params: Record<string, unknown> = {}) {
@@ -134,22 +152,13 @@ export function demoPhone(): Phone & { dispose(): void } {
       id: "looks", caption: backgrounds.caption, at: history.items[3].at,
       files: backgrounds.files.map((name, index) => ({ index, name, size: 900, kind: "page" })),
     }] : [];
-    function emit(event: Event) {
-      history.items.push({ event, at: Date.now(), model: snapshot.settings.model ?? undefined });
-      if (followed !== token) return;
-      const item = { machine, token, n: items.length + 1, event: { ...event, id: token } };
-      items.push(item);
-      listeners.forEach(hear => hear(item));
-    }
-    function update(running: boolean) {
-      row.running = snapshot.turn = running;
-      snapshot.state = running ? "working" : "idle";
-      row.lastTurn = Date.now();
-      lists.forEach(hear => hear(list()));
-    }
+    const emit = (event: Event) => tell(session, event);
+    const update = (running: boolean) => work(session, running);
     function stop(interrupted: boolean) {
-      clearTimeout(pending.get(token)?.timer);
+      const late = pending.get(token);
+      clearTimeout(late?.timer);
       pending.delete(token);
+      late?.land();
       finishCall();
       emit(end(interrupted));
       update(false);
@@ -159,14 +168,22 @@ export function demoPhone(): Phone & { dispose(): void } {
       emit(finish(session.openCall));
       session.openCall = null;
     }
-    function reply(words: string, delay: number) {
+    /** Says something to the agent, as the user or its lead does. */
+    function say(message: string, words: string, to = session!) {
+      tell(to, { type: "message", message, state: "sent", text: words, images: [], error: null });
+      tell(to, { type: "turnStarted", messages: [message] });
+    }
+    /** `land` is what others do meanwhile, which happens though the turn is
+        stopped; `ends` what the turn itself brings about. */
+    function reply(words: string, delay: number, ends = noop, land = noop) {
       update(true);
       const deliver = () => {
+        ends();
         finishCall();
         emit(text("reply-" + history.items.length, words));
         stop(false);
       };
-      pending.set(token, { timer: setTimeout(deliver, delay), deliver });
+      pending.set(token, { timer: setTimeout(deliver, delay), deliver, land });
     }
     switch (method) {
       case "integrated_snapshot":
@@ -174,9 +191,40 @@ export function demoPhone(): Phone & { dispose(): void } {
       case "integrated_history":
         return { ...history, presentations, items: history.items.slice() };
       case "phone_approvals":
+        if (!team.has(token)) throw new Error("This session has no team.");
+        return team.detail();
       case "phone_approvals_allow_round":
-      case "phone_approvals_waive":
-        throw new Error("This session has no team.");
+      case "phone_approvals_waive": {
+        if (!team.has(token)) throw new Error("This session has no team.");
+        // The lead takes the answer, whichever of the team's sessions is open.
+        if (token !== LEAD) return call(LEAD, method, params);
+        const message = method + String(params.gate);
+        // A reply on its way comes before what the answer makes the lead say.
+        const answer = () => { pending.get(LEAD)?.deliver(); };
+        if (method === "phone_approvals_waive") {
+          team.waive(params);
+          answer();
+          say(message, waiverTold);
+          reply(waivedReply, 1400, team.handOver);
+          return { waived: true };
+        }
+        team.allow(params);
+        answer();
+        say(message, roundTold);
+        const reviewer = sessions.find(s => s.row.token === REVIEWER)!;
+        pending.get(REVIEWER)?.deliver();
+        say("round", readAgain, reviewer);
+        work(reviewer, true);
+        reply(approvedReply, 3000, team.handOver, () => {
+          team.approve();
+          // Someone may have stopped the Reviewer or written to it since.
+          if (!reviewer.snapshot.turn || pending.has(REVIEWER)) return;
+          tell(reviewer, text("round-read", approves));
+          tell(reviewer, end());
+          work(reviewer, false);
+        });
+        return { allowed: true, told: true, lead: LEAD, message, text: roundTold };
+      }
       case "phone_presentation_follow": return [];
       case "phone_presentations":
         return presentations;
@@ -228,7 +276,7 @@ export function demoPhone(): Phone & { dispose(): void } {
       case "sessions_held_read":
       case "sessions_held_unread":
         row.unread = method === "sessions_held_unread";
-        lists.forEach(hear => hear(list()));
+        publish();
         return null;
       case "integrated_taken":
         return { states: Object.fromEntries([...sent].map(id => [id, "given"])) };
