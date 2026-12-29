@@ -51,6 +51,9 @@ export function home() {
 /** A cover can still be going back when the lock screen replaces its page.
     Finish that traversal before going home, then push only at the root. */
 let returning = false;
+/** A reloaded page starts on the entry the last one stood at. Its way back
+    to the root is not done yet. */
+export const startup = $state({ rewinding: false });
 let atRoot: (() => void) | null = null;
 
 export function whenHome(open: () => void) {
@@ -128,6 +131,7 @@ export function covered(close: () => void, embedded = false): () => void {
 
 function finishHome() {
   returning = false;
+  startup.rewinding = false;
   const open = atRoot;
   atRoot = null;
   open?.();
@@ -151,6 +155,7 @@ export function followHistory(): () => void {
       return;
     }
     const depth: number = event.state?.depth ?? 0;
+    if (startup.rewinding && rewind()) return;
     // A back under way as a cover came lands under more than that cover.
     const gone = covers.splice(event.state?.covers ?? 0);
     for (const cover of gone.reverse()) cover.close();
@@ -164,9 +169,32 @@ export function followHistory(): () => void {
   return () => window.removeEventListener("popstate", popped);
 }
 
+/** Goes back over the entries the page left before a reload, so the root
+    is the first entry again. Called once, as the page starts. */
+export function startAtRoot(): () => void {
+  if (!rewind()) return () => {};
+  startup.rewinding = returning = true;
+  // A full history can have dropped the root, and then nothing moves.
+  const late = setTimeout(() => {
+    if (!startup.rewinding) return;
+    history.replaceState({ depth: 0 }, "");
+    finishHome();
+  }, 1000);
+  return () => clearTimeout(late);
+}
+
+/** An entry's state counts those under it. */
+function rewind() {
+  if (route.stack.length > 1) return false;
+  const under = (history.state?.depth ?? 0) + (history.state?.covers ?? 0);
+  if (under > 0) history.go(-under);
+  return under > 0;
+}
+
 /** Test seam. */
 export function resetRoute() {
   returning = false;
+  startup.rewinding = false;
   atRoot = null;
   covers = [];
   leaving = false;

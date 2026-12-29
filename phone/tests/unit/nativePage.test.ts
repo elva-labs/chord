@@ -47,6 +47,24 @@ it("caps bursts and restores the allowance over time", () => {
   } finally { clock.mockRestore(); }
 });
 
+it("lets a file and the end of a swipe through after a long scroll", () => {
+  const clock = vi.spyOn(performance,"now").mockReturnValue(0);
+  try {
+    const ask = vi.fn(), swipe = vi.fn(), moved = vi.fn();
+    const receive = pageMessages({ask}, swipe, vi.fn(), vi.fn(), moved);
+    const send = (data: unknown) => receive(new MessageEvent("message",{data}));
+    for (let i=0;i<1000;i++) send({position:{x:0,y:i+0.4,scale:1}});
+    for (const y of [NaN, 1e9, "4"]) send({position:{x:0,y,scale:1}});
+    send({position:{x:0,y:0,scale:9}});
+    expect(moved).toHaveBeenCalledTimes(1000);
+    expect(moved).toHaveBeenLastCalledWith({x:0,y:999,scale:1});
+    send({url:"map.png",sheet:""});
+    send({dx:0,dy:0,end:true});
+    expect(ask).toHaveBeenCalledOnce();
+    expect(swipe).toHaveBeenCalledOnce();
+  } finally { clock.mockRestore(); }
+});
+
 it("marks only visible pages and stops tracking visibility on close", async () => {
   const {markPage} = await import("../../src/nativePage");
   const hidden = vi.spyOn(document,"hidden","get").mockReturnValue(false);
