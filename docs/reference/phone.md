@@ -84,13 +84,15 @@ passcode. Without one, Chord cannot check pairing and only the demo
 opens. Setting a lock ends that visit. After unlocking, a paired phone
 shows its own sessions and an unpaired phone shows the pairing screen.
 
-The demo runs offline on Android and iPhone. **Sample computer** has five
-sessions across two projects. Tap **+** to start another with a prepared
+The demo runs offline on Android and iPhone. **Sample computer** has six
+sessions across two projects, one of them leading a team. Tap **+** to start another with a prepared
 reply. Under **Project** you can also make a sample folder or simulate
 a clone. The demo contacts no Git server. Open the two backgrounds in **Add a dark theme**, swipe between
 them and close the viewer to answer the question. You can also
 allow or refuse the request in **Update the packages**, or stop the work
-in **Make the start page faster**. Replies are prepared. No agent reads
+in **Make the start page faster**. In **Share a recipe by link** an
+approval waits for you: allow another round or waive it, and the team
+hands its change over. Replies are prepared. No agent reads
 the messages. Words and attached images stay on the phone. The demo
 opens no links and asks for no permissions. Copy uses the phone’s clipboard.
 
@@ -805,8 +807,8 @@ of the prompt, any worktree and the account named by the computer.
 Where offered, **Always allow in this project** shows which sessions,
 project and account it covers. It keeps the same
 [standing answer](../orchestrator.md#what-the-user-is-asked) as the computer.
-A review past its limit or a team gate offers **Allow one more** and
-**Stop here**.
+A review past its limit offers **Allow one more** and **Stop here**. A
+team's approval past its rounds has [a card of its own](#following-a-teams-run).
 
 Each question has its own notification, even while another is on the
 computer's screen. The first answer closes the card everywhere. An
@@ -819,6 +821,63 @@ from Chord tools and opening web pages need the computer. Folder trust
 is a separate choice when [starting a project](#making-projects-from-a-phone).
 
 ## Team approvals
+
+### Following a team's run
+
+In the conversation of a team's lead, the line under the title says where
+the run is: **Planning**, **Building**, **In review · 1 of 3** or **Waits
+for you**. The count is of the approvals that are in, and is left out while
+the change is being made. With nobody at work it says only the count, as in
+**2 of 3 approvals**. In a member's conversation the line says what that
+member does. Tap the title to open the run.
+
+The sheet lists the run from its plan to its hand-over. Tap the plan, the
+hand-over or an approval to read it. An approval shows what was asked for,
+when, and a way to that session. **Build** opens the builder's session.
+Going back leaves one view at a time.
+
+An approval that has used up its rounds has a row above the message box,
+such as **Reviewer waits for you**. Several share one row, which opens the
+run. The row makes room for the keyboard. In the sessions list the lead
+stands under **Needs you** with the same words until the approval is
+settled. The list says nothing else of a run.
+
+When the lead itself asks for another round, a card takes the message box's
+place. Its first line opens what was asked for. **Allow round 4** lets the
+lead go on and **Stop here** refuses, which leaves the approval waiting.
+Until the phone knows how often the approver has asked, the card says
+**Reviewer wants another round** and the button **Allow another round**.
+
+### Answering an approval
+
+Open the approval that waits. **Allow round 4** gives the approver one more
+round. **Waive…** asks for a reason and says what the plan or the change
+still waits for. The waiver is for the work that was on screen when you
+tapped **Waive…**. The buttons take a press half a second after the sheet last
+changed. The sheet closes once the computer has taken the answer.
+
+- A reason you have typed is kept for that approval through a lock, a
+  restart and a refusal, until the approval is settled or the run ends.
+- When the computer refuses, the sheet says why. Nothing is sent again
+  until you press.
+- When the work has changed since you opened the approval, the computer
+  takes no answer for it. The sheet goes back to the approval and shows how
+  it stands now. Tap **Waive…** there to go on with the reason you typed.
+- When the connection drops before the reply, the sheet says that there is
+  no word from the computer yet. The phone reads the run again and never
+  repeats the answer by itself. If the approval still waits, it says so,
+  and whether the work has changed.
+- When a round is allowed but the lead could not be told, a line above the
+  message box offers **Tell the lead**. It goes once the approval is
+  settled or asks for yet another round, or a new run begins.
+- While the computer is away the sheet shows how the run stood and when.
+  The plan and what was asked for show if they were read since the app
+  opened, and both buttons are off until the computer is back.
+
+A computer whose Chord does not share its runs shows the conversation
+without this line, row or sheet, and the lead's question as an ordinary card.
+
+### What the computer sends
 
 A computer that offers `phoneApprovals` in its greeting shares a summary of a
 [team's run](../teams.md#a-teams-run) with each listed session in it.

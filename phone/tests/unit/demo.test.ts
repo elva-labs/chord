@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import * as ts from "typescript/ast";
 import { parseTypeScript } from "../../../scripts/parse-typescript.mjs";
 import type { IntegratedHistory, IntegratedSnapshot } from "../../src/core";
+import type { PhoneApprovals } from "../../src/phone";
 import { demoPhone } from "../../src/demo/phone";
 import { firstReply, nextReply } from "../../src/demo/sample";
 import { startDemo, endDemo, followPairing, pairing, cancelPairing } from "../../src/pairing.svelte";
@@ -59,10 +60,10 @@ describe("a sample computer", () => {
     });
   }
 
-  it("replies once per message in all five sessions and keeps nothing on leaving", async () => {
+  it("replies once per message in every session and keeps nothing on leaving", async () => {
     const phone = demoPhone();
     const rows = (await phone.sessions()).sessions;
-    expect(rows).toHaveLength(5);
+    expect(rows.filter(({ starter }) => !starter)).toHaveLength(6);
     for (const { token } of rows) {
       if (token === "theme" || token === "packages") {
         await phone.conversationCall("sample", token, "integrated_answer", { request: token, choice: "deny" });
@@ -76,6 +77,62 @@ describe("a sample computer", () => {
     phone.dispose();
     expect(vi.getTimerCount()).toBe(0);
     expect(await thread(demoPhone(), "links")).not.toContain(nextReply);
+  });
+});
+
+describe("the sample team's run", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const read = (phone: ReturnType<typeof demoPhone>, token = "share") => phone.conversationCall<PhoneApprovals>("sample", token, "phone_approvals");
+  const rowOf = async (phone: ReturnType<typeof demoPhone>, token = "share") => (await phone.sessions()).sessions.find((row) => row.token === token)!;
+  const waiting = async (phone: ReturnType<typeof demoPhone>) => (await read(phone)).gates.find(({ atLimit }) => atLimit)!;
+  const last = async (phone: ReturnType<typeof demoPhone>, token = "share") =>
+    (await phone.conversationCall<IntegratedHistory>("sample", token, "integrated_history")).items.at(-1)!.event;
+
+  it("has one approval that waits, on the lead alone", async () => {
+    const phone = demoPhone();
+    expect(await rowOf(phone)).toMatchObject({ waits: "permission", waitsFor: "Reviewer waits for you", teamRun: { agent: null, passed: 2, of: 3 } });
+    expect(await rowOf(phone, "share-review")).toMatchObject({ waits: null, starter: "share", teamRun: { agent: "Reviewer" } });
+    expect((await rowOf(phone, "search")).teamRun).toBeUndefined();
+    await expect(read(phone, "search")).rejects.toThrow("no team");
+  });
+
+  it("another round sets the Reviewer to read, and its approval hands the change over", async () => {
+    const phone = demoPhone();
+    const { id: gate, seen } = await waiting(phone);
+    // From a member's conversation as from the lead's.
+    expect(await phone.conversationCall("sample", "share-review", "phone_approvals_allow_round", { gate, seen })).toMatchObject({ allowed: true, told: true, lead: "share" });
+    expect(await rowOf(phone)).toMatchObject({ waits: null, running: true, teamRun: { step: "changeGates", waiting: [] } });
+    expect(await rowOf(phone, "share-review")).toMatchObject({ running: true });
+    await expect(phone.conversationCall("sample", "share", "phone_approvals_allow_round", { gate, seen })).rejects.toThrow("has changed");
+    vi.runAllTimers();
+    expect(await rowOf(phone)).toMatchObject({ running: false, teamRun: { step: "done", passed: 3, handedOver: { line: expect.any(String) } } });
+    expect(await rowOf(phone, "share-review")).toMatchObject({ running: false });
+    expect((await read(phone)).gates.at(-1)).toMatchObject({ standing: "approved", allowed: 1, verdict: { approved: true } });
+    expect(await last(phone, "share-review")).toMatchObject({ type: "turnEnded", outcome: "done" });
+  });
+
+  it("a waiver needs a reason and is kept with the run", async () => {
+    const phone = demoPhone();
+    const { id: gate, seen } = await waiting(phone);
+    await expect(phone.conversationCall("sample", "share", "phone_approvals_waive", { gate, seen, reason: " " })).rejects.toThrow("Say why");
+    await phone.conversationCall("sample", "share", "phone_approvals_waive", { gate, seen, reason: " Good enough " });
+    vi.runAllTimers();
+    expect((await read(phone)).gates.at(-1)).toMatchObject({ standing: "waived", atLimit: false, waiver: { reason: "Good enough" } });
+    expect((await rowOf(phone)).teamRun).toMatchObject({ step: "done", passed: 3 });
+    expect((await rowOf(demoPhone())).waits).toBe("permission");
+  });
+
+  it("stopping the lead lets the Reviewer finish and hands nothing over", async () => {
+    const phone = demoPhone();
+    const { id: gate, seen } = await waiting(phone);
+    await phone.conversationCall("sample", "share", "phone_approvals_allow_round", { gate, seen });
+    await phone.conversationCall("sample", "share", "integrated_interrupt");
+    expect(vi.getTimerCount()).toBe(0);
+    expect(await rowOf(phone)).toMatchObject({ running: false, teamRun: { step: null, passed: 3, handedOver: null } });
+    expect(await rowOf(phone, "share-review")).toMatchObject({ running: false });
+    expect(await last(phone)).toMatchObject({ type: "turnEnded", outcome: "interrupted" });
   });
 });
 
