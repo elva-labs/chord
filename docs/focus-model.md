@@ -538,9 +538,9 @@ started is answered with the same keys, its Open a stop of its own before
 the choices; a terminal session's ask has one choice, Open, which
 <kbd>Enter</kbd> takes to that session with its terminal focused. While the
 keyboard is in the dock the request it is on stays there whatever arrives,
-and a request that takes the place of another, or comes just after the dock
-emptied, takes no key or click for half a second, so a key pressed for the
-one before never answers it. Once an answer is sent its choices stay
+and a request takes no key or click for half a second after it comes on
+screen, by itself or with its session, so a key pressed as it appears never
+answers it. Once an answer is sent its choices stay
 reachable, faded, until the agent takes it, so the keyboard stays in the
 dock until then and passes on to the next request or the composer when the
 request goes. <kbd>Esc</kbd> in the dock gives the keyboard back to the

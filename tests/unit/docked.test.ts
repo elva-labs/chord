@@ -55,6 +55,16 @@ function terminalBy(starter: Session, title: string): Session {
   return session;
 }
 
+/** Waits out the moment a request that just came takes no answer. */
+const armed = () =>
+  vi.waitFor(
+    () => {
+      flushSync();
+      expect(document.querySelector("[aria-disabled='true']")).toBeNull();
+    },
+    { timeout: 5_000, interval: 20 },
+  );
+
 const answers = () => fake.calls.filter((call) => call.method === "answer");
 
 beforeEach(async () => {
@@ -242,6 +252,7 @@ describe("the dock of a session that started others", () => {
     expect(screen.getByTestId("choice-means").textContent?.trim()).toBe(
       "Allows this call in Fix the cache and remembers Bash(cargo test:*) for the rest of that session.",
     );
+    await armed();
     // The answers that outlast the call wait behind More.
     expect(screen.queryByTestId("choice-cancel")).toBeNull();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
@@ -315,6 +326,7 @@ describe("the dock of a session that started others", () => {
     flushSync();
     expect(screen.getByTestId("dock-session")).toHaveTextContent("Fix the cache");
     expect(screen.getByTestId("dock-more")).toHaveTextContent("1 more waiting, from Claude");
+    await armed();
     await fireEvent.click(screen.getByTestId("choice-allow"));
     await settle();
     expect(answers().map((call) => [call.id, (call as { request: string }).request])).toEqual([[handleOf(cache.key), theirs]]);
@@ -415,7 +427,7 @@ describe("the dock of a session that started others", () => {
     const palette = await startedBy(starter, "Palette filter");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     command(handleOf(cache.key)!, "cargo test");
-    flushSync();
+    await armed();
     await fireEvent.click(screen.getByTestId("choice-allow"));
     flushSync();
     expect(screen.queryByTestId("permission-dock")).toBeNull();
@@ -433,18 +445,49 @@ describe("the dock of a session that started others", () => {
     expect(answers().at(-1)).toMatchObject({ id: handleOf(palette.key), request: next });
   });
 
-  it("takes an answer at once from a request that comes well after the dock emptied", async () => {
-    const { starter, cache } = await setup();
-    const palette = await startedBy(starter, "Palette filter");
+  it("takes no answer for a moment from a request that comes to an empty dock, whatever key is pressed", async () => {
+    const { cache } = await setup();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-    command(handleOf(cache.key)!, "cargo test");
+    command(handleOf(cache.key)!, "cargo test", { session: "Bash(cargo test:*) for the rest of this session" });
     flushSync();
-    await fireEvent.click(screen.getByTestId("choice-allow"));
+    const allow = screen.getByTestId("choice-allow");
+    allow.focus();
+    expect(allow).toHaveAttribute("aria-disabled", "true");
+    for (const key of ["1", "2", "3"]) await fireEvent.keyDown(allow, { key });
+    await fireEvent.click(allow);
+    vi.advanceTimersByTime(499);
     flushSync();
-    vi.advanceTimersByTime(600);
-    command(handleOf(palette.key)!, "ls");
+    await fireEvent.keyDown(allow, { key: "1" });
+    expect(answers()).toEqual([]);
+    vi.advanceTimersByTime(1);
     flushSync();
-    expect(screen.getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled");
+    // A key held since before answers nothing either.
+    await fireEvent.keyDown(allow, { key: "1", repeat: true });
+    expect(answers()).toEqual([]);
+    await fireEvent.keyDown(allow, { key: "1" });
+    expect(answers()).toMatchObject([{ choice: "allow" }]);
+  });
+
+  it("takes no answer for a moment from a request that waited, once its session comes on screen", async () => {
+    const starter = await integrated("Fix the slow startup");
+    sessions.active = starter.key;
+    const view = render(Dock, { sessionKey: starter.key, agent: "Claude", active: false });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    fake.ask(handleOf(starter.key)!, "Bash", { command: "cargo test" });
+    flushSync();
+    vi.advanceTimersByTime(5_000);
+    await view.rerender({ active: true });
+    flushSync();
+    const allow = screen.getByTestId("choice-allow");
+    allow.focus();
+    expect(allow).toHaveAttribute("aria-disabled", "true");
+    await fireEvent.keyDown(allow, { key: "1" });
+    await fireEvent.click(allow);
+    expect(answers()).toEqual([]);
+    vi.advanceTimersByTime(500);
+    flushSync();
+    await fireEvent.keyDown(allow, { key: "1" });
+    expect(answers()).toMatchObject([{ choice: "allow" }]);
   });
 
   it("says a rule kept for good is kept in the asking session's folder, for every session there", async () => {
@@ -467,7 +510,7 @@ describe("the dock of a session that started others", () => {
       always: "Bash(cargo test:*) in this project's uncommitted local settings",
     });
     flushSync();
-    await settle();
+    await armed();
     const shown = [...screen.getByTestId("permission-dock").querySelectorAll("[data-choice]")].map((each) => each.textContent);
     expect(shown).toEqual(["1Allow once", "2Allow for this session", "3Don't allow", "More"]);
     const allow = screen.getByTestId("choice-allow");
@@ -504,6 +547,7 @@ describe("the dock of a session that started others", () => {
     fake.holdAnswers();
     command(handleOf(cache.key)!, "cargo test");
     flushSync();
+    await armed();
     const allow = screen.getByTestId("choice-allow");
     allow.focus();
     await fireEvent.keyDown(allow, { key: "1" });
@@ -544,6 +588,7 @@ describe("the dock of a session that started others", () => {
     ]);
     flushSync();
     expect(line("question-dock")).toEqual({ step: "Work", rest: "Fix the cache asks" });
+    await armed();
     await fireEvent.click(screen.getByTestId("question-option"));
     await settle();
     expect(fake.calls.filter((call) => call.method === "reply")).toEqual([
@@ -576,7 +621,7 @@ describe("a question the session's agent waits on", () => {
       },
       { header: null, question: "Anything else?", options: [], multiple: false },
     ]);
-    flushSync();
+    await armed();
     return { session, handle, request };
   }
 
@@ -624,7 +669,7 @@ describe("a question the session's agent waits on", () => {
         multiple: true,
       },
     ]);
-    flushSync();
+    await armed();
     const checked = () => screen.getAllByTestId("question-option").map((each) => each.getAttribute("aria-checked"));
     const words = screen.getByTestId("question-words");
     const [eu, us] = screen.getAllByTestId("question-option");
@@ -660,7 +705,7 @@ describe("a question the session's agent waits on", () => {
       { header: "Labels", question: "Labels", options: choices("bug", "ci"), multiple: true, other: false, optional: true },
       { header: "Notes", question: "Notes", options: [], multiple: false, optional: true },
     ]);
-    flushSync();
+    await armed();
     return { handle, request };
   }
 
@@ -766,7 +811,7 @@ describe("a question the session's agent waits on", () => {
         optional: true,
       },
     ]);
-    flushSync();
+    await armed();
     const main = screen.getByRole("radio", { name: "main" });
     await fireEvent.click(main);
     expect(replies()).toEqual([]);
@@ -941,6 +986,7 @@ describe("a request asked before Chord restarted", () => {
     );
     expect(screen.getAllByTestId("question-option")[1]).toHaveAttribute("aria-checked", "true");
     expect(screen.getAllByTestId("question-words")[1]).toHaveValue("make it bold");
+    await armed();
     await fireEvent.click(screen.getByTestId("question-send"));
     await settle();
     expect(replies()).toEqual([{ method: "reply", id: handle, request, answers: [["Blue"], ["make it bold"]] }]);
@@ -957,6 +1003,7 @@ describe("a request asked before Chord restarted", () => {
     flushSync();
     expect(screen.getByTestId("question-dock")).not.toHaveAttribute("data-restarted");
     expect(screen.queryByTestId("ask-restarted")).toBeNull();
+    await armed();
     await fireEvent.click(screen.getAllByTestId("question-option")[0]);
     await fireEvent.input(screen.getAllByTestId("question-words")[1], { target: { value: "and quick" } });
     expect(keptDraft(conversation, request)).toEqual({ picked: [["Red"], []], own: ["", "and quick"] });
@@ -1160,6 +1207,7 @@ describe("a request asked before Chord restarted", () => {
     vi.advanceTimersByTime(500);
     flushSync();
     vi.useRealTimers();
+    await armed();
     await fireEvent.click(screen.getByTestId("choice-allow"));
     await settle();
     expect(answers()).toEqual([{ method: "answer", id: handle, request, choice: "allow", message: null }]);

@@ -731,6 +731,7 @@ test.describe("what the agent waits on the user for", () => {
     await page.keyboard.press("ArrowLeft");
     await page.keyboard.press("ArrowLeft");
     await expect(page.getByTestId("choice-more")).toBeFocused();
+    await expect(page.getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled", "true");
     // A digit of an answer behind More shows it and answers nothing, and
     // the keyboard stays where it was.
     await page.keyboard.press("5");
@@ -756,6 +757,7 @@ test.describe("what the agent waits on the user for", () => {
     test(`answers nothing for ${name} while what More shows settles`, async ({ page }) => {
       await openIntegrated(page);
       await agent(page, ASK);
+      await expect(page.getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled", "true");
       await page.getByTestId("choice-allow").focus();
       await keys(page);
       const always = page.getByTestId("choice-allowAlways");
@@ -809,6 +811,7 @@ test.describe("what the agent waits on the user for", () => {
     );
     const dock = page.getByTestId("question-dock");
     await expect(dock).toContainText("Which stage?");
+    await expect(page.getByTestId("question-option").first()).not.toHaveAttribute("aria-disabled", "true");
     await page.getByTestId("question-option").first().focus();
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
@@ -1154,6 +1157,7 @@ test.describe("the composer", () => {
     await expect(input(page)).toBeFocused();
     await page.keyboard.press("ArrowUp");
     await expect(page.getByTestId("choice-allow")).toBeFocused();
+    await expect(page.getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled", "true");
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("permission-dock")).toHaveCount(0);
     await expect(input(page)).toBeFocused();
@@ -4199,6 +4203,7 @@ test.describe("the conversation's width", () => {
        f.tool("${H}", "mcp__chord__start", { prompt: "x" }, "Started session session-1 in demo. It has the prompt. Call wait to hear how it goes.", { kind: "mcp" });
        f.question("${H}", [{ header: "Stage", question: "Which stage?", options: [{ label: "dev", description: "shared" }], multiple: false }]);`,
     );
+    await expect(page.getByTestId("question-option").first()).not.toHaveAttribute("aria-disabled", "true");
     await page.getByTestId("question-option").first().focus();
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("asked")).toBeVisible();

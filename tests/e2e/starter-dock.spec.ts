@@ -154,6 +154,7 @@ test.describe("a started session's request in the starter's dock", () => {
     await input(page).fill("");
     await page.keyboard.press("ArrowUp");
     await expect(shown(page).getByTestId("choice-allow")).toBeFocused();
+    await expect(shown(page).getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled", "true");
     await page.keyboard.press("Enter");
     await expect(shown(page).getByTestId("permission-dock")).toHaveCount(0);
     await expect(input(page)).toBeFocused();
@@ -272,6 +273,7 @@ test.describe("a started session's request in the starter's dock", () => {
     await page.keyboard.press("ArrowUp");
     const dock = shown(page).getByTestId("permission-dock");
     await expect(dock.getByTestId("choice-allow")).toBeFocused();
+    await expect(dock.getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled", "true");
     await page.keyboard.press("Enter");
     // The agent has not said yet: the keyboard stays on the request.
     await expect(dock.getByTestId("choice-allow")).toHaveAttribute("aria-disabled", "true");

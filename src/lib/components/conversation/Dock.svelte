@@ -29,9 +29,9 @@
    * put to the user, to start a session or for a round of review past the
    * workflow's limit, docks with its own. One at a time: while the user
    * is at the dock the one shown stays until it is answered or goes,
-   * whatever comes in meanwhile, and one that takes the place of another
-   * takes no answer for a moment, so nothing meant for the last one
-   * answers it.
+   * whatever comes in meanwhile, and each takes no answer for a moment
+   * after it comes on screen, so no key or click meant for what was there
+   * before answers it.
    *
    * Each is drawn as every ask is. The choices are one stop for the
    * keyboard: the arrows move between them, a digit picks one, and the
@@ -144,19 +144,15 @@
 
   let dock = $state<HTMLDivElement | null>(null);
 
-  /** Whether the entry shown takes an answer yet: one shown in place of
-      another, or this soon after the last left the dock, waits out the
-      settle first. */
-  let armed = $state(true);
+  /** Whether the entry shown takes an answer yet: each one waits out the
+      settle first once it comes on screen, by itself or with its session. */
+  let armed = $state(false);
   let last: string | null = null;
-  /** When the dock last emptied. */
-  let leftAt = Number.NEGATIVE_INFINITY;
   let settling: ReturnType<typeof setTimeout> | null = null;
   $effect(() => {
-    const id = entry?.id ?? null;
+    const id = active ? (entry?.id ?? null) : null;
     untrack(() => {
-      const now = Date.now();
-      if (id !== null && id !== last && (last !== null || now - leftAt < SETTLE)) {
+      if (id !== null && id !== last) {
         armed = false;
         if (settling !== null) clearTimeout(settling);
         settling = setTimeout(() => {
@@ -164,7 +160,6 @@
           armed = true;
         }, SETTLE);
       }
-      if (id === null && last !== null) leftAt = now;
       last = id;
     });
   });
