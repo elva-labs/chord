@@ -242,6 +242,22 @@ test.describe("an integrated session", () => {
     expect(line.y + line.height).toBeLessThanOrEqual(said.y);
   });
 
+  test("counts no time as work while it waits for the user's answer", async ({ page }) => {
+    await openIntegrated(page);
+    await agent(
+      page,
+      `f.send("${H}", crypto.randomUUID(), "go"); f.startTurn("${H}");
+       const c = f.startTool("${H}", "Bash", { command: "ls" }, { kind: "command" });
+       f.ask("${H}", "Bash", { command: "ls" }, { call: c });`,
+    );
+    const head = page.getByTestId("work-line").locator(".head");
+    await expect(page.getByTestId("now")).toHaveText("Waiting for your answer");
+    await expect(head).not.toHaveClass(/running/);
+    await page.getByRole("button", { name: /Allow once/ }).click();
+    await expect(page.getByTestId("now")).toHaveText("Running ls");
+    await expect(head).toHaveClass(/running/);
+  });
+
   test("grows streaming text in place and says what the agent does meanwhile", async ({ page }) => {
     await openIntegrated(page);
     await agent(page, `f.send("${H}", crypto.randomUUID(), "go"); f.startTurn("${H}"); f.startTool("${H}", "Bash", { command: "cargo build" }, { kind: "command" });`);

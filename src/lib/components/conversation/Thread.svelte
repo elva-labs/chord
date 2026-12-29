@@ -877,6 +877,8 @@
 
   // Keep the same keyed DOM nodes for running apps. Outside the window
   // their height is already included in the padding.
+  // What the agent waited on the user for, which no work's time counts.
+  setContext("thread-waits", () => conversation.requests);
   const frames = setContext(appFrames, windowFrames.thread());
   let parked = $derived.by(() => {
     const { from, to } = range();

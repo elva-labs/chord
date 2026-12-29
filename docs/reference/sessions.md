@@ -1286,7 +1286,9 @@ each tool call with what it did to what, its input, a command's output as it
 came, the files it changed as diffs, and a subagent's own run under the call
 that started it. The changes pane stays the place to review changes. While a
 turn runs, a line at its foot says what the agent is doing now: running a
-command, reading a file, thinking, waiting for an answer. Chord's own
+command, reading a file, thinking, waiting for an answer. The time a stretch
+of work counts stands still while the agent waits for your answer, and leaves
+the wait out afterwards. Chord's own
 tools are worded for a person, by the session's name in the sessions list
 where a call names one, between quotes: starting a session, writing to it,
 reading what it did, and the same in the past tense once the call is done,

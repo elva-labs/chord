@@ -149,6 +149,7 @@ describe("the line a stretch of work folds into", () => {
     );
     expect(summary).toEqual({
       running: false,
+      waiting: false,
       head: "Worked for 2s",
       detail:
         "changed 2 files, ran 2 commands, read 2 files, searched once, looked on the web once, started 1 subagent, started 1 session, used 1 tool, 1 failed",
@@ -160,6 +161,18 @@ describe("the line a stretch of work folds into", () => {
       running: true,
       head: "Working for 3m",
     });
+  });
+
+  it("stands still while the agent waits for the user, and leaves the wait out after", () => {
+    const parts = [call({ at: 0, done: false })];
+    const said = (now: number, until?: number) => workSummary(parts, now, false, [{ at: 60_000, until }]);
+    expect(said(90_000)).toMatchObject({ running: true, waiting: true, head: "Working for 1m" });
+    expect(said(600_000).head).toBe("Working for 1m");
+    // Answered after nine minutes, it counts on from where it stood.
+    expect(said(660_000, 600_000)).toMatchObject({ waiting: false, head: "Working for 2m" });
+    // Two asked at once are one wait, and one before the work none of it.
+    const waits = [{ at: 60_000, until: 180_000 }, { at: 120_000, until: 240_000 }, { at: -50_000, until: -10_000 }];
+    expect(workSummary(parts, 300_000, false, waits).head).toBe("Working for 2m");
   });
 
   it("says a stretch of thinking alone is thought", () => {

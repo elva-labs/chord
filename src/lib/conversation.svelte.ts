@@ -421,6 +421,8 @@ export interface Request {
   /** Why the core refused this window's answer. */
   error: string | null;
   at: number | null;
+  /** When it was answered or withdrawn, once it was. */
+  until?: number;
 }
 
 /** Counts question parts across every conversation in the window, so a
@@ -1512,6 +1514,7 @@ export class Conversation {
         const request = this.requests.find((known) => known.request === event.request);
         if (request === undefined || request.state !== "open") break;
         request.state = "answered";
+        request.until = now;
         request.answering = false;
         const by = event.by === undefined ? {} : { by: event.by };
         request.answer = {
@@ -2336,6 +2339,7 @@ export class Conversation {
     const request = this.requests.find((known) => known.request === id);
     if (request === undefined || request.state !== "open") return;
     request.state = "withdrawn";
+    request.until = now;
     request.answering = false;
     // A permission withdrawn leaves its trace: on the step that asked, or
     // as a note where the step is not known.

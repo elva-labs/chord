@@ -212,16 +212,44 @@ export function startsSession(call: ToolCall): boolean {
   return call.tool === "mcp" && call.done && !call.error && STARTED.test(`${call.result ?? ""} `);
 }
 
+/** A time the agent waited on the user: from when it asked, null where that
+    was not heard, to when it had its answer, while one is still due without
+    an end. */
+export interface Wait {
+  at: number | null;
+  until?: number;
+}
+
+/** How much of a stretch of time the waits cover, each moment counted once. */
+function waited(waits: Wait[], from: number, to: number, unheard: number): number {
+  let covered = 0;
+  let reached = from;
+  const spans = waits.map(({ at, until }) => ({ at: at ?? unheard, until: until ?? to })).sort((a, b) => a.at - b.at);
+  for (const { at, until } of spans) {
+    const start = Math.max(at, reached);
+    const end = Math.min(until, to);
+    if (end <= start) continue;
+    covered += end - start;
+    reached = end;
+  }
+  return covered;
+}
+
 /** A stretch of work in one line: how long, and what came of it. While it
-    runs, how long so far. Work done in a review says it reviewed. */
+    runs, how long so far. The time it waited for the user's answers is no
+    work, so the count stands still while one is due. Work done in a review
+    says it reviewed. */
 export function workSummary(
   parts: (ToolCall | TextPart)[],
   now: number,
   review = false,
-): { running: boolean; head: string; detail: string } {
+  waits: Wait[] = [],
+): { running: boolean; waiting: boolean; head: string; detail: string } {
   const running = parts.some((part) => !part.done);
   const from = Math.min(...parts.map((part) => part.at));
   const to = running ? now : Math.max(...parts.map((part) => part.until));
+  const waiting = running && waits.some((wait) => wait.until === undefined);
+  const worked = to - from - waited(waits, from, to, Math.max(...parts.map((part) => part.at)));
   const files = new Set<string>();
   let commands = 0;
   let reads = 0;
@@ -277,11 +305,11 @@ export function workSummary(
   const head = thought
     ? running
       ? "Thinking"
-      : `Thought for ${span(to - from)}`
+      : `Thought for ${span(worked)}`
     : running
-      ? `${review ? "Reviewing" : "Working"} for ${span(to - from)}`
-      : `${review ? "Reviewed" : "Worked"} for ${span(to - from)}`;
-  return { running, head, detail: said.join(", ") };
+      ? `${review ? "Reviewing" : "Working"} for ${span(worked)}`
+      : `${review ? "Reviewed" : "Worked"} for ${span(worked)}`;
+  return { running, waiting, head, detail: said.join(", ") };
 }
 
 /** The path a tool's input names: a field of its own, or the first of the
