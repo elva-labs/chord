@@ -1170,7 +1170,7 @@ function wayChoices(project: string, group: string): PaletteItem[] {
             : own
               ? whyInUse(project, agent)
               : sessions.preferred[project] === agent
-                ? "last used"
+                ? "last picked"
                 : "",
       }),
     ),
@@ -1556,16 +1556,21 @@ export function pickable(item: PaletteItem): boolean {
 }
 
 /** Where the cursor starts among the harnesses typing leaves, where those
-    lead the list: the way in use there, unless another's name fits what is
-    typed better, else the way the first of them runs in the project. So
-    typing a harness's name and Enter keeps the way it runs. */
+    lead the list: the harness in use there while any row of it is left,
+    unless what is typed begins another's name and not its own, else the one
+    whose name it begins, else the first. Of that harness, the way it runs in
+    the project where that is left, else its other way. So typing a way
+    keeps the harness, and typing a harness's name keeps the way. */
 function typedWayId(project: string, items: PaletteItem[]): string | null {
-  const first = items[0];
-  if (first?.kind !== "choice" || first.step.kind !== "agent") return null;
-  const listed = (agent: HarnessId) => items.find((item) => item.id === wayId(agent, wayToStart(project, agent)));
-  const used = workflowOf(project) === null ? listed(defaultAgent(project)) : undefined;
-  if (used !== undefined && begins(used, palette.query) === begins(first, palette.query)) return used.id;
-  return listed(first.step.agent)?.id ?? null;
+  const agentOf = (item: PaletteItem | undefined) =>
+    item?.kind === "choice" && item.step.kind === "agent" ? item.step.agent : null;
+  if (agentOf(items[0]) === null) return null;
+  const rows = items.filter((item) => agentOf(item) !== null);
+  const used = rows.filter((item) => agentOf(item) === defaultAgent(project));
+  const named = rows.find((item) => begins(item, palette.query));
+  const from = used.length > 0 && (named === undefined || begins(used[0], palette.query)) ? used[0] : (named ?? rows[0]);
+  const agent = agentOf(from)!;
+  return (rows.find((item) => item.id === wayId(agent, wayToStart(project, agent))) ?? from).id;
 }
 
 /** The entry the cursor starts on: in a new session, the account the

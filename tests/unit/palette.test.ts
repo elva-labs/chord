@@ -1238,6 +1238,15 @@ describe("how a new session runs, with agents and teams off", () => {
     expect(sessions.all[0].workflow?.name).toBe("Build and review");
   });
 
+  it("marks the harness last picked in a project under a workflow", () => {
+    harnesses.installed = ["claude-code", "codex"];
+    sessions.preferred[A] = "codex";
+    adoptWorkflows({ list: [defaultWorkflow()], default: "Build and review", overrides: {} });
+    beginNew(A);
+    choose("Change");
+    expect(stepItems("").map((item) => (item.kind === "choice" ? item.end : null))).toEqual(["default", "", "last picked"]);
+  });
+
   it("starts under another workflow picked, and alone on an agent picked", async () => {
     harnesses.installed = ["claude-code", "codex"];
     adoptWorkflows({ list: [defaultWorkflow(), quick()], default: "Build and review", overrides: {} });
@@ -2067,6 +2076,8 @@ describe("the agent a new session works as", () => {
   });
 });
 
+const WAY_WORDS = { terminal: "a terminal", integrated: "Chord" };
+
 describe("the way a new session runs", () => {
   const SHIP = { name: "Ship", members: ["Developer", "Reviewer"], gates: [] } as unknown as (typeof teams.inUse)[number];
   const row = (id: string) => paletteItems().find((item) => item.id === id);
@@ -2197,6 +2208,46 @@ describe("the way a new session runs", () => {
     line();
     setQuery("codex");
     expect(startingId()).toBe("agent:codex:integrated");
+  });
+
+  describe("with the second harness in use", () => {
+    const CODEX = { terminal: "agent:codex:terminal", integrated: "agent:codex:integrated" };
+
+    for (const way of ["terminal", "integrated"] as const)
+      for (const where of ["on the line", "under Change"])
+        it(`stays on it as a way or its name is typed ${where}, ${WAY_WORDS[way]} in use`, async () => {
+          harnesses.installed = ["claude-code", "codex"];
+          setKind("claude-code", way);
+          setKind("codex", way);
+          sessions.preferred[A] = "codex";
+          line();
+          if (where === "under Change") choose("Change");
+          const typed = (query: string) => {
+            setQuery(query);
+            return startingId();
+          };
+          expect(typed("term")).toBe(CODEX.terminal);
+          expect(typed("chord")).toBe(CODEX.integrated);
+          expect(typed("cod")).toBe(CODEX[way]);
+          expect(typed("in")).toBe(CODEX[way]);
+          // Another's name that the text begins takes the cursor.
+          expect(typed("cla")).toBe(way === "terminal" ? TERMINAL : CHORD);
+          setQuery("term");
+          pickItem(entered()!);
+          await heard();
+          expect(sessions.all.at(-1)).toMatchObject({ agent: "codex", kind: "terminal" });
+          expect(line()).toBe("Codex · in a terminal");
+        });
+
+    it("gives way under Change to a harness whose name the text begins", () => {
+      harnesses.installed = ["claude-code", "codex"];
+      line();
+      choose("Change");
+      setQuery("cod");
+      expect(startingId()).toBe(CODEX.terminal);
+      setQuery("ode");
+      expect(startingId()).toBe(TERMINAL);
+    });
   });
 
   it("goes back to the setting's once the setting is switched, and back again", () => {

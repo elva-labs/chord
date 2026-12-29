@@ -169,17 +169,8 @@ for (const { way, other, integrated } of WAYS) {
       await selected(page, "Claude Code", other, "last picked");
       await page.keyboard.press("Escape");
 
-      const set = (to: string[]) =>
-        page.evaluate(
-          ([key, to]) => {
-            const next = { ...JSON.parse(localStorage.getItem(key as string) ?? "{}"), integrated: to };
-            localStorage.setItem(key as string, JSON.stringify(next));
-            (window as unknown as { __settingsChanged: (settings: unknown) => void }).__settingsChanged(next);
-          },
-          [SETTINGS_FILE, to] as const,
-        );
-      await set(integrated.length > 0 ? [] : ["claude-code"]);
-      await set(integrated);
+      await setIntegrated(page, integrated.length > 0 ? [] : ["claude-code"]);
+      await setIntegrated(page, integrated);
       await ask(page);
       await expect(line(page)).toHaveText(`Claude Code · ${way}`);
       await changeByKey(page);
@@ -187,6 +178,55 @@ for (const { way, other, integrated } of WAYS) {
     });
   });
 }
+
+/** The settings' harnesses in Chord, changed from outside the window. */
+async function setIntegrated(page: Page, to: string[]) {
+  await page.evaluate(
+    ([key, to]) => {
+      const next = { ...JSON.parse(localStorage.getItem(key as string) ?? "{}"), integrated: to };
+      localStorage.setItem(key as string, JSON.stringify(next));
+      (window as unknown as { __settingsChanged: (settings: unknown) => void }).__settingsChanged(next);
+    },
+    [SETTINGS_FILE, to] as const,
+  );
+}
+
+for (const where of ["on the line", "under Change"]) {
+  test(`typing a way ${where} changes the way and not the harness in use`, async ({ page }) => {
+    await open(page, ["claude-code", "codex"], { agents: ["claude-code", "codex"] });
+    await changeByKey(page);
+    await row(page, "Codex", "in Chord").click();
+    await runs(page, "in Chord");
+
+    await ask(page);
+    await expect(line(page)).toHaveText("Codex · in Chord");
+    if (where === "under Change") await changeByKey(page);
+    await page.keyboard.type("cod");
+    await expect(row(page, "Codex", "in Chord")).toHaveAttribute("aria-selected", "true");
+    await page.getByTestId("palette-field").fill("term");
+    await expect(rows(page)).toHaveCount(2);
+    await expect(row(page, "Codex", "in a terminal")).toHaveAttribute("aria-selected", "true");
+    await expect(chosen(page)).toHaveCount(1);
+    await page.keyboard.press("Enter");
+    await runs(page, "in a terminal");
+    await ask(page);
+    await expect(line(page)).toHaveText("Codex · in a terminal");
+  });
+}
+
+test("a cursor not moved follows a setting switched while the list is open, and one moved stays", async ({ page }) => {
+  await open(page, []);
+  await changeByKey(page);
+  await selected(page, "Claude Code", "in a terminal");
+  await setIntegrated(page, ["claude-code"]);
+  await selected(page, "Claude Code", "in Chord");
+
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowDown");
+  await setIntegrated(page, []);
+  await expect(row(page, "Claude Code", "in a terminal").getByTestId("palette-end")).toHaveText("your setting");
+  await expect(row(page, "Claude Code", "in Chord")).toHaveAttribute("aria-selected", "true");
+});
 
 test("an agent picked where sessions start in a terminal starts in Chord that once, and the list says so", async ({ page }) => {
   await open(page, []);

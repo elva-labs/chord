@@ -94,11 +94,29 @@
     palette.ready;
     palette.as;
     rested = null;
+    moved = false;
     chosen = untrack(() => {
       const starting = startingId(items);
       return items.find((item) => item.id === starting)?.id ?? items.find(pickable)?.id ?? null;
     });
   });
+
+  /** Whether the user moved the cursor since the list came up. */
+  let moved = false;
+
+  // A cursor nobody moved follows the entry the step starts on, as when the
+  // setting it goes by is switched while the list is open.
+  const starting = $derived(startingId(items));
+  $effect(() => {
+    const id = starting;
+    if (id !== null && !moved && untrack(() => items.some((item) => item.id === id))) chosen = id;
+  });
+
+  /** Puts the cursor on an item for the user. */
+  function moveTo(item: PaletteItem) {
+    moved = true;
+    chosen = item.id;
+  }
 
   /** Where the pointer was as the list came up under it, until it leaves
       that place. */
@@ -122,7 +140,7 @@
   function step(direction: 1 | -1) {
     for (let at = cursor + direction; at >= 0 && at < items.length; at += direction) {
       if (pickable(items[at])) {
-        chosen = items[at].id;
+        moveTo(items[at]);
         return;
       }
     }
@@ -131,7 +149,7 @@
   /** The cursor moves to the first item that does something, or the last. */
   function edge(direction: 1 | -1) {
     const found = direction === 1 ? items.find(pickable) : items.findLast(pickable);
-    if (found !== undefined) chosen = found.id;
+    if (found !== undefined) moveTo(found);
   }
 
   /** The id an item's option carries, which follows the item and not its
@@ -400,7 +418,7 @@
               }}
               onpointerdown={(e) => e.preventDefault()}
               onpointermove={(e) => {
-                if (points(e) && pickable(item)) chosen = item.id;
+                if (points(e) && pickable(item)) moveTo(item);
               }}
               data-testid="palette-row"
               data-kind={item.kind === "listed" ? "session" : item.kind}
