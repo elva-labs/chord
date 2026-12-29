@@ -845,23 +845,31 @@ settled. The list says nothing else of a run.
 When the lead itself asks for another round, a card takes the message box's
 place. Its first line opens what was asked for. **Allow round 4** lets the
 lead go on and **Stop here** refuses, which leaves the approval waiting.
+Until the phone knows how often the approver has asked, the card says
+**Reviewer wants another round** and the button **Allow another round**.
 
 ### Answering an approval
 
 Open the approval that waits. **Allow round 4** gives the approver one more
 round. **Waive…** asks for a reason and says what the plan or the change
-still waits for. The buttons take a press half a second after the sheet last
+still waits for. The waiver is for the work that was on screen when you
+tapped **Waive…**. The buttons take a press half a second after the sheet last
 changed. The sheet closes once the computer has taken the answer.
 
 - A reason you have typed is kept for that approval through a lock, a
   restart and a refusal, until the approval is settled or the run ends.
-- When the computer refuses, the sheet says why and shows the run as it
-  stands now. Nothing is sent again until you press.
+- When the computer refuses, the sheet says why. Nothing is sent again
+  until you press.
+- When the work has changed since you opened the approval, the computer
+  takes no answer for it. The sheet goes back to the approval and shows how
+  it stands now. Tap **Waive…** there to go on with the reason you typed.
 - When the connection drops before the reply, the sheet says that there is
   no word from the computer yet. The phone reads the run again and never
-  repeats the answer by itself. If the approval still waits, it says so.
+  repeats the answer by itself. If the approval still waits, it says so,
+  and whether the work has changed.
 - When a round is allowed but the lead could not be told, a line above the
-  message box offers **Tell the lead**.
+  message box offers **Tell the lead**. It goes once the approval is
+  settled or asks for yet another round, or a new run begins.
 - While the computer is away the sheet shows how the run stood and when.
   The plan and what was asked for show if they were read since the app
   opened, and both buttons are off until the computer is back.
