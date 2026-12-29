@@ -15,7 +15,7 @@ import { chordAccount } from "$lib/chordAccount.svelte";
 import { followContinuing, nextMoveQuestion, dismissMove, answerMove, cancelMove, continuing, moveHere, moveNow, onItsWay, onResumeRun, refreshArrived, resetContinuing, stayHere } from "$lib/continuing.svelte";
 import { elsewhere, closeElsewhere, isHosted, projectShowing, rowParts } from "$lib/elsewhere.svelte";
 import { harnesses } from "$lib/harness.svelte";
-import { bringUnsent, linkFor, resetIntegrated, send } from "$lib/integrated.svelte";
+import { bringUnsent, linkFor, resetIntegrated, run, send } from "$lib/integrated.svelte";
 import { outgoing } from "$lib/mention";
 import { mentionedIn } from "$lib/mentioned.svelte";
 import { sentBy, WORKBENCH } from "$lib/senders.svelte";
@@ -111,6 +111,7 @@ const fake = {
   }),
   integratedStop: vi.fn(async () => {}),
   integratedSend: vi.fn(async () => {}),
+  integratedRun: vi.fn(async () => {}),
   setWindowTitle: async () => {},
 };
 
@@ -787,6 +788,22 @@ describe("a session that went", () => {
       second.reject(new Error("no such session"));
       await vi.advanceTimersByTimeAsync(0);
       expect(linkFor(row.key).draft).toBe("First\n\nSecond\n\nstill writing");
+    });
+
+    it.each(["before", "after"])("recovers a command refused %s the return without running it again", async (when) => {
+      const result = Promise.withResolvers<void>();
+      fake.integratedRun.mockReturnValueOnce(result.promise);
+      linkFor(live.key).handle = "remote";
+      run(live.key, "pwd");
+      run(live.key, "ls");
+      if (when === "before") result.reject(new Error("no such session"));
+      await vi.advanceTimersByTimeAsync(0);
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      if (when === "after") result.reject(new Error("no such session"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(linkFor(row.key).draft).toBe("still writing\n\n!pwd");
+      expect(fake.integratedRun).toHaveBeenCalledTimes(2);
     });
 
     it("resumes only once when this window starts Undo", async () => {

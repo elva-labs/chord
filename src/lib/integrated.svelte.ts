@@ -2687,6 +2687,11 @@ async function restoreFailed(key: string, to: string) {
     const said = conversation.messages[id];
     if (said?.state === "failed" && senderOf(said) === null && here(said.by)) restoreWords(target, said);
   }
+  // Commands go after the user's words, in the order they were entered.
+  for (const id of conversation.order) {
+    const command = conversation.commands[id];
+    if (command?.state === "unsent") appendCommand(target, command);
+  }
 }
 
 function trackSend(link: Link, id: string, done: Promise<void>) {
@@ -3143,12 +3148,13 @@ export function run(key: string, text: string, offered = false): string | null {
   // The command and its output go into the conversation the agent reads.
   session.engaged = true;
   userWrote(key);
-  core()
+  const done = core()
     .integratedRun(link.handle, id, line, offered)
     .catch((error) => {
       link.offered.delete(id);
       link.conversation.runFailed(id, message(error));
     });
+  trackSend(link, id, done);
   return id;
 }
 
@@ -3182,6 +3188,12 @@ export async function takeBackCommand(key: string, id: string): Promise<boolean>
   }
 }
 
+function appendCommand(link: Link, command: Command) {
+  const line = `!${command.text}`;
+  link.upChain = null;
+  link.draft = link.draft.trim() === "" ? line : `${link.draft}\n\n${line}`;
+}
+
 /** Puts a command's line back in the session's composer, with its `!`,
     with the keyboard at its end. Into a composer that holds words it goes
     after them, so what was written is not run as part of it. One that
@@ -3189,9 +3201,7 @@ export async function takeBackCommand(key: string, id: string): Promise<boolean>
 export function restoreCommand(key: string, command: Command) {
   const link = links.get(key);
   if (link === undefined) return;
-  const line = `!${command.text}`;
-  link.upChain = null;
-  link.draft = link.draft.trim() === "" ? line : `${link.draft}\n\n${line}`;
+  appendCommand(link, command);
   if (!command.placed) link.conversation.forget(command.id);
   void tick().then(() => {
     const field = document.querySelector<HTMLTextAreaElement>(

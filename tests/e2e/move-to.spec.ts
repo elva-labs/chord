@@ -346,6 +346,21 @@ for (const when of ["before", "after"]) {
   });
 }
 
+test("a refused command comes back after the draft so the draft stays out of the command", async ({ page }) => {
+  await setup(page);
+  await moveToJuniper(page);
+  await expect(page.getByTestId("elsewhere-machine")).toHaveText("Juniper");
+  await agent(page, fake => {
+    fake.run = () => { throw new Error("no such session"); };
+  }, null);
+  await composer(page).fill("!pwd");
+  await composer(page).press("Enter");
+  await expect(page.getByTestId("put-back-command")).toBeVisible();
+  await composer(page).fill("And the berth");
+  await givenBack(page);
+  await expect(composer(page)).toHaveValue("And the berth\n\n!pwd");
+});
+
 test("its first message there ends Undo, and it opens there again from its row", async ({ page }) => {
   await setup(page);
   await moveToJuniper(page);
