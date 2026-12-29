@@ -671,6 +671,37 @@ mod tests {
         json!({"token":"lead","gate":1,"seen":view["gates"][0]["seen"],"reason":"Checked it."})
     }
 
+    /// The rows with the lead in the folder of the chats, or not held at all.
+    #[test]
+    fn a_team_whose_lead_the_phone_is_not_given_is_not_on_its_members() {
+        let (home, dir, core) = setup("unseen-lead");
+        let phone_rows = |tokens: &[(&str, &std::path::Path)]| {
+            core.sessions_held_here(
+                tokens
+                    .iter()
+                    .map(|(token, project)| {
+                        serde_json::from_value(json!({
+                            "token":token,"project":project,"harness":"test"
+                        }))
+                        .unwrap()
+                    })
+                    .collect(),
+            );
+            let list = json!({"phoneList":true});
+            call(&core, Some(peer(1)), "sessions_held", list).unwrap()["rows"].clone()
+        };
+        let member = ("rev", dir.path());
+        let rows = phone_rows(&[("lead", dir.path()), member]);
+        assert_eq!(rows[1]["teamRun"]["lead"], "lead");
+        let chats = crate::chats::path(&home);
+        for held in [&[("lead", chats.as_path()), member][..], &[member][..]] {
+            let rows = phone_rows(held);
+            assert_eq!(rows.as_array().unwrap().len(), 1);
+            assert_eq!(rows[0]["token"], "rev");
+            assert!(rows[0].get("teamRun").is_none_or(Value::is_null), "{rows}");
+        }
+    }
+
     #[test]
     fn only_a_listed_phone_can_answer_a_held_team_at_its_limit() {
         let (home, dir, core) = setup("paired-approval");
