@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { core, type MachineList, type ProjectIdentity, type CloneJob } from "$lib/core";
 import { isActive, lastUsed } from "$lib/projects.svelte";
 import { hostFor } from "$lib/machineGroups";
@@ -73,7 +74,7 @@ async function parentFor(host: string | null) {
   const parent = previous && folderAbove(previous.path);
   if (parent) return parent;
   try {
-    const saved = localStorage.getItem("chord.cloneParent." + (host ?? ""));
+    const saved = windowStorage.getItem("chord.cloneParent." + (host ?? ""));
     if (saved && hostOf(saved) === host) return saved;
   } catch { /* The home folder works without storage. */ }
   return host ? (await core().remoteDirs(host, "")).path : core().cloneHome();

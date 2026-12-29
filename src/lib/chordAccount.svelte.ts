@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { ACCOUNT_PAGES } from "$lib/accountPages";
 import {
   core,
@@ -1028,7 +1029,7 @@ const OFFERED_KEY = "chord.account.offered";
 
 function loadOffered(): string[] {
   try {
-    const raw = localStorage.getItem(OFFERED_KEY);
+    const raw = windowStorage.getItem(OFFERED_KEY);
     const parsed: unknown = raw === null ? [] : JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((digest): digest is string => typeof digest === "string") : [];
   } catch {
@@ -1050,7 +1051,7 @@ export function offerTold() {
   const waiting = chordAccount.overview.waiting.map((item) => item.digest);
   chordAccount.offered = waiting;
   try {
-    localStorage.setItem(OFFERED_KEY, JSON.stringify(waiting));
+    windowStorage.setItem(OFFERED_KEY, JSON.stringify(waiting));
   } catch {
     // Non-fatal: the offer comes back after a restart.
   }

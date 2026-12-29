@@ -5,6 +5,7 @@
  * storage, so a restart does not bring the word back.
  */
 
+import { windowStorage } from "$lib/windowStorage";
 import { hook, loadHooks } from "$lib/hook.svelte";
 
 const KEY = "chord.notices";
@@ -19,7 +20,7 @@ let loaded = false;
 export function loadNotices() {
   loaded = true;
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = windowStorage.getItem(KEY);
     const parsed: unknown = raw === null ? {} : JSON.parse(raw);
     const record =
       parsed !== null && typeof parsed === "object"
@@ -33,7 +34,7 @@ export function loadNotices() {
 
 function save() {
   try {
-    localStorage.setItem(
+    windowStorage.setItem(
       KEY,
       JSON.stringify({ hooks: notices.hooksDismissed ? "dismissed" : null }),
     );

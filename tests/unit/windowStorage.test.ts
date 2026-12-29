@@ -1,0 +1,272 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  WAS_FULL,
+  digestOf,
+  flushWindowStorage,
+  joinRecords,
+  onStorageTrouble,
+  openWindowStorage,
+  resetWindowStorage,
+  windowStorage,
+  type WindowRecord,
+  type WindowRecordsWrite,
+} from "$lib/windowStorage";
+
+/** The core's database, which outlasts the window, and where a write to it
+    is stopped. */
+function database() {
+  const disk: Record<string, WindowRecord> = {};
+  const writes: WindowRecordsWrite[] = [];
+  const db = {
+    disk,
+    writes,
+    /** `before`: the window is gone before the write. `after`: the write is
+        made and its answer never comes. */
+    stop: null as "before" | "after" | "refused" | null,
+    text: (key: string) => disk[key]?.text ?? null,
+    keeper: {
+      read: async () => structuredClone(disk),
+      write: async (write: WindowRecordsWrite) => {
+        if (db.stop === "refused") throw new Error("the disk is full");
+        if (db.stop === "before") return new Promise<void>(() => {});
+        writes.push(structuredClone(write));
+        for (const [key, record] of Object.entries(write.records))
+          disk[key] = { text: record.text, taken: record.taken ?? disk[key]?.taken };
+        if (db.stop === "after") return new Promise<void>(() => {});
+      },
+    },
+  };
+  return db;
+}
+
+/** A start of the window, the one before gone where it stood. */
+async function start(db: ReturnType<typeof database>) {
+  resetWindowStorage();
+  const opened = openWindowStorage(db.keeper);
+  await vi.advanceTimersByTimeAsync(10_000);
+  await opened;
+}
+
+const sizeOf = () => Object.keys(localStorage).reduce((sum, key) => sum + key.length + localStorage.getItem(key)!.length, 0);
+
+/** Holds `localStorage` to `limit` characters, as WebKit does to 5 MiB. */
+function limited(limit: number) {
+  const set = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, text: string) {
+    const had = this.getItem(key);
+    if (sizeOf() - (had === null ? 0 : key.length + had.length) + key.length + text.length > limit)
+      throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+    set.call(this, key, text);
+  });
+}
+
+const names = (count: number) =>
+  JSON.stringify(Object.fromEntries(Array.from({ length: count }, (_, n) => [`id-${n}`, `Work item ${n}`])));
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  resetWindowStorage();
+});
+
+it("keeps everything in localStorage until there is a core to keep it", () => {
+  windowStorage.setItem("chord.names", "{}");
+  expect(localStorage.getItem("chord.names")).toBe("{}");
+  windowStorage.removeItem("chord.names");
+  expect(windowStorage.getItem("chord.names")).toBeNull();
+});
+
+it("empties a full storage of what grows and keeps every value", async () => {
+  const db = database();
+  localStorage.setItem("chord.layout", '{"pane":1}');
+  localStorage.setItem("chord.names", names(1500));
+  localStorage.setItem("chord.unheard-of", "kept as well");
+  const held = names(1500);
+  limited(sizeOf() + 10);
+  await start(db);
+  expect(Object.keys(localStorage)).toEqual(["chord.layout"]);
+  expect(windowStorage.getItem("chord.names")).toBe(held);
+  expect(db.text("chord.names")).toBe(held);
+  expect(db.text("chord.unheard-of")).toBe("kept as well");
+  expect(db.text(WAS_FULL)).toBe("1");
+  const more = names(3000);
+  windowStorage.setItem("chord.names", more);
+  windowStorage.setItem("chord.layout", '{"pane":2}');
+  await vi.runAllTimersAsync();
+  await start(db);
+  expect(windowStorage.getItem("chord.names")).toBe(more);
+  expect(localStorage.getItem("chord.layout")).toBe('{"pane":2}');
+});
+
+it("does not call a storage with room full", async () => {
+  const db = database();
+  localStorage.setItem("chord.names", names(3));
+  await start(db);
+  expect(db.text("chord.names")).toBe(names(3));
+  expect(db.text(WAS_FULL)).toBeNull();
+});
+
+for (const stop of ["before", "after", "refused"] as const)
+  it(`loses nothing when the window goes with the first write stopped (${stop})`, async () => {
+    const db = database();
+    localStorage.setItem("chord.names", names(20));
+    localStorage.setItem("chord.media", '[{"id":"a"}]');
+    db.stop = stop;
+    await start(db);
+    // Nothing leaves before the core has said it is on disk.
+    expect(localStorage.getItem("chord.names")).toBe(names(20));
+    expect(windowStorage.getItem("chord.names")).toBe(names(20));
+    db.stop = null;
+    await start(db);
+    expect(db.text("chord.names")).toBe(names(20));
+    expect(db.text("chord.media")).toBe('[{"id":"a"}]');
+    expect(localStorage.length).toBe(0);
+  });
+
+it("does not take a value in twice when its removal never reached the disk", async () => {
+  const db = database();
+  localStorage.setItem("chord.names", '{"a":"first"}');
+  await start(db);
+  windowStorage.setItem("chord.names", '{"a":"renamed"}');
+  await vi.runAllTimersAsync();
+  localStorage.setItem("chord.names", '{"a":"first"}');
+  await start(db);
+  expect(windowStorage.getItem("chord.names")).toBe('{"a":"renamed"}');
+  expect(localStorage.length).toBe(0);
+});
+
+it("takes in what the version before wrote since", async () => {
+  const db = database();
+  localStorage.setItem("chord.started", '{"lead":[{"id":"a"},{"id":"b","left":"done"}]}');
+  localStorage.setItem("chord.open", '{"open":[1,2]}');
+  await start(db);
+  localStorage.setItem("chord.started", '{"lead":[{"id":"c"},{"id":"b"}],"other":[{"id":"d"}]}');
+  localStorage.setItem("chord.open", '{"open":[3]}');
+  await start(db);
+  expect(JSON.parse(windowStorage.getItem("chord.started")!)).toEqual({
+    lead: [{ id: "a" }, { id: "c" }, { id: "b" }],
+    other: [{ id: "d" }],
+  });
+  expect(windowStorage.getItem("chord.open")).toBe('{"open":[3]}');
+  expect(localStorage.length).toBe(0);
+});
+
+it("joins a record entry by entry and never mixes two versions of one", () => {
+  expect(
+    joinRecords("chord.tokens", '{"a":{"token":"1","team":"x"},"b":{"token":"2"}}', '{"a":{"token":"3"}}'),
+  ).toBe('{"a":{"token":"3"},"b":{"token":"2"}}');
+  expect(
+    joinRecords("chord.sessionStoreAcked", '{"names":{"a":"1"},"mine":{"/p":["a"]}}', '{"names":{"b":"2"},"mine":{"/p":["b"]}}'),
+  ).toBe('{"names":{"a":"1","b":"2"},"mine":{"/p":["a","b"]}}');
+  expect(joinRecords("chord.models", '[["a",1],["b",1]]', '[["a",2]]')).toBe('[["b",1],["a",2]]');
+  expect(joinRecords("chord.names", '{"a":"1"}', "{cut off")).toBe('{"a":"1"}');
+});
+
+it("moves a small value to the core when localStorage refuses it", async () => {
+  const db = database();
+  localStorage.setItem("chord.layout", "old");
+  await start(db);
+  limited(sizeOf() + 5);
+  const heard = vi.fn();
+  onStorageTrouble(heard);
+  windowStorage.setItem("chord.layout", "x".repeat(100));
+  expect(windowStorage.getItem("chord.layout")).toBe("x".repeat(100));
+  await vi.runAllTimersAsync();
+  expect(localStorage.getItem("chord.layout")).toBeNull();
+  await start(db);
+  expect(windowStorage.getItem("chord.layout")).toBe("x".repeat(100));
+  expect(heard).not.toHaveBeenCalled();
+});
+
+it("says a refused write once and tells its caller where there is no core", () => {
+  limited(5);
+  const heard = vi.fn();
+  onStorageTrouble(heard);
+  for (let n = 0; n < 2; n++) expect(() => windowStorage.setItem("chord.names", names(3))).toThrow();
+  expect(heard.mock.calls).toEqual([["full"]]);
+});
+
+it("tries again when the core cannot write, and says so once", async () => {
+  const db = database();
+  await start(db);
+  const heard = vi.fn();
+  onStorageTrouble(heard);
+  db.stop = "refused";
+  windowStorage.setItem("chord.names", '{"a":"1"}');
+  await vi.advanceTimersByTimeAsync(5000);
+  windowStorage.setItem("chord.names", '{"a":"2"}');
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(heard.mock.calls).toEqual([["unsaved"]]);
+  db.stop = null;
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(db.text("chord.names")).toBe('{"a":"2"}');
+});
+
+it("goes on with localStorage when the records cannot be read, and takes that in later", async () => {
+  const db = database();
+  localStorage.setItem("chord.names", '{"a":"1"}');
+  await start(db);
+  resetWindowStorage();
+  await openWindowStorage({ ...db.keeper, read: async () => Promise.reject(new Error("locked")) });
+  windowStorage.setItem("chord.names", '{"b":"2"}');
+  expect(db.text("chord.names")).toBe('{"a":"1"}');
+  await start(db);
+  expect(windowStorage.getItem("chord.names")).toBe('{"a":"1","b":"2"}');
+});
+
+it("writes what changed together in one write, and one write at a time", async () => {
+  const db = database();
+  await start(db);
+  windowStorage.setItem("chord.names", "1");
+  windowStorage.setItem("chord.sessionStoreAcked", "1");
+  await Promise.resolve();
+  windowStorage.setItem("chord.names", "2");
+  windowStorage.setItem("chord.sessionStoreAcked", "2");
+  await flushing();
+  expect(db.writes.map(({ records }) => Object.keys(records).sort())).toEqual([
+    ["chord.names", "chord.sessionStoreAcked"],
+    ["chord.names", "chord.sessionStoreAcked"],
+  ]);
+  expect(db.writes[1].turn).toBeGreaterThan(db.writes[0].turn);
+});
+
+it("sends the last change as the page goes, though a write is under way", async () => {
+  const db = database();
+  await start(db);
+  db.stop = "after";
+  windowStorage.setItem("chord.names", "1");
+  await vi.advanceTimersByTimeAsync(1);
+  windowStorage.setItem("chord.names", "2");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(db.text("chord.names")).toBe("1");
+  window.dispatchEvent(new Event("pagehide"));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(db.text("chord.names")).toBe("2");
+});
+
+it("takes a key away for good and lists the keys under a prefix", async () => {
+  const db = database();
+  localStorage.setItem("chord.stopEmpty.a", "1");
+  await start(db);
+  windowStorage.setItem("chord.stopEmpty.b", "1");
+  windowStorage.removeItem("chord.stopEmpty.a");
+  expect(windowStorage.keys("chord.stopEmpty.")).toEqual(["chord.stopEmpty.b"]);
+  await flushing();
+  await start(db);
+  expect(windowStorage.getItem("chord.stopEmpty.a")).toBeNull();
+});
+
+it("tells texts apart that differ in one character", () => {
+  const digests = ["", "a", "b", "ab", "ba", "é", names(50), names(51)].map(digestOf);
+  expect(new Set(digests).size).toBe(digests.length);
+});
+
+async function flushing() {
+  const done = flushWindowStorage();
+  await vi.advanceTimersByTimeAsync(10);
+  await done;
+}

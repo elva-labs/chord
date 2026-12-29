@@ -8,6 +8,7 @@
  * however many other conversations run.
  */
 
+import { windowStorage } from "$lib/windowStorage";
 import { createSubscriber } from "svelte/reactivity";
 import type { AgentValues, HarnessId } from "$lib/core";
 
@@ -65,6 +66,11 @@ export function choseDefault(id: string, agent: HarnessId) {
   return run?.agent === agent && run.choseDefault === true;
 }
 
+/** The harness the conversation last ran on, where that is kept. */
+export function harnessRanOn(id: string): string | null {
+  return read().get(id)?.agent ?? null;
+}
+
 export function pruneModels(gone: (id: string, project: string | undefined) => boolean) {
   const runs = read();
   const before = runs.size;
@@ -76,7 +82,7 @@ function read(records?: unknown[]): Map<string, Kept> {
   if (kept !== null) return kept;
   kept = new Map();
   try {
-    const stored: unknown = records ?? JSON.parse(localStorage.getItem(KEY) ?? "null");
+    const stored: unknown = records ?? JSON.parse(windowStorage.getItem(KEY) ?? "null");
     if (Array.isArray(stored))
       for (const entry of stored) {
         if (!Array.isArray(entry) || typeof entry[0] !== "string" || typeof entry[1] !== "string") continue;
@@ -109,7 +115,7 @@ function recordsOfRuns() {
 function write() {
   changed?.();
   try {
-    localStorage.setItem(KEY, JSON.stringify(recordsOfRuns()));
+    windowStorage.setItem(KEY, JSON.stringify(recordsOfRuns()));
   } catch {
     // The local core still keeps the record.
   }

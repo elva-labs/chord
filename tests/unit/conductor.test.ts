@@ -50,6 +50,7 @@ import {
   treesMadeBy,
   conductor,
   desktopStarters,
+  bringBackStarted,
   handle,
   loadStarted,
   once,
@@ -730,6 +731,101 @@ it("shares put-away local starts without requiring the starter to be open or sha
   delete sessions.tokens.child;
   sessions.history[A] = [];
   expect(desktopStarters()).toEqual({});
+});
+
+describe("a starter's list that lost what the core still knows", () => {
+  const T = "lead-token";
+  const past = (id: string, more = {}) => ({
+    id, title: id, agent: "claude-code", account: "Work", modified: 100, size: 1, ...more,
+  });
+  const store = async (starters: Record<string, string>, more = {}) => {
+    const { emptySessionStore } = await import("$lib/sessionStore");
+    onTestFinished(() => takeRemoteStarts(null, emptySessionStore()));
+    takeRemoteStarts(null, { ...emptySessionStore(), tokens: sessions.tokens, desktop: { rows: {}, waiting: {}, starters }, ...more });
+  };
+  beforeEach(() => {
+    sessions.tokens = {
+      lead: { token: T, project: A },
+      kept: { token: "k", project: A },
+      lost: { token: "l", project: A },
+      away: { token: "w", project: A },
+    };
+    sessions.mine[A] = ["lead", "kept", "lost"];
+    sessions.names = { lost: "Lost work" };
+    sessions.history[A] = [
+      past("kept"), past("lost", { modified: 300, cwd: "/tree" }), past("away", { modified: 200, account: null }), past("lead"),
+    ];
+  });
+  const kept = { id: "kept", project: A, worktree: null, agent: "claude-code", name: null };
+
+  it("has them back, with where each ran, once", async () => {
+    localStorage.setItem("chord.startedLetGo", "[]");
+    localStorage.setItem("chord.started", JSON.stringify({ [T]: [kept] }));
+    loadStarted();
+    await store({ kept: T, lost: T, away: T, outside: "", foreign: "someone-else" });
+    bringBackStarted();
+    bringBackStarted();
+    expect(conductor.started).toEqual({
+      [T]: [
+        { id: "away", project: A, worktree: null, agent: "claude-code", name: null, account: null, left: "done" },
+        { id: "lost", project: A, worktree: "/tree", agent: "claude-code", name: "Lost work", account: "Work", left: "ended" },
+        kept,
+      ],
+    });
+    expect(JSON.parse(localStorage.getItem("chord.started")!)[T]).toHaveLength(3);
+  });
+
+  it("leaves off one the caller stopped, also after a restart", async () => {
+    localStorage.setItem("chord.startedLetGo", "[]");
+    loadStarted();
+    const { token } = calling("lead");
+    await store({ lost: token });
+    bringBackStarted();
+    expect(conductor.started[token].map(({ id }) => id)).toEqual(["lost"]);
+    await handle(call("stop", { session: "lost" }, { session: "lead" }));
+    expect(conductor.started).toEqual({});
+    conductor.started = {};
+    loadStarted();
+    bringBackStarted();
+    expect(conductor.started).toEqual({});
+  });
+
+  it("takes what whole lists lack for let go of when the version before wrote them", async () => {
+    localStorage.setItem("chord.started", JSON.stringify({ [T]: [kept] }));
+    loadStarted();
+    await store({ kept: T, lost: T });
+    bringBackStarted();
+    bringBackStarted();
+    expect(conductor.started[T].map(({ id }) => id)).toEqual(["kept"]);
+    expect(JSON.parse(localStorage.getItem("chord.startedLetGo")!)).toEqual(["lost"]);
+  });
+
+  it("has them back when those lists were written in a full storage, or are gone", async () => {
+    await store({ kept: T, lost: T });
+    localStorage.setItem("chord.started", JSON.stringify({ [T]: [kept] }));
+    localStorage.setItem("chord.storageWasFull", "1");
+    loadStarted();
+    bringBackStarted();
+    expect(conductor.started[T].map(({ id }) => id)).toEqual(["lost", "kept"]);
+    localStorage.clear();
+    conductor.started = {};
+    loadStarted();
+    bringBackStarted();
+    expect(conductor.started[T].map(({ id }) => id)).toEqual(["kept", "lost"]);
+  });
+
+  it("waits for a project's history, and leaves one the user took back", async () => {
+    localStorage.setItem("chord.startedLetGo", "[]");
+    loadStarted();
+    const history = sessions.history[A];
+    delete sessions.history[A];
+    await store({ lost: T, away: T }, { desktop: { rows: {}, waiting: {}, starters: { lost: T, away: T }, detached: { away: "w" } } });
+    bringBackStarted();
+    expect(conductor.started).toEqual({});
+    sessions.history[A] = history;
+    bringBackStarted();
+    expect(conductor.started[T].map(({ id }) => id)).toEqual(["lost"]);
+  });
 });
 
 it("keeps a child's starter when the starter goes on from notes or resumes with a new token", async () => {

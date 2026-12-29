@@ -35,6 +35,8 @@
   import { loadLayout } from "$lib/layout.svelte";
   import { loadCompact } from "$lib/compact.svelte";
   import { loadWrap } from "$lib/wrap.svelte";
+  import { onStorageTrouble } from "$lib/windowStorage";
+  import { sayError } from "$lib/flash.svelte";
   import { loadStarted, watchStops } from "$lib/conductor.svelte";
   import { tellPluginsOfSessions } from "$lib/sessionsTold.svelte";
   import { followSetting } from "$lib/sessionMoves.svelte";
@@ -96,6 +98,13 @@
     loadLayout();
     loadCompact();
     loadWrap();
+    onStorageTrouble((trouble) =>
+      sayError(
+        trouble === "full"
+          ? "The window's storage is full, so what changes now is not kept after a restart."
+          : "Chord could not save what it remembers of your sessions. It tries again while it is open.",
+      ),
+    );
     loadRemembered();
     // What waits on the user is kept as it changes, so it comes back after
     // a quit or a crash.

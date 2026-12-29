@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { tick } from "svelte";
 import { SvelteSet } from "svelte/reactivity";
 import {
@@ -210,7 +211,7 @@ const missingSince = new Map<string, number>();
 
 function readFolds(): Record<string, KeptFolds> {
   try {
-    const raw = localStorage.getItem(FOLDS_KEY);
+    const raw = windowStorage.getItem(FOLDS_KEY);
     if (raw === null) return {};
     const stored: unknown = JSON.parse(raw);
     if (typeof stored !== "object" || stored === null || Array.isArray(stored)) return {};
@@ -253,7 +254,7 @@ function saveFolds() {
   for (const project of projects.slice(0, Math.max(0, projects.length - KEPT_PROJECTS)))
     delete kept[project];
   try {
-    localStorage.setItem(FOLDS_KEY, JSON.stringify(kept));
+    windowStorage.setItem(FOLDS_KEY, JSON.stringify(kept));
   } catch {
     // Non-fatal: the folds hold for this run and start at the default next.
   }

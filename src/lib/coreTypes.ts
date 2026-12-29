@@ -1,4 +1,7 @@
 import { ACCOUNT_PAGES } from "$lib/accountPages";
+import type { WindowRecord, WindowRecordsWrite } from "$lib/windowStorage";
+
+export type { WindowRecord, WindowRecordsWrite } from "$lib/windowStorage";
 
 /**
  * The shapes the Rust core speaks in, and the `Core` interface that names
@@ -5228,6 +5231,11 @@ export interface Core {
   /** The settings file was there and is gone: the window hands over the
       settings it holds. A core that cannot say leaves it out. */
   onSettingsMissing?(handler: () => void): Promise<() => void>;
+  /** What this window remembers, kept by the core of its own machine. A
+      core that keeps none leaves both out. */
+  windowRecordsRead?(): Promise<Record<string, WindowRecord>>;
+  /** Writes some of it, all or none, and answers once it is on disk. */
+  windowRecordsWrite?(write: WindowRecordsWrite): Promise<void>;
   /** Reads the session store of the core owning `project` (empty string for
       the local machine, `chord://<machine>/...` for a remote machine). */
   sessionLogin(project: string, request: SessionLoginRequest): Promise<SessionLogin>;

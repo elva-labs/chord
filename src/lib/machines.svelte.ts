@@ -13,6 +13,7 @@
  * desktops, which update themselves as apps.
  */
 
+import { windowStorage } from "$lib/windowStorage";
 import { core, type RemoteDaemon } from "$lib/core";
 import { relay } from "$lib/relay.svelte";
 import { CHORD } from "$lib/remotePath";
@@ -156,7 +157,7 @@ export function heardDaemon(seen: RemoteDaemon) {
   if (seen.restarted === true && seen.refused !== null) delete machines.restarting[seen.host];
   machines.seen[seen.host] = { version: seen.version, at: seen.at };
   try {
-    localStorage.setItem(SEEN_KEY, JSON.stringify(machines.seen));
+    windowStorage.setItem(SEEN_KEY, JSON.stringify(machines.seen));
   } catch {
     // Settings then say what this run heard, and nothing of the last.
   }
@@ -164,7 +165,7 @@ export function heardDaemon(seen: RemoteDaemon) {
 
 function readSeen(): Record<string, Seen> {
   try {
-    const kept = JSON.parse(localStorage.getItem(SEEN_KEY) ?? "{}") as unknown;
+    const kept = JSON.parse(windowStorage.getItem(SEEN_KEY) ?? "{}") as unknown;
     if (kept === null || typeof kept !== "object" || Array.isArray(kept)) return {};
     const out: Record<string, Seen> = {};
     for (const [host, one] of Object.entries(kept as Record<string, Partial<Seen>>))
@@ -197,7 +198,7 @@ export function learnDesktop(device: string, desktop: boolean) {
   if (desktop) machines.desktops[device] = true;
   else delete machines.desktops[device];
   try {
-    localStorage.setItem(DESKTOPS_KEY, JSON.stringify(machines.desktops));
+    windowStorage.setItem(DESKTOPS_KEY, JSON.stringify(machines.desktops));
   } catch {
     // It is then known for this run only.
   }
@@ -205,7 +206,7 @@ export function learnDesktop(device: string, desktop: boolean) {
 
 function readDesktops(): Record<string, true> {
   try {
-    const kept = JSON.parse(localStorage.getItem(DESKTOPS_KEY) ?? "{}") as unknown;
+    const kept = JSON.parse(windowStorage.getItem(DESKTOPS_KEY) ?? "{}") as unknown;
     if (kept === null || typeof kept !== "object" || Array.isArray(kept)) return {};
     return Object.fromEntries(Object.entries(kept).flatMap(([device, is]) => (is === true ? [[device, true as const]] : [])));
   } catch {

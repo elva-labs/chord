@@ -38,6 +38,7 @@
  * forgetting that you like the sessions pane open.
  */
 
+import { windowStorage } from "$lib/windowStorage";
 import { Tween } from "svelte/motion";
 import { isMac } from "$lib/platform";
 import { theme } from "$lib/theme.svelte";
@@ -910,7 +911,7 @@ function dragged(said: unknown, width: unknown, base: number): boolean {
 export function loadLayout() {
   let raw: string | null = null;
   try {
-    raw = localStorage.getItem(KEY);
+    raw = windowStorage.getItem(KEY);
   } catch {
     raw = null;
   }
@@ -988,7 +989,7 @@ export function loadLayout() {
  */
 export function saveLayout() {
   try {
-    localStorage.setItem(
+    windowStorage.setItem(
       KEY,
       JSON.stringify({
         sessions: layout.sessions,

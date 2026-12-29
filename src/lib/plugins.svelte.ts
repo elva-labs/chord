@@ -5,6 +5,7 @@
  * copy for the window and asks again after every change.
  */
 
+import { windowStorage } from "$lib/windowStorage";
 import {
   core,
   type PluginInfo,
@@ -196,7 +197,7 @@ const trustKeys = (id: string, name: string, tells: boolean) =>
     does. Asked once, and remembered by the window. */
 export function trusted(id: string, name: string, tells = false): boolean {
   try {
-    const raw = localStorage.getItem(TRUSTED_KEY);
+    const raw = windowStorage.getItem(TRUSTED_KEY);
     const list: unknown = raw === null ? [] : JSON.parse(raw);
     return Array.isArray(list) && trustKeys(id, name, tells).every((key) => list.includes(key));
   } catch {
@@ -206,13 +207,13 @@ export function trusted(id: string, name: string, tells = false): boolean {
 
 export function trust(id: string, name: string, tells = false) {
   try {
-    const raw = localStorage.getItem(TRUSTED_KEY);
+    const raw = windowStorage.getItem(TRUSTED_KEY);
     const list: unknown = raw === null ? [] : JSON.parse(raw);
     const kept = Array.isArray(list)
       ? list.filter((x) => typeof x === "string")
       : [];
     for (const key of trustKeys(id, name, tells)) if (!kept.includes(key)) kept.push(key);
-    localStorage.setItem(TRUSTED_KEY, JSON.stringify(kept));
+    windowStorage.setItem(TRUSTED_KEY, JSON.stringify(kept));
   } catch {
     // Non-fatal: the question is asked again after a restart.
   }

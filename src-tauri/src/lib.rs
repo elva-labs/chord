@@ -2766,6 +2766,23 @@ async fn session_logins_capture(
     .await
 }
 
+/// Reads what this window remembers in the core of its own machine.
+#[tauri::command]
+async fn window_records_read(core: State<'_, Arc<Core>>) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.window_records_read().and_then(value)).await
+}
+
+/// Writes some of what this window remembers, answering once it is on disk.
+#[tauri::command]
+async fn window_records_write(
+    core: State<'_, Arc<Core>>,
+    write: chord_core::window_records::Write,
+) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.window_records_write(&write)).await
+}
+
 /// Reads the session store of the core that owns `project` (empty string or
 /// local path for this machine, `chord://<machine id>/...` for a remote machine).
 #[tauri::command]
@@ -5995,6 +6012,8 @@ pub fn run() {
             notes_forget,
             session_login,
             session_logins_capture,
+            window_records_read,
+            window_records_write,
             session_store_get,
             session_store_hand_over,
             session_store_update,

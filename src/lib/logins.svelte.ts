@@ -28,6 +28,11 @@ export function savedLogin(row: Row): SessionLogin | undefined {
   ].find(login => login?.harness === row.agent);
 }
 
+/** The login a conversation ran with, where its harness is not known. */
+export function loginOfConversation(project: string, id: string): SessionLogin | undefined {
+  return Object.entries(kept[machine(project)] ?? {}).find(([key, login]) => key === `${login.harness}:${id}`)?.[1];
+}
+
 /** The core has replaced both saved keys on arrival. Earlier messages
     can be read before the first start refreshes the window's copy. */
 export function arrivedLogin(row: Row) {

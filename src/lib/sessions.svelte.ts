@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { elsewhere } from "$lib/computers.svelte";
 import { YELLOW_FOR } from "$lib/sessionFold";
 export { earlierLabel, YELLOW_FOR } from "$lib/sessionFold";
@@ -1007,8 +1008,8 @@ function prefer(project: string, agent: HarnessId) {
   sessions.preferred[project] = agent;
   try {
     const kept = JSON.stringify(sessions.preferred);
-    localStorage.setItem(PREFERRED_KEY, kept);
-    localStorage.setItem(PREFERRED_KEY_BEFORE, kept);
+    windowStorage.setItem(PREFERRED_KEY, kept);
+    windowStorage.setItem(PREFERRED_KEY_BEFORE, kept);
   } catch {
     // Non-fatal: the choice does not survive a restart.
   }
@@ -1144,7 +1145,7 @@ export function loadRemembered() {
   inheritNames(false, false);
   loadWaiting();
   try {
-    const raw = localStorage.getItem(WORKFLOWS_KEY);
+    const raw = windowStorage.getItem(WORKFLOWS_KEY);
     if (raw !== null) {
       const stored: unknown = JSON.parse(raw);
       if (typeof stored === "object" && stored !== null) {
@@ -1170,9 +1171,9 @@ export function loadRemembered() {
     // No session follows a workflow, then.
   }
   try {
-    const before = localStorage.getItem(PREFERRED_KEY_BEFORE);
-    if (before !== null && localStorage.getItem(PREFERRED_KEY) === null) localStorage.setItem(PREFERRED_KEY, before);
-    const raw = localStorage.getItem(PREFERRED_KEY);
+    const before = windowStorage.getItem(PREFERRED_KEY_BEFORE);
+    if (before !== null && windowStorage.getItem(PREFERRED_KEY) === null) windowStorage.setItem(PREFERRED_KEY, before);
+    const raw = windowStorage.getItem(PREFERRED_KEY);
     if (raw !== null) {
       const stored: unknown = JSON.parse(raw);
       if (typeof stored === "object" && stored !== null) {
@@ -1215,7 +1216,7 @@ export function rememberWorkflow(session: Session) {
 
 function saveKept() {
   try {
-    localStorage.setItem(WORKFLOWS_KEY, JSON.stringify(sessions.workflows));
+    windowStorage.setItem(WORKFLOWS_KEY, JSON.stringify(sessions.workflows));
   } catch {
     // Non-fatal: a resumed session follows no workflow.
   }
@@ -1898,6 +1899,11 @@ export function takeRemoteStarts(host: string | null, data: SessionStoreData) {
 export function rememberStart(project: string, id: string, owner: string) {
   const host = hostOf(project);
   savedStarts.set(host, new Map(savedStarts.get(host)).set(id, owner));
+}
+
+/** Whether this machine's session store has been read. */
+export function sessionStoreRead(): boolean {
+  return savedStarts.has(null);
 }
 
 export function localStarts(): ReadonlyMap<string, string> {
@@ -3497,12 +3503,12 @@ export function loadWaiting(snapshot?: SessionStoreData["desktop"]) {
   restoringRows.clear();
   restoredWaiting.clear();
   try {
-    const open: unknown = snapshot?.rows ?? JSON.parse(localStorage.getItem(OPEN_KEY) ?? "null");
+    const open: unknown = snapshot?.rows ?? JSON.parse(windowStorage.getItem(OPEN_KEY) ?? "null");
     if (typeof open !== "object" || open === null || (open as Record<string, unknown>).waiting !== true) return;
     const rows = (open as Record<string, unknown>).open;
     if (Array.isArray(rows)) for (const row of rows)
       if (typeof row?.id === "string") restoringRows.add(row.id);
-    const stored: unknown = snapshot?.waiting ?? JSON.parse(localStorage.getItem(WAITING_KEY) ?? "null");
+    const stored: unknown = snapshot?.waiting ?? JSON.parse(windowStorage.getItem(WAITING_KEY) ?? "null");
     if (typeof stored !== "object" || stored === null) return;
     const now = Date.now();
     for (const [id, kept] of Object.entries(stored)) {
@@ -3628,7 +3634,7 @@ export function followWaiting(): () => void {
     $effect(() => {
       const record = waitingRecord();
       try {
-        localStorage.setItem(WAITING_KEY, JSON.stringify(record));
+        windowStorage.setItem(WAITING_KEY, JSON.stringify(record));
       } catch {
         // Non-fatal: the rows come back read after a restart.
       }
