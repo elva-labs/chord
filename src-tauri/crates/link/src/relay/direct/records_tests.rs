@@ -26,7 +26,7 @@ fn decode(bytes: &[u8]) -> Option<Record> {
 
 fn body(bytes: &[u8]) -> Option<Record> {
     Record::decode(DataRecord {
-        kind: RecordType::from(5),
+        kind: RecordType::Direct,
         bytes,
     })
 }
