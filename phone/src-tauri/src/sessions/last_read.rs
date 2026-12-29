@@ -122,6 +122,7 @@ impl LastRead {
                     phone_approvals: false,
                     phone_start: false,
                     phone_make_projects: false,
+                    phone_open_folders: false,
                     project_jobs: None,
                     phone_presentations: false,
                     device: device.clone(),

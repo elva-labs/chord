@@ -117,6 +117,7 @@ pub struct Machine {
     phone_approvals: AtomicBool,
     starts: AtomicBool,
     makes_projects: AtomicBool,
+    opens_folders: AtomicBool,
     presentations: AtomicBool,
     presentation_events: AtomicBool,
     subscription: AtomicU64,
@@ -214,6 +215,7 @@ impl Machine {
             phone_approvals: AtomicBool::new(false),
             starts: AtomicBool::new(false),
             makes_projects: AtomicBool::new(false),
+            opens_folders: AtomicBool::new(false),
             presentations: AtomicBool::new(false),
             presentation_events: AtomicBool::new(false),
             subscription: AtomicU64::default(),
@@ -344,6 +346,10 @@ impl Machine {
         self.makes_projects.load(Ordering::SeqCst)
     }
 
+    pub fn opens_folders(&self) -> bool {
+        self.opens_folders.load(Ordering::SeqCst)
+    }
+
     pub fn project_jobs(&self) -> Vec<Value> {
         lock(&self.told).jobs.clone()
     }
@@ -463,6 +469,10 @@ impl Machine {
             );
             self.makes_projects.store(
                 can(answer, chord_link::protocol::PHONE_MAKE_PROJECTS),
+                Ordering::SeqCst,
+            );
+            self.opens_folders.store(
+                can(answer, chord_link::protocol::PHONE_OPEN_FOLDERS),
                 Ordering::SeqCst,
             );
             self.starts.store(
@@ -824,6 +834,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn folder_opening_has_its_own_capability() {
+        let (carried, _far) = FarEnd::start(Box::new(|method, _| match method {
+            "hello" => {
+                let mut answer = hello_ok()?;
+                answer["can"] = json!(["phoneMakeProjects", "phoneOpenFolders"]);
+                Ok(answer)
+            }
+            "sessions_held" => Ok(json!({"rows":[]})),
+            _ => Err("unexpected".into()),
+        }));
+        let machine = Machine::open(carried, "Phone", quiet(), unheard()).unwrap();
+        assert!(machine.opens_folders());
+    }
+
+    #[test]
     fn project_progress_refreshes_only_the_private_list() {
         let (carried, far) = FarEnd::start(Box::new(|method, _| match method {
             "hello" => {
@@ -836,6 +861,7 @@ pub(crate) mod tests {
         }));
         let machine = Machine::open(carried, "Phone", quiet(), unheard()).unwrap();
         assert!(machine.makes_projects());
+        assert!(!machine.opens_folders());
         assert_eq!(machine.project_jobs()[0]["percent"], 71);
         far.event(json!({"projectJobsChanged":true}));
         until("the list needs a refresh", || lock(&machine.told).dirty);

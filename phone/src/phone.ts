@@ -65,6 +65,7 @@ export interface FollowedMachine {
   phonePresentations?: boolean;
   phoneStart?: boolean;
   phoneMakeProjects?: boolean;
+  phoneOpenFolders?: boolean;
   projectJobs?: import("./projects.svelte").Job[];
   removed?: string[];
   notifications?: boolean|null;

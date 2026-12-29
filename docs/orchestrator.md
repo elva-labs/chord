@@ -1036,7 +1036,7 @@ provides a trust check. An added ACP harness has no trust record in Chord.
 
 For other starts the window holds the call while it asks, as under
 [a call that waits on the user](#a-call-that-waits-on-the-user). Choose
-Allow once, Always allow in this project or Don't allow. Always allow
+Allow once, Don't allow or Always allow in this project. Always allow
 lets any session Chord runs in the asking session's project start sessions
 in the project on the card under the same account, even after a restart.
 A worktree belongs to its project. The answer applies only in that direction.
@@ -1143,7 +1143,7 @@ A call whose question was still in front of the user went with the window,
 and is told as not done; one the user had allowed that was still under way
 is told as perhaps done, with the `sessions` listing to see what runs.
 
-![The question over the window: which session wants to start one, in which project, the prompt it would give, and Allow once, Always allow in this project or Don't allow.](orchestrator-ask.png)
+![The question over the window: which session wants to start one, in which project, the prompt it would give, and Allow once, Don't allow or Always allow in this project.](orchestrator-ask.png)
 
 ## In the panes
 

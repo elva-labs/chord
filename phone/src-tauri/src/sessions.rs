@@ -59,6 +59,8 @@ pub struct MachineView {
     pub phone_start: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub phone_make_projects: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub phone_open_folders: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_jobs: Option<Vec<serde_json::Value>>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -635,6 +637,7 @@ pub fn list(standing: &Standing, rows: &[Row], links: &HashMap<String, Link>) ->
             phone_approvals: false,
             phone_start: false,
             phone_make_projects: false,
+            phone_open_folders: false,
             project_jobs: None,
             phone_presentations: false,
             device: row.device.clone(),

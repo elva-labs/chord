@@ -583,6 +583,7 @@ impl Inner {
                         row.phone_approvals = machine.phone_approvals();
                         row.phone_start = machine.starts();
                         row.phone_make_projects = machine.makes_projects();
+                        row.phone_open_folders = machine.opens_folders();
                         row.project_jobs = row.phone_make_projects.then(|| machine.project_jobs());
                         row.phone_presentations = machine.presentations();
                         row.notifications = Some(machine.notifications());

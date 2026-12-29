@@ -95,6 +95,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
         chord_link::protocol::PHONE_COMPOSER,
         chord_link::protocol::PHONE_START,
         chord_link::protocol::PHONE_MAKE_PROJECTS,
+        chord_link::protocol::PHONE_OPEN_FOLDERS,
         chord_link::protocol::PHONE_PRESENTATIONS,
         chord_link::protocol::PRESENTATION_EVENTS,
         chord_link::protocol::PHONE_PRESENTED_LARGE_PARTS,
