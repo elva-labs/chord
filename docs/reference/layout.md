@@ -759,12 +759,13 @@ at highlighted and the tool's note above.
 
 The switch in the viewer's bar says which is on screen: Diff, Whole file
 and, for a Markdown, HTML, Mermaid or SVG file or a picture, Rendered. One
-the file does not have is dimmed, and its title says why: a file that has
-not changed has no diff, a deleted one no whole file, and a picture is only
+the file does not have is dimmed, and its title says why: a file without
+uncommitted changes has no diff, a deleted one no whole file, and a picture is only
 ever itself. <kbd>Tab</kbd> reaches the switch, the arrows move along it, and
 the view shortcut walks the views a file has, round and round. The view you
-pick holds from file to file while the viewer is open, and the viewer opens
-on the diff again the next time. A search hit, or a place an agent's tool
+pick holds from file to file while the viewer is open, over a file that does
+not have it too. The viewer opens on the diff again the next time, after it
+was closed or the changes pane hidden. A search hit, or a place an agent's tool
 points at, opens in the view it needs without changing the one you picked.
 When the bar is narrow the folder in the file's path is cut first, and the
 file's name stays whole.

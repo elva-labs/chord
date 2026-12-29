@@ -2178,9 +2178,13 @@ A click, or <kbd>Enter</kbd> on the name, opens the file in the
 [viewer](layout.md#inside-the-viewer): its diff when it has uncommitted
 changes, at the line or lines named after a colon, as in
 `src/cache.rs:40-52`. When the file has no uncommitted changes but still
-holds what the turn wrote to it, the diff is that turn's change, under a line
-saying it was committed since. Any other file opens whole, with the tree
-showing all files. In editor mode the file opens as a tab.
+holds what the turn left in it, the diff is that turn's change, under a line
+saying so. The line adds that the change was committed since when one of the
+latest commits, made after it, holds it. While a rename is not committed that
+is left out, because git names a renamed file by the path it had. Any other
+file opens whole, with the tree showing all files. A Markdown file without
+changes opens rendered, or as its source when a line is named. In editor mode
+the file opens as a tab and the keyboard stays on the name.
 
 "changed 1 file" in the line work folds into opens that file the same way.
 With several files changed the whole line opens the steps.
@@ -2188,7 +2192,10 @@ With several files changed the whole line opens the steps.
 The name stays at the height it was clicked at while the viewer takes its
 part of the window. The keyboard goes to the changes pane, and
 <kbd>Esc</kbd> there closes the viewer and gives the keyboard back to the
-name, at the same height, if it is still in view.
+name, at the same height, if it is still in view. In a window too narrow for
+both, the viewer takes the conversation's place, and the name is back where
+it was when the viewer closes. Another session in between changes nothing of
+this: each session's viewer leads back to its own name.
 
 ### When a page stops answering
 
