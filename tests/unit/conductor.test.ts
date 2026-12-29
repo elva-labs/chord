@@ -792,7 +792,8 @@ describe("whose a started session is", () => {
   });
 
   /** One started session of each kind, and what its starter may do. */
-  const kinds: Record<string, { desktop: Desktop; listed: boolean; open: boolean; theirs: boolean }> = {
+  const there = `chord://lab${A}`;
+  const kinds: Record<string, { desktop: Desktop; listed: boolean; open: boolean; theirs: boolean; project?: string }> = {
     linked: { desktop: { links: { lost: true } }, listed: true, open: true, theirs: true },
     "linked and closed": { desktop: { links: { lost: true } }, listed: true, open: false, theirs: true },
     "lost and open": { desktop: {}, listed: false, open: true, theirs: false },
@@ -801,24 +802,39 @@ describe("whose a started session is", () => {
     "let go of and closed": { desktop: { links: { lost: false } }, listed: true, open: false, theirs: false },
     "taken up": { desktop: { links: { lost: true }, detached: { lost: "l" } }, listed: true, open: true, theirs: false },
     "taken up and closed": { desktop: { links: { lost: true }, detached: { lost: "l" } }, listed: true, open: false, theirs: false },
+    "linked, on another machine": { project: there, desktop: {}, listed: true, open: true, theirs: true },
+    "linked and closed, on another machine": { project: there, desktop: {}, listed: true, open: false, theirs: true },
+    "lost and open, on another machine": { project: there, desktop: {}, listed: false, open: true, theirs: false },
+    "lost and closed, on another machine": { project: there, desktop: {}, listed: false, open: false, theirs: false },
+    "taken up, on another machine": { project: there, desktop: { remoteDetached: { [there]: { lost: "l" } } }, listed: true, open: true, theirs: false },
+    "taken up and closed, on another machine": { project: there, desktop: { remoteDetached: { [there]: { lost: "l" } } }, listed: true, open: false, theirs: false },
+  };
+  /** What the other machine says of its session `lost`: its log names who started it. */
+  const logged = async (owner: string) => {
+    const { emptySessionStore } = await import("$lib/sessionStore");
+    onTestFinished(() => takeRemoteStarts("chord://lab", emptySessionStore()));
+    sessions.tokens.lost = { token: "l", project: there };
+    sessions.history[there] = [past("lost")];
+    takeRemoteStarts("chord://lab", { ...emptySessionStore(), tokens: { lost: { token: "l", project: A } }, usageStarters: ["lost"], usageOwners: { lost: owner } });
   };
   it.each(Object.keys(kinds))("is the same to the pane, the count and the tools: %s", async (kind) => {
     const { childrenOf, finishedBy, ownFor, summary } = await import("$lib/orchestrator.svelte");
     const { heldRowOf } = await import("$lib/sessionsHeld.svelte");
-    const { desktop, listed: inList, open, theirs } = kinds[kind];
-    lists(...(inList ? ["lost"] : []));
+    const { desktop, listed: inList, open, theirs, project = A } = kinds[kind];
+    localStorage.setItem("chord.started", JSON.stringify({ [T]: inList ? [{ ...kept, id: "lost", project }] : [] }));
     loadStarted();
+    if (project === there) await logged(T);
     const lead = calling("lead");
     expect(lead.token).toBe(T);
-    const row = open ? reopened(A, "lost", "claude-code", null, null, null) : null;
+    const row = open ? reopened(project, "lost", "claude-code", null, null, null) : null;
     if (row !== null) Object.assign(row, { status: "running", ptyId: "pty-lost" });
     sessions.active = lead.key;
-    await store({ starters: { lost: T }, ...desktop });
+    await store({ starters: project === A ? { lost: T } : {}, ...desktop });
     const drawn = childrenOf(lead).map(({ key }) => key);
     expect(drawn).toEqual(open && theirs ? [row!.key] : []);
     expect(summary(lead).running).toBe(open && theirs ? 1 : 0);
     if (row !== null) {
-      expect(ownFor(A).includes(row)).toBe(!theirs);
+      expect(ownFor(project).includes(row)).toBe(!theirs);
       expect(heldRowOf(row).starter).toBe(theirs ? T : null);
       expect(finishedBy(lead)).toEqual([]);
     }
@@ -830,7 +846,45 @@ describe("whose a started session is", () => {
       expect(last().error).toMatch(/was not started by you|Chord has no session|is not one you started/);
     }
     if (row !== null && !theirs) expect(byKey(row.key)?.status).toBe("running");
-    if (!theirs) expect(desktopLinks().lost).toBe(false);
+    if (!theirs) expect(desktopLinks().lost).toBe(project === A ? false : undefined);
+  });
+
+  it("stands one on another machine by itself once its starter stopped it and the user opened it", async () => {
+    const { childrenOf, ownFor, summary } = await import("$lib/orchestrator.svelte");
+    const { openPast } = await import("$lib/sessions.svelte");
+    localStorage.setItem("chord.started", JSON.stringify({ [T]: [{ ...kept, id: "lost", project: there }] }));
+    loadStarted();
+    const lead = calling("lead");
+    await logged(T);
+    await store({});
+    await handle(call("stop", { session: "lost" }, { session: "lead" }));
+    const row = openPast(there, sessions.history[there][0]);
+    started(row.key, "chord://lab#pty-1", "lost");
+    flushSync();
+    expect(childrenOf(lead)).toEqual([]);
+    expect(ownFor(there)).toContain(row);
+    expect(summary(lead).running).toBe(0);
+    await handle(call("read", { session: "lost" }, { session: "lead" }));
+    expect(last().error).toContain("was not started by you");
+  });
+
+  it.each(["lead-elsewhere", ""])("still tells a row another computer started as started, by %j", async (owner) => {
+    const { rowStarter } = await import("$lib/sessions.svelte");
+    loadStarted();
+    calling("lead");
+    await logged(owner);
+    await store({});
+    const row = reopened(there, "lost", "claude-code", null, null, null);
+    flushSync();
+    expect(rowStarter(row)).toBe(owner);
+    expect(startedFor(row.key)).toBeNull();
+  });
+
+  it("brings back none the user took up, though its link is still marked", async () => {
+    loadStarted();
+    await store({ starters: { kept: T, lost: T }, links: { kept: true, lost: true }, detached: { lost: "l" } });
+    expect(listed()).toEqual(["kept"]);
+    expect(desktopLinks()).toEqual({ kept: true, lost: false });
   });
 
   it("has the links back from the session store when the lists are gone, with where each ran", async () => {

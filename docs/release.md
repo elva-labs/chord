@@ -308,8 +308,10 @@ lost in between.
 
 The list of what each session started decides which sessions an agent may
 read, write to and stop. The sessions pane and the count of running sessions
-go by the same list, so an open session its starter cannot reach stands as a
-row of its own and is not counted under the starter.
+go by the same list, for sessions on this machine and on others, so an open
+session its starter cannot reach stands as a row of its own and is not
+counted under the starter. A session started from another computer is drawn
+by what its machine has on record, which gives no agent here control of it.
 
 The session store keeps a mark beside each started session that says whether
 it is still its starter's. The mark is taken away when the starter stops the
@@ -326,6 +328,11 @@ session whose link was lost from one the user has taken up since, so none is
 handed back to an agent. An open one becomes the user's. A finished one is
 still drawn in its starter's history, but the starter cannot read it, write
 to it or resume it. The user can open it, and it is then the user's.
+
+A link that is whole stands. Opening a linked session by hand leaves it its
+starter's, also when that was done in a version that does not read the
+database, whose tools called the session the user's. When a version with the
+database runs again, the starter can read, write to and stop it as before.
 
 ## The protocol between the desktop and the daemon
 

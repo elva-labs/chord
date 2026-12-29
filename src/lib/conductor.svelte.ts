@@ -1184,9 +1184,11 @@ function bringBackLinked() {
 
 /** Marks each open row of a started conversation with no link to a starter
     as the user's own, which the session store keeps after the row closes.
+    One on another machine leaves the lists by the mark its row left.
     A run that could not read the lists cannot tell which those are. */
 function standAloneUnlinked() {
   if (recordsUnread()) return;
+  dropFromLists((entry) => hostOf(entry.project) !== null && isDetachedIn(entry.project, entry.id));
   const own = sessions.all.filter((row) => {
     if (row.id === null || hostOf(row.project) !== null || rowStarter(row) !== null) return false;
     return isDetached(row) ? row.detached !== true || owners.has(row.id) : pastStarter(row.project, row.id) !== null;

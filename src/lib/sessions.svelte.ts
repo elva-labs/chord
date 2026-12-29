@@ -2001,11 +2001,13 @@ export function starterName(owner: string): string {
 }
 
 /** Whose a row is drawn and counted as. A starter in this window goes by
-    its link alone, as its tools do, so a row they treat as the user's
-    stands by itself. A starter on another computer has its own list there,
-    and the record of who started the session says so here: that is display
-    alone and gives nothing control. An outside caller has no name in that
-    record, so a row with no link to one is the user's. */
+    its link alone, as its tools do, whichever machine the row is on, so a
+    row they treat as the user's stands by itself. A starter on another
+    computer has its own list there, and the record of who started the
+    session says so here: that is display alone and gives nothing control.
+    An outside caller has no name in that record. On this machine a row with
+    no link to one is the user's; on another it may be another computer's,
+    so it is still told as started, under no row. */
 export function rowStarter(session: Session): string | null {
   const host = hostOf(session.project);
   const linked = starterOf(session.key);
@@ -2014,7 +2016,7 @@ export function rowStarter(session: Session): string | null {
   // An open row needs a direct link. A successor alone cannot identify
   // a manually opened earlier conversation as its child.
   const owner = savedStarts.get(host)?.get(session.id) ?? null;
-  return host === null && owner !== null && (owner === "" || namedHere.has(owner)) ? null : owner;
+  return owner !== null && (owner === "" ? host === null : namedHere.has(owner)) ? null : owner;
 }
 
 export function removedHere(session: Session): boolean {
