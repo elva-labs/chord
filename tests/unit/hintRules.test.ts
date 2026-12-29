@@ -64,6 +64,20 @@ describe("the time on screen", () => {
     expect(shown).toHaveBeenCalledOnce();
   });
 
+  it("does not follow the device's time", () => {
+    const shown = vi.fn();
+    const clock = new OnScreen(shown);
+    clock.front(true);
+    vi.advanceTimersByTime(1000);
+    vi.setSystemTime(Date.now() + 3_600_000);
+    clock.front(false);
+    clock.front(true);
+    vi.advanceTimersByTime(3999);
+    expect(shown).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(shown).toHaveBeenCalledOnce();
+  });
+
   it("does not count one that left sooner", () => {
     const shown = vi.fn();
     const clock = new OnScreen(shown);

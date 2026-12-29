@@ -1,7 +1,9 @@
 /**
  * The one-time hints: which were shown, the switch, and the day this
  * device last showed one. The first two are settings the account joins
- * across devices; the day is this device's own.
+ * across devices; the day is this device's own. The device keeps the
+ * hints shown as well, and the settings are given any they lack as the
+ * window starts, so a write that failed loses none.
  *
  * Using what a hint is about ends the hint, so whoever knows a feature
  * never sees a line about it.
@@ -11,10 +13,8 @@ import { SvelteSet } from "svelte/reactivity";
 import type { Settings } from "$lib/core";
 import { firstConversationsOver } from "$lib/firstConversations";
 import { dayOf, mayShow, type HintId } from "$lib/hintRules";
-import { hintStorage } from "$lib/hintStorage";
+import { keepHintDay, keepShownHere, lastHintDay, shownHere } from "$lib/hintStorage";
 import { persist } from "$lib/persist";
-
-const DAY_KEY = "chord.hintDay";
 
 export const hints = $state({
   /** Whether hints may show, or null where the user never chose. */
@@ -23,6 +23,8 @@ export const hints = $state({
 const shown = new SvelteSet<string>();
 /** Whether the core has told which hints were shown. */
 let known = $state(false);
+/** Whether the settings were given what they lacked in this run. */
+let given = false;
 
 export const hintsOn = (): boolean => hints.chosen !== false;
 export const wasShown = (hint: HintId): boolean => shown.has(hint);
@@ -38,8 +40,13 @@ export function hintsSettings(): Pick<Settings, "hints" | "hintsShown"> {
 /** Takes the core's word for the machine. What was shown only grows. */
 export function adoptHints(on: unknown, ids: unknown) {
   hints.chosen = typeof on === "boolean" ? on : null;
-  for (const id of Array.isArray(ids) ? ids : []) if (typeof id === "string") shown.add(id);
+  const told = new Set((Array.isArray(ids) ? ids : []).filter((id): id is string => typeof id === "string"));
+  for (const id of [...told, ...shownHere()]) shown.add(id);
+  keepShownHere(shown);
   known = true;
+  if (given) return;
+  given = true;
+  if ([...shown].some((id) => !told.has(id))) void persist({ hintsShown: [...shown] }, { quiet: true });
 }
 
 export function setHintsOn(on: boolean) {
@@ -47,18 +54,10 @@ export function setHintsOn(on: boolean) {
   persist({ hints: on });
 }
 
-function lastDay(): string | null {
-  try {
-    return hintStorage().getItem(DAY_KEY);
-  } catch {
-    return null;
-  }
-}
-
 /** Whether the hint may show in this window now. */
 export function hintMayShow(hint: HintId): boolean {
   if (!known) return false;
-  const standing = { on: hintsOn(), shown, day: lastDay(), firstOver: firstConversationsOver() };
+  const standing = { on: hintsOn(), shown, day: lastHintDay(), firstOver: firstConversationsOver() };
   return mayShow(hint, standing, Date.now());
 }
 
@@ -66,17 +65,14 @@ export function hintMayShow(hint: HintId): boolean {
 export function hintSettled(hint: HintId) {
   if (shown.has(hint)) return;
   shown.add(hint);
+  keepShownHere([hint]);
   void persist({ hintsShown: [...shown] }, { quiet: true });
 }
 
 /** The hint counts as shown: it never shows again on any device, and this
     device shows no other today. */
 export function hintShown(hint: HintId) {
-  try {
-    hintStorage().setItem(DAY_KEY, dayOf(Date.now()));
-  } catch {
-    // Non-fatal: another hint may show today.
-  }
+  keepHintDay(dayOf(Date.now()));
   hintSettled(hint);
 }
 
@@ -84,4 +80,5 @@ export function resetHints() {
   hints.chosen = null;
   shown.clear();
   known = false;
+  given = false;
 }

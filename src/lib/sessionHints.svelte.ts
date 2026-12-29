@@ -6,7 +6,6 @@
 
 import { isChat } from "$lib/chats.svelte";
 import { core } from "$lib/core";
-import { hintSettled } from "$lib/hints.svelte";
 import type { HintId } from "$lib/hintRules";
 import { linkOf, teamTakesNow } from "$lib/integrated.svelte";
 import { runs } from "$lib/runs.svelte";
@@ -82,19 +81,27 @@ function knowsTeams(): boolean {
   );
 }
 
-/** The team hint's moment for the session, once the turn `ended` did so
-    while the window watched. */
-export function teamMoment(session: Session, ended: number | null, take: (team: string) => void): Moment | null {
+/** The conversation and folder where the turn `ended` is one a team could
+    review, whoever the user is, or null. */
+function reviewable(session: Session, ended: number | null) {
   const link = linkOf(session.key);
   if (ended === null || link === null || !switches.agents) return null;
   if (session.delegated || session.team !== null || session.workflow !== null || starterOf(session.key) !== null || isChat(session)) return null;
   if (session.background.length > 0 || !teamTakesNow(session.key)) return null;
   const folder = session.startIn ?? session.project;
-  if (turnForReview(link.conversation, folder) !== ended) return null;
-  if (knowsTeams()) {
-    hintSettled("team");
-    return null;
-  }
+  return turnForReview(link.conversation, folder) === ended ? { conversation: link.conversation, folder } : null;
+}
+
+/** Whether the team hint's moment has come to somebody who knows teams, so
+    it has nothing to say on any device. */
+export const teamKnown = (session: Session, ended: number | null): boolean => reviewable(session, ended) !== null && knowsTeams();
+
+/** The team hint's moment for the session, once the turn `ended` did so
+    while the window watched. */
+export function teamMoment(session: Session, ended: number | null, take: (team: string) => void): Moment | null {
+  const found = reviewable(session, ended);
+  if (ended === null || found === null || knowsTeams()) return null;
+  const { conversation, folder } = found;
   // Read as the hint comes, so the click takes the team that was there then.
   let team: string | null = null;
   return {
@@ -106,7 +113,7 @@ export function teamMoment(session: Session, ended: number | null, take: (team: 
       team = reviewTeam(teamsFor(session.project))?.name ?? null;
       if (team === null) return false;
       try {
-        return onlyItsOwn(link.conversation, ended, folder, await core().gitStatus(folder));
+        return onlyItsOwn(conversation, ended, folder, await core().gitStatus(folder));
       } catch {
         return false;
       }

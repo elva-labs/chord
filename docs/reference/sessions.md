@@ -2394,9 +2394,11 @@ dialog or question open. It never comes while the pointer is where it would
 stand. It leaves at the first letter you type, when a turn starts and when
 you go to another session.
 
-Each hint is shown once. Five seconds on screen count as shown, and so do a
-click and a dismissal; one that left sooner can come again. A device shows at
-most one a day. Whoever has led or set up a team never sees the first, and
+Each hint is shown once. Five seconds on screen, with Chord in front and
+nothing open over the line, count as shown, and so do a click and a
+dismissal; one that left sooner can come again. The machine keeps the names
+of the hints that are over beside the settings too, so one stays over when
+the settings could not be written. A device shows at most one a day. Whoever has led or set up a team never sees the first, and
 whoever has had a tab in Chord's browser never sees the second. Somebody new
 to Chord sees none in the first five conversations. A session in a terminal
 shows none. The phone has [one of its own](phone.md#phone-notifications).

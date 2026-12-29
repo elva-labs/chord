@@ -2680,14 +2680,14 @@ export function userWriting(key: string): boolean {
 }
 
 /** What a composer holds that was not sent. */
-type Unsent = Pick<Link, "draft" | "images" | "mentions" | "files" | "mixedDraft">;
+type Unsent = Pick<Link, "draft" | "images" | "mentions" | "files" | "mixedDraft" | "teamWaiting">;
 
 function takeDraft(key: string): Unsent {
   const link = links.get(key);
-  if (link === undefined) return { draft: "", images: [], mentions: [], files: [], mixedDraft: false };
-  const { draft, images, mentions, files, mixedDraft } = link;
+  if (link === undefined) return { draft: "", images: [], mentions: [], files: [], mixedDraft: false, teamWaiting: null };
+  const { draft, images, mentions, files, mixedDraft, teamWaiting } = link;
   Object.assign(link, { draft: "", images: [], mentions: [], files: [] });
-  return { draft, images, mentions, files, mixedDraft };
+  return { draft, images, mentions, files, mixedDraft, teamWaiting };
 }
 
 /** Adds `drafts` to what the row's composer holds, still not sent. */
@@ -2698,6 +2698,8 @@ function putDraft(key: string, drafts: Unsent[]) {
   const files = [...link.files, ...all.flatMap((one) => one.files)];
   link.draft = [link.draft, ...all.map((one) => one.draft)].filter((words) => words.trim() !== "").join("\n\n");
   link.mixedDraft ||= all.some((one) => one.mixedDraft);
+  // A row that leads a team already sends the words to that one.
+  if (link.draft !== "" && byKey(key)?.team === null) link.teamWaiting ??= all.findLast((one) => one.teamWaiting !== null)?.teamWaiting ?? null;
   link.images = [...link.images, ...all.flatMap((one) => one.images)];
   link.mentions = [...new Set([...link.mentions, ...all.flatMap((one) => one.mentions)])];
   link.files = files.filter((file, at) => files.findIndex((other) => other.path === file.path) === at);

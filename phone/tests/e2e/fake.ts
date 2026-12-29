@@ -565,6 +565,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       requireOpen();
       const has = options.hints;
       if (has === undefined) return null;
+      if (change && (window as unknown as { __REFUSE_HINTS__?: boolean }).__REFUSE_HINTS__) throw { message: "No room." };
       if (change?.on !== undefined) has.on = change.on;
       if (change?.shown !== undefined && !has.shown.includes(change.shown)) has.shown.push(change.shown);
       heard.hints = structuredClone(has);

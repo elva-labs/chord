@@ -26,6 +26,13 @@ const sends = async (page: Page) => (await calls(page)).filter((call) => call.me
 const kept = (page: Page) =>
   page.evaluate((file) => JSON.parse(localStorage.getItem(file) ?? "{}") as { hintsShown?: string[] }, SETTINGS_FILE);
 
+const failures: string[] = [];
+test.beforeEach(({ page }) => {
+  failures.length = 0;
+  page.on("pageerror", (error) => failures.push(String(error)));
+});
+test.afterEach(() => expect(failures).toEqual([]));
+
 interface Setup {
   settings?: Record<string, unknown>;
   /** The files not committed. */
@@ -210,6 +217,91 @@ for (const [why, setup, files, said] of [
     await expect(hint(page)).toHaveCount(0);
   });
 
+test("the hint is over on every device for whoever set up a team", async ({ page }) => {
+  await open(page, { settings: { teams: [...STARTERS, { ...STARTERS[0], name: "Mine" }] } });
+  await turn(page, DONE);
+  await expect.poll(async () => (await kept(page)).hintsShown).toEqual(["team"]);
+});
+
+test("picking a team by hand ends its hint", async ({ page }) => {
+  await open(page, { dirty: [] });
+  await turn(page, "Done.", []);
+  expect((await kept(page)).hintsShown ?? []).toEqual([]);
+  await page.locator("[data-testid='more-chip']:visible").click();
+  await page.getByTestId("more-option").filter({ hasText: "Agent" }).click();
+  await page.getByTestId("agent-option").filter({ hasText: "Solo with a review" }).click();
+  await expect(page.getByTestId("team-line")).toContainText("Leads Solo with a review");
+  await expect.poll(async () => (await kept(page)).hintsShown).toEqual(["team"]);
+});
+
+test("one that could not be written stays over after a restart, and is written then", async ({ page }) => {
+  await open(page);
+  await turn(page, DONE);
+  await page.clock.runFor(3500);
+  await page.evaluate(() => ((window as unknown as { __refuseSettings?: string }).__refuseSettings = "The disk is full"));
+  await page.getByTestId("hint-dismiss").click();
+  await expect(hint(page)).toHaveCount(0);
+  expect((await kept(page)).hintsShown ?? []).toEqual([]);
+  await page.reload();
+  await expect.poll(async () => (await kept(page)).hintsShown).toEqual(["team"]);
+});
+
+const settings = (page: Page) => page.evaluate(() => (window as unknown as { __openSettings: () => void }).__openSettings());
+
+test("none comes while something is open over the conversation", async ({ page }) => {
+  await open(page);
+  await turn(page, DONE);
+  await settings(page);
+  await expect(page.getByTestId("settings-close")).toBeVisible();
+  await page.clock.runFor(10_000);
+  await expect(hint(page)).toHaveCount(0);
+  await page.getByTestId("settings-close").click();
+  await page.clock.runFor(3500);
+  await expect(hint(page)).toBeVisible();
+});
+
+test("time under something open does not count", async ({ page }) => {
+  await open(page);
+  await turn(page, DONE);
+  await page.clock.runFor(3500);
+  await expect(hint(page)).toBeVisible();
+  await settings(page);
+  await expect(page.getByTestId("settings-close")).toBeVisible();
+  await page.clock.runFor(10_000);
+  expect((await kept(page)).hintsShown ?? []).toEqual([]);
+  await page.getByTestId("settings-close").click();
+  await page.clock.runFor(6000);
+  await expect.poll(async () => (await kept(page)).hintsShown).toEqual(["team"]);
+});
+
+test("none comes under the pointer", async ({ page }) => {
+  await open(page);
+  await turn(page, DONE);
+  const field = await box(page, "composer");
+  await page.mouse.move(field.x + 40, field.y - 10);
+  await page.clock.runFor(10_000);
+  await expect(hint(page)).toHaveCount(0);
+  await page.mouse.move(field.x + 40, field.y - 200);
+  await page.clock.runFor(3500);
+  await expect(hint(page)).toBeVisible();
+});
+
+test("none comes while the end of the thread is out of sight", async ({ page }) => {
+  await open(page);
+  await turn(page, `${Array.from({ length: 80 }, (_, line) => `Step ${line} is done.`).join("\n\n")}\n\n${DONE}`);
+  const thread = page.getByTestId("thread");
+  const text = await thread.boundingBox();
+  await page.mouse.move(text!.x + text!.width / 2, text!.y + 100);
+  await page.mouse.wheel(0, -600);
+  await expect.poll(() => thread.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeGreaterThan(300);
+  await page.clock.runFor(10_000);
+  await expect(hint(page)).toHaveCount(0);
+  await page.mouse.wheel(0, 5000);
+  await expect.poll(() => thread.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(2);
+  await page.clock.runFor(3500);
+  await expect(hint(page)).toBeVisible();
+});
+
 /** Follows the last answer's link in the usual browser, and comes back. */
 async function followLink(page: Page) {
   await page.getByTestId("agent-text").last().getByRole("link").click();
@@ -229,6 +321,22 @@ test("back from a page on this machine, the browser beside the conversation is o
   await expect(page.getByTestId("browser-address")).toHaveValue(/localhost:5173/);
   await expect.poll(async () => (await kept(page)).hintsShown).toEqual(["browser"]);
 });
+
+for (const look of ["modern", "terminal"])
+  test(`its words fit whole in a narrow pane, ${look}`, async ({ page }) => {
+    await open(page, { dirty: [], settings: { look } });
+    await turn(page, "It runs at [the preview](http://127.0.0.1:51730/).", []);
+    await followLink(page);
+    await page.clock.runFor(3500);
+    const words = page.getByTestId("hint-do");
+    await expect(words).toHaveText("Open 127.0.0.1:51730 beside this conversation");
+    await hint(page).evaluate((el) => (el.parentElement!.parentElement!.style.width = "332px"));
+    await expect.poll(async () => (await box(page, "hint")).width).toBe(332);
+    expect(await words.evaluate((el) => [el.scrollWidth <= el.clientWidth, getComputedStyle(el).fontSize])).toEqual([true, expect.any(String)]);
+    const [text, cross] = [await box(page, "hint-do"), await box(page, "hint-dismiss")];
+    expect(text.x + text.width).toBeLessThanOrEqual(cross.x);
+    if (process.env.CHORD_SHOTS) await page.screenshot({ path: `${process.env.CHORD_SHOTS}/${test.info().project.name}-${look}-narrow.png` });
+  });
 
 test("a page elsewhere brings nothing", async ({ page }) => {
   await open(page, { dirty: [] });

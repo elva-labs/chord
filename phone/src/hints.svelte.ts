@@ -1,20 +1,21 @@
 /**
  * The phone's one-time hint, and the switch it shares with the computers.
  * Which hints were shown and the switch are the account's, joined on every
- * device; the day a hint last showed is this phone's own.
+ * device. The phone also keeps by itself that its hint was shown and the
+ * day, across a lock, a failed write and signing out, and tells the
+ * account what it lacks as it is read.
  */
 
 import { SvelteSet } from "svelte/reactivity";
 import { countConversations, firstConversationsOver } from "$lib/firstConversations";
 import { dayOf, mayShow, type HintId } from "$lib/hintRules";
-import { hintStorage } from "$lib/hintStorage";
+import { keepHintDay, keepShownHere, lastHintDay, shownHere } from "$lib/hintStorage";
 import { canNotify } from "./notifications.svelte";
 import { accountPhone, type AccountHints, type FollowedMachine, type HintsChange, type Phone, type SessionsList } from "./phone";
 import { offers } from "./platform";
 import { accountCopy } from "./settings.svelte";
 
 const HINT: HintId = "phoneNotifications";
-const DAY_KEY = "chord.hintDay";
 
 const shown = new SvelteSet<string>();
 export const hints = $state({
@@ -26,6 +27,8 @@ export const hints = $state({
 let source: Phone | null = null;
 /** Counts what was asked and changed, so a late answer is dropped. */
 let latest = 0;
+/** Whether the account was given what it lacked since the unlock. */
+let given = false;
 
 export const hintsOn = (): boolean => hints.chosen !== false;
 
@@ -33,7 +36,7 @@ function adopt(value: AccountHints | null) {
   hints.known = value !== null;
   hints.chosen = value?.on ?? null;
   shown.clear();
-  for (const id of value?.shown ?? []) shown.add(id);
+  for (const id of [...(value?.shown ?? []), ...shownHere()]) shown.add(id);
 }
 
 async function ask(change?: HintsChange) {
@@ -41,7 +44,11 @@ async function ask(change?: HintsChange) {
   const request = ++latest;
   if (!phone?.hints) return;
   const value = await phone.hints(change);
-  if (phone === source && request === latest) adopt(value);
+  if (phone !== source || request !== latest) return;
+  adopt(value);
+  if (given || value === null) return;
+  given = true;
+  if (!value.shown.includes(HINT) && shownHere().includes(HINT)) await ask({ shown: HINT });
 }
 
 /** Reads on unlock and after the account's records change. */
@@ -51,6 +58,7 @@ export function followHints(of: Phone): () => void {
   let stopped = false;
   let stop = () => {};
   source = phone;
+  given = false;
   void phone.onAppearance(read).then((unlisten) => {
     if (stopped) return unlisten();
     stop = unlisten;
@@ -75,6 +83,7 @@ export function setHintsOn(on: boolean) {
 /** The Notifications page was opened, or notifications are on, so the hint
     has nothing to say on any device. */
 export function notificationsKnown() {
+  keepShownHere([HINT]);
   if (!hints.known || shown.has(HINT)) return;
   shown.add(HINT);
   void ask({ shown: HINT }).catch(() => {});
@@ -82,20 +91,8 @@ export function notificationsKnown() {
 
 /** The hint counts as shown, and this phone shows no other today. */
 export function hintShown() {
-  try {
-    hintStorage().setItem(DAY_KEY, dayOf(Date.now()));
-  } catch {
-    // Non-fatal: another hint may show today.
-  }
+  keepHintDay(dayOf(Date.now()));
   notificationsKnown();
-}
-
-function lastDay(): string | null {
-  try {
-    return hintStorage().getItem(DAY_KEY);
-  } catch {
-    return null;
-  }
 }
 
 /** Begins the count of the first conversations, once the list can tell
@@ -112,7 +109,7 @@ export function hintMayCome(machine: FollowedMachine | undefined): boolean {
     hints.known &&
     offers().notifications &&
     canNotify(accountCopy.data?.notifications, machine) &&
-    mayShow(HINT, { on: hintsOn(), shown, day: lastDay(), firstOver: firstConversationsOver() }, Date.now())
+    mayShow(HINT, { on: hintsOn(), shown, day: lastHintDay(), firstOver: firstConversationsOver() }, Date.now())
   );
 }
 

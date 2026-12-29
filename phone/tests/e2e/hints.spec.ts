@@ -127,6 +127,30 @@ test("dismissing it moves nothing and ends it", async ({ page }) => {
   expect(await told(page)).toEqual(["phoneNotifications"]);
 });
 
+test("one the account was not told of stays over, and is told after the next unlock", async ({ page }) => {
+  await open(page);
+  await toRelay(page);
+  await send(page, "First words");
+  const refuse = (is: boolean) => page.evaluate((is) => ((window as unknown as { __REFUSE_HINTS__: boolean }).__REFUSE_HINTS__ = is), is);
+  const unlock = async () => {
+    await tellGate(page, { state: "locked", ask: false });
+    await expect(page.getByTestId("locked")).toBeVisible();
+    await tellGate(page, { state: "open", ask: false });
+    await expect(page.getByTestId("composer-field")).toBeVisible();
+  };
+  await refuse(true);
+  await page.getByTestId("hint-dismiss").click();
+  await expect(hint(page)).toHaveCSS("opacity", "0");
+  await page.clock.fastForward("24:00:00");
+  await unlock();
+  await send(page, "Second words");
+  await expect(hint(page)).toHaveCount(0);
+  expect(await told(page)).toEqual([]);
+  await refuse(false);
+  await unlock();
+  await expect.poll(() => told(page)).toEqual(["phoneNotifications"]);
+});
+
 for (const [why, options] of [
   ["Chord is blocked", { system: { ...NEVER_ASKED, asked: true } }],
   ["the app cannot tell whether anyone was asked", { system: { ...NEVER_ASKED, asked: undefined } }],

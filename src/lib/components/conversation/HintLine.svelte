@@ -21,6 +21,8 @@
     toComposer: () => void;
   } = $props();
 
+  const LOOK_MS = 200;
+
   let strip = $state<HTMLElement | null>(null);
   let shown = $state<Moment | null>(null);
   /** The thread is scrolled up, so the line would stand over its text. */
@@ -29,6 +31,8 @@
       shown. */
   let counted = $state(false);
   let clock: OnScreen | null = null;
+  /** Looks again whether something covers the line, while it is counted. */
+  let looking: ReturnType<typeof setInterval> | undefined;
   /** The moment the core said no to. */
   let refused: string | null = null;
 
@@ -40,6 +44,7 @@
   });
 
   function leave() {
+    clearInterval(looking);
     clock?.leave();
     clock = null;
     shown = null;
@@ -57,7 +62,8 @@
       if (pointer === null || box === undefined) return false;
       return pointer.x >= box.left && pointer.x <= box.right && pointer.y >= box.top && pointer.y <= box.bottom;
     };
-    const blocked = () => !inFront() || interrupted(".ask-card, [data-testid='hosting-offer']") || !atEnd() || inStrip();
+    const covered = () => interrupted(".ask-card, [data-testid='hosting-offer']");
+    const blocked = () => !inFront() || covered() || !atEnd() || inStrip();
     function wait() {
       clearTimeout(timer);
       if (untrack(() => shown) === null && refused !== wanted.key) timer = setTimeout(come, QUIET_MS);
@@ -74,16 +80,18 @@
       away = false;
       shown = wanted;
       clock = new OnScreen(() => {
+        clearInterval(looking);
         counted = true;
         hintShown(wanted.hint);
       });
+      looking = setInterval(look, LOOK_MS);
       look();
     }
     /** Counts the time only while the line can be seen. */
     function look() {
       if (untrack(() => shown) === null) return;
       away = !atEnd();
-      clock?.front(inFront() && !away);
+      clock?.front(inFront() && !away && !covered());
     }
     const moved = (e: PointerEvent) => {
       const was = inStrip();
@@ -179,6 +187,10 @@
     .hint {
       gap: 0;
       padding-right: 0;
+    }
+
+    :global(:root:not([data-look="modern"])) .hint {
+      font-size: calc(var(--conv-small) * 0.9);
     }
   }
 

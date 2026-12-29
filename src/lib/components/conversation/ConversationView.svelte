@@ -3,7 +3,8 @@
   import HintLine from "./HintLine.svelte";
   import { linkOpened } from "$lib/linkOpened";
   import { open as openInBrowser } from "$lib/browser.svelte";
-  import { browserMoment, LocalPage, teamMoment } from "$lib/sessionHints.svelte";
+  import { hintSettled } from "$lib/hints.svelte";
+  import { browserMoment, LocalPage, teamKnown, teamMoment } from "$lib/sessionHints.svelte";
   import MoveLine from "$lib/components/MoveLine.svelte";
   import { continuing, onItsWay, undoMove } from "$lib/continuing.svelte";
   import { hearUndo, sentOf, undoSent, wentOnThere } from "$lib/sending.svelte";
@@ -244,6 +245,10 @@
         void tick().then(toComposer);
       })
     );
+  });
+
+  $effect(() => {
+    if (teamKnown(session, ended)) untrack(() => hintSettled("team"));
   });
 
   let dock = $state<Dock | null>(null);

@@ -161,7 +161,9 @@ Hints, under This phone, is the [switch for hints](settings.md#notifications)
 that all your devices share. It works on the phone at once, also offline,
 and reaches the account when the phone does. It can be changed once the
 phone has read the account's hints. The phone keeps what it has not sent
-yet encrypted, and deletes it when you sign out.
+yet encrypted, and deletes it when you sign out. That its own hint was shown
+stays on the phone, also after you sign out, so the hint does not come back.
+That holds the hint's name and nothing of the account.
 
 ## Signing out on the phone
 

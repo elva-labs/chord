@@ -9,7 +9,7 @@ export type HintId = (typeof HINTS)[number];
 
 /** How long nothing may happen before a hint comes. */
 export const QUIET_MS = 3000;
-/** How long a hint is on screen, with Chord in front, to count as shown. */
+/** How long a hint is on screen, with nothing over it, to count as shown. */
 export const SHOWN_MS = 5000;
 
 /** The day of a moment where the device is, as "2026-12-29". */
@@ -37,8 +37,9 @@ export function mayShow(hint: HintId, standing: HintStanding, now: number): bool
 
 /**
  * Counts how long a hint is on screen with Chord in front, and calls
- * `shown` once when that comes to `SHOWN_MS`. Time behind another app
- * does not count.
+ * `shown` once when that comes to `SHOWN_MS`. Time behind another app or
+ * under something open does not count. It is measured on a clock that
+ * setting the device's time does not move.
  */
 export class OnScreen {
   #left = SHOWN_MS;
@@ -50,7 +51,7 @@ export class OnScreen {
   front(is: boolean) {
     if (is === (this.#since !== null) || this.#left <= 0) return;
     if (is) {
-      this.#since = Date.now();
+      this.#since = performance.now();
       this.#timer = setTimeout(() => {
         this.#left = 0;
         this.#since = null;
@@ -59,7 +60,7 @@ export class OnScreen {
       return;
     }
     clearTimeout(this.#timer);
-    this.#left = Math.max(1, this.#left - (Date.now() - this.#since!));
+    this.#left = Math.max(1, this.#left - (performance.now() - this.#since!));
     this.#since = null;
   }
 

@@ -57,6 +57,31 @@ describe("the hints kept with the settings", () => {
     expect(hintMayShow("browser")).toBe(true);
   });
 
+  it("stay over where the settings lost them, which are given them once", () => {
+    adoptHints(undefined, []);
+    hintShown("team");
+    sent.length = 0;
+    // The window starts again, and the write had failed.
+    resetHints();
+    vi.setSystemTime(new Date(2026, 11, 30, 12));
+    adoptHints(undefined, ["phoneNotifications"]);
+    expect(hintMayShow("team")).toBe(false);
+    expect(hintMayShow("browser")).toBe(true);
+    expect(sent).toEqual([{ hintsShown: ["phoneNotifications", "team"] }]);
+    adoptHints(undefined, ["phoneNotifications"]);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("are kept on the device by name alone", () => {
+    localStorage.setItem("chord.hintsShown", JSON.stringify(["team", "not a name", 4]));
+    adoptHints(undefined, []);
+    expect(sent).toEqual([{ hintsShown: ["team"] }]);
+    localStorage.setItem("chord.hintsShown", "{broken");
+    resetHints();
+    adoptHints(undefined, ["browser"]);
+    expect(JSON.parse(localStorage.getItem("chord.hintsShown")!)).toEqual(["browser"]);
+  });
+
   it("are off with the switch, which is on until chosen", () => {
     adoptHints(undefined, []);
     expect(hintsOn()).toBe(true);

@@ -96,13 +96,37 @@ it("shows once ever, one a day on this phone, and tells the account once", async
   expect(asked).toEqual([{ shown: "phoneNotifications" }]);
   expect(localStorage.getItem("chord.hintDay")).toMatch(/^\d{4}-\d\d-\d\d$/);
   stop();
-  // Another account, on the same day.
+});
+
+it("stays over on this phone after signing out, and the next account is told", async () => {
+  has = null;
+  const offline = await follow();
+  hintShown();
+  offline();
+  localStorage.setItem("chord.hintDay", "2020-01-01");
   has = { on: null, shown: [] };
   const again = await follow();
   expect(hintMayCome(undefined)).toBe(false);
-  localStorage.setItem("chord.hintDay", "2020-01-01");
-  expect(hintMayCome(undefined)).toBe(true);
+  await vi.waitFor(() => expect(asked).toEqual([{ shown: "phoneNotifications" }]));
+  changed();
   again();
+  expect(JSON.parse(localStorage.getItem("chord.hintsShown")!)).toEqual(["phoneNotifications"]);
+});
+
+it("is not brought back by a write that failed", async () => {
+  const { phone } = fakePhone();
+  phone.hints = async (change) => {
+    if (change) throw new Error("no room");
+    return { on: null, shown: [] };
+  };
+  for (const day of ["2026-12-28", "2020-01-01"]) {
+    const stop = followHints(phone);
+    await vi.waitFor(() => expect(hints.known).toBe(true));
+    if (day === "2026-12-28") hintShown();
+    localStorage.setItem("chord.hintDay", day);
+    expect(hintMayCome(undefined)).toBe(false);
+    stop();
+  }
 });
 
 it("changes the switch at once, and back where it was not kept", async () => {
