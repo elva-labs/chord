@@ -209,9 +209,17 @@
   addEventListener("DOMContentLoaded", remeasure);
   addEventListener("load", remeasure);
   let restore;
-  function report() {
+  let reporting = false;
+  function tell() {
     if (!restore) send({position:{x:scrollX,y:scrollY,scale:zoom}});
   }
+  // A frame's scroll and pinch events make one message.
+  function report() {
+    if (reporting) return;
+    reporting = true;
+    requestAnimationFrame(() => { reporting = false; tell(); });
+  }
+  document.addEventListener("visibilitychange", () => { if (document.hidden) tell(); });
   addEventListener("scroll", report);
   for (const event of ["pointerdown","touchstart","wheel","keydown"]) {
     addEventListener(event, () => { restore = null; }, {passive:true});

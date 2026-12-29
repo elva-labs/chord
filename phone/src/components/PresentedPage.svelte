@@ -4,7 +4,7 @@
   import { pageAssets } from "../pageAssets";
   import type { Files, Presented, Swipe } from "../presentations";
 
-  import type { Position } from "../place.svelte";
+  import { beforeLock, type Position } from "../place.svelte";
   let { point, html, files, id, file, online, swipe }: {
     point: Position;
     html: string; files: Files; id: string; file: Presented; online: boolean; swipe: Swipe;
@@ -39,7 +39,18 @@
       data => port?.postMessage(data), any => unavailable = any);
     $effect(() => assets.connect(online));
     const location = untrack(() => point);
-    const receive = pageMessages(assets, swipe, () => missed = true, () => link = true, location);
+    // Only the latest place of a frame is kept.
+    let latest: { x: number; y: number; scale: number } | undefined;
+    const settle = () => {
+      if (latest) Object.assign(location, latest);
+      latest = undefined;
+    };
+    const receive = pageMessages(assets, swipe, () => missed = true, () => link = true, place => {
+      if (!latest) requestAnimationFrame(settle);
+      latest = place;
+      if (document.hidden) settle();
+    });
+    const stopReading = beforeLock(settle);
     const stop = startPage(frame, source, channel => {
       port = channel;
       port.onmessage = receive;
@@ -49,6 +60,7 @@
     frame.removeAttribute("srcdoc");
     return () => {
       stop();
+      stopReading();
       port?.close();
       assets.stop();
       clear();
