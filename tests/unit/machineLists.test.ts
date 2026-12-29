@@ -10,7 +10,7 @@ vi.mock("$lib/core", () => ({
     machineLists: () => new Promise<MachineLists>(resolve => { answer = resolve; }),
   }),
 }));
-const { followMachineLists, machineLists } = await import("$lib/machineLists.svelte");
+const { followMachineLists, forgetReturned, machineLists } = await import("$lib/machineLists.svelte");
 
 function machine(device: string): MachineList {
   return {
@@ -34,6 +34,20 @@ it("merges changes during a read by device, replaces stale rows and forgets remo
   stop();
   expect(off).toHaveBeenCalledOnce();
   expect(machineLists.machines).toEqual([]);
+});
+
+it("drops a returned session only from its former host until that host lists it again", async () => {
+  const prior = answer;
+  const stop = followMachineLists();
+  await vi.waitFor(() => expect(answer).not.toBe(prior));
+  const a = machine("a"), b = machine("b");
+  answer({ known: true, seq: 1, machines: [a, b] });
+  await vi.waitFor(() => expect(machineLists.machines).toHaveLength(2));
+  forgetReturned("chord://a", "same");
+  expect(machineLists.machines.map(m => m.rows.length)).toEqual([0, 1]);
+  send({ known: true, seq: 2, machines: [{ ...machine("a"), gone: [] }], removed: [] });
+  expect(machineLists.machines.map(m => m.rows.length)).toEqual([1, 1]);
+  stop();
 });
 
 it("joins project names and git identities to unchanged rows", async () => {

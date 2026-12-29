@@ -274,6 +274,42 @@ test("All selects the destination once and keeps it selected until Undo", async 
   expect(await calls(page, "sentBack")).toEqual([["sentBack", HOST, token, (await calls(page, "sessionHold")).map(([, , request]) => (request as { claim: string }).claim)[0]]]);
 });
 
+test("Undo on Juniper brings the live draft and the next send back here", async ({ page }) => {
+  const token = await setup(page);
+  const here = chip(page, /^This (Mac|PC|computer)$/);
+  await here.click();
+  await moveToJuniper(page);
+  await expect(chip(page, "Juniper")).toHaveAttribute("aria-pressed", "true");
+  await expect(destination(page)).toBeVisible();
+  await expect(page.getByTestId("elsewhere-machine")).toHaveText("Juniper");
+  // The account can report the return before Juniper updates its list.
+  await listMachines(page, [listed(token, ASKED, "m-juniper", "Juniper")], IDENTITY, "harbor-map");
+  await chip(page, "Juniper").click();
+  const draft = "Search by dock too";
+  await composer(page).fill(draft);
+
+  // Juniper gives it back. This window hears only the account's new home.
+  await page.evaluate(() => {
+    const w = window as unknown as { __setAccountOverview(input: object): void };
+    w.__setAccountOverview({ signedIn: true, login: "ada", keys: "held", sync: { state: "running" }, movedAway: [] });
+  });
+  await expect(page.getByTestId("elsewhere-machine")).toHaveCount(0);
+  await expect(here).toHaveAttribute("aria-pressed", "true");
+  await chip(page, "All").click();
+  await expect(page.locator(".session.on").getByTestId("session-row")).toContainText(ASKED);
+  await expect(row(page).or(page.getByTestId("elsewhere-row").filter({ hasText: ASKED }))).toHaveCount(1);
+  await expect(composer(page)).toHaveValue(draft);
+  expect(await calls(page, "sentBack")).toEqual([]);
+  await composer(page).press("Enter");
+  await expect.poll(() => page.evaluate(() => {
+    const { calls } = (window as unknown as { __integrated: FakeIntegrated }).__integrated;
+    return calls.filter(call => call.method === "send").map(send => {
+      const start = calls.find(call => call.method === "start" && call.id === send.id);
+      return start?.method === "start" && [send.text, start.options.project, start.options.token];
+    });
+  })).toEqual([[ASKED, HARBOR, token], [draft, HARBOR, token]]);
+});
+
 test("its first message there ends Undo, and it opens there again from its row", async ({ page }) => {
   await setup(page);
   await moveToJuniper(page);

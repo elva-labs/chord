@@ -15,7 +15,7 @@ import { chordAccount } from "$lib/chordAccount.svelte";
 import { followContinuing, nextMoveQuestion, dismissMove, answerMove, cancelMove, continuing, moveHere, moveNow, onItsWay, onResumeRun, refreshArrived, resetContinuing, stayHere } from "$lib/continuing.svelte";
 import { elsewhere, closeElsewhere, isHosted, projectShowing, rowParts } from "$lib/elsewhere.svelte";
 import { harnesses } from "$lib/harness.svelte";
-import { bringUnsent, linkFor } from "$lib/integrated.svelte";
+import { bringUnsent, linkFor, resetIntegrated } from "$lib/integrated.svelte";
 import { relay } from "$lib/relay.svelte";
 import { reopen } from "$lib/reopen.svelte";
 import { askTargets, followSent, moveTo, opensThere, resetSending, sending, sendingAway, sentOf, targetsFor, undoSent, wentOnThere } from "$lib/sending.svelte";
@@ -100,7 +100,7 @@ const fake = {
   accountStayHere: async () => {},
   accountContinueChecks: async () => ({ ...checks(), project: PROJECT }),
   onAccountContinueProgress: async () => () => {},
-  accountMovedHere: async () => listed,
+  accountMovedHere: vi.fn(async () => listed),
   accountContinue: async () => ({
     outcome: "continued", token, harness: "claude-code", harnessAccount: null, placed: { conversation: {}, session: "new", receipt: {} },
     folder: PROJECT, project: PROJECT, checkout: PROJECT, worktree: false, branch: null, head: null, kept: null, machineId: "m2",
@@ -129,6 +129,7 @@ beforeEach(() => {
   localStorage.clear();
   resetContinuing();
   resetSending();
+  resetIntegrated();
   resetSessions();
   closeElsewhere();
   harnesses.integrable = ["claude-code"];
@@ -590,19 +591,83 @@ describe("a session that went", () => {
     expect(opensThere(row)?.machineId).toBe("m3");
   });
 
-  it("comes back with Undo, once the account lists it here", async () => {
-    const live = create("chord://m2/u/jo/chord", "conv", "claude-code", null, null, null, null, undefined, "integrated");
-    live.token = token;
-    sessions.active = live.key;
-    const undone = undoSent(token);
-    expect(move()).toMatchObject({ phase: "moving", late: true });
-    await settled();
-    await undone;
-    expect(fake.sessionMoveBack).toHaveBeenCalledWith("chord://m2", token, claimed()[0].claim);
-    expect(sessions.all.map((one) => one.key)).toEqual([row.key]);
-    expect(sessions.active).toBe(row.key);
-    expect(resumed).toHaveBeenCalledWith(row.key);
-    expect([move(), sentOf(token)]).toEqual([undefined, null]);
+  describe("with the session open live on Juniper", () => {
+    let live: Session;
+    beforeEach(async () => {
+      live = create("chord://m2/u/jo/chord", "conv", "claude-code", null, null, null, null, undefined, "integrated");
+      live.token = token;
+      sessions.active = live.key;
+      linkFor(live.key).draft = "still writing";
+      const before = chordAccount.overview;
+      chordAccount.overview = { ...before, signedIn: true, sync: { state: "running" } };
+      const stop = followSent();
+      await vi.advanceTimersByTimeAsync(0);
+      return () => {
+        stop();
+        chordAccount.overview = before;
+      };
+    });
+
+    it.each([true, false])("follows Undo on Juniper with the session in front (%s)", async (shown) => {
+      const other = create(PROJECT, "other", "claude-code");
+      sessions.active = shown ? live.key : other.key;
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sessions.all.filter(one => one.token === token)).toEqual([row]);
+      expect(sessions.active).toBe(shown ? row.key : other.key);
+      expect(linkFor(row.key).draft).toBe("still writing");
+      expect(sending.sent[token]).toBeUndefined();
+      expect(resumed).toHaveBeenCalledExactlyOnceWith(row.key);
+      expect(fake.sessionMoveBack).not.toHaveBeenCalled();
+    });
+
+    it("keeps the live draft when the account leaves the session on Juniper", async () => {
+      chordAccount.overview.moving = [token];
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resumed).not.toHaveBeenCalled();
+      chordAccount.overview.moving = [];
+      chordAccount.overview.movedAway = [away()];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sessions.active).toBe(live.key);
+      expect(linkFor(live.key).draft).toBe("still writing");
+      expect(resumed).not.toHaveBeenCalled();
+    });
+
+    it("ignores a late answer after the account names another home", async () => {
+      const read = Promise.withResolvers<MovedHere[]>();
+      fake.accountMovedHere.mockReturnValueOnce(read.promise);
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.accountMovedHere).toHaveBeenCalledOnce();
+      chordAccount.overview.movedAway = [away({ machineId: "m3", machine: "Elm" })];
+      await vi.advanceTimersByTimeAsync(0);
+      read.resolve([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sessions.active).toBe(live.key);
+      expect(linkFor(live.key).draft).toBe("still writing");
+      expect(resumed).not.toHaveBeenCalled();
+    });
+
+    it("leaves a fresh transfer to open the placed conversation", async () => {
+      listed = [{ token, here: true } as MovedHere];
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resumed).not.toHaveBeenCalled();
+      expect(linkFor(live.key).draft).toBe("still writing");
+    });
+
+    it("resumes only once when this window starts Undo", async () => {
+      const undone = undoSent(token);
+      expect(move()).toMatchObject({ phase: "moving", late: true });
+      await settled();
+      await undone;
+      expect(fake.sessionMoveBack).toHaveBeenCalledWith("chord://m2", token, claimed()[0].claim);
+      expect(sessions.all.map((one) => one.key)).toEqual([row.key]);
+      expect(sessions.active).toBe(row.key);
+      expect(resumed).toHaveBeenCalledExactlyOnceWith(row.key);
+      expect([move(), sentOf(token)]).toEqual([undefined, null]);
+    });
   });
 
   it("asks again until the account answers, and says what stays there", async () => {
