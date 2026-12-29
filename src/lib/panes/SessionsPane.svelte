@@ -98,8 +98,8 @@
   import { runs, stepNow } from "$lib/runs.svelte";
   import { memberWords, rowStep, waitingOnYou } from "$lib/runSteps";
   import { switches } from "$lib/switches.svelte";
-  import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf as allChildren, conducting, isAsking, isDone, ownFor,
-    parentOf, stateWord } from "$lib/orchestrator.svelte";
+  import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf as allChildren, conducting, isAsking, ownFor,
+    parentOf, startedCounts, stateWord } from "$lib/orchestrator.svelte";
   import { chats, isChat, isChatsFolder } from "$lib/chats.svelte";
   import { bringsBack, heldNow, holdWords, listed, reopenEnds } from "$lib/sessionMoves.svelte";
   import { folderShown, folderToRead, startsIn } from "$lib/orchestratorFolder.svelte";
@@ -1187,9 +1187,7 @@
   }
 
   function startedWords(kids: Session[]): string {
-    const asking = kids.filter(isAsking).length;
-    const done = kids.filter(isDone).length;
-    const running = kids.length - asking - done;
+    const { running, asking, done } = startedCounts(kids);
     return [
       running > 0 ? `${running} running` : null,
       asking > 0 ? `${asking} asking` : null,
@@ -2849,7 +2847,7 @@
                     recent: dotAge(kid, now) === "recent",
                     stale: dotAge(kid, now) === "stale",
                     working: conducting(kid),
-                    permission: kid.needs === "permission" || trustPending(kid.key),
+                    permission: isAsking(kid),
                   }]}
                 ></span>{/each}
             </span>
@@ -2862,7 +2860,7 @@
                     stale: dotAge(kid, now) === "stale",
                     working: conducting(kid),
                     unread: kid.unread,
-                    permission: kid.needs === "permission" || trustPending(kid.key),
+                    permission: isAsking(kid),
                   }]}
                 ></span>{/each}
             </span>
@@ -3148,7 +3146,7 @@
                 stale: dotAge(kid, now) === "stale",
                 working: conducting(kid),
                 unread: kid.unread,
-                permission: kid.needs === "permission" || trustPending(kid.key),
+                permission: isAsking(kid),
               }]}
               title={kidStays === null ? stateWord(kid) : `${stateWord(kid)}, ${kidStays.line}`}
             ></span>
@@ -4145,7 +4143,8 @@
      that asks for a new session. */
   .nav:has(.machine-space, :global(.machines)) .head { padding-bottom: 4px; }
   .machine-space { height: 35px; flex: none; }
-  .folded-machine { position: relative; z-index: 4; height: 0; top: 44px; flex: none; }
+  /* It says which machine is in view. A click goes to the column under it. */
+  .folded-machine { position: relative; z-index: 4; height: 0; top: 44px; flex: none; pointer-events: none; }
   .machine-status { margin: 8px 12px; padding: 10px 11px; border-radius: var(--radius); background: var(--surface-2); color: var(--ink-2); font: 12px/1.45 var(--chrome); overflow-wrap: anywhere; }
   .machine-status strong { color: var(--ink); font-weight: 600; }
   .folded .machine-status { display: none; }
