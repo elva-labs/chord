@@ -10,6 +10,9 @@ import { NO_WORKFLOW, PROJECT, asLinux, installFakeCore, sessionBox, sessionRowO
 
 const OTHER = "/home/ada/dev/other";
 
+/** Sessions drawn by the app, each with a composer. */
+const IN_CHORD = { ...NO_WORKFLOW, integrated: ["claude-code"] };
+
 const mac = (page: Page) =>
   page.addInitScript(() => Object.defineProperty(Navigator.prototype, "platform", { get: () => "MacIntel" }));
 
@@ -94,6 +97,37 @@ test.describe("going back", () => {
     await expect(sessionBox(page, 1, OTHER)).toHaveClass(/\bon\b/);
     await expect(page.getByTestId("status-bar")).toHaveAttribute("data-focus", "agent");
   });
+});
+
+test("goes back to one put away on screen once written in, and past one left without a word", async ({ page }) => {
+  await mac(page);
+  await open(page, { settings: IN_CHORD });
+  await start(page, PROJECT, 1);
+  await start(page, PROJECT, 2);
+  await start(page, OTHER, 1);
+  const earlier = page.getByTestId("earlier-fold");
+  const putAway = async () => {
+    await sessionBox(page, 1, OTHER).hover();
+    await sessionBox(page, 1, OTHER).getByTestId("close-session").click();
+    await expect(earlier).toHaveCount(1);
+  };
+  await putAway();
+  await page.locator("[data-testid='composer-input']:visible").fill("Look again");
+  await page.keyboard.press("Enter");
+  await expect(earlier).toHaveCount(0);
+  await sessionRowOf(page, 1, PROJECT).click();
+  await expect(sessionBox(page, 1, PROJECT)).toHaveClass(/\bon\b/);
+  await page.keyboard.press("Meta+p");
+  await expect(sessionRows(page)).toHaveCount(2);
+  await page.keyboard.press("Enter");
+  await expect(sessionBox(page, 1, OTHER)).toHaveClass(/\bon\b/);
+  await putAway();
+  await sessionRowOf(page, 2, PROJECT).click();
+  await expect(sessionBox(page, 2, PROJECT)).toHaveClass(/\bon\b/);
+  await page.keyboard.press("Meta+p");
+  await expect(sessionRows(page)).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  await expect(sessionBox(page, 1, PROJECT)).toHaveClass(/\bon\b/);
 });
 
 test.describe("something new", () => {

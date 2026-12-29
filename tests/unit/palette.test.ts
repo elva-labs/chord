@@ -52,7 +52,7 @@ import { paletteChanged, resetPluginPalette } from "$lib/pluginPalette.svelte";
 import { flash } from "$lib/flash.svelte";
 import { resetChats } from "$lib/chats.svelte";
 import { cameOnScreen, resetSeen } from "$lib/seen.svelte";
-import { moveToEarlier, resetEarlier } from "$lib/earlier.svelte";
+import { moveToEarlier, resetEarlier, takeFromEarlier } from "$lib/earlier.svelte";
 import { resetSessionKinds, sessionKinds } from "$lib/sessionKind.svelte";
 import { agents } from "$lib/agents.svelte";
 import { reset as resetTeams, teams } from "$lib/teams.svelte";
@@ -237,6 +237,37 @@ describe("go to", () => {
     cameOnScreen(two.token);
     cameOnScreen(three.token);
     expect(sessionKeys(goToItems(""))).toEqual([two.key, one.key]);
+  });
+
+  it("goes back to one put away on screen once it is taken out of Earlier there", () => {
+    const [one, two] = [create(A), create(B)];
+    for (const session of [one, two]) cameOnScreen(session.token);
+    select(two.key);
+    moveToEarlier(two);
+    takeFromEarlier(two);
+    select(one.key);
+    cameOnScreen(one.token);
+    expect(goToItems("")[0]).toMatchObject({ group: "Last seen", session: { key: two.key } });
+  });
+
+  it("lists one put away that is active again, however it came to be", () => {
+    const [one, two, three] = [create(A), create(B), create(C)];
+    for (const session of [one, two, three]) cameOnScreen(session.token);
+    select(three.key);
+    // Put away with an id and without one.
+    two.id = "sid-two";
+    const at = Date.now();
+    for (const session of [one, two]) {
+      session.activeAt = at;
+      moveToEarlier(session, at);
+    }
+    expect(sessionKeys(goToItems(""))).toEqual([]);
+    one.activeAt = at + 1;
+    two.activeAt = at + 2;
+    two.changedAt = one.changedAt + 1;
+    const items = goToItems("");
+    expect(sessionKeys(items)).toEqual([two.key, one.key]);
+    expect(items[0]).toMatchObject({ group: "Not opened yet" });
   });
 
   it("finds the one on screen by typing, after the others", () => {

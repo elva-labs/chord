@@ -163,7 +163,9 @@ their latest change. What counts as on screen:
   <kbd>↑</kbd> does not count. The one the stepping stops at does, after a
   second on screen or as soon as another is opened.
 - A session put away in Earlier or stopped is passed over until it is opened
-  again. Typing finds it.
+  again. Typing finds it. One put away while it is on screen counts again once
+  you write in it there. One that is active again without being opened stands
+  under Not opened yet.
 
 Once something is typed, the sessions that match stand under one heading in
 the same order, with the one on screen last. Every open project is listed, with how many of the

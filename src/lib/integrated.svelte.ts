@@ -3,6 +3,7 @@ import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 import { heldHere } from "$lib/movedAway.svelte";
 import { allWhole, apart } from "$lib/historyImages";
 import { earlierIdChanged } from "$lib/earlier.svelte";
+import { usedOnScreen } from "$lib/seen.svelte";
 import { dropDraft, keepDraft, keptDraft } from "$lib/askDrafts";
 import type { QuestionDraft } from "$lib/requestAsk";
 import { lineBack, lineDelivered, takeLine } from "$lib/continuedLines";
@@ -739,6 +740,12 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   const granting = body.type === "answered" && body.choice === "allowSession" ? grantOf(link, body.request) : null;
   if (body.type === "turnEnded" || body.type === "turnStarted" || body.type === "ended") clearStop(link);
   const ending = body.type === "turnEnded" ? link.conversation.turn : null;
+  // A message this window did not send is the user's from another device,
+  // where nothing says that another sent it.
+  const wroteElsewhere =
+    body.type === "message" &&
+    link.conversation.messages[body.message] === undefined &&
+    senderOf({ id: body.message, sender: body.sender }) === null;
   link.conversation.apply(body);
   heardAnswer(link, body);
   // A turn started by a notification can take a user's message midway.
@@ -823,6 +830,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   if (body.type === "ended") compactedAtFigure.delete(key);
   const session = byKey(key);
   if (session === null) return;
+  if (wroteElsewhere) usedOnScreen(session.token);
   if (body.type === "conversationPolicy" && body.policy.effective === "auto" && previousPolicy !== "auto")
     void restoreOutage(session.project, previousPolicy !== undefined);
   if (body.type === "notice" && body.reviewerOutage) void checkOutage(session.project);
@@ -2767,6 +2775,7 @@ export function send(
   if (heldHere(session) !== null) return null;
   if (words.trim() === "" && images.length === 0) return null;
   spokeTo(session.token);
+  if (from === null) usedOnScreen(session.token);
   // A message the harness runs as a command goes alone, as typed: nothing
   // joined ahead of it would leave it a command. What waits to go ahead of
   // a message waits on for the next one that is not a command.
@@ -3148,6 +3157,7 @@ export function run(key: string, text: string, offered = false): string | null {
   // The command and its output go into the conversation the agent reads.
   session.engaged = true;
   userWrote(key);
+  usedOnScreen(session.token);
   const done = core()
     .integratedRun(link.handle, id, line, offered)
     .catch((error) => {

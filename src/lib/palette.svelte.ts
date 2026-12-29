@@ -2,7 +2,7 @@ import { loginLabel, folderForAccount, resolveChoices } from "$lib/logins.svelte
 import { tick } from "svelte";
 import { asksThere } from "$lib/accountThere";
 import { ACTIONS, chordFor, describe, inMode, type ActionKey } from "$lib/keys.svelte";
-import { wasMoved } from "$lib/earlier.svelte";
+import { inEarlier } from "$lib/earlier.svelte";
 import { seenAt } from "$lib/seen.svelte";
 import { elsewhere } from "$lib/elsewhere.svelte";
 import { actionFor, type Action } from "$lib/keymap";
@@ -62,6 +62,7 @@ import {
   defaultAgent,
   hasName,
   historyLabel,
+  knownActive,
   lastActive,
   lastChanged,
   activeShown,
@@ -125,8 +126,9 @@ import { lead, workAs } from "$lib/integrated.svelte";
  *
  * With nothing typed, go to lists the sessions in the order they were last
  * on screen, without the one that is, so the first is the one before it.
- * The ones not opened yet follow, one that asks first. One put away or
- * closed is found by typing alone, until it is opened again. A session is
+ * The ones not opened yet follow, one that asks first, and with them one put
+ * away that is active again. One put away or closed is otherwise found by
+ * typing alone, until it is opened again. A session is
  * listed with its state, its project and the time. A project is listed with how many sessions are live in it,
  * or when it was last used. An action is listed with its chord. Going to
  * the next session that needs you leads the commands, since it is what the
@@ -686,7 +688,7 @@ function watchedItems(query: string, now: number): Standing[] {
       token: row.token,
       changed: activeAt(row),
       asks: row.waits != null,
-      away: row.earlier === true || (held !== undefined && wasMoved(held)),
+      away: row.earlier === true || (held !== undefined && inEarlier(held, activeAt(row))),
       item: { kind: "listed", id, label, machine: tag, group: SESSIONS, project,
         waiting: needs(row), when: row.running ? "now" : since(activeAt(row), now) },
     });
@@ -708,7 +710,7 @@ interface Standing {
   /** When it last changed. */
   changed: number;
   asks: boolean;
-  /** It was put away, and not opened since. */
+  /** It was put away, and neither opened nor active since. */
   away: boolean;
 }
 
@@ -760,7 +762,7 @@ export function goToItems(query: string): PaletteItem[] {
         token: session.token,
         changed: lastChanged(session),
         asks: session.needs !== null,
-        away: wasMoved(session),
+        away: inEarlier(session, knownActive(session) ?? 0),
         item: {
           kind: "session",
           id: `session:${session.key}`,

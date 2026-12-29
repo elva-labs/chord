@@ -6,6 +6,7 @@ import { describeMadeUp } from "../madeUpHarness";
 import { madeUp } from "../madeUpHarness";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { chordAccount } from "$lib/chordAccount.svelte";
+import { cameOnScreen, forgetSeen, resetSeen, seenAt } from "$lib/seen.svelte";
 import { keepLine, lineFor, rereadLines, takeLine } from "$lib/continuedLines";
 import {
   answer,
@@ -280,6 +281,7 @@ function written(at: number, words: string, answer: string, message = `m-${at}`)
 }
 
 beforeEach(async () => {
+  resetSeen();
   resetSessions();
   resetIntegrated();
   resetAttention();
@@ -381,6 +383,18 @@ describe("a row at rest whose conversation went cold and large", () => {
     expect(handleOf(key)).not.toBe(handle);
     expect(await goOnIfCold(key, Date.now(), true)).toBe(false);
     expect(asked).toBe(1);
+  });
+
+  it.each(["composer", "command", "another device", "another session"])("counts one put away on screen as seen again once the user writes in it (%s)", async (by) => {
+    const { key, session } = await large();
+    const handle = handleOf(key)!;
+    cameOnScreen(session.token);
+    forgetSeen(session.token);
+    if (by === "composer") send(key, "Go on");
+    else if (by === "command") run(key, "ls");
+    else if (by === "another session") send(key, "Go on", [], "token-of-another");
+    else fake.send(handle, "11111111-1111-4111-8111-111111111111", "Go on");
+    expect(seenAt(session.token)).toBe(by === "another session" ? null : 0);
   });
 
   it("sends a slash command alone to a run that went on, and briefs the next message that is not one", async () => {

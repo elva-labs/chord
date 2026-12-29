@@ -9,7 +9,7 @@
  * kept.
  */
 
-import { forgetSeen } from "$lib/seen.svelte";
+import { forgetSeen, usedOnScreen } from "$lib/seen.svelte";
 
 const KEY = "chord.earlierSessions";
 /** How many moved sessions the storage keeps. */
@@ -63,14 +63,8 @@ export function inEarlier(session: Row, active: number): boolean {
   return at !== undefined && active <= at;
 }
 
-/** Whether a session was moved into Earlier and not taken back since,
-    whether or not it has been active after. */
-export function wasMoved(session: Row): boolean {
-  return movedAt(session) !== undefined;
-}
-
-/** Moves a session into Earlier as of `now`. Go to passes it over until it
-    is on screen again. */
+/** Moves a session into Earlier as of `now`. It has no place among those
+    last seen until it is on screen again or used there. */
 export function moveToEarlier(session: Row, now = Date.now()) {
   if (session.token) forgetSeen(session.token);
   if (session.id === null) {
@@ -84,6 +78,7 @@ export function moveToEarlier(session: Row, now = Date.now()) {
 
 /** Puts a session moved into Earlier back in its own place. */
 export function takeFromEarlier(session: Row) {
+  if (session.token) usedOnScreen(session.token);
   if (session.key in earlier.rows) delete earlier.rows[session.key];
   if (session.id === null || !earlier.ids.some(([id]) => id === session.id)) return;
   earlier.ids = earlier.ids.filter(([id]) => id !== session.id);

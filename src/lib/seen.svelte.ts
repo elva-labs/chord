@@ -7,6 +7,8 @@
  * A session stepped to counts once it stays on screen for `STOPS_AFTER`, or
  * once anything but another step takes its place. One stepped past does not.
  * A session put away or closed is let go of, until it is on screen again.
+ * One put away while on screen counts again once the user writes in it, or
+ * takes it out of Earlier, there.
  * Only the `MOST_KEPT` seen most recently are kept.
  */
 
@@ -27,6 +29,9 @@ export const seen = $state({
 /** Nothing was kept when the window opened, so what comes back from the last
     quit is from before the order was kept. */
 let first = false;
+
+/** The session on screen in this window, counted or not. */
+let current: string | null = null;
 
 /** The session stepped to that does not count yet. */
 let passing: string | null = null;
@@ -90,13 +95,22 @@ export function steppedTo(token: string) {
 
 /** What is on screen is now this session, or none. */
 export function cameOnScreen(token: string | null) {
+  current = token;
   if (token !== null && token === passing) return;
   stopped();
   if (token !== null) count(token);
 }
 
+/** The user wrote in the session, or took it out of Earlier. While it is on
+    screen that counts it, put away or only stepped to as it may be. */
+export function usedOnScreen(token: string) {
+  if (token !== current) return;
+  if (passing === token) stopWaiting();
+  count(token);
+}
+
 /** The session was put away or closed, and counts again once it is on
-    screen again. */
+    screen again or used there. */
 export function forgetSeen(token: string) {
   if (passing === token) stopWaiting();
   if (!seen.tokens.includes(token) && !seen.before.includes(token)) return;
@@ -131,6 +145,7 @@ if (typeof window !== "undefined")
 /** Test seam. */
 export function resetSeen() {
   stopWaiting();
+  current = null;
   first = false;
   seen.tokens = [];
   seen.before = [];

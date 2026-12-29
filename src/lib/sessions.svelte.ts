@@ -54,7 +54,7 @@ import { backstopFor, backstopsOn, compactFigure } from "$lib/compactAt.svelte";
 import { switches } from "$lib/switches.svelte";
 import { identifiedZoom } from "$lib/zoom.svelte";
 import { earlierIdChanged, earlierRowGone } from "$lib/earlier.svelte";
-import { cameBack, forgetSeen } from "$lib/seen.svelte";
+import { cameBack, forgetSeen, usedOnScreen } from "$lib/seen.svelte";
 import {
   HARNESSES,
   capsOf,
@@ -4691,7 +4691,10 @@ export function typed(ptyId: string, data: string) {
     stirred(session);
     // A line sent is the user's activity, which a slash command is too
     // though the agent fires no prompt hook for it.
-    if (session.needs === null && (worded.has(session.key) || /\S/u.test(data))) touched(session);
+    if (session.needs === null && (worded.has(session.key) || /\S/u.test(data))) {
+      touched(session);
+      usedOnScreen(session.token);
+    }
   }
   pressed.set(session.key, Date.now());
   const hooked = session.exact && capsOf(session.agent).turnSource === "hooks";

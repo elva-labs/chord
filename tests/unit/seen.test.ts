@@ -10,6 +10,7 @@ import {
   seen,
   seenAt,
   steppedTo,
+  usedOnScreen,
 } from "$lib/seen.svelte";
 
 const KEY = "chord.seenSessions";
@@ -85,6 +86,16 @@ describe("stepping", () => {
   });
 });
 
+describe("a session stepped to and used at once", () => {
+  it("counts without the wait", () => {
+    cameOnScreen("a");
+    steppedTo("b");
+    cameOnScreen("b");
+    usedOnScreen("b");
+    expect(seen.tokens).toEqual(["b", "a"]);
+  });
+});
+
 describe("a session put away or closed", () => {
   it("has no place until it is on screen again", () => {
     cameOnScreen("a");
@@ -93,6 +104,22 @@ describe("a session put away or closed", () => {
     expect(seenAt("a")).toBeNull();
     cameOnScreen("a");
     expect(seenAt("a")).toBe(0);
+  });
+
+  it("counts again once it is used where it was left, on screen", () => {
+    cameOnScreen("a");
+    cameOnScreen("b");
+    forgetSeen("b");
+    usedOnScreen("b");
+    expect(seen.tokens).toEqual(["b", "a"]);
+  });
+
+  it("does not count from being used while another is on screen", () => {
+    cameOnScreen("a");
+    cameOnScreen("b");
+    forgetSeen("a");
+    usedOnScreen("a");
+    expect(seen.tokens).toEqual(["b"]);
   });
 
   it("does not count from a step that was still waiting", () => {
