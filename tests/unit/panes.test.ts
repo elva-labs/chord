@@ -2038,6 +2038,17 @@ describe("the changes toolbar", () => {
     expect(names.some((name) => name?.includes("lib.rs"))).toBe(false);
   });
 
+  it("says there are no changes once they are read, and not before", async () => {
+    fake.status = [];
+    files.readFrom = null;
+    render(ChangesPane);
+    expect(screen.queryByTestId("changes-none")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId("changes-none")).toBeInTheDocument());
+    fake.status = [{ path: "src/lib.rs", status: "M", add: 1, del: 1, binary: false }];
+    await refresh();
+    await waitFor(() => expect(screen.queryByTestId("changes-none")).not.toBeInTheDocument());
+  });
+
   it("puts scope and view in the menu, with their chords", async () => {
     render(ChangesPane);
     await fireEvent.click(screen.getByTestId("changes-menu"));

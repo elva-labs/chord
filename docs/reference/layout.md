@@ -603,8 +603,12 @@ at a few hundred hits with a note saying so. Escape clears the field, then
 leaves it; Enter searches at once, or opens the first match in files mode;
 Down steps into what was found.
 
-Scope, view and reload sit in the menu at the field's end, each with its
-shortcut beside it. <kbd>Cmd</kbd><kbd>F</kbd> puts the keyboard in the field
+Where the scope is the changed files and there are none, the pane says "No
+uncommitted changes."
+
+Scope, view and reload sit in the menu at the field's end. One key switches
+the scope and one walks the views, and each stands beside the item it goes
+to next. <kbd>Cmd</kbd><kbd>F</kbd> puts the keyboard in the field
 in files mode when the changes pane has focus, and
 <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>F</kbd> in lines mode from anywhere,
 opening the pane if it was closed.

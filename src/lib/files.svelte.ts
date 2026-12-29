@@ -155,6 +155,8 @@ export const files = $state({
   } | null,
   loading: false,
   error: null as string | null,
+  /** The tree `changed` was read from, null until one is read whole. */
+  readFrom: null as string | null,
   /** Counts the reads of the working tree, for what shows a file of it
       and reads the file again when the tree moves: the media the agent
       presented above all. */
@@ -408,6 +410,7 @@ async function readTree() {
   } catch (error) {
     if (read !== treeRead || String(error).includes(SUPERSEDED)) return;
     files.changed = [];
+    files.readFrom = null;
     files.error = String(error);
     statusVersion = null;
     return;
@@ -425,6 +428,7 @@ async function readTree() {
   statusVersion = status.version;
   if (changed !== null) files.changed = changed;
   files.error = null;
+  files.readFrom = root;
   files.treeReads += 1;
 
   if (answer.files !== null) {
@@ -462,6 +466,18 @@ function loadEverything() {
 export function listed(): FileEntry[] {
   if (files.range !== null) return files.inRange;
   return files.scope === "changed" ? files.changed : files.everything;
+}
+
+/** Whether the working tree's changes are listed and there are none: read,
+    not still on the way. */
+export function unchanged(): boolean {
+  return (
+    files.range === null &&
+    files.scope === "changed" &&
+    files.changed.length === 0 &&
+    files.readFrom !== null &&
+    files.readFrom === watchRoot()
+  );
 }
 
 /** Which range is the one listed: counted up each time it changes, so a
@@ -1124,6 +1140,7 @@ export function clear() {
   treeRead += 1;
   fileRead += 1;
   files.changed = [];
+  files.readFrom = null;
   files.everything = [];
   files.everythingLoaded = false;
   statusVersion = null;

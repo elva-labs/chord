@@ -55,6 +55,7 @@
     newBrowserTab,
     openBrowser,
     setView,
+    unchanged,
     showBrowser,
     shownChanged,
     visible,
@@ -1224,6 +1225,9 @@
           {:else if searchingLines()}
             <SearchResults onOpen={openHit} />
           {:else}
+            {#if unchanged() && nameField === null}
+              <p class="none" data-testid="changes-none">No uncommitted changes.</p>
+            {/if}
             <FileTree
               onOpen={open}
               onDouble={editing ? keepOpen : undefined}
@@ -2840,7 +2844,8 @@
     white-space: nowrap;
   }
 
-  .away-empty {
+  .away-empty,
+  .none {
     margin: 0;
     padding: 18px 16px;
     font-family: var(--chrome);
