@@ -742,7 +742,8 @@ is in as they close and open a folder, and <kbd>End</kbd> is the last row of
 the column. Under the started sessions, <kbd>Enter</kbd> on a project they
 may be started in takes that back, and on the worktrees left behind asks to
 clean them up. On a started session <kbd>Shift</kbd>+<kbd>Enter</kbd> opens
-the line to send it and <kbd>Delete</kbd> asks before stopping it, and
+the line to send it and <kbd>Delete</kbd> asks before stopping it, or moves
+one that has ended to Done, and
 <kbd>Delete</kbd> on the section's header asks before stopping them all; a
 question or a line to send opened there takes the keyboard, and gives it
 back to the tree when it goes. The cursor stays on its row while rows come

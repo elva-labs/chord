@@ -125,6 +125,8 @@ if it was unread. On the keyboard, Enter on the line is Undo, and Delete
 steps to the next row that can be put away. The line stays until the
 pointer or the keyboard leaves the list, or you type to an agent. If its
 session asks for something or finishes first, the row comes back in place.
+A click on × or Stop session gives the list the keyboard, so Enter takes it
+back at once.
 
 Stop session, last in the row's menu, ends the run and leaves the session
 among the project's past ones. It is there only while the session runs. It
@@ -132,9 +134,17 @@ stops a session on another machine for everyone, also one another window or
 device started, and is off while that machine cannot be reached. The line
 in the row's place says Stopped, with Resume, which goes on with the same
 conversation in the same way of running. The step the agent was in the
-middle of is not finished. In a conversation drawn in Chord, messages the
-agent had not taken and what the composer held go back into the composer
-when the session is resumed, until the app quits. What was typed in a
+middle of is not finished. The sessions it started go on: they stay under
+the line while it stands, and become rows of their own once it goes.
+
+Until its machine answers the stop, the row says Stopping and has no ×, and
+its composer keeps what you write rather than sending it. In a conversation
+drawn in Chord, messages the agent had not taken and what the composer held
+go back into the composer when the session is resumed, from the line, from
+its past row, from its machine's row or by its starter, until the app quits.
+Where nothing was said to it yet there is no past row to resume: once its
+line goes, those words go into the composer of the next new session in Chord
+you start in that project. What was typed in a
 terminal agent's own prompt goes with its terminal. When a stop fails, the
 row stays, the session goes on, and the pane says so.
 

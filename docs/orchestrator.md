@@ -1286,7 +1286,7 @@ the pane looks the same after a restart.
 A session that started sessions has the board for them in a section at
 the foot of its changes pane, under the tree and beside Processes and
 Browser, headed Sessions it started with how many (see
-[layout](reference/layout.md#under-the-tree)): stop one or all, send one a line, take
+[layout](reference/layout.md#under-the-tree)): stop one or all, put away one that has ended, send one a line, take
 back an answer for the project, and clean up the worktrees
 its starts left behind. It is there while the session on
 screen has sessions it started or worktrees they left behind. Each row
@@ -1295,8 +1295,10 @@ written out, cut to what the row holds, and under it its step and round
 where it runs for one, in the words of the run's chip and the rail, the
 project when it is not its starter's, its worktree, what it is doing and
 how long since that changed. The row's own buttons send it a line, typed
-into its terminal or sent as your message to an in-Chord session, or
-stop it, and a click or Enter goes to it. Under the rows, each project you
+into its terminal or sent as your message to an in-Chord session. Stop, or
+Delete on the row, asks under it before stopping it. A row whose session has
+ended has × instead, which moves it to Done as in the sessions pane, and off
+the section. A click or Enter on a row goes to its session. Under the rows, each project you
 allowed starts in has a × to remove all answers from the current project
 to that one, across accounts. Clean up counts the worktrees the session's
 own starts left behind. It skips worktrees you or another session made. Stop all
@@ -1313,8 +1315,9 @@ instead, and each row has the dot it has in the sessions pane.
 
 The sessions it started keep out of the keyboard's way too: Delete on one
 at work in the sessions pane does nothing, and moves a finished one to
-Done. Stop session in its row's menu stops it, Delete on its
-row in the section asks first, and Stop all on the board stops every one.
+Done. Stop session in its row's menu stops it, Stop or Delete on its
+row in the section asks first, and Stop all on the board stops every one
+listed there.
 
 ## Where the work happens
 
