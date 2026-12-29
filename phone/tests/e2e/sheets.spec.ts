@@ -45,8 +45,8 @@ async function allowTwice(page: Page) {
   await page.evaluate(() => {
     const taps = window as unknown as { taps: number };
     taps.taps = 0;
-    // A tap makes no click where Allow goes between its press and release.
-    window.addEventListener("mouseup", () => { taps.taps += 1; }, true);
+    // A tap that is not taken can go by without any mouse event.
+    window.addEventListener("touchstart", () => { taps.taps += 1; }, true);
   });
   await page.touchscreen.tap(box.x + 30, box.y + box.height / 2);
   await page.touchscreen.tap(box.x + 30, box.y + box.height / 2);
