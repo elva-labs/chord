@@ -97,7 +97,7 @@
   import { runs, stepNow } from "$lib/runs.svelte";
   import { memberWords, rowStep, waitingOnYou } from "$lib/runSteps";
   import { switches } from "$lib/switches.svelte";
-  import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf as allChildren, conducting, isAsking, ownFor,
+  import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf as allChildren, conducting, isAsking, isDone, ownFor,
     parentOf, stateWord } from "$lib/orchestrator.svelte";
   import { chats, isChat, isChatsFolder } from "$lib/chats.svelte";
   import { bringsBack, heldNow, holdWords, listed, reopenEnds } from "$lib/sessionMoves.svelte";
@@ -1173,7 +1173,7 @@
 
   /** What the sessions a session started are doing, in words, each counted
       once: how many run, how many ask for a permission, and how many are
-      done. */
+      done, by a turn that is over as much as by having ended. */
   /** The run a team's lead leads, once read. */
   function leadRunOf(session: Session) {
     if (session.team === null || !switches.agents) return null;
@@ -1183,8 +1183,8 @@
 
   function startedWords(kids: Session[]): string {
     const asking = kids.filter(isAsking).length;
-    const running = kids.filter(isLive).length - asking;
-    const done = kids.length - running - asking;
+    const done = kids.filter(isDone).length;
+    const running = kids.length - asking - done;
     return [
       running > 0 ? `${running} running` : null,
       asking > 0 ? `${asking} asking` : null,

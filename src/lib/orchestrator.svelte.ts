@@ -135,6 +135,19 @@ export function conducting(session: Session): boolean {
   return summary(session).working;
 }
 
+/** Whether a session has nothing more to do until it is told something: it
+    is not running, or its last turn is over with nothing left in the
+    background, no session of its own at work and no turn it goes on with
+    by itself. Where nothing says a turn ended, a running session is not
+    done. */
+export function isDone(session: Session): boolean {
+  if (isAsking(session)) return false;
+  if (!isLive(session)) return true;
+  return (
+    session.turnEnd !== null && session.background.length === 0 && !conducting(session) && resumesWords(session) === null
+  );
+}
+
 /** What a session is doing, in the words every place that says it uses:
     the status bar, a row's words and its dot's hover, a started session's
     line. It decides as the dot does, so a session at rest while
