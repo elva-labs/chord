@@ -19,6 +19,7 @@ import {
 } from "$lib/browser.svelte";
 import { enterReview, exitReview, layout, togglePane } from "$lib/layout.svelte";
 import { lastSegment } from "$lib/paths";
+import type { TurnChange } from "$lib/thread";
 import { buildTree, type TreeNode } from "$lib/tree";
 import { pathOn } from "$lib/remote.svelte";
 import { unfollow, watchRoot, workspace } from "$lib/workspace.svelte";
@@ -34,7 +35,9 @@ import { unfollow, watchRoot, workspace } from "$lib/workspace.svelte";
  *   view  — how the selected file is shown. Diff, content, or rendered,
  *           which a file the app can render has: a Markdown, HTML, Mermaid
  *           or SVG file as a reader sees it. The rendered view belongs to
- *           the file it was chosen on.
+ *           the file it was chosen on. The viewer's bar has the switch. The
+ *           one picked holds from file to file while the viewer is open, and
+ *           the viewer opens on the diff again the next time.
  *
  * The connection: a file with no changes has no diff to show, so widening the
  * scope is exactly what puts files in the list that can only be read as
@@ -74,6 +77,7 @@ export const SEARCH_DELAY = 250;
 
 export const files = $state({
   scope: "changed" as Scope,
+  /** The view the user picked, the diff until they pick another. */
   view: "diff" as View,
   /** The file whose rendered view was chosen. Markdown keeps the rendered
       view from file to file; any other kind shows it only for this file. */
@@ -124,6 +128,12 @@ export const files = $state({
     /** The commit or range whose change to the file is shown, in place of
         its uncommitted changes. */
     rev?: string | null;
+    /** The view what was asked for is shown in, in place of the one the
+        user picked, until they pick again or go to another file. */
+    view?: View | null;
+    /** What the turn whose answer named the file did to it, shown as its
+        diff while the file has no uncommitted changes. */
+    turn?: TurnChange | null;
   } | null,
   /** A file an agent asked to open that the viewer cannot show, and why,
       in place of any file. */
@@ -529,10 +539,7 @@ export async function showRangeChanges(range: GitRange) {
   enterReview();
   if (!(await loadRange(null))) return;
   const first = files.inRange[0];
-  if (first !== undefined) {
-    files.view = "diff";
-    await select(first.path);
-  }
+  if (first !== undefined) await select(first.path);
 }
 
 /** Back from a range to the working tree's changes, keeping the open file
@@ -659,8 +666,7 @@ export async function search() {
 /** Opens a file at a line: the whole file, scrolled and marked there. */
 export async function openAt(path: string, line: number) {
   await leaveRange();
-  files.target = { path, line };
-  files.view = "content";
+  files.target = { path, line, view: "content" };
   await select(path);
 }
 
@@ -676,8 +682,7 @@ export async function showRange(
 ) {
   await leaveRange();
   await widen(path);
-  files.target = { path, line: from, to: Math.max(from, to), note };
-  files.view = "content";
+  files.target = { path, line: from, to: Math.max(from, to), note, view: "content" };
   await choose(path);
   enterReview();
 }
@@ -689,16 +694,55 @@ export async function showRange(
 export async function showDiff(path: string, note: string | null, rev: string | null = null) {
   await leaveRange();
   await widen(path);
-  files.target = { path, line: 0, note, diff: true, rev };
-  files.view = "diff";
+  files.target = { path, line: 0, note, diff: true, rev, view: "diff" };
   await choose(path);
   enterReview();
 }
 
+/** Counts the files opened by name, so of two asked for close together the
+    later is the one shown. */
+let asks = 0;
+
+/** Opens a file an answer names, in the view the user has on: its diff to
+    begin with, or the file as it is when it has none, at the lines named.
+    True once it is open; false when another file was asked for by name
+    since, or it is no longer wanted. */
+export async function showNamed(
+  path: string,
+  named: {
+    lines: { from: number; to: number } | null;
+    /** Finds what the turn did to the file, asked for one with no
+        uncommitted changes. */
+    turn: () => Promise<TurnChange | null>;
+    /** Whether the answer is still the one on screen. */
+    wanted: () => boolean;
+    /** Runs just before the viewer opens. */
+    opening: () => void;
+  },
+): Promise<boolean> {
+  const asked = ++asks;
+  const wanted = () => asked === asks && named.wanted();
+  await leaveRange();
+  const turn = isChanged(path) ? null : await named.turn();
+  if (!wanted()) return false;
+  await widen(path);
+  if (!wanted()) return false;
+  files.target = { path, line: named.lines?.from ?? 0, to: named.lines?.to, turn };
+  await choose(path);
+  if (!wanted()) return false;
+  named.opening();
+  enterReview();
+  return true;
+}
+
+/** Whether the file has uncommitted changes. */
+export function isChanged(path: string): boolean {
+  return files.changed.some((file) => file.path === path);
+}
+
 /** Lists every file when `path` is not among the changed ones. */
 async function widen(path: string) {
-  if (files.scope !== "all" && !files.changed.some((file) => file.path === path))
-    await setScope("all");
+  if (files.scope !== "all" && !isChanged(path)) await setScope("all");
 }
 
 /** Selects the file the agent named. One the listing does not have yet,
@@ -755,7 +799,7 @@ export function selectedEntry(): FileEntry | null {
 /** A file has a diff to show if git changed it and it is not binary, or
     the agent asked for its change in a commit or range. */
 export function canDiff(entry: FileEntry | null): boolean {
-  if (revOf(entry) !== null) return entry?.binary !== true;
+  if (revOf(entry) !== null || turnOf(entry) !== null) return entry?.binary !== true;
   return entry !== null && entry.status !== null && entry.binary !== true;
 }
 
@@ -764,6 +808,13 @@ export function canDiff(entry: FileEntry | null): boolean {
 export function revOf(entry: FileEntry | null): string | null {
   if (entry === null || files.target?.path !== entry.path) return null;
   return files.target.rev ?? null;
+}
+
+/** What the turn that named the file did to it, while that is its diff: the
+    file has no uncommitted changes of its own. */
+export function turnOf(entry: FileEntry | null): TurnChange | null {
+  if (entry === null || files.range !== null || files.target?.path !== entry.path) return null;
+  return isChanged(entry.path) ? null : (files.target.turn ?? null);
 }
 
 /** The range a revision the agent named stands for: `from..to` between
@@ -836,9 +887,17 @@ export function views(entry = selectedEntry()): View[] {
   return own;
 }
 
-/** The view the user has on, with a rendered view that was chosen for
-    another file, of a kind that does not carry, read as the diff. */
+/** The view asked for with the place on screen, else the one the user
+    picked. */
 export function chosenView(): View {
+  const target = files.target;
+  if (target?.view && target.path === files.selected) return target.view;
+  return pickedView();
+}
+
+/** The view the user picked, with a rendered view that was chosen for
+    another file, of a kind that does not carry, read as the diff. */
+export function pickedView(): View {
   if (
     files.view === "rendered" &&
     files.renderedFor !== files.selected &&
@@ -879,11 +938,14 @@ async function loadSelected() {
   const range = files.range === null ? null : $state.snapshot(files.range);
   try {
     const asked = range ?? rangeOfRev(revOf(entry));
+    const turn = turnOf(entry);
     const diff = !canDiff(entry)
       ? null
-      : asked === null
-        ? await core().gitDiff(root, entry.path)
-        : await core().gitRangeDiff(root, asked, entry.path);
+      : turn !== null
+        ? { lines: turn.lines, binary: false, truncated: turn.truncated }
+        : asked === null
+          ? await core().gitDiff(root, entry.path)
+          : await core().gitRangeDiff(root, asked, entry.path);
     // A deleted file has a diff but nothing left to read, and a range's
     // file is read only as its diff.
     const content =
@@ -998,9 +1060,44 @@ export async function newBrowserTab() {
   showBrowser();
 }
 
-/** Done reading: the file is let go and the viewer closes, if it was open. */
+/** Where the keyboard goes back to when the viewer closes, for a file
+    opened from a name in an answer. `hold` runs before the viewer goes and
+    says whether what was clicked is still in view; `focus` after. */
+export interface WayBack {
+  hold: () => boolean;
+  focus: () => void;
+}
+
+let wayBack: WayBack | null = null;
+
+/** The viewer was opened from a name in an answer: closing it leads back
+    there. */
+export function comeBackTo(back: WayBack) {
+  wayBack = back;
+}
+
+/** The viewer has closed: it opens on the diff the next time, and leads
+    back to nothing. */
+export function viewerGone() {
+  files.view = "diff";
+  wayBack = null;
+}
+
+/** Done reading: the file is let go and the viewer closes, if it was open.
+    The keyboard goes back to the name in an answer it was opened from, when
+    the keyboard is in the pane and the name still in view. */
 export function closeViewer() {
+  const back = wayBack;
+  const held = layout.mode === "reviewing" && layout.focus === "changes" && back?.hold() === true;
+  putViewerAway();
+  if (held) back?.focus();
+}
+
+/** The viewer closes for what is not the user's reading being done, such as
+    a switch of session: the keyboard is not led back anywhere. */
+export function putViewerAway() {
   deselect();
+  viewerGone();
   exitReview();
   unfollow();
 }
@@ -1023,6 +1120,7 @@ export async function setScope(scope: Scope) {
 }
 
 export function setView(view: View) {
+  if (files.target?.view) files.target.view = null;
   files.view = view;
   files.renderedFor = view === "rendered" ? files.selected : null;
 }

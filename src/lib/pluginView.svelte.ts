@@ -20,7 +20,7 @@ import {
 } from "$lib/core";
 import { attention } from "$lib/attention.svelte";
 import { isChatsFolder } from "$lib/chats.svelte";
-import { closeViewer, files, showPluginView } from "$lib/files.svelte";
+import { putViewerAway, files, showPluginView } from "$lib/files.svelte";
 import { wentOnFrom } from "$lib/goingOn.svelte";
 import { tell } from "$lib/notify.svelte";
 import { activeSession, sessions } from "$lib/sessions.svelte";
@@ -89,7 +89,7 @@ export function viewChanged(event: PluginViewEvent) {
   const open = showing(key, event.project);
   if (event.html === "") {
     if (at !== -1) pluginViews.pages.splice(at, 1);
-    if (open) closeViewer();
+    if (open) putViewerAway();
     return;
   }
   const page: PluginPage = {

@@ -22,9 +22,9 @@ import {
 } from "$lib/browser.svelte";
 import type { BrowserOwner } from "$lib/core";
 import {
-  chosenView,
-  closeViewer,
   files,
+  pickedView,
+  putViewerAway,
   select,
   setScope,
   showBrowser,
@@ -87,7 +87,7 @@ export function snapshot(
     kind: "file",
     project,
     path: files.selected,
-    view: chosenView(),
+    view: pickedView(),
     target: files.target?.path === files.selected ? files.target : null,
     picked: files.picked?.path === files.selected ? files.picked : null,
   };
@@ -102,7 +102,7 @@ export function snapshot(
 async function restore(what: Viewed) {
   await tick();
   if (what === null) {
-    closeViewer();
+    putViewerAway();
     return;
   }
   if (what.project !== workspace.active) return;
@@ -151,7 +151,7 @@ export function unfoldSessions() {
   if (compact.on) return;
   if (layout.mode === "reviewing") {
     parked = snapshot();
-    closeViewer();
+    putViewerAway();
   }
   if (!layout.sessionsChosen) togglePane("sessions");
 }

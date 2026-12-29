@@ -61,8 +61,7 @@ test.describe("on one project", () => {
     await expect(page.getByTestId("viewing-worktree")).toContainText("Showing worktree fix");
 
     // The whole file has no commit's change above it.
-    await page.getByTestId("changes-menu").click();
-    await page.getByTestId("menu-view-content").click();
+    await page.getByTestId("view-content").click();
     await expect(page.locator(VIEWER)).toHaveAttribute("data-view", "content");
     await expect(page.getByTestId("viewer-diff-of")).toHaveCount(0);
 

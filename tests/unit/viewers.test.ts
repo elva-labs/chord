@@ -4,6 +4,7 @@ import { resetViewers, sessionShown, snapshot, unfoldSessions } from "$lib/viewe
 import {
   clear,
   closeViewer,
+  effectiveView,
   files,
   refresh,
   showBrowser,
@@ -121,8 +122,8 @@ describe("what a session had in the viewer", () => {
       kind: "file",
       project: "/one",
       path: "docs/a.md",
-      view: "content",
-      target: { path: "docs/a.md", line: 2, to: 3, note: "Here." },
+      view: "diff",
+      target: { path: "docs/a.md", line: 2, to: 3, note: "Here.", view: "content" },
       picked: null,
     });
   });
@@ -159,8 +160,8 @@ describe("switching sessions", () => {
 
     await sessionShown("a");
     expect(files.selected).toBe("docs/a.md");
-    expect(files.view).toBe("content");
-    expect(files.target).toEqual({ path: "docs/a.md", line: 2, to: 2, note: null });
+    expect(effectiveView()).toBe("content");
+    expect(files.target).toEqual({ path: "docs/a.md", line: 2, to: 2, note: null, view: "content" });
     expect(layout.mode).toBe("reviewing");
   });
 

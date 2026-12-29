@@ -9,6 +9,8 @@ import {
   changedCount,
   clear,
   closeViewer,
+  comeBackTo,
+  chosenView,
   deselect,
   effectiveView,
   filtering,
@@ -19,6 +21,7 @@ import {
   rangeOfRev,
   rangeSaid,
   showDiff,
+  showNamed,
   showRange,
   showRangeChanges,
   requestField,
@@ -513,11 +516,12 @@ describe("the search field", () => {
     await refresh();
     await openAt("src/lib.rs", 7);
     expect(files.selected).toBe("src/lib.rs");
-    expect(files.view).toBe("content");
-    expect(files.target).toEqual({ path: "src/lib.rs", line: 7 });
-    // The mark is that file's; another file has none.
+    expect(effectiveView()).toBe("content");
+    expect(files.target).toEqual({ path: "src/lib.rs", line: 7, view: "content" });
+    // The mark and the view are that place's; another file has neither.
     await select("src/cache/mod.rs");
     expect(files.target).toBeNull();
+    expect(effectiveView()).toBe("diff");
   });
 
   // What the agent asked to show: a range with a note, the file open in the
@@ -528,12 +532,13 @@ describe("the search field", () => {
     await showRange("src/main.rs", 3, 5, "The entry point.");
     expect(files.scope).toBe("all");
     expect(files.selected).toBe("src/main.rs");
-    expect(files.view).toBe("content");
+    expect(effectiveView()).toBe("content");
     expect(files.target).toEqual({
       path: "src/main.rs",
       line: 3,
       to: 5,
       note: "The entry point.",
+      view: "content",
     });
     expect(layout.mode).toBe("reviewing");
 
@@ -547,6 +552,7 @@ describe("the search field", () => {
       line: 2,
       to: 2,
       note: null,
+      view: "content",
     });
   });
 
@@ -592,6 +598,118 @@ describe("the search field", () => {
       note: "The entry point.",
       diff: true,
       rev: null,
+      view: "diff",
+    });
+  });
+
+  // The view picked holds from file to file while the viewer is open. One
+  // asked for with a place is that place's alone.
+  it("goes back to the view picked after a place asked for in another", async () => {
+    await refresh();
+    await showRange("src/lib.rs", 1, 1, null);
+    expect(chosenView()).toBe("content");
+    await select("src/cache/mod.rs");
+    expect(chosenView()).toBe("diff");
+    setView("content");
+    await select("src/lib.rs");
+    expect(chosenView()).toBe("content");
+    await showDiff("src/lib.rs", null);
+    expect(chosenView()).toBe("diff");
+    // Picking puts the place's own view away.
+    setView("content");
+    expect(chosenView()).toBe("content");
+  });
+
+  it("opens on the diff again once the viewer has closed", async () => {
+    await refresh();
+    await select("src/lib.rs");
+    setView("content");
+    closeViewer();
+    await select("src/lib.rs");
+    expect(chosenView()).toBe("diff");
+  });
+
+  describe("a file an answer names", () => {
+    const named = (over: Partial<Parameters<typeof showNamed>[1]> = {}) => ({
+      lines: null,
+      turn: vi.fn(async () => null),
+      wanted: () => true,
+      opening: vi.fn(),
+      ...over,
+    });
+
+    it("opens a changed one on its diff, without asking what the turn did", async () => {
+      await refresh();
+      const ask = named({ lines: { from: 4, to: 6 } });
+      expect(await showNamed("src/lib.rs", ask)).toBe(true);
+      expect(files.target).toMatchObject({ path: "src/lib.rs", line: 4, to: 6 });
+      expect(effectiveView()).toBe("diff");
+      expect(files.scope).toBe("changed");
+      expect(ask.turn).not.toHaveBeenCalled();
+      expect(ask.opening).toHaveBeenCalledOnce();
+      expect(layout.mode).toBe("reviewing");
+    });
+
+    it("shows what the turn did to one that was committed since", async () => {
+      await refresh();
+      const lines = [{ kind: "add" as const, text: "one", old: null, new: 1 }];
+      await showNamed("src/main.rs", named({ turn: async () => ({ lines, truncated: false }) }));
+      expect(effectiveView()).toBe("diff");
+      await vi.waitFor(() => expect(files.diff?.lines).toEqual(lines));
+      expect(fake.diffCalls).toBe(0);
+    });
+
+    it("opens one with nothing to compare as it is", async () => {
+      await refresh();
+      await showNamed("src/main.rs", named());
+      expect(files.scope).toBe("all");
+      expect(effectiveView()).toBe("content");
+    });
+
+    it("shows the later of two asked for close together", async () => {
+      await refresh();
+      const first = showNamed("src/main.rs", named());
+      const second = showNamed("src/lib.rs", named());
+      expect(await Promise.all([first, second])).toEqual([false, true]);
+      expect(files.selected).toBe("src/lib.rs");
+    });
+
+    it("opens nothing once the answer has left the screen", async () => {
+      await refresh();
+      const ask = named({ wanted: () => false });
+      expect(await showNamed("src/lib.rs", ask)).toBe(false);
+      expect(files.selected).toBeNull();
+      expect(ask.opening).not.toHaveBeenCalled();
+    });
+
+    it("leads back to the name on closing, once, and only from the pane", async () => {
+      await refresh();
+      const back = { hold: vi.fn(() => true), focus: vi.fn() };
+      const openIt = async (focus: "changes" | "agent") => {
+        await showNamed("src/lib.rs", named());
+        comeBackTo(back);
+        layout.focus = focus;
+      };
+      await openIt("agent");
+      closeViewer();
+      expect(back.focus).not.toHaveBeenCalled();
+      await openIt("changes");
+      closeViewer();
+      expect(back.focus).toHaveBeenCalledOnce();
+      await showDiff("src/lib.rs", null);
+      layout.focus = "changes";
+      closeViewer();
+      expect(back.focus).toHaveBeenCalledOnce();
+    });
+
+    it("leads back nowhere when the name has left the view", async () => {
+      await refresh();
+      await showNamed("src/lib.rs", named());
+      const focus = vi.fn();
+      comeBackTo({ hold: () => false, focus });
+      layout.focus = "changes";
+      closeViewer();
+      expect(focus).not.toHaveBeenCalled();
     });
   });
 

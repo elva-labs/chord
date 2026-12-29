@@ -7,7 +7,7 @@
  */
 
 import { core, type Selection } from "$lib/core";
-import { files } from "$lib/files.svelte";
+import { chosenView, files } from "$lib/files.svelte";
 import { hostOf, pathOn } from "$lib/remote.svelte";
 import { watchRoot, workspace } from "$lib/workspace.svelte";
 
@@ -47,7 +47,7 @@ export function currentSelection(): {
       selection: {
         project: on,
         file: `${pathOn(root).replace(/[\\/]+$/, "")}/${files.selected}`,
-        view: files.view === "diff" ? "diff" : "file",
+        view: chosenView() === "diff" ? "diff" : "file",
         from: picked.from,
         to: picked.to,
         media: null,
@@ -60,7 +60,7 @@ export function currentSelection(): {
     selection: {
       project: on,
       file: `${pathOn(root).replace(/[\\/]+$/, "")}/${files.selected}`,
-      view: files.view === "diff" ? "diff" : "file",
+      view: chosenView() === "diff" ? "diff" : "file",
       from,
       to: from === null ? null : (target?.to ?? from),
       media: null,
