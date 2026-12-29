@@ -140,7 +140,10 @@
     }
     if (started || !open || !follows || asking || startup.rewinding || paired.state !== "paired") return;
     started = true;
-    if (!window.ChordSystem?.pendingNotice?.()) untrack(() => restorePlace(device));
+    // A notification can have ended on the list with a message meanwhile.
+    untrack(() => {
+      if (!window.ChordSystem?.pendingNotice?.() && !notice.message) restorePlace(device);
+    });
   });
   const keeps = $derived(started && !sample && follows && paired.state === "paired" && !asking && !notice.resolving && (open || lock.state === "locked"));
   function keep() {

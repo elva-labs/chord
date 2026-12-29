@@ -140,6 +140,20 @@ test("a conversation reloaded with nothing over it leaves no entry behind", asyn
   expect(page.url()).toBe("about:blank");
 });
 
+test("an expired notification says so and leaves the last file closed", async ({ page }) => {
+  await installFakePhone(page, { ...options(), resolutions: ["expired"] });
+  await page.goto("/");
+  const said = page.getByText("This notification has expired.");
+  await expect(said).toBeVisible();
+  await page.getByTestId("session-row").first().click();
+  await page.getByTestId("presentation-card").click();
+  await expect(page.getByTestId("presented-document")).toContainText("Walk");
+  await expect.poll(async () => (await record(page))?.viewer).toBe("guide");
+  await page.reload();
+  await expect(said).toBeVisible();
+  await expect(viewer(page)).toHaveCount(0);
+});
+
 test("a file is written as it opens, and its place while scrolling goes on", async ({ page }) => {
   await installFakePhone(page, options());
   await page.goto("/");
