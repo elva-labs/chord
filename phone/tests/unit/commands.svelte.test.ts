@@ -170,3 +170,29 @@ it("goes with what was written as the phone leaves the account", async () => {
   clearOutboxes();
   expect(box.commands).toEqual({ runs: [], offers: null });
 });
+
+it("offers what the computer has now after the page that first asked is gone", async () => {
+  const { fake } = await ready();
+  await fake.phone.conversationFollow(STUDIO, "other");
+  let shown: string[] = [];
+  const page = () => $effect.root(() => {
+    const store = $derived(commandsOf(STUDIO, "other"));
+    $effect(() => { shown = [...store.offered("b1")]; });
+  });
+  const reads = async (words: string) => {
+    fake.answerCall("phone_command_offers", () => ({ conversation: "c", run: null, folder: FOLDER, offers: [offer(words)] }));
+    await commandsOf(STUDIO, "other").read(fake.phone);
+    flushSync();
+  };
+  const leave = page();
+  flushSync();
+  await reads("npm ci");
+  expect(shown).toEqual(["npm ci"]);
+  leave();
+  await reads("npm test");
+  stops.push(page());
+  flushSync();
+  expect(shown).toEqual(["npm test"]);
+  await reads("npm start");
+  expect(shown).toEqual(["npm start"]);
+});

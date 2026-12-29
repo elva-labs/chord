@@ -36,14 +36,18 @@ export class Commands {
   get runs(): readonly Run[] { return this.box.commands.runs; }
   get offers(): PhoneCommandOffers | null { return this.box.commands.offers; }
 
-  /** The commands offered in each block of the conversation. */
-  readonly #marks = $derived.by(() => {
-    const marks = new Map<string, Set<string>>();
-    for (const { block, command } of this.offers?.offers ?? []) marks.set(block, (marks.get(block) ?? new Set()).add(command));
-    return marks;
-  });
+  /** The commands offered in each block, as `#of` has them. No derived: the
+      store outlives the page that first reads it, and a derived does not. */
+  #marks = new Map<string, Set<string>>();
+  #of: PhoneCommandOffers | null = null;
 
   offered(block: string): ReadonlySet<string> {
+    const { offers } = this;
+    if (offers !== this.#of) {
+      this.#of = offers;
+      this.#marks = new Map();
+      for (const { block, command } of offers?.offers ?? []) this.#marks.set(block, (this.#marks.get(block) ?? new Set()).add(command));
+    }
     return this.#marks.get(block) ?? NONE;
   }
 
