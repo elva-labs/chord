@@ -17,8 +17,8 @@
   import AccountGlyph from "./AccountGlyph.svelte";
 
   /**
-   * The machines asking to join, on the Chord account page, so a request
-   * is not lost when the status bar's popover closes: each with the code
+   * The machines asking to join, on the Chord account page and on Your
+   * machines, so a request is not lost when the status bar's popover closes: each with the code
    * it shows to type, Not me and Approve. How each answer given here
    * ended stays under them until it is put away.
    */

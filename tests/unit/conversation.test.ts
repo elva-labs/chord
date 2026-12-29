@@ -777,6 +777,8 @@ describe("a conversation a window comes to late", () => {
     expect(late.current).not.toBeNull();
     expect(late.working).toBe(true);
     expect(late.open.map((open) => open.request)).toEqual([request]);
+    // When it was asked is not known, only when this window heard of it.
+    expect(late.open[0]).toMatchObject({ at: null, joined: 5_000 });
     expect(late.waiting.map((message) => [message.id, message.state, message.text])).toEqual([
       [M2, "queued", "queued one"],
     ]);

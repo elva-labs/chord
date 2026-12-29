@@ -248,6 +248,10 @@ test.describe("letting go of a machine", () => {
     await page.getByTestId("stop-sessions-confirm").click();
     await expect(sheet).toContainText("Stop 1 agent and 2 terminals on lab?");
     await expect(page.getByTestId("stop-sessions-cancel")).toBeFocused();
+    // Close cancels the question, and leaves the window.
+    await page.keyboard.press("ControlOrMeta+w");
+    await expect(sheet).toHaveCount(0);
+    await expect(page.getByTestId("close-window")).toHaveCount(0);
     expect(await remoteCalls(page)).not.toContain(`stop ${HOST}`);
   });
 

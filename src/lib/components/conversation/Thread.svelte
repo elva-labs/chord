@@ -877,6 +877,8 @@
 
   // Keep the same keyed DOM nodes for running apps. Outside the window
   // their height is already included in the padding.
+  // What the agent waited on the user for, which no work's time counts.
+  setContext("thread-waits", () => conversation.requests);
   const frames = setContext(appFrames, windowFrames.thread());
   let parked = $derived.by(() => {
     const { from, to } = range();
@@ -1905,6 +1907,26 @@
         {#if words.text !== ""}
           <Copy label="Copy" name="Copy the message" text={() => unsent(words.text, mentionsOf(said.id)).draft} host="message" testid="copy-message" />
         {/if}
+        {#if said.placed && onForkHere?.(said) === true}
+          <button
+            class="goback fork"
+            tabindex="-1"
+            data-thread-item
+            onclick={() => onFork?.(said)}
+            aria-label="Fork from before “{shortly(words.text)}”"
+            data-testid="fork-here">Fork from here</button
+          >
+        {/if}
+        {#if said.placed && onGoBack !== null && conversation.runsNow(said)}
+          <button
+            class="goback"
+            tabindex="-1"
+            data-thread-item
+            onclick={() => onGoBack?.(said)}
+            aria-label="Go back to before “{shortly(words.text)}”"
+            data-testid="go-back-here">Go back to here</button
+          >
+        {/if}
         {#if written !== null}
           {const day = $derived(dayName(written))}
           <span class="when" data-testid="written-at">Written {day === "today" ? "" : day + " "}{clock(written)}</span>
@@ -1918,26 +1940,6 @@
         {#if from.key !== null && host.goTo !== null}<button class="link go" tabindex="-1" data-thread-item onclick={() => goToSender(from)} data-testid="message-sender-go"
             >Go to it</button
           >{/if}
-      {/if}
-      {#if from === null && said.placed && onForkHere?.(said) === true}
-        <button
-          class="goback fork"
-          tabindex="-1"
-          data-thread-item
-          onclick={() => onFork?.(said)}
-          aria-label="Fork from before “{shortly(words.text)}”"
-          data-testid="fork-here">Fork from here</button
-        >
-      {/if}
-      {#if from === null && said.placed && onGoBack !== null && conversation.runsNow(said)}
-        <button
-          class="goback"
-          tabindex="-1"
-          data-thread-item
-          onclick={() => onGoBack?.(said)}
-          aria-label="Go back to before “{shortly(words.text)}”"
-          data-testid="go-back-here">Go back to here</button
-        >
       {/if}
       {#if from !== null && words.text !== ""}
         <Copy label="Copy" name="Copy the message" text={() => unsent(words.text, mentionsOf(said.id)).draft} host="message" place="end" testid="copy-message" />
@@ -3059,11 +3061,12 @@
   }
 
   /* Go back to here: quiet, shown as Copy is, while the pointer is over
-     the message or the keyboard is on it. */
+     the message or the keyboard is on it. It stands before the name, which
+     ends at the bubble's edge whether or not it is offered. */
   .goback {
     flex: none;
     height: 20px;
-    margin: -3px -4px -3px auto;
+    margin: -3px -4px;
     padding: 0 7px;
     border: 0;
     border-radius: var(--radius-sm);
@@ -3080,15 +3083,6 @@
   :global([data-copy-host="message"]:hover:not(:has([data-copy-host]:hover))) .goback,
   .goback:focus-visible {
     opacity: 1;
-  }
-
-  /* Fork from here stands just before Go back to here. */
-  .goback.fork {
-    margin-right: 0;
-  }
-
-  .goback.fork + .goback {
-    margin-left: 0;
   }
 
   .goback:hover {

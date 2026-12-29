@@ -103,6 +103,13 @@ test.describe("a chat in front", () => {
     page.evaluate(() => (window as unknown as { __menuEnabled?: Record<string, boolean> }).__menuEnabled ?? {});
   const MOD = process.platform === "darwin" ? "Meta" : "Control";
 
+  test("says it is a chat outside any project, with its harness", async ({ page }) => {
+    await newChat(page);
+    await expect(page.getByTestId("shell").getByTestId("thread-intro")).toHaveText(
+      "A chat with Claude Code, outside any project.",
+    );
+  });
+
   test("greys out New File, whose key starts no file", async ({ page }) => {
     await newChat(page);
     await expect.poll(async () => (await menu(page))["file.new"]).toBe(false);

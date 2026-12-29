@@ -66,7 +66,8 @@
     onAnswered?.();
   }
 
-  function decline() {
+  /** Tells the agent it gets nothing, once the card takes an answer. */
+  export function decline() {
     if (!armed || ask.answering) return;
     value = "";
     if (field !== null) field.value = "";

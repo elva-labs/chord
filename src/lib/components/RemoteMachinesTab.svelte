@@ -6,6 +6,8 @@
   import { agoWords as accountAgo, ACCOUNT_SHOWN, countMachines, isPhone, machineLine, newKeyAfterRemoval, phonesToRemoveWith, removeMachine } from "$lib/chordAccount.svelte";
   import { listWords } from "$lib/accountChanges";
   import AccountAddPhone from "./AccountAddPhone.svelte";
+  import AccountPhoneAsks from "./AccountPhoneAsks.svelte";
+  import AccountRequests from "./AccountRequests.svelte";
   import { onMount, tick, untrack } from "svelte";
   import { type AccountMachine, type RelayMachine } from "$lib/core";
   import { agoWords } from "$lib/elsewhere.svelte";
@@ -21,7 +23,7 @@
     resetRename,
     startRename,
   } from "$lib/machineRename.svelte";
-  import { isDesktop, machines, restartingOn, stateOf, updateCommands, type UpdateLine } from "$lib/machines.svelte";
+  import { SIGN_IN, addServer, isDesktop, machines, restartingOn, stateOf, updateCommands, type UpdateLine } from "$lib/machines.svelte";
   import { askRestart, blockedOn, machineName, reconnect, tryNow, updateMachine, whatRuns } from "$lib/reconnect.svelte";
   import { hostOf } from "$lib/remote.svelte";
   import { CHORD } from "$lib/remotePath";
@@ -67,11 +69,6 @@
 
   $effect(() => {
     if (signedIn) void loadMachines();
-  });
-
-  // Follow the code to its request while the instructions are on screen.
-  $effect(() => {
-    if (adding && phoneStatus === "request") openChordAccount();
   });
 
   let devices = $derived(signedIn ? chordAccount.machines ?? [] : []);
@@ -830,7 +827,7 @@
             </div>
             <div class="inset" data-testid="machine-inset">
               <span
-                >It was signed out or removed. Run <code>chord-remote sign-in</code> there to open it again, or close {names.length ===
+                >It was signed out or removed. Run <code>{SIGN_IN}</code> there to open it again, or just <code>chord-remote sign-in</code> if Homebrew installed it. Or close {names.length ===
                 1
                   ? names[0]
                   : "its projects"} in the sessions pane.</span
@@ -896,6 +893,9 @@
             </p>
           </div>
         {/if}
+        {#if signedIn && phoneStatus !== undefined && !["open", "expired", "unsupported"].includes(phoneStatus)}
+          <div class="s-wrap" {@attach fromAction(revealInstructions)}><AccountPhoneAsks {now} /></div>
+        {/if}
         {#if signedIn}
           <button class="s-row s-add" onclick={() => (adding = !adding)} aria-expanded={adding} data-testid="add-device">
             <span class="s-name">Add a computer, server or phone…</span>
@@ -903,7 +903,8 @@
           {#if adding}
             <div class="s-inset" {@attach fromAction(revealInstructions)} data-testid="add-instructions">
               <p><b>Computer</b> Sign in to the same Chord account on the other computer.</p>
-              <p class="alone"><b>Server</b> Run <code>chord-remote sign-in</code> on the server.</p>
+              <p><b>Server</b> Run this on the server. It installs Chord there and signs in:</p>
+              <UpdateCommand commands={addServer()} testid="add-server-command" />
             </div>
             {#if overview.keys === "held"}
               <AccountAddPhone />
@@ -917,9 +918,13 @@
         <p class="s-after bad" role="alert" data-testid="machines-error">{chordAccount.machinesError}</p>
       {/if}
       {#if phoneStatus === "open"}
-        <p class="s-after" data-testid="phone-after">The code only lets a phone ask. Check the digits in Chord account before adding it.</p>
+        <p class="s-after" data-testid="phone-after">The code only lets a phone ask. Check the digits here before adding it.</p>
       {/if}
     </div>
+  {/if}
+
+  {#if signedIn && (overview.requests.length > 0 || overview.answers.length > 0)}
+    <div class="s-grp" {@attach fromAction(revealInstructions)}><AccountRequests {now} /></div>
   {/if}
 
   {#if connectedRelay}

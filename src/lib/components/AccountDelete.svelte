@@ -13,6 +13,7 @@
   } from "$lib/accountLeaving.svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { tabWithin } from "$lib/tabStops";
+  import { windowDialog } from "$lib/windowDialogs.svelte";
 
   /**
    * The dialog that deletes the Chord account, over everything, the
@@ -100,6 +101,7 @@
   aria-describedby="account-delete-lede"
   tabindex="-1"
   {onkeydown}
+  {@attach windowDialog(closeDelete)}
   {@attach fromAction(coversBrowser)}
   data-card
   data-stage={leaving.deleteStage}

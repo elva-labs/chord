@@ -881,8 +881,9 @@ keeps all its checks. The buttons stay in view. The words between the
 steps and the buttons end in an ellipsis where they no longer fit.
 Pull request and issue links show the repository and number, such as
 `chord #991`. Other addresses show the host and a short path. Hover over
-the words or open the strip to read the full text and addresses. Screen
-readers get the full text and step names at every width.
+the words or open the strip to read the full text and addresses; an open
+strip repeats the words only where the line above does not hold them whole.
+Screen readers get the full text and step names at every width.
 
 The line opens to the team's flow, top to bottom: who plans, with the plan
 to open, each approval with how it stands, who builds and on which model,
@@ -934,7 +935,8 @@ In the sessions pane, the lead's row names the step the run is on, with how
 many of that step's approvals stand, and the team, and says Done · handed
 over once the lead recorded the hand-over or the work is merged, a
 recorded hand-over also while the lead is not running. While an approval
-waits for the user the row says that in place of the step and the count. A
+waits for the user the row says that in place of the step and the count,
+and its dot is a ring. A
 note of the lead's that is unread is shown instead. The row of a member
 says what it is doing in the run, such as reading the plan, builds next or
 approved the change.
