@@ -635,8 +635,9 @@ one is open. The machine row is one stop after the new-session button.
 Left and Right walk the buttons. Enter picks a computer or opens the
 menu of those that did not fit. <kbd>Delete</kbd> closes the project under the cursor, and
 moves the session under it into its project's Earlier fold, as the row's ×
-does; on a chat it closes the chat. A session another session started is
-left alone: only its own × or its starter's board stops it. The menu key, or <kbd>Shift</kbd><kbd>F10</kbd>,
+does. A finished session another one started moves to Done under its
+starter. A row with no × is left alone. On the line a moved row leaves,
+<kbd>Enter</kbd> is Undo and <kbd>Delete</kbd> steps to the next row that has ×. The menu key, or <kbd>Shift</kbd><kbd>F10</kbd>,
 opens the menu of the session under the cursor, as a right click on its row
 does.
 

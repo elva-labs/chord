@@ -1312,7 +1312,8 @@ restarting, while one already asks leaves the section as you left it.
 ![A session on screen with the sessions it started on the rail under it, and the board at the foot of the changes pane with a row for each, its step, what it is doing, and the project it may start in.](orchestrator-board.png)
 
 The sessions it started keep out of the keyboard's way too: Delete on one
-of them in the sessions pane does nothing. Its own × stops it, Delete on its
+at work in the sessions pane does nothing, and moves a finished one to
+Done. Stop session in its row's menu stops it, Delete on its
 row in the section asks first, and Stop all on the board stops every one.
 
 ## Where the work happens
