@@ -142,10 +142,24 @@ the same entry while sessions change state and move under it.
 projects. A session matches on its name or on the label of its project.
 With several computers, both palettes find sessions across them as you
 type. A tag names the computer for a session elsewhere.
-Sessions are listed by their latest change, the latest first, each with a
-dot for its state, its project and the time since it was last active. With nothing typed the
-cursor starts on the first session that is not the one on screen, so Enter
-goes to the previous one. Every open project is listed, with how many of the
+Each session has a dot for its state, its project and the time since it was
+last active. With nothing typed, the sessions stand under Last seen in the
+order they were last on screen, the latest first and without the one on
+screen, so <kbd>Enter</kbd> goes back to the previous one, whatever the agents
+have done since. The order is kept over a restart. The sessions that have not
+been on screen follow under Not opened yet, one that asks first and then by
+their latest change. What counts as on screen:
+
+- A chat opened in the main window counts as a session does, and stands among
+  them. The other chats have a heading of their own.
+- A session only passed with <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>↓</kbd> or
+  <kbd>↑</kbd> does not count. The one the stepping stops at does, after a
+  second on screen or as soon as another is opened.
+- A session put away in Earlier or stopped is passed over until it is opened
+  again. Typing finds it.
+
+Once something is typed, the sessions that match stand under one heading in
+the same order, with the one on screen last. Every open project is listed, with how many of the
 sessions the sessions pane draws under it are live, or the time since it was
 last used, the most recently used
 first. Once something is typed, the past sessions of the open projects that

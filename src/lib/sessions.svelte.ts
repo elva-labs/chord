@@ -54,6 +54,7 @@ import { backstopFor, backstopsOn, compactFigure } from "$lib/compactAt.svelte";
 import { switches } from "$lib/switches.svelte";
 import { identifiedZoom } from "$lib/zoom.svelte";
 import { earlierIdChanged, earlierRowGone } from "$lib/earlier.svelte";
+import { cameBack, forgetSeen } from "$lib/seen.svelte";
 import {
   HARNESSES,
   capsOf,
@@ -3188,6 +3189,7 @@ export function reopened(
   );
   live.ownWay = ownWay;
   if (resolve && id !== null) pending.add(live.key);
+  cameBack(live.token);
   return live;
 }
 
@@ -4405,6 +4407,9 @@ export function close(key: string, keepShells = false, pruned = false) {
   // The browser tabs opened for the session go with the row.
   void closeOwner({ kind: "session", key });
   earlierRowGone(key);
+  // A row closed for one that takes its place hands its place in the order
+  // on, by the token.
+  if (!keepShells && !heldElsewhere) forgetSeen(session.token);
 
   const at = sessions.all.indexOf(session);
   sessions.all.splice(at, 1);

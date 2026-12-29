@@ -15,7 +15,7 @@
   import Resume from "$lib/components/Resume.svelte";
   import { closeResume, resume } from "$lib/resume.svelte";
   import Palette from "$lib/components/Palette.svelte";
-  import { closePalette, openCommands, openGoTo, palette } from "$lib/palette.svelte";
+  import { closePalette, openCommands, openGoTo, palette, tokenOnScreen } from "$lib/palette.svelte";
   import AsksSaid from "$lib/components/AsksSaid.svelte";
   import ConductAsk from "$lib/components/ConductAsk.svelte";
   import MoveAsk from "$lib/components/MoveAsk.svelte";
@@ -113,6 +113,7 @@
   import { loadZoom, zoomed } from "$lib/zoom.svelte";
   import { loadStartedFolds } from "$lib/startedFolds.svelte";
   import { loadEarlier } from "$lib/earlier.svelte";
+  import { cameOnScreen, loadSeen, steppedTo } from "$lib/seen.svelte";
   import { handle as handleDrag } from "$lib/drops.svelte";
   import { stash } from "$lib/exits";
   import {
@@ -243,6 +244,14 @@
   loadEditorSize();
   loadStartedFolds();
   loadEarlier();
+  loadSeen();
+
+  // The order the sessions were last on screen in, which go to lists.
+  const onScreenToken = $derived(tokenOnScreen());
+  $effect(() => {
+    const token = onScreenToken;
+    untrack(() => cameOnScreen(token));
+  });
 
   // What is on screen, on record for the agent's tools and for the core
   // to watch where it is, and what runs under the sessions, for the
@@ -1185,7 +1194,10 @@
         if (layout.focus === "terminal") cycleShell(action.direction);
         else if (cycleSession(workspace.active, action.direction)) {
           const picked = activeSession();
-          if (picked) revealPickedSession(picked, false);
+          if (picked) {
+            steppedTo(picked.token);
+            revealPickedSession(picked, false);
+          }
           focusPane("agent");
         }
         break;

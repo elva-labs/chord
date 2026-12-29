@@ -1123,7 +1123,11 @@ test("the draft follows a third machine and the previous attachment leaves Go to
   await remove.click();
   await expect(row(page)).toHaveCount(0);
   await page.keyboard.press("ControlOrMeta+p");
+  // It is the one on screen, so it is found by typing.
   const result = page.getByTestId("palette-row").filter({ hasText: ASKED });
+  await expect(page.getByTestId("palette-field")).toBeFocused();
+  await expect(result).toHaveCount(0);
+  await page.keyboard.type("berth");
   await expect(result).toHaveCount(1);
   await expect(result.getByTestId("palette-machine")).toHaveText("Attic");
   await shoot(page, "removed-palette");
