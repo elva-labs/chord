@@ -12,6 +12,10 @@ repository](reference/phone.md#making-projects-from-a-phone). Send the
 first message while the clone runs. The computer starts the session
 when the clone finishes.
 
+Every paired phone can [answer a team approval](reference/phone.md#team-approvals)
+that has used up its rounds. Allow another round or waive the approval
+with a reason while connected to the computer.
+
 [The phone reference](reference/phone.md) covers installation, updates and
 the preview's capabilities. [Privacy](reference/phone.md#privacy) explains
 how Android and iPhone keep keys on the device. [Building](building.md#the-phone-app)

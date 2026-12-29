@@ -141,6 +141,9 @@ pub fn unknown_method(error: &str) -> bool {
 pub const PHONE_COMPOSER: &str = "phoneComposer";
 /// The host offers open projects and accepts a text-only start.
 pub const PHONE_START: &str = "phoneStart";
+
+/// Read and answer approvals in a held team run.
+pub const PHONE_RUN: &str = "phoneRun";
 pub const PHONE_MAKE_PROJECTS: &str = "phoneMakeProjects";
 /// Held history includes presentations and the phone can read their files.
 pub const PHONE_PRESENTATIONS: &str = "phonePresentations";
@@ -212,6 +215,9 @@ pub const PHONE_METHODS: &[&str] = &[
     "phone_projects",
     "phone_project",
     "phone_start",
+    "phone_run",
+    "phone_run_allow_round",
+    "phone_run_waive",
     "phone_presentation_follow",
     "phone_presentations",
     "phone_presented_file",

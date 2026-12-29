@@ -422,10 +422,13 @@ carried to it, since Chord cannot tell whether the work they came with is
 already there, so work moved in after it from a folder that asked fewer
 times than the limit starts with all its rounds unused.
 
-Gates are never taken away from a run, and none of the run's tools waives
-one or allows it a round: the user waives a gate in the window, with a
-reason, and allows a round with one click or by answering the start
-tool, as [in the window](#in-the-window) describes.
+Gates stay with a run. Only the user can waive a gate or allow another
+round. The [window](#in-the-window) accepts a waiver with a reason while
+the gate holds. Once it waits for the user, [any paired phone](reference/phone.md#team-approvals)
+can also waive it or allow another round. A waiver records the user's
+reason, the time and the work it covers. It identifies a phone or a
+window and the device authenticated by the connection, where there is
+one. Earlier waivers can lack that attribution.
 
 A waiver covers what the gate judged when it was given, the way an
 approval does: the plan, or the change in each folder the gate judged
@@ -653,8 +656,8 @@ allowance, and an ended run that begins again drops its allowances with
 its waivers. Once the gate lets the work through, its allowances end with
 the rounds they raised, and the next change starts with none.
 
-The user allows a round from the run's line in the window, or by
-answering the start tool: a lead that starts a member, resumes one with
+The user can also allow a round by answering the start tool. A lead
+that starts a member, resumes one with
 a prompt or sends a line to a finished one, where the member's agent
 approves a gate that waits for the user, is asked about first, the round
 named against the gate's own rounds: "Reviewer asked for changes to the

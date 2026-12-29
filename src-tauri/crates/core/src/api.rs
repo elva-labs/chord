@@ -30,6 +30,8 @@ mod goal_seat;
 mod moving;
 #[path = "api_phone.rs"]
 mod phone;
+#[path = "api_phone_run.rs"]
+mod phone_run;
 #[path = "api_projects.rs"]
 mod projects;
 #[path = "api_review.rs"]
@@ -245,6 +247,7 @@ pub struct Core {
     leading: Arc<std::sync::Mutex<Vec<String>>>,
     move_gate: std::sync::RwLock<()>,
     phone_starts: phone::Starts,
+    team_summaries: Mutex<phone_run::Summaries>,
     /// The sessions held, as other devices are told of them.
     sessions_held: Arc<crate::sessions_held::Kept>,
 }
@@ -816,6 +819,7 @@ impl Core {
             daemon,
             project_reports: Mutex::default(),
             phone_starts: Default::default(),
+            team_summaries: Default::default(),
             phone_choices: Mutex::default(),
             questions: Arc::default(),
             sessions_held: Arc::default(),
@@ -5657,12 +5661,6 @@ impl Core {
             }
             None => self.sessions_held_headless(),
         };
-        if let Some(host) = &self.integrated.notifications {
-            if host.daemon {
-                let _ = host.reconcile(&rows);
-            }
-            let _ = host.annotate(&mut rows);
-        }
         let questions = self.questions.lock().unwrap();
         for row in &mut rows {
             row.conduct = questions
@@ -5680,6 +5678,14 @@ impl Core {
             }
         }
         drop(questions);
+        self.team_rows(&mut rows);
+        if let Some(host) = &self.integrated.notifications {
+            if host.daemon {
+                let _ = host.reconcile(&rows);
+            }
+            let _ = host.team_approvals(&rows);
+            let _ = host.annotate(&mut rows);
+        }
         self.sessions_held.with_marks(rows)
     }
 
@@ -6530,6 +6536,7 @@ impl Core {
         let ended = crate::run::end(home, token)?;
         if ended {
             self.run_changed(token);
+            self.tell_sessions_held();
         }
         Ok(ended)
     }
@@ -6541,6 +6548,7 @@ impl Core {
         let home = self.home.as_deref().ok_or("no home directory")?;
         let _ = crate::run::refresh(&registry, home, token);
         Ok(crate::run::state_of(home, token)?.map(|state| {
+            self.remember_team(&state);
             self.review_recover(&state.run.lead);
             let lead_reads_only = self.lead_held(&state.run.lead).is_some();
             crate::run::View {
@@ -6564,6 +6572,10 @@ impl Core {
         let lead = crate::run::lead_of(home, token)?.ok_or("That session is in no run.")?;
         let waiver = crate::run::waive(home, &lead, gate, reason, seen)?;
         self.run_changed(&lead);
+        if let Some(round) = seen.approvals.as_ref().and_then(|a| a.get(&gate)) {
+            self.finish_gate_question(&lead, gate, round, true);
+        }
+        self.tell_sessions_held();
         Ok(waiver)
     }
 
@@ -6580,11 +6592,16 @@ impl Core {
         let lead = crate::run::lead_of(home, token)?.ok_or("That session is in no run.")?;
         let allowed = crate::run::allow_round(home, &lead, gate, seen)?;
         self.run_changed(&lead);
+        if let Some(round) = seen.approvals.as_ref().and_then(|a| a.get(&gate)) {
+            self.finish_gate_question(&lead, gate, round, false);
+        }
+        self.tell_sessions_held();
         Ok(allowed)
     }
 
     /// Tells the window a run changed, so it reads it again.
     fn run_changed(&self, lead: &str) {
+        self.team_summaries.lock().unwrap().forget(lead);
         events::emit(
             &self.sink,
             crate::show::RUN_CHANGED,
@@ -8162,6 +8179,7 @@ pub(crate) mod tests {
             leading: Arc::default(),
             move_gate: Default::default(),
             phone_starts: Default::default(),
+            team_summaries: Default::default(),
             sessions_held: Arc::default(),
         }
     }

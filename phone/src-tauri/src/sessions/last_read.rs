@@ -119,6 +119,7 @@ impl LastRead {
             let saved = self.kept.machines.get(device);
             if !list.machines.iter().any(|m| m.device == *device) {
                 list.machines.push(MachineView {
+                    phone_run: false,
                     phone_start: false,
                     phone_make_projects: false,
                     project_jobs: None,
@@ -495,6 +496,24 @@ mod tests {
         assert_eq!(away.machines[0].last_seen, 1010);
         assert_ne!(cache.read(String::new(), String::new()).unwrap(), saved);
         flush(&cache);
+    }
+
+    #[test]
+    fn a_saved_team_keeps_its_standing_without_a_live_answer() {
+        let folder = Scratch::new("last-team");
+        let store = cache(&folder, 1);
+        let mut list = live();
+        let summary = serde_json::json!({"lead":"lead","waiting":[{"id":2}],"at":1217});
+        list.sessions[0].team_run = Some(summary.clone());
+        list.machines[0].phone_run = true;
+        LastRead::new(store.clone()).apply_at(&mut list, 1000);
+        flush(&store);
+        list.sessions.clear();
+        list.machines.clear();
+        LastRead::new(cache(&folder, 1)).apply_at(&mut list, 1001);
+        assert_eq!(list.sessions[0].team_run, Some(summary));
+        assert!(!list.sessions[0].held);
+        assert!(!list.machines[0].phone_run);
     }
 
     #[test]

@@ -208,6 +208,7 @@ export function leadGone(state: RunState): boolean {
 /** What the window shows of a run, which a waiver names. */
 export function seenOf(state: RunState): RunSeen {
   return {
+    ...(state.approvals ? { approvals: { ...state.approvals } } : {}),
     plan: state.plan?.hash ?? null,
     changes: state.places.map((place) => ({
       folder: place.folder,

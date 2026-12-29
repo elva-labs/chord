@@ -10,6 +10,8 @@
  */
 
 import { core, type SessionHereRow, type SessionsHeldChanges } from "$lib/core";
+import { runs, stepNow, workingOf } from "$lib/runs.svelte";
+import { memberWords } from "$lib/runSteps";
 import { pendingBriefingFrom } from "$lib/goingOn.svelte";
 import { inEarlier } from "$lib/earlier.svelte";
 import { drawnIn, isActive } from "$lib/projects.svelte";
@@ -50,10 +52,18 @@ const inactive = $derived.by(() => {
 /** What the core is told of a session this window holds. */
 export function heldRowOf(session: Session): SessionHereRow {
   const row = rowOf(session);
+  const team = runs.of[session.key];
+  const step = team && stepNow(team);
+  const working = team && workingOf(team);
+  const active = working && (working.lead || team?.members?.some(m => working.member(m.agent)));
   const briefingFrom = pendingBriefingFrom(session);
   const owner = rowStarter(session);
   return {
     ...row,
+    ...(team && step ? {
+      teamStep: active || step === "done" ? step : null,
+      teamWords: memberWords(team, step, session.token, row.running),
+    } : {}),
     ...(briefingFrom ? { briefingFrom } : {}),
     ...(session.note || session.notice ? { lastLine: session.note ?? session.notice } : {}),
     detached: session.detached,

@@ -682,6 +682,7 @@ export interface Beyond {
 
 /** A team's gate a round past its limit is asked for. */
 export interface GateRound {
+  roundId?: string;
   id: number;
   lead: string;
   project: string;
@@ -761,6 +762,7 @@ function questionFor(ask: Ask, session: Session | null, harness: HarnessId | nul
   return {
     request: `conduct-${crypto.randomUUID()}`, call: ask.request.id, session: ask.request.session,
     from: session.project, project: ask.project, prompt: ask.prompt, worktree: ask.worktree,
+    ...(ask.round?.gate ? { gate: ask.round.gate.id, who: ask.round.step, roundId: ask.round.gate.roundId } : {}),
     account, harness, kind: ask.round?.gate ? "gate" : ask.round ? "round" : "start",
     caller: ask.caller, title: `${ask.caller} ${title}`, fact, choices: conductOffers(ask),
     line: `${harnessName(session.agent)} ${title} in ${projectLabel(ask.project)}${account ? ` under ${account}` : ""}`,
@@ -4093,7 +4095,7 @@ function gateBeyond(request: Placed, agent: string, state: RunState | null): Bey
     name: `the ${gate.gate.when}`,
     done: gate.asks,
     limit: gate.gate.rounds + (gate.allowed ?? 0),
-    gate: { id: gate.gate.id, lead: lead.token, project: lead.project, rounds: gate.gate.rounds },
+    gate: { id: gate.gate.id, roundId: state.approvals?.[gate.gate.id], lead: lead.token, project: lead.project, rounds: gate.gate.rounds },
   };
 }
 
@@ -4114,6 +4116,7 @@ async function allowGateRound(gate: GateRound): Promise<string | null> {
     const state = await core().runState(gate.project, gate.lead);
     const held = state?.gates.find((one) => one.gate.id === gate.id);
     if (state == null || held === undefined || !gateHolds(held) || !held.atLimit) return null;
+    if (gate.roundId && gate.roundId !== state.approvals?.[gate.id]) return "That approval has changed. Read the run again.";
     await core().runAllowRound(gate.project, gate.lead, gate.id, seenOf(state));
     return null;
   } catch (error) {

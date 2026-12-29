@@ -420,6 +420,8 @@ pub struct Verdict {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Waiver {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<WaivedBy>,
     pub gate: i64,
     pub reason: String,
     pub at: i64,
@@ -428,6 +430,15 @@ pub struct Waiver {
     /// nothing.
     #[serde(skip)]
     pub covers: Vec<Covered>,
+}
+
+/// Recorded inside the coverage so a replacement by an older window
+/// cannot inherit attribution from the previous waiver.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WaivedBy {
+    pub user: bool,
+    pub device: Option<String>,
+    pub phone: bool,
 }
 
 impl Waiver {
@@ -471,6 +482,8 @@ pub struct Allowance {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Seen {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approvals: Option<std::collections::BTreeMap<i64, String>>,
     #[serde(default)]
     pub plan: Option<String>,
     #[serde(default)]
@@ -511,6 +524,8 @@ pub struct Covered {
     /// the writer knows only the folder fields.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     tips: git::BranchTips,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<WaivedBy>,
 }
 
 /// The lead's keep of an approval that went out of date in one place,
@@ -998,6 +1013,8 @@ impl Place {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct State {
+    #[serde(skip)]
+    pub(crate) approval_epoch: String,
     /// Earlier trees in a stack can still be sent after a later review.
     #[serde(skip)]
     verdicts: Vec<Verdict>,
@@ -1024,9 +1041,39 @@ pub struct State {
 }
 
 impl State {
+    /// Identifies a decision independently of the work, which the window
+    /// compares by its lines even after a rebase.
+    pub(crate) fn round_id(&self, gate: &GateState) -> String {
+        use sha2::{Digest, Sha256};
+        let key = (
+            &self.approval_epoch,
+            &gate.gate,
+            gate.asks,
+            gate.allowed,
+            gate.verdict.as_ref().map(|v| v.id),
+            gate.allowances.last().map(|a| a.id),
+            gate.waiver.as_ref().map(|w| w.at),
+            gate.standing,
+        );
+        crate::history_part::hex(Sha256::digest(
+            serde_json::to_vec(&key).expect("approval fields"),
+        ))
+    }
+
+    fn check_round(&self, gate: i64, seen: &Seen) -> Result<(), String> {
+        if let Some(shown) = &seen.approvals {
+            let held = self.gates.iter().find(|g| g.gate.id == gate);
+            if held.is_none_or(|g| shown.get(&gate) != Some(&self.round_id(g))) {
+                return Err("That approval has changed. Read the run again.".into());
+            }
+        }
+        Ok(())
+    }
+
     /// What the user is shown of the run, which a waiver names.
     pub fn seen(&self) -> Seen {
         Seen {
+            approvals: None,
             plan: self.plan.as_ref().map(|plan| plan.hash.clone()),
             changes: self
                 .places
@@ -1579,6 +1626,19 @@ impl State {
             }
             None => self.uncommitted_in(&from, false),
         }
+    }
+
+    /// The one line of attention shared by the held row and notification.
+    pub(crate) fn approval_wait(&self) -> Option<String> {
+        let mut waiting = self
+            .gates
+            .iter()
+            .filter(|g| g.at_limit && g.standing.open());
+        let first = waiting.next()?;
+        Some(match waiting.count() {
+            0 => format!("{} waits for you", first.gate.who),
+            rest => format!("{} approvals wait for you", rest + 1),
+        })
     }
 
     /// Whether every open gate waits for the user, so nothing the lead
@@ -2158,6 +2218,21 @@ impl Runs {
         Ok(self.run(&member.lead)?.map(|_| member.lead))
     }
 
+    /// The active lead for each team session, without reading any work.
+    pub(crate) fn active_teams(&self) -> Result<HashMap<String, String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT token,lead FROM members WHERE lead NOT IN (SELECT lead FROM ended)
+             UNION ALL SELECT lead,lead FROM runs WHERE lead NOT IN (SELECT lead FROM ended)",
+            )
+            .map_err(failed)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(failed)?;
+        rows.collect::<Result<_, _>>().map_err(failed)
+    }
+
     pub fn gates(&self, lead: &str) -> Result<Vec<RunGate>, String> {
         let mut statement = self
             .conn
@@ -2337,11 +2412,13 @@ impl Runs {
         let rows = statement
             .query_map(params![lead], |row| {
                 let covers: String = row.get(3)?;
+                let covers: Vec<Covered> = serde_json::from_str(&covers).unwrap_or_default();
                 Ok(Waiver {
+                    by: covers.first().and_then(|c| c.by.clone()),
                     gate: row.get(0)?,
                     reason: row.get(1)?,
                     at: row.get(2)?,
-                    covers: serde_json::from_str(&covers).unwrap_or_default(),
+                    covers,
                 })
             })
             .map_err(failed)?;
@@ -3323,6 +3400,34 @@ pub fn waive(
     reason: &str,
     seen: &Seen,
 ) -> Result<Waiver, String> {
+    decide(home, lead, |runs, state| {
+        waive_in(runs, state, gate, reason, seen)
+    })
+}
+
+/// Resolve remote branches before taking the write lock. Read the work
+/// and the decision and record its result under the same lock.
+pub(crate) fn decide<T>(
+    home: &Path,
+    lead: &str,
+    change: impl FnOnce(&Runs, &State) -> Result<T, String>,
+) -> Result<T, String> {
+    let runs = Runs::existing(home)?.ok_or("That lead has no run.")?;
+    let landed = runs.landed(lead, Patience::Answer)?;
+    runs.at_once(|runs| {
+        let state = state_in(runs, lead, landed)?.ok_or("That lead has no run.")?;
+        change(runs, &state)
+    })
+}
+
+pub(crate) fn waive_in(
+    runs: &Runs,
+    now_state: &State,
+    gate: i64,
+    reason: &str,
+    seen: &Seen,
+) -> Result<Waiver, String> {
+    let lead = &now_state.run.lead;
     let reason = reason.trim();
     if reason.is_empty() {
         return Err("A waiver says why.".into());
@@ -3331,7 +3436,7 @@ pub fn waive(
     if seen.changes.is_empty() {
         return Err(NOT_SHOWN.into());
     }
-    let now_state = state(home, lead)?.ok_or("That lead has no run.")?;
+    now_state.check_round(gate, seen)?;
     let when = now_state
         .gates
         .iter()
@@ -3356,6 +3461,7 @@ pub fn waive(
                 on: plan,
                 base: None,
                 tips: git::BranchTips::new(),
+                by: None,
             }]
         }
         When::Change => {
@@ -3382,6 +3488,7 @@ pub fn waive(
                     on: Some(change),
                     base: place.base.clone(),
                     tips: git::BranchTips::new(),
+                    by: None,
                 });
             }
             if let Some(first) = covers.first_mut() {
@@ -3399,43 +3506,56 @@ pub fn waive(
             covers
         }
     };
-    let runs = Runs::existing(home)?.ok_or("That lead has no run.")?;
-    runs.at_once(|runs| {
-        runs.run(lead)?.ok_or("That lead has no run.")?;
-        if !runs.gates(lead)?.iter().any(|known| known.id == gate) {
-            return Err(format!("The run has no gate {gate}."));
-        }
-        let waiver = Waiver {
-            gate,
-            reason: reason.to_string(),
-            at: now(),
-            covers,
-        };
-        let covers = serde_json::to_string(&waiver.covers).map_err(|e| e.to_string())?;
-        runs.conn
-            .execute(
-                "INSERT INTO waived (lead, gate, reason, at, covers, run_at, who, time, touches)
+    // A window without round ids may repeat a request. A standing
+    // waiver already covers these lines and keeps its original author.
+    if let Some(previous) = now_state
+        .gates
+        .iter()
+        .find(|g| g.gate.id == gate && g.standing == Standing::Waived)
+        .and_then(|g| g.waiver.clone())
+    {
+        return Ok(previous);
+    }
+    let by = Some(WaivedBy {
+        user: true,
+        device: crate::caller::device(),
+        phone: crate::caller::phone(),
+    });
+    let mut covers = covers;
+    if let Some(first) = covers.first_mut() {
+        first.by.clone_from(&by);
+    }
+    let waiver = Waiver {
+        by,
+        gate,
+        reason: reason.to_string(),
+        at: now(),
+        covers,
+    };
+    let covers = serde_json::to_string(&waiver.covers).map_err(|e| e.to_string())?;
+    runs.conn
+        .execute(
+            "INSERT INTO waived (lead, gate, reason, at, covers, run_at, who, time, touches)
                  SELECT ?1, ?2, ?3, ?4, ?5, r.at, g.who, g.time, g.touches
                  FROM runs r JOIN gates g ON g.lead = r.lead AND g.id = ?2
                  WHERE r.lead = ?1
                  ON CONFLICT (lead, gate) DO UPDATE SET reason = excluded.reason,
                      at = excluded.at, covers = excluded.covers, run_at = excluded.run_at,
                      who = excluded.who, time = excluded.time, touches = excluded.touches",
-                params![lead, gate, waiver.reason, waiver.at, covers],
-            )
-            .map_err(failed)?;
-        for covered in &waiver.covers {
-            runs.record_pass(
-                lead,
-                gate,
-                covered.folder.as_deref(),
-                None,
-                Some(waiver.at),
-                &carried,
-            )?;
-        }
-        Ok(waiver)
-    })
+            params![lead, gate, waiver.reason, waiver.at, covers],
+        )
+        .map_err(failed)?;
+    for covered in &waiver.covers {
+        runs.record_pass(
+            lead,
+            gate,
+            covered.folder.as_deref(),
+            None,
+            Some(waiver.at),
+            &carried,
+        )?;
+    }
+    Ok(waiver)
 }
 
 /// Why another round is refused when the run moved on from what the user
@@ -3464,30 +3584,35 @@ pub fn allow_round(
     if seen.changes.is_empty() {
         return Err(ROUND_NOT_SHOWN.into());
     }
-    let runs = Runs::existing(home)?.ok_or("That lead has no run.")?;
-    let landed = runs.landed(lead, Patience::Answer)?;
-    // The gate is read and the allowances written in one write, so two
-    // calls at once cannot both find it waiting and both allow a round.
-    runs.at_once(|runs| {
-        let now_state = state_in(runs, lead, landed)?.ok_or("That lead has no run.")?;
-        let given = to_allow(&now_state, gate, seen)?;
-        let at = now();
-        let grant: i64 = runs
-            .conn
-            .query_row(
-                "SELECT COALESCE(MAX(grant_of), 0) + 1 FROM allowed_rounds WHERE lead = ?1",
-                params![lead],
-                |row| row.get(0),
-            )
-            .map_err(failed)?;
-        let mut allowed = Vec::new();
-        for covered in given {
-            let covers = serde_json::to_string(&covered).map_err(|e| e.to_string())?;
-            let folder = covered
-                .folder
-                .as_ref()
-                .map(|folder| folder.to_string_lossy().into_owned());
-            runs.conn
+    decide(home, lead, |runs, state| allow_in(runs, state, gate, seen))
+}
+
+pub(crate) fn allow_in(
+    runs: &Runs,
+    state: &State,
+    gate: i64,
+    seen: &Seen,
+) -> Result<Vec<Allowance>, String> {
+    let lead = &state.run.lead;
+    state.check_round(gate, seen)?;
+    let given = to_allow(state, gate, seen)?;
+    let at = now();
+    let grant: i64 = runs
+        .conn
+        .query_row(
+            "SELECT COALESCE(MAX(grant_of), 0) + 1 FROM allowed_rounds WHERE lead = ?1",
+            params![lead],
+            |row| row.get(0),
+        )
+        .map_err(failed)?;
+    let mut allowed = Vec::new();
+    for covered in given {
+        let covers = serde_json::to_string(&covered).map_err(|e| e.to_string())?;
+        let folder = covered
+            .folder
+            .as_ref()
+            .map(|folder| folder.to_string_lossy().into_owned());
+        runs.conn
                 .execute(
                     "INSERT INTO allowed_rounds (lead, gate, folder, covers, at, grant_of, run_at, who, time, touches)
                      SELECT ?1, ?2, ?3, ?4, ?5, ?6, r.at, g.who, g.time, g.touches
@@ -3496,17 +3621,16 @@ pub fn allow_round(
                     params![lead, gate, folder, covers, at, grant],
                 )
                 .map_err(failed)?;
-            allowed.push(Allowance {
-                id: runs.conn.last_insert_rowid(),
-                gate,
-                folder: covered.folder.clone(),
-                at,
-                grant,
-                covers: Some(covered),
-            });
-        }
-        Ok(allowed)
-    })
+        allowed.push(Allowance {
+            id: runs.conn.last_insert_rowid(),
+            gate,
+            folder: covered.folder.clone(),
+            at,
+            grant,
+            covers: Some(covered),
+        });
+    }
+    Ok(allowed)
 }
 
 /// What one allowance of another round of `gate` covers, by the run as it
@@ -3544,6 +3668,7 @@ fn to_allow(now_state: &State, gate: i64, seen: &Seen) -> Result<Vec<Covered>, S
                 on: plan,
                 base: None,
                 tips: git::BranchTips::new(),
+                by: None,
             }])
         }
         When::Change => {
@@ -3576,6 +3701,7 @@ fn to_allow(now_state: &State, gate: i64, seen: &Seen) -> Result<Vec<Covered>, S
                         on: place.change.clone().ok(),
                         base: place.base.clone(),
                         tips: git::BranchTips::new(),
+                        by: None,
                     })
                 })
                 .collect();
@@ -3860,7 +3986,7 @@ pub fn hand_over(
             folder: None,
             on: now_state.plan.as_ref().map(|plan| plan.hash.clone()),
             base: None,
-            tips: git::BranchTips::new(),
+            tips: git::BranchTips::new(), by: None,
         }];
         for place in now_state.judged() {
             let change = place.change.clone().map_err(|_| {
@@ -3873,7 +3999,7 @@ pub fn hand_over(
                 folder: Some(place.folder.clone()),
                 on: Some(change),
                 base: place.base.clone(),
-                tips: git::BranchTips::new(),
+                tips: git::BranchTips::new(), by: None,
             });
         }
         let handed = HandOver {
@@ -4035,6 +4161,7 @@ pub fn in_run(registry: &crate::adapter::Registry, home: &Path, token: &str) -> 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
+    pub approvals: std::collections::BTreeMap<i64, String>,
     #[serde(flatten)]
     pub state: State,
     /// The run in one line. See [`State::line`].
@@ -4053,6 +4180,11 @@ pub struct View {
 impl From<State> for View {
     fn from(state: State) -> View {
         View {
+            approvals: state
+                .gates
+                .iter()
+                .map(|g| (g.gate.id, state.round_id(g)))
+                .collect(),
             line: state.line(),
             building_held: state.building_held(),
             handing_over_held: state.handing_over_held(),
@@ -4213,6 +4345,14 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
         })
         .collect();
     let mut state = State {
+        approval_epoch: runs
+            .conn
+            .query_row(
+                "SELECT approval_epoch FROM runs WHERE lead = ?1",
+                [lead],
+                |row| row.get(0),
+            )
+            .map_err(failed)?,
         verdicts,
         attempts: attempts::list_in(runs, &run.lead)?,
         run,

@@ -4681,6 +4681,7 @@ fn a_waiver_recorded_on_a_change_that_could_not_be_read_covers_nothing() {
         on: None,
         base: None,
         tips: git::BranchTips::new(),
+        by: None,
     }])
     .unwrap();
     runs.conn
