@@ -141,7 +141,7 @@ test("a window gone between the write and its answer starts again with nothing l
   await page.goto("/");
   await expect.poll(() => Object.keys(db.kept).length).toBeGreaterThan(4);
   // The core has it all, and the window still has its own copy.
-  expect(await stored(page)).toBeGreaterThan(4_000_000 / 2);
+  expect(await stored(page)).toBeGreaterThan(2_000_000);
   db.silent = false;
   await page.reload();
   await knowsAll(page);
@@ -154,16 +154,26 @@ test("the version before opens every session after the records have moved, and w
   await fill(page);
   await page.goto("/");
   await knowsAll(page);
-  const rows = page.locator('[data-pane="sessions"] [data-testid="session-row"]');
   await expect.poll(() => stored(page)).toBeLessThan(100_000);
   await page.evaluate(() => sessionStorage.setItem("version-before", "1"));
   await page.reload();
   await expect(page.locator('[data-pane="sessions"]')).toContainText("Work item 0");
   await expect.poll(() => page.evaluate(() => localStorage.getItem("chord.names")?.length ?? 0)).toBeGreaterThan(10_000);
-  void rows;
   await page.evaluate(() => sessionStorage.removeItem("version-before"));
   await page.reload();
   await knowsAll(page);
   expect(JSON.parse(db.kept["chord.media"].text!)).toHaveLength(900);
   await expect.poll(() => stored(page)).toBeLessThan(100_000);
+});
+
+test("the welcome leaves a full storage for the main window to take in", async ({ page }) => {
+  const db = await records(page);
+  await fill(page);
+  await page.goto("/welcome");
+  await expect(page.locator('[data-testid="welcome"]')).toBeVisible();
+  expect(Object.keys(db.kept)).toHaveLength(0);
+  expect(await stored(page)).toBeGreaterThan(2_000_000);
+  await page.goto("/");
+  await knowsAll(page);
+  expect(JSON.parse(db.kept["chord.media"].text!)).toHaveLength(900);
 });

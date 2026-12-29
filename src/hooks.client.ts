@@ -5,7 +5,7 @@
 import type { ClientInit } from "@sveltejs/kit/hooks";
 import { core } from "$lib/core";
 import { loadHarnesses } from "$lib/harness.svelte";
-import { installedWindow } from "$lib/desktopSnapshot";
+import { installedWindow, smallWindow } from "$lib/desktopSnapshot";
 import { migrateStorage } from "$lib/migrate";
 import { openWindowStorage } from "$lib/windowStorage";
 
@@ -13,8 +13,10 @@ async function openStorage() {
   await migrateStorage(localStorage, () => core().orchestratorDir());
   const { windowRecordsRead: read, windowRecordsWrite: write } = core();
   // A development window has storage of its own and shares the core's
-  // records with the installed app, so it leaves them alone.
-  if (read && write && installedWindow(import.meta.env.DEV, !!window.__CHORD_CORE__))
+  // records with the installed app, so it leaves them alone. The records
+  // are the main window's: with two windows taking them in at once, one
+  // could remove what the other has yet to read.
+  if (read && write && !smallWindow(location.pathname) && installedWindow(import.meta.env.DEV, !!window.__CHORD_CORE__))
     await openWindowStorage({ read, write });
 }
 

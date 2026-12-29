@@ -202,9 +202,10 @@ is tried out without a tag.
 
 ## The databases
 
-The runs of teams and the notes sessions keep are each a database of
-Chord's own, used by every Chord on the machine: the app, its daemon, and
-the tool server of each session. An app that has been updated and a session
+The runs of teams, the notes sessions keep and the window's records are each
+a database of Chord's own. The runs and the notes are used by every Chord on
+the machine: the app, its daemon, and the tool server of each session. The
+window's records are used by the app alone. An app that has been updated and a session
 started before it have the same database open, and so do a pre-release and
 the stable app.
 
@@ -253,6 +254,36 @@ can be written and read. They also hold a digest of each migration and of
 the tables it leaves, so they fail when a migration is edited or the tables
 change without a new one. The failure prints the line to record for a new
 migration.
+
+### The window's records
+
+`window.db` keeps what the window remembers that grows with the user's
+sessions, one text for each key. Only the main window of the installed app
+uses it. A development window keeps everything in its own local storage.
+
+A key found in local storage that belongs in the database is taken in when
+the window starts. It is joined with what the database has, written there
+with a digest of the text it came from, and removed from local storage once
+the write is on disk. A start that was interrupted between these steps
+finishes them at the next one, and the digest keeps a text from being taken
+in twice. When a write fails, the window says so once and tries again while
+it is open. When local storage refuses a small key, that key moves to the
+database too.
+
+A version from before the database does not read it. It starts with the
+sessions, names and tokens it gets from the session store, and with the
+projects, layout and looks in local storage. It does not have what sessions
+presented, briefings not yet delivered, the worktrees and workflow runs of
+each starter, or the lists the session tools go by, so an agent cannot
+reach the sessions it started before. What that version writes is joined in
+when a version with the database runs again, and nothing in the database is
+lost in between.
+
+The list of what each session started is also filled in from the session
+store, which keeps the starter of each conversation. A session its starter
+stopped is kept off the list by a record of its own. Where local storage was
+full, that record cannot be known, and sessions stopped earlier are listed
+once more as over.
 
 ## The protocol between the desktop and the daemon
 

@@ -8,6 +8,12 @@ export function installedWindow(dev: boolean, fake: boolean) {
   return !dev || fake;
 }
 
+/** Whether a page is the welcome or About, small windows of their own that
+    can be open while the main window loads. */
+export function smallWindow(pathname: string) {
+  return /^\/(welcome|about)\b/.test(pathname);
+}
+
 /** An older release rewrites the open record without a timestamp. A run
     different from the one that stamped the mirror identifies that write. */
 export function newerWindow(window: Rows | undefined, core: Rows | undefined, mirroredRun: string | null) {

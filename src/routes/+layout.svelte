@@ -35,6 +35,7 @@
   import { loadLayout } from "$lib/layout.svelte";
   import { loadCompact } from "$lib/compact.svelte";
   import { loadWrap } from "$lib/wrap.svelte";
+  import { smallWindow } from "$lib/desktopSnapshot";
   import { onStorageTrouble } from "$lib/windowStorage";
   import { sayError } from "$lib/flash.svelte";
   import { loadStarted, watchStops } from "$lib/conductor.svelte";
@@ -83,7 +84,7 @@
   onMount(() => {
     // The welcome and About are small windows of their own: they take the
     // look and nothing of the workspace.
-    if (/^\/(welcome|about)\b/.test(location.pathname)) {
+    if (smallWindow(location.pathname)) {
       loadTheme();
       return;
     }
