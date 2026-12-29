@@ -575,7 +575,7 @@ any other width garbles what it shows.
 the terminal the keyboard is in a pixel larger or smaller, from 8 to 24,
 and <kbd>Cmd</kbd><kbd>0</kbd> puts it back at 12. That terminal is the
 panel's shell when the panel has the keyboard, and the agent on screen
-otherwise. On a keyboard where = needs Shift, or where + has a key of its
+otherwise. With an in-Chord conversation on screen they do nothing. On a keyboard where = needs Shift, or where + has a key of its
 own, <kbd>Cmd</kbd> with either zooms in as well.
 
 While the editor has the keyboard the same shortcuts step its text, over the

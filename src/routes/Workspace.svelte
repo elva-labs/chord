@@ -1251,7 +1251,8 @@
   }
 
   /** Zooms the terminal the keyboard belongs to: the panel's shell when the
-      panel has it, the agent on screen otherwise. */
+      panel has it, the agent on screen otherwise. A conversation has no
+      size to step, so nothing is done or said. */
   function zoomTerminal(step: 1 | -1 | 0) {
     if (editing && editorHasKeyboard()) {
       zoomEditor(step);
@@ -1262,7 +1263,7 @@
       return;
     }
     const session = activeSession();
-    if (session === null) return;
+    if (session === null || session.kind === "integrated") return;
     say(`${zoomed(session.key, session.id, step)} px`);
   }
 

@@ -4326,3 +4326,18 @@ test("says above the next message that Claude Code started again to compact wher
   expect(made.filter((call) => call.method === "stop")).toEqual([{ method: "stop", id: H }]);
   expect(made.filter((call) => call.method === "send").at(-1)).toMatchObject({ id: "int-2", text: "next" });
 });
+
+test("the zoom shortcuts do nothing and say nothing with a conversation on screen", async ({ page }) => {
+  await openIntegrated(page);
+  const readout = page.getByTestId("flash-readout");
+  await readout.evaluate((el) => {
+    const said: string[] = [];
+    (window as unknown as { __said: string[] }).__said = said;
+    new MutationObserver(() => said.push(el.textContent ?? "")).observe(el, { childList: true, characterData: true, subtree: true });
+  });
+  for (const key of ["=", "-", "0"]) await page.keyboard.press(`ControlOrMeta+${key}`);
+  // A word that does come is the only one there was.
+  await page.keyboard.press("ControlOrMeta+.");
+  await expect(readout).toHaveText("Nothing else needs you");
+  expect(await page.evaluate(() => (window as unknown as { __said: string[] }).__said)).toEqual(["Nothing else needs you"]);
+});
