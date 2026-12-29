@@ -57,6 +57,9 @@ export interface FakeConversation {
     became?: "lose" | "hold" | PhoneCommandState;
     /** What is offered is told once the spec says. */
     holdOffers?: boolean;
+    /** One taken back is told of at once, and the reply comes once the
+        spec says. */
+    holdWithdraw?: boolean;
   };
   /** Suppress one completed reply across a lock. */
   lockAfter?: string;
@@ -475,11 +478,12 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         case "integrated_withdraw":
           if (sessions.machines.some((row) => row.device === device && row.state === "asleep")) throw { message: "The machine is not reachable." };
           if (used.has(params.message as string)) throw { message: "that answer was used already", refused: true };
+          if (followed.withdrawError !== undefined) throw { message: followed.withdrawError, refused: true };
           if (followed.commands) {
             tellEvent({ type: "command", command: params.message as string, state: "withdrawn", text: "", exitCode: null, output: null, truncated: false, error: null });
+            if (followed.commands.holdWithdraw) await new Promise<void>((resolve) => starts.push(resolve));
             return null;
           }
-          if (followed.withdrawError !== undefined) throw { message: followed.withdrawError, refused: true };
           tellEvent({ type: "message", message: params.message as string, state: "withdrawn", error: null, text: null, images: [] });
           return null;
         case "integrated_compact": return null;

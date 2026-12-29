@@ -501,6 +501,71 @@ test("a command taken back is gone, though the computer does not answer for it",
   await expect.poll(async () => (await saved(page)).runs).toEqual([]);
 });
 
+/** The conversation while the agent works, as the computer has it. */
+const working = (commands: Partial<NonNullable<ReturnType<typeof offering>["commands"]>>) => offering({ snapshot: { turn: true, state: "working" }, commands });
+
+test("a command that began before it could be taken back is kept, with Stop", async ({ page }) => {
+  const id = await waiting(page, "lose");
+  await setConversation(page, "rel", { ...working({ became: "lose" }), withdrawError: "The command runs already." });
+  await page.getByTestId("take-back-command").click();
+  await expect(page.getByRole("alert")).toHaveText("The command runs already.");
+  await expect(says(page)).toContainText("Waiting for the agent");
+  await tellEvent(page, command(id, "running", DRY));
+  await expect(says(page)).toHaveText(/^\s*Running\s*Stop\s*$/);
+  await page.clock.runFor(1000);
+  expect((await saved(page)).runs.map((run: { id: string }) => run.id)).toEqual([id]);
+});
+
+test("a command taken back as the app locks is gone when it opens", async ({ page }) => {
+  await waiting(page, "lose");
+  await setConversation(page, "rel", { ...working({ became: "lose" }), lockAfter: "integrated_withdraw" });
+  await page.getByTestId("take-back-command").click();
+  await expect.poll(async () => (await calls(page, "integrated_withdraw")).length).toBe(1);
+  await expect(page.getByTestId("conversation")).toHaveCount(0);
+  await tellGate(page, { state: "open", ask: false });
+  await expect(page.getByTestId("conversation-card")).toContainText("The build passes.");
+  await expect.poll(async () => { await page.clock.runFor(400); return (await saved(page)).runs; }).toEqual([]);
+  await expect(row(page)).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("the row stays away while its command is being taken back", async ({ page }) => {
+  await waiting(page, "lose");
+  await setConversation(page, "rel", working({ became: "lose", holdWithdraw: true }));
+  await page.getByTestId("take-back-command").click();
+  await expect(row(page)).toHaveCount(0);
+  await tellEvent(page, text("b2", "Something else."));
+  await expect(page.getByTestId("conversation-card")).toContainText("Something else.");
+  await expect(row(page)).toHaveCount(0);
+  await endStarts(page);
+  await expect.poll(async () => { await page.clock.runFor(400); return (await saved(page)).runs; }).toEqual([]);
+  await expect(row(page)).toHaveCount(0);
+});
+
+test("a command that waited and did not run is not said to wait once the conversation is read again", async ({ page }) => {
+  await waiting(page, "lose");
+  await lose(page);
+  await setConversation(page, "rel", offering({ commands: { became: NOT_RUN("restart") } }));
+  await setSessions(page, offeringList());
+  await tellAgain(page);
+  await expect(says(page)).toContainText("Not run. Chord restarted on studio.");
+  await rested(page);
+  await page.getByTestId("run-again").click();
+  await expect(page.getByTestId("command-whole")).toHaveText(DRY);
+  await rested(page);
+  await expect(accept(page)).toBeEnabled();
+  await expect(page.getByTestId("command-note")).toHaveCount(0);
+});
+
+test("a command the computer runs, and the conversation has not told of, is said to have got there", async ({ page }) => {
+  await open(page, offering({ commands: { reply: { state: "running", reason: null }, became: { state: "running", reason: null } } }));
+  await run(page, DRY);
+  await expect(says(page)).toHaveText("studio got this");
+  const { params: { id } } = (await runs(page))[0];
+  await tellEvent(page, command(id as string, "running", DRY));
+  await expect(says(page)).toHaveText(/^\s*Running\s*Stop\s*$/);
+});
+
 test("a command taken back elsewhere is asked for until the computer answers", async ({ page }) => {
   const id = await waiting(page, "lose");
   await tellEvent(page, command(id, "withdrawn", DRY));
@@ -520,6 +585,10 @@ test("a run the computer had is never said to be sent again when the app opens",
   await expect(says(page)).toHaveText("Asking studio…");
   await lose(page);
   await expect(says(page)).toHaveText(/^\s*studio got this\s*Asks studio when it is back\s*$/);
+  await setConversation(page, "rel", offering({ commands: { became: { state: "running", reason: null } } }));
+  await setSessions(page, offeringList());
+  await expect(says(page)).toHaveText("studio got this");
+  await lose(page);
   await setConversation(page, "rel", offering({ commands: { became: { state: "ended", reason: null } } }));
   await setSessions(page, offeringList());
   await expect(row(page)).toHaveCount(0);

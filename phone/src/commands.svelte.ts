@@ -8,6 +8,7 @@
  * nothing is sent again. Another run is another press on another sheet.
  */
 import { untrack } from "svelte";
+import { SvelteSet } from "svelte/reactivity";
 import type { CommandState } from "$lib/conversation.svelte";
 import { onceOpen } from "./gate.svelte";
 import { keptOffers, putAway, REMEMBERED, type Ask, type Run, type Why } from "./commandRuns";
@@ -27,9 +28,9 @@ export class Commands {
   again = $state(0);
   #reads = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
-  #asking = new Set<string>();
+  #asking = new SvelteSet<string>();
   /** The runs whose last question had no answer. */
-  #unanswered = new Set<string>();
+  #unanswered = new SvelteSet<string>();
   /** Counts the questions to be asked again. */
   retries = $state(0);
 
@@ -237,6 +238,12 @@ export class Commands {
     return this.#unanswered.has(id);
   }
 
+  /** Whether the computer is being asked about a run, or will be again
+      since it did not answer. */
+  asks(id: string): boolean {
+    return this.#asking.has(id) || this.#unanswered.has(id);
+  }
+
   /** No computer can say any more what became of it. */
   untold(id: string) {
     this.#set(id, { phase: "unknown" });
@@ -276,7 +283,7 @@ export function followCommands(phone: Phone, list: () => SessionsList | null): (
           && !live.sessions.some((row) => row.machine === machine && row.token === token);
         if (left || deleted) untrack(() => store.gone());
         for (const { id, phase, at } of commands.runs) {
-          if (phase !== "lost" && !(phase === "taken" && (back.has(machine) || store.unanswered(id)))) continue;
+          if (phase !== "lost" && !(phase === "taken" && (back.has(machine) || untrack(() => store.unanswered(id))))) continue;
           if (left || Date.now() - at > REMEMBERED) untrack(() => store.untold(id));
           else if (now.has(machine)) untrack(() => void store.ask(phone, id));
         }

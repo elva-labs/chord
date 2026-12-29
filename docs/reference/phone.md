@@ -1885,7 +1885,7 @@ A command that was started has a row in the conversation:
 | Running, nothing new for 1 min | The phone has heard no output for that long. If the command waits for somebody, that is on the computer. |
 | Was running when the computer went away | Its state is read again once the computer is back. |
 | Asking the computer | The computer has the command. The phone is asking how it stands and asks again until it hears. |
-| The computer got this | It went away before it said how the command stands. The phone asks once it is back. |
+| The computer got this | The computer has the command, and the conversation does not show it yet. If the computer is away, the phone asks how the command stands once it is back. |
 | Not known if it started | The reply was lost. The phone [asks the computer](#checking-a-run) and sends nothing again. |
 | Not run | The reason follows. The command stays until **Remove**, or until the same command is run again. |
 | The computer can't tell whether it ran | It may have run. Check before running it again. |

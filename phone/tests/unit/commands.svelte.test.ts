@@ -193,6 +193,18 @@ it("runs the same command no second time while the first is not known", async ()
   expect(sent()).toHaveLength(1);
 });
 
+it("run again, leaves the one the computer has", async () => {
+  const { fake, store, sent } = await ready();
+  fake.answerCall("phone_command_run", () => ({ state: "queued", reason: null }));
+  await store.start(fake.phone, ASK, false);
+  const [{ id }] = store.runs;
+  await store.start(fake.phone, ASK, false);
+  expect(sent()).toHaveLength(2);
+  expect(store.runs).toHaveLength(2);
+  expect(store.runs[0]).toMatchObject({ id, phase: "taken" });
+  expect(store.away(id)).toBe(false);
+});
+
 it("asks why one that waited came to nothing", async () => {
   const { fake, store } = await ready();
   fake.answerCall("phone_command_run", () => ({ state: "queued", reason: null }));

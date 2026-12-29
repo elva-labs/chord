@@ -370,7 +370,10 @@
     const words = page.command?.command;
     if (words === undefined) return null;
     if (running?.text === words) return "running";
-    const waits = Object.values(conversation?.commands ?? {}).some(({ id, text, state }) => text === words && (state === "queued" || (state === "sending" && commands.run(id)?.waited)));
+    const waits = Object.values(conversation?.commands ?? {}).some(({ id, text, state }) => {
+      const run = commands.run(id);
+      return text === words && (state === "queued" || (state === "sending" && run?.phase === "taken" && run.waited));
+    });
     return waits ? "waiting" : null;
   });
 
@@ -395,7 +398,7 @@
     // and the computer is asked why.
     if (run?.phase === "taken" && (state === "sending" || state === "dropped")) {
       if (away) return state === "sending" ? { text: `${place} got this`, more: asks } : { text: "Not run", more: asks };
-      return { text: `Asking ${place}…` };
+      return { text: state === "dropped" || commands.asks(id) ? `Asking ${place}…` : `${place} got this` };
     }
     if (state === "sending") {
       if (!run) return null;
