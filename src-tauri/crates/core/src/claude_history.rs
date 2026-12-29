@@ -147,7 +147,12 @@ pub fn locate(
                     std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
                 ) =>
             {
-                continue
+                // A project link can lead to an unmounted disk. Only an
+                // accessible folder can establish that the file is absent.
+                if entry.file_type()?.is_symlink() {
+                    std::fs::metadata(entry.path())?;
+                }
+                continue;
             }
             Err(error) => return Err(error),
         };
@@ -939,7 +944,7 @@ pub(crate) struct Span {
 /// of the end of that. Answers what was read, so a second reading reads the
 /// same lines; none for a file that is not a plain file, which is not
 /// opened, or that could not be read.
-pub(crate) fn lines(path: &Path, span: Option<Span>, mut each: impl FnMut(&[u8])) -> Option<Span> {
+pub(crate) fn lines(path: &Path, span: Option<Span>, each: impl FnMut(&[u8])) -> Option<Span> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() {
         return None;
@@ -952,8 +957,12 @@ pub(crate) fn lines(path: &Path, span: Option<Span>, mut each: impl FnMut(&[u8])
     if span.start > 0 && file.seek(SeekFrom::Start(span.start)).is_err() {
         return None;
     }
-    let mut reader =
+    let reader =
         BufReader::with_capacity(256 * 1024, file.take(span.end.saturating_sub(span.start)));
+    read_lines(reader, span, each)
+}
+
+fn read_lines(mut reader: impl BufRead, span: Span, mut each: impl FnMut(&[u8])) -> Option<Span> {
     let mut line = Vec::new();
     // Read from the middle, the first line is the end of one.
     let mut piece = span.start > 0;

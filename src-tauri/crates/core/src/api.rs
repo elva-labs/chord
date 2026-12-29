@@ -8395,6 +8395,32 @@ pub(crate) mod tests {
             .missing
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_rollout_path_does_not_prove_a_codex_thread_is_missing() {
+        let home = Scratch::new("codex-unreadable-path");
+        let (codex, rollout) = codex_account(&home, Some(CODEX_INDEX));
+        std::fs::create_dir(codex.join("sessions")).unwrap();
+        std::fs::remove_file(&rollout).unwrap();
+        assert!(crate::codex::thread_missing(&codex, "thread"));
+        std::os::unix::fs::symlink(&rollout, &rollout).unwrap();
+        assert!(!crate::codex::thread_missing(&codex, "thread"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_antigravity_path_does_not_prove_a_conversation_is_missing() {
+        let home = Scratch::new("antigravity-unreadable-path");
+        let core = core_at(&home);
+        let registry = core.registry();
+        let (records, ctx) = core.records(&registry, "antigravity", None).unwrap();
+        let record = antigravity_record(&home, "thread");
+        std::fs::remove_file(&record).unwrap();
+        assert!(records.missing(&ctx, home.path(), None, "thread"));
+        std::os::unix::fs::symlink(&record, &record).unwrap();
+        assert!(!records.missing(&ctx, home.path(), None, "thread"));
+    }
+
     /// A Codex thread the index holds whose rollout is not on disk yet is
     /// missing, its notes the briefing to go on with.
     #[test]
