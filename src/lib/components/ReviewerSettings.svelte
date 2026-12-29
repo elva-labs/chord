@@ -110,6 +110,16 @@
     }
   }
 
+  // The toggle event can arrive after the first expanded frame. Scroll
+  // when the open attribute changes so the switches first paint in place.
+  function revealAccounts(details: HTMLDetailsElement) {
+    const observer = new MutationObserver(() => {
+      if (details.open) details.closest(".review")?.scrollIntoView({ block: "nearest" });
+    });
+    observer.observe(details, { attributeFilter: ["open"] });
+    return () => observer.disconnect();
+  }
+
   // A refresh may replace the login behind an otherwise identical switch.
   let pressed: typeof status | undefined;
   function guardPress(event: MouseEvent) {
@@ -210,9 +220,7 @@
     </div>
     {#if automatic && !draft}
       <details class="s-inset" data-testid="reviewer-accounts"
-        ontoggle={e => {
-          if (e.currentTarget.open) e.currentTarget.closest(".review")?.scrollIntoView({ block: "nearest" });
-        }}
+        {@attach revealAccounts}
         onpointerdowncapture={() => pressed = page.status}
         onkeydowncapture={e => { if (e.key === " " || e.key === "Enter") pressed = page.status; }}
         onclickcapture={guardPress}>
