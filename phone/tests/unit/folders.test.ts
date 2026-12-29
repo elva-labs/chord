@@ -150,10 +150,10 @@ test("a stopped start is looked at again before it is tried again", async () => 
 test("the open picker and the picked folder come back, but not on another computer", () => {
   const form = picked();
   form.find();
-  Object.assign(form.finding!, { path: work.path, query: "ti", top: 90 });
+  Object.assign(form.finding!, { path: work.path, query: "ti" });
   const again = new NewSession();
   again.restore(JSON.parse(JSON.stringify(form.saved())));
-  expect(again.finding).toMatchObject({ path: work.path, query: "ti", top: 90, machine: STUDIO });
+  expect(again.finding).toMatchObject({ path: work.path, query: "ti", machine: STUDIO });
   expect(again.opens).toEqual(notes);
   again.pickMachine("another");
   expect(again).toMatchObject({ finding: undefined, folder: undefined, project: "" });

@@ -29,7 +29,7 @@ export interface Shelf {
 /** Why a folder that was tapped could not be picked. */
 export interface Missed { kind: string; name: string; label: string; message: string }
 
-export interface SavedFinding { path: string; query: string; top: number }
+export interface SavedFinding { path: string; query: string }
 
 /** Whether `path` is the entry `name` of the folder `parent`. Paths are the
     computer's own, so they are compared here and never put together. */
@@ -47,19 +47,17 @@ export class Finding {
   error = $state("");
   missed = $state.raw<Missed>();
   picking = $state.raw<{ path: string; name: string }>();
-  /** How far the list is scrolled. */
-  top = 0;
   #loading: Promise<void> | undefined;
   #looks = new Map<string, Promise<void>>();
 
   constructor(public machine: string, saved?: SavedFinding) {
-    if (saved) Object.assign(this, { path: saved.path, query: saved.query, top: saved.top });
+    if (saved) Object.assign(this, { path: saved.path, query: saved.query });
   }
 
   here = $derived(this.shelves?.find(shelf => shelf.place.path === this.path));
 
   saved(): SavedFinding {
-    return { path: this.path, query: this.query, top: this.top };
+    return { path: this.path, query: this.query };
   }
 
   /** Reads the places, then what is in each, the one on screen first. What

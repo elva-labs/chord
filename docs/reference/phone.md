@@ -1425,8 +1425,9 @@ writing a draft. A sheet or a menu comes back only after a lock or a
 restart. One that a question takes the place of, or whose session leaves
 the list, stays closed. For half a second after a question has gone from
 the screen, only the bar at the top takes taps, so a quick second tap
-does not press what took its place. After an unlock nothing takes taps
-for the same half second.
+does not press what took its place. Nothing takes taps for the same half
+second after an unlock, or as **New session**, its list of folders or a
+sheet that asks for a yes comes up.
 
 It keeps identifiers and positions in the web view. Opening something
 else is written at once, and a position at least every 300 milliseconds
@@ -2080,8 +2081,10 @@ If a folder has gone, the phone says so and reads the list again. If it has
 gone when you start, your message stays and you choose another project.
 While the computer is away or closed to other devices, the names stay
 dimmed. When it does not answer or denies access to a place, the phone says
-what to do there, and the other places still work. After a lock the list
-comes back at the same place, search and position.
+what to do there, and the other places still work. After a lock or a
+restart the list comes back at the same place, search and position. The
+question of trust also stays through a lock. After a restart, start the
+session again to see it.
 
 A start that stops after the computer accepted it stays in the sessions
 list with its message. **Try again** looks at the folder afresh and takes

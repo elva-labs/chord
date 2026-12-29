@@ -59,6 +59,20 @@ async function picked(page: Page, options: FakePhone = {}) {
   await expect(by(page, "pick-Project")).toContainText("field-notes");
   await by(page, "new-message").fill("Sort the notes by month");
 }
+/** The app as the system starts it again: a new page over what the last one
+    sealed and stored, once `path` and `query` are in it. */
+async function restart(page: Page, path: string, query = "") {
+  const sealed = async () => (await heard(page)).outgoing ?? null;
+  await expect.poll(async () => JSON.parse(await sealed() ?? "{}").start?.finding).toEqual({ path, query });
+  const outgoing = await sealed();
+  const next = await page.context().newPage();
+  await next.setViewportSize(page.viewportSize()!);
+  await page.close();
+  await installFakePhone(next, { sessions: listOf(attic, mac), disk, outgoing: outgoing! });
+  await next.goto("/");
+  await expect(by(next, "folder-picker")).toBeVisible();
+  return next;
+}
 async function doubleTap(page: Page, on: Locator) {
   // Wait out the moment the page takes no taps, then find where it stands.
   await on.click({ trial: true });
@@ -297,6 +311,63 @@ test("a lock keeps the place, the search and how far down the list is", async ({
   await expect(by(page, "folder-place")).toContainText("~/work");
   await page.goBack();
   await expect(by(page, "new-session")).toBeVisible();
+});
+
+test("a lock keeps the places and the question of trust, and Back still puts them away", async ({ page }) => {
+  await picker(page);
+  const lock = async () => {
+    await tellGate(page, { state: "locked", ask: false });
+    await expect(by(page, "locked")).toBeVisible();
+    await tellGate(page, { state: "open", ask: false });
+  };
+  await by(page, "folder-place").click();
+  await expect(by(page, "folder-places")).toBeVisible();
+  await lock();
+  await expect(by(page, "folder-places")).toBeVisible();
+  await page.goBack();
+  await expect(by(page, "folder-places")).toBeHidden();
+  await row(page, "field-notes").click();
+  await by(page, "new-message").fill("Sort");
+  await by(page, "start-session").click();
+  await expect(by(page, "trust-project")).toBeVisible();
+  await lock();
+  await expect(by(page, "trust-project-items").getByRole("listitem")).toHaveCount(3);
+  expect(await calls(page, "open")).toEqual([]);
+  await page.goBack();
+  await expect(by(page, "trust-project")).toBeHidden();
+  await expect(by(page, "new-message")).toHaveValue("Sort");
+});
+
+test("a restart opens the folders again where they were", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await picker(page);
+  const list = by(page, "folder-list");
+  await expect(row(page, "tide-table")).toBeVisible();
+  await list.evaluate(node => { node.scrollTop = 1200; });
+  await expect(row(page, "sketch-24")).toBeInViewport();
+  const place = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem("chord-phone-place-v1") ?? "null"));
+  await expect.poll(async () => (await place(page))?.top).toBeGreaterThan(1000);
+  page = await restart(page, "/home/me/dev");
+  await expect(row(page, "sketch-24")).toBeInViewport();
+  await by(page, "folder-place").click();
+  await page.getByRole("option", { name: /work/ }).click();
+  await by(page, "folder-query").fill("ti");
+  await expect(by(page, "folder")).toHaveCount(2);
+  page = await restart(page, "/home/me/work", "ti");
+  await expect(by(page, "folder-query")).toHaveValue("ti");
+  await expect(by(page, "folder")).toHaveCount(2);
+  await by(page, "folder-clear").click();
+  await expect(by(page, "folder-place")).toContainText("~/work");
+  await by(page, "folder-place").click();
+  await expect.poll(async () => (await place(page))?.places).toBe(true);
+  expect(JSON.stringify(await place(page))).not.toContain("/home/me");
+  page = await restart(page, "/home/me/work");
+  for (const [gone, left] of [["folder-places", "folder-picker"], ["folder-picker", "new-session"], ["new-session", "sessions"]]) {
+    await expect(by(page, gone)).toBeVisible();
+    await page.goBack();
+    await expect(by(page, gone)).toBeHidden();
+    await expect(by(page, left)).toBeVisible();
+  }
 });
 
 test("a lost reply is sent again unchanged and starts one session", async ({ page }) => {

@@ -1,7 +1,8 @@
 <script lang="ts">
   import { ownSheet, placeOf } from "../place.svelte";
   const page = placeOf();
-  ownSheet(page, "choice", () => !(form.creation.active && form.creation.editing));
+  ownSheet(page, "choice", () => front);
+  ownSheet(page, "trusting", () => front);
   import { untrack } from "svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import type { Choice } from "$lib/runChoices";
@@ -15,7 +16,7 @@
   import { draft, unavailable } from "../newSession.svelte";
   import { following, machineName } from "../sessions.svelte";
   import { phone } from "../phone";
-  import { settle } from "../settle";
+  import { restTaps } from "../rest";
   import { back, current, replace } from "../route.svelte";
 
   const form = draft.current;
@@ -24,13 +25,15 @@
   const reason = $derived(form.machine && !host ? "This computer is no longer listed." : unavailable(host));
   const unknown = $derived(reason || form.loading || (form.error && !form.projects.length));
   const creation = form.creation;
+  /** Neither the folders nor the project editor have its place. */
+  const front = $derived(!form.finding && !(creation.active && creation.editing));
+  $effect(() => { if (front) restTaps("page"); });
   const blocked = $derived(reason ?? (!host?.phoneMakeProjects ? "Update Chord on this computer." : null));
   const noFolders = $derived(blocked ?? (!host?.phoneOpenFolders ? "Update Chord on this computer." : null));
   const held = $derived(form.opens ? noFolders : form.job ? blocked : null);
-  /** The job or the folder that trust is asked for. */
-  let trusting = $state<string>();
+  const trusting = $derived(page.trusting);
   $effect(() => {
-    if (trusting && (trusting !== (form.opens?.value ?? form.job?.id) || !form.chosen)) trusting = undefined;
+    if (trusting && (trusting !== (form.opens?.value ?? form.job?.id) || !form.chosen)) page.trusting = undefined;
   });
   const options = $derived({
     On: machines.map(m => ({ name: machineName(m), value: m.device, about: unavailable(m), off: !!unavailable(m), on: m === host })),
@@ -58,7 +61,9 @@
       if (!blocked) creation.begin(value === "clone");
     }
     else if (field === "Project" && value === "open") {
-      if (!noFolders) form.find();
+      if (noFolders) return;
+      page.top = 0;
+      form.find();
     }
     else if (field === "Project") form.pick(value.slice("project:".length), following.list?.sessions ?? []);
     else form.agent = value;
@@ -77,13 +82,13 @@
   async function start(trust = false) {
     if (reason || held) return;
     if (!form.opens && form.job?.url && !form.retryJob && !trust) {
-      trusting = form.job.id;
+      page.trusting = form.job.id;
       return;
     }
     const result = await form.start(phone(), saveStart, trust);
     if (!result || draft.current !== form || current().screen !== "new") return;
     if (result.needsTrust !== undefined) {
-      if ((form.opens?.value ?? form.job?.id) === result.needsTrust) trusting = result.needsTrust;
+      if ((form.opens?.value ?? form.job?.id) === result.needsTrust) page.trusting = result.needsTrust;
     } else if (result.queued) back();
     else replace({ screen: "session", ...result });
   }
@@ -102,7 +107,7 @@
 {:else if creation.active && creation.editing}
   <ProjectEditor {form} bind:edit={creation.editing} {machines} reason={blocked} computer={machineName(host)} />
 {:else}
-<main {@attach settle} data-testid="new-session">
+<main data-testid="new-session">
   <PushedBar title="New session" />
   <section>
     <div class="picks">
@@ -146,10 +151,10 @@
 {#if form.opens && trusting === form.opens.value && form.chosen}
   <TrustProject project={form.opens.name} agent={form.chosen.name} computer={machineName(host)}
     has={form.opens.has[form.agent] ?? []} scope={form.opens.scope[form.agent]} changed={form.opens.changed}
-    close={() => trusting = undefined} accept={() => start(true)} />
+    close={() => page.trusting = undefined} accept={() => start(true)} />
 {:else if form.job && trusting === form.job.id && form.chosen}
   <TrustProject project={form.job.name} agent={form.chosen.name} computer={machineName(host)}
-    close={() => trusting = undefined} accept={() => start(true)} />
+    close={() => page.trusting = undefined} accept={() => start(true)} />
 {/if}
 {/if}
 

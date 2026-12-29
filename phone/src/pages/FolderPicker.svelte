@@ -15,14 +15,19 @@
   import { searchTyping } from "../platform";
   import { placeChoices, type Place } from "../projects.svelte";
   import { covered } from "../route.svelte";
-  import { settle } from "../settle";
+  import { ownSheet, placeOf } from "../place.svelte";
+  import { restTaps } from "../rest";
   import { following } from "../sessions.svelte";
 
   let { form, finding, reason, computer, mac }: {
     form: NewSession; finding: Finding; reason: string | null; computer: string; mac: boolean;
   } = $props();
 
-  onMount(() => covered(() => form.finding = undefined));
+  const page = placeOf();
+  ownSheet(page, "places", () => shelves.length ? true : null);
+  // Before a sheet that is open already mounts, as Back puts the last away first.
+  $effect.pre(() => untrack(() => covered(() => form.finding = undefined)));
+  onMount(() => restTaps("page"));
   $effect(() => {
     if (!reason) untrack(() => {
       finding.missed = undefined;
@@ -30,7 +35,6 @@
     });
   });
 
-  let places = $state(false);
   const shelves = $derived(finding.shelves ?? []);
   const here = $derived(finding.here);
   const query = $derived(finding.query.trim().toLowerCase());
@@ -91,7 +95,7 @@
   $effect(() => {
     const now = finding.path + "\n" + query;
     if (!section || !rows.length || shown === now) return;
-    section.scrollTop = shown === undefined ? finding.top : 0;
+    section.scrollTop = shown === undefined ? page.top : 0;
     shown = now;
   });
 </script>
@@ -100,7 +104,7 @@
   <div class="picks"><div class="line" role="status"><i class="spin"></i><span>Looking in {label} on {computer}</span></div></div>
 {/snippet}
 
-<main {@attach settle} data-testid="folder-picker">
+<main data-testid="folder-picker">
   <PushedBar title="Open a folder" />
   <div class="find">
     <div class="picks">
@@ -111,7 +115,7 @@
         {#if finding.query}<button class="clear" aria-label="Clear" data-testid="folder-clear" onclick={() => finding.query = ""}><Icon name="x" size={16} /></button>{/if}
       </label>
       {#if !query}
-        <button class="field" data-testid="folder-place" disabled={!shelves.length} onclick={() => places = true}>
+        <button class="field" data-testid="folder-place" disabled={!shelves.length} onclick={() => page.places = true}>
           <span>In</span><b>{here?.place.label ?? "–"}</b><Icon name="chev" size={16} />
         </button>
       {/if}
@@ -129,7 +133,7 @@
       </p>
     {/if}
   </div>
-  <section bind:this={section} data-testid="folder-list" onscroll={() => { if (section && shown !== undefined) finding.top = section.scrollTop; }}>
+  <section bind:this={section} data-testid="folder-list" onscroll={() => { if (section && shown !== undefined) page.top = section.scrollTop; }}>
     {#each groups as group (group.title)}
       <div class="sub"><b>{group.title}</b>{#if !query && group.order}<span>{group.rows.length}, {group.order}</span>{/if}</div>
       <div class="picks opts">
@@ -188,8 +192,8 @@
     {/if}
   </section>
 </main>
-{#if places && shelves.length}
-  <ChoiceSheet title="In" testid="folder-places" onClose={() => places = false} onPick={go}
+{#if page.places && shelves.length}
+  <ChoiceSheet title="In" testid="folder-places" onClose={() => page.places = false} onPick={go}
     choices={placeChoices(shelves.map(shelf => shelf.place), finding.path)} />
 {/if}
 

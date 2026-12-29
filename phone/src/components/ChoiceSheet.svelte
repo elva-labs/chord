@@ -11,7 +11,7 @@
   import Icon from "$lib/components/conversation/Icon.svelte";
   import type { Choice } from "$lib/runChoices";
   import { covered } from "../route.svelte";
-  import { settle } from "../settle";
+  import { restTaps } from "../rest";
 
   interface Props {
     title: string;
@@ -29,6 +29,7 @@
   const options = () => [...(sheet?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
 
   onMount(() => {
+    if (confirm) restTaps("page");
     const from = document.activeElement;
     const uncover = covered(() => onClose());
     const first = options();
@@ -67,7 +68,7 @@
         {#if confirm.after}<p>{confirm.after}</p>{/if}
         {#if confirm.scope}<p data-testid="{testid}-scope">{confirm.scope}</p>{/if}
       </section>
-      <div {@attach settle}>
+      <div>
         <button onclick={onClose}>{confirm.cancel}</button>
         <button class="accept" data-testid="{testid}-accept" onclick={() => { onClose(); onPick("accept"); }}>{confirm.accept}</button>
       </div>
