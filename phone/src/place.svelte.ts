@@ -21,7 +21,7 @@ type Control = typeof controls[number];
 /** What each sheet and menu is when it is closed. */
 const closed = {
   menu: false, clone: undefined, steps: false, rowMenu: undefined, machines: false, rename: undefined,
-  confirming: false, choice: null, places: false, sheet: null, run: null,
+  confirming: false, choice: null, places: false, trusting: undefined, sheet: null, run: null,
 } as const;
 export type Sheet = keyof typeof closed;
 const sheets = Object.keys(closed) as Sheet[];
@@ -41,6 +41,8 @@ export class Place {
   confirming = $state(false);
   choice = $state<"On" | "Project" | "Agent" | null>(null);
   places = $state(false);
+  /** The job or the folder New session asks trust for. */
+  trusting = $state<string>();
   sheet = $state<Control | null>(null);
   /** What the sheet of the team's run shows, from its first view to the
       one on top: the run, the plan, an approval or waiving one, by its id. */
@@ -207,7 +209,7 @@ function recordOf(device: string | null) {
   } else if (screen === "settings" || screen === "notifications") {
     destination = { machines: p.machines, top: p.top };
   } else if (screen === "new") {
-    destination = { choice: p.choice, places: p.places };
+    destination = { choice: p.choice, places: p.places, top: p.top };
   } else if (screen === "sessions" && (p.menu || p.rowMenu || p.clone)) {
     destination = { menu: p.menu, rowMenu: p.rowMenu, clone: p.clone, top: p.top };
   }
@@ -310,6 +312,7 @@ function open(device: string | null) {
       push({ screen: "new" });
       if (["On", "Project", "Agent"].includes(saved.choice)) placeOf().choice = saved.choice;
       placeOf().places = saved.places === true;
+      placeOf().top = pixels(saved.top);
       break;
     case "sessions":
       placeOf().menu = saved.menu === true;

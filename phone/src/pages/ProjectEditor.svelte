@@ -11,9 +11,10 @@
   import { covered } from "../route.svelte";
   import { following, machineName } from "../sessions.svelte";
   import { phone, words, type FollowedMachine } from "../phone";
-  import { problem, projectCall, ProjectError, repository, suggestions, type Suggestion, type Choices, type Creation, type Check, type Target, type Repository } from "../projects.svelte";
+  import { placeChoices, problem, projectCall, ProjectError, repository, suggestions, type Suggestion, type Choices, type Creation, type Check, type Target, type Repository } from "../projects.svelte";
 
-  let { form, edit = $bindable(), machines, reason, computer }: {
+  let { form, edit = $bindable(), machines, reason, computer, main = $bindable() }: {
+    main?: HTMLElement;
     form: NewSession; edit: Creation; machines: FollowedMachine[]; reason: string | null; computer: string;
   } = $props();
   const creation = $derived(form.creation);
@@ -148,7 +149,7 @@
   }
 </script>
 
-<main data-testid="project-editor">
+<main bind:this={main} tabindex="-1" aria-label={edit.clone ? "Clone a repository" : "New project"} data-testid="project-editor">
   <PushedBar title={edit.clone ? "Clone a repository" : "New project"} />
   <section>
     {#if edit.clone && !edit.repo}
@@ -258,11 +259,11 @@
 </main>
 {#if page.places && choices}
   <ChoiceSheet title="In" testid="project-places" onClose={() => page.places = false} onPick={path => edit.path = path}
-    choices={choices.places.map((p, i) => ({ name: p.label, value: p.path, on: p.path === edit.path,
-      about: i === 0 && p.count ? "Your latest project is here" : p.home ? "Home folder" : p.count + (p.count === 1 ? " project" : " projects") }))} />
+    choices={placeChoices(choices.places, edit.path)} />
 {/if}
 
 <style>
+  main { outline: none; }
   main, section { display: flex; flex-direction: column; }
   main { height: 100dvh; padding-bottom: max(var(--inset-bottom), var(--inset-keyboard)); background: var(--deep); color: var(--ink); --bg: var(--deep); }
   section { flex: 1; min-height: 0; overflow: auto; gap: 8px; padding: 4px calc(14px + var(--inset-right)) 8px calc(14px + var(--inset-left)); overflow-wrap: anywhere; }

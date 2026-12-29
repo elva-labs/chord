@@ -107,6 +107,19 @@ it("restores a file once more only after it has shown", () => {
   expect(placeOf().media).toBe(true);
 });
 
+it("brings New session back as far down as it was, and names no folder on disk", () => {
+  push({ screen: "new" });
+  placeOf().top = 640;
+  placeOf().places = true;
+  placeOf().trusting = "/home/me/private";
+  savePlace("phone");
+  expect(JSON.stringify(localStorage)).not.toContain("private");
+  resetRoute();
+  restorePlace("phone");
+  expect(current().screen).toBe("new");
+  expect(placeOf()).toMatchObject({ top: 640, places: true, trusting: undefined });
+});
+
 it("tells another file apart from another position", () => {
   push({ screen: "session", machine: "desk", token: "walk" });
   placeOf().viewer = "guide";

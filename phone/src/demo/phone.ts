@@ -20,6 +20,7 @@ export function demoPhone(): Phone & { dispose(): void } {
   let closed = false;
 
   const projects = new Set(["recipes", "website"]);
+  const folders = ["field-notes", "tide-table", "drawings"];
   const agents = [{ value: "claude-code", name: "Claude Code" }];
   const jobs = new Map<string, Job>();
   const timers = new Map<string, ReturnType<typeof setInterval>>();
@@ -56,6 +57,24 @@ export function demoPhone(): Phone & { dispose(): void } {
       places: [{ label: "~/dev", path: "~/dev", count: projects.size, home: false }, { label: "~", path: "~", count: 0, home: true }],
       repositories: [], jobs: [...jobs.values()],
     };
+    if (op === "folders") {
+      const dev = [...folders.filter(name => !projects.has(name)).map(name => ({ name, kind: name === "drawings" ? "folder" : "git" })),
+        ...[...projects].map(name => ({ name, kind: "project" }))];
+      return { cut: false, folders: path === "~/dev" ? dev : [{ name: "dev", kind: "place", count: projects.size }, { name: "letters", kind: "folder" }] };
+    }
+    if (op === "folder") return {
+      state: "folder", value: name, name, agents, signedOut: false, stamp: name, trusted: [], scope: {},
+      has: { "claude-code": name === "field-notes" ? ["CLAUDE.md"] : [] },
+    };
+    if (op === "open") {
+      const had = jobs.get(id);
+      if (had) return { ...had };
+      const opened: Job = { id, at: Date.now(), name, project: name, path, url: null, agents, signedOut: false, state: "ready",
+        agent: String(params.agent), text: String(text), percent: 100, token: null, kind: null };
+      jobs.set(id, opened);
+      advance(opened);
+      return { ...opened };
+    }
     if (op === "trustKey") return { state: "trusted" };
     if (op === "check") return { state: "readable", url: address };
     if (op === "target") {
@@ -101,7 +120,7 @@ export function demoPhone(): Phone & { dispose(): void } {
   function list(): SessionsList {
     return {
       inAccount: true, relay: { state: "connected" },
-      machines: [{ phoneMakeProjects: true, projectJobs: [...jobs.values()].filter(j => j.state !== "started").map(j => ({ ...j })),
+      machines: [{ phoneMakeProjects: true, phoneOpenFolders: true, projectJobs: [...jobs.values()].filter(j => j.state !== "started").map(j => ({ ...j })),
         phonePresentations: true, phoneApprovals: true, phoneStart: true, device: machine, name: "Sample computer", platform: "macos", state: "online",
         lastSeen: Math.floor(Date.now() / 1000), follows: "held" }],
       sessions: sessions.map(({ row }) => ({ ...row, ...team.row(row.token) })),
