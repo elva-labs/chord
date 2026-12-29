@@ -17,7 +17,7 @@ use receipts::State;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, Weak},
 };
@@ -108,21 +108,17 @@ impl Scope {
         if let Some(key) =
             ReplayKey::new(&ctx, project, cwd, &self.conversation).filter(|_| self.run.is_none())
         {
-            let slot = caches.idle.lock().unwrap().entry(key).or_default().clone();
-            let blocks = slot.get_or_init(|| {
+            let blocks = caches.idle_replay(key, || {
                 ctx.images_apart = true;
-                records
-                    .history(&ctx, project, cwd, &self.conversation)
-                    .map(|history| Arc::new(Blocks::saved(&history, false)))
-                    .unwrap_or_default()
-            });
+                records.history(&ctx, project, cwd, &self.conversation)
+            })?;
             return Some(Saved {
                 version: Version {
                     file: None,
                     before: None,
                     manifest: manifest.map(str::to_owned),
                 },
-                blocks: blocks.clone(),
+                blocks,
             });
         }
         let slot = caches
@@ -225,7 +221,7 @@ struct Saved {
 /// ACP has no transcript stamp. Ordinary history loads supply the idle
 /// snapshot. Starting a session invalidates it even when no phone observes
 /// the run. A saved command must match the new session's own opening load.
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct ReplayKey {
     harness: String,
     manifest: String,
@@ -252,7 +248,7 @@ impl ReplayKey {
     }
 }
 
-type IdleReplay = Arc<OnceLock<Arc<Blocks>>>;
+type IdleReplay = Arc<OnceLock<Option<Arc<Blocks>>>>;
 type HistorySlot = Arc<Mutex<Option<(Scope, Saved)>>>;
 
 fn directory(folder: &str) -> Option<Value> {
@@ -302,6 +298,63 @@ impl Default for Offers {
 }
 
 impl Offers {
+    /// Drop cached records and open sheets when the phone loses a session.
+    /// A slow load can finish in its detached slot without holding up removal.
+    pub(super) fn retain_held(&self, rows: &[HeldRow]) {
+        let mut tokens = HashSet::new();
+        let mut sessions = HashSet::new();
+        for row in rows.iter().filter(|row| !row.terminal) {
+            if let Some(session) = row.conversation.as_deref() {
+                tokens.insert(row.token.as_str());
+                let folder = row.cwd.as_deref().unwrap_or(&row.project);
+                sessions.insert((row.harness.as_str(), session, Path::new(folder)));
+            }
+        }
+        self.histories
+            .lock()
+            .unwrap()
+            .retain(|token, _| tokens.contains(token.as_str()));
+        self.tickets
+            .lock()
+            .unwrap()
+            .issued
+            .retain(|token, _| tokens.contains(token.as_str()));
+        self.idle.lock().unwrap().retain(|key, _| {
+            sessions.contains(&(
+                key.harness.as_str(),
+                key.session.as_str(),
+                key.folder.as_path(),
+            ))
+        });
+    }
+
+    fn idle_replay(
+        &self,
+        key: ReplayKey,
+        read: impl FnOnce() -> Result<integrated::History, String>,
+    ) -> Option<Arc<Blocks>> {
+        let slot = self
+            .idle
+            .lock()
+            .unwrap()
+            .entry(key.clone())
+            .or_default()
+            .clone();
+        let blocks = slot.get_or_init(|| read().ok().map(|h| Arc::new(Blocks::saved(&h, false))));
+        if blocks.is_none() {
+            // Share the failure among these callers. A later request can
+            // try again unless another history load already supplied it.
+            let mut idle = self.idle.lock().unwrap();
+            if idle
+                .get(&key)
+                .is_some_and(|current| Arc::ptr_eq(current, &slot))
+            {
+                idle.remove(&key);
+            }
+        }
+        blocks.clone()
+    }
+
     pub(super) fn starting(&self, agent: &str, session: &str) {
         self.idle
             .lock()
@@ -322,7 +375,7 @@ impl Offers {
             self.idle
                 .lock()
                 .unwrap()
-                .insert(key, Arc::new(OnceLock::from(blocks)));
+                .insert(key, Arc::new(OnceLock::from(Some(blocks))));
         }
     }
 

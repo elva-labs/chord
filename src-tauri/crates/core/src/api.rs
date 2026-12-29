@@ -6083,6 +6083,7 @@ impl Core {
                 use crate::sessions_held::Changes;
                 let old = self.phone_rows(before);
                 let new = self.phone_rows(now);
+                self.phone_starts.offers.retain_held(&new);
                 self.list_projects_of(&new);
                 if matches!(
                     (&old, &new),

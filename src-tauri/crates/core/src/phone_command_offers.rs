@@ -246,6 +246,126 @@ mod tests {
     use super::*;
 
     #[test]
+    fn acp_opening_and_history_agree_on_blocks_and_offers() {
+        use crate::manifest_records::{replayed, CommandReplay};
+        use serde_json::json;
+
+        let user = |text: &str| json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":text}});
+        let agent = |text: &str| json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}});
+        let tool = || json!({"sessionUpdate":"tool_call","toolCallId":"t","title":"read","kind":"read","status":"completed"});
+        let resource = json!({"sessionUpdate":"user_message_chunk","content":{"type":"resource_link","uri":"file:///a","name":"a","text":"/status"}});
+        let cut = "~~~sh\n! echo partial";
+        // The opening replay keeps only candidate text, without tools,
+        // user messages or replies that cannot contain an offer.
+        let candidates = |history: &History| {
+            history
+                .items
+                .iter()
+                .filter_map(|item| match &item.event {
+                    Event::Text {
+                        block,
+                        text,
+                        may_offer_command: true,
+                        ..
+                    } if text.contains("! ") => Some((block.clone(), text.clone())),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for (case, updates, expected) in [
+            (
+                "ordinary",
+                vec![
+                    user("hi"),
+                    agent("`! one`"),
+                    tool(),
+                    agent("`! two`"),
+                    user("go"),
+                    agent("`! three`"),
+                ],
+                vec![
+                    ("replayed-5", "three"),
+                    ("replayed-3", "two"),
+                    ("replayed-2", "one"),
+                ],
+            ),
+            (
+                "tool only",
+                vec![user("hi"), tool(), user("go"), agent("`! three`")],
+                vec![("replayed-3", "three")],
+            ),
+            (
+                "then slash",
+                vec![
+                    user("hi"),
+                    tool(),
+                    user("/status"),
+                    agent("Run `! harness`"),
+                ],
+                vec![],
+            ),
+            (
+                "after slash",
+                vec![user("/status"), tool(), user("go"), agent("`! mine`")],
+                vec![("replayed-3", "mine")],
+            ),
+            (
+                "resource only",
+                vec![
+                    user("hi"),
+                    agent(cut),
+                    resource.clone(),
+                    agent("\nOK, stopped."),
+                ],
+                vec![],
+            ),
+            (
+                "resource then offer",
+                vec![user("hi"), agent(cut), resource, agent("\nRun `! whole`")],
+                vec![("replayed-4", "whole")],
+            ),
+            (
+                "text boundary",
+                vec![
+                    user("hi"),
+                    agent(cut),
+                    user("stop"),
+                    agent("\nOK, stopped."),
+                ],
+                vec![],
+            ),
+        ] {
+            let mut opening = CommandReplay::new();
+            for update in &updates {
+                opening.update(update);
+            }
+            let opening = opening.finish();
+            let live = Blocks::saved(&opening, false);
+            for policies in [false, true] {
+                let history = replayed(crate::adapter::test_registry(), &updates, policies);
+                assert_eq!(
+                    candidates(&opening),
+                    candidates(&history),
+                    "{case}, policies={policies}"
+                );
+                let saved = Blocks::saved(&history, false);
+                assert_eq!(
+                    live.lines().collect::<Vec<_>>(),
+                    saved.lines().collect::<Vec<_>>(),
+                    "{case}, policies={policies}"
+                );
+            }
+            assert_eq!(
+                live.lines()
+                    .map(|l| (l.block.as_str(), l.text.as_str()))
+                    .collect::<Vec<_>>(),
+                expected,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
     fn unfinished_blocks_never_offer_a_cut_line() {
         for fence in ["```", "~~~~"] {
             for suffix in ["", "\n", "\n``"] {

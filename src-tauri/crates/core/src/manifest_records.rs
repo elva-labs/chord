@@ -377,7 +377,7 @@ pub(crate) fn replayed(
             else {
                 continue;
             };
-            told.close();
+            // A visible tool also starts a turn without a user message.
             told.begin();
             let call = calls.entry(id).or_default();
             let mut events = vec![];
@@ -448,13 +448,9 @@ impl Told {
             .filter(|_| content["type"] == "text");
         match update["sessionUpdate"].as_str() {
             Some("user_message_chunk") => {
-                if let Some(text) = text {
-                    self.user(text);
-                } else if content["type"] == "image" {
-                    self.user("");
-                    if self.offers_only {
-                        return;
-                    }
+                // Even a resource with no readable words separates replies.
+                self.user(text.unwrap_or_default());
+                if content["type"] == "image" && !self.offers_only {
                     if let (Some(kind), Some(data)) =
                         (content["mimeType"].as_str(), content["data"].as_str())
                     {
@@ -487,8 +483,14 @@ impl Told {
                 self.block_error |= crate::integrated::error_reply(update)
                     || crate::integrated::error_reply(content);
             }
-            Some("tool_call" | "plan") => self.close(),
-            Some("tool_call_update") if crate::conversation_policy::ENABLED => self.close(),
+            Some("tool_call" | "tool_call_update") => {
+                // A tool can be the only answer to the pending message.
+                self.close();
+                if self.message.is_some() {
+                    self.begin();
+                }
+            }
+            Some("plan") => self.close(),
             _ => {}
         }
     }

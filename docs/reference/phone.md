@@ -1742,8 +1742,8 @@ including one started on the desktop. Stopping cannot undo work already done.
 Only a finished reply that the harness identifies as the main model's
 own text can offer a command. A live offer waits for the turn to finish
 successfully. A reply marked as cut short, cancelled or refused offers
-nothing. Harness notices, errors, plans, thinking, tool output, subagents
-and earlier conversations supply no offers.
+nothing while that run is live. Harness notices, errors, plans, thinking,
+tool output, subagents and earlier conversations supply no offers.
 
 An offer is a code span or one line of a code block beginning with `! `.
 The last line of a fenced block needs a closing fence. An indented block
@@ -1754,7 +1754,11 @@ During a run, saved offers come only from before the run began. A live
 reply hides its saved copy even when the live reply offers nothing. For
 ACP conversations without a local transcript, the computer uses the
 replay received when opening the session. Only text from that session
-counts. Going back clears live offers. Only replies still in the saved
+counts. ACP replay omits the outcome of each turn. After a run ends,
+a complete command from a cancelled, limited or failed reply can appear
+again in the saved conversation.
+
+Going back clears live offers. Only replies still in the saved
 conversation can supply earlier offers, under the login the session
 resumes with.
 

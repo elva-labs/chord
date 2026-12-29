@@ -730,6 +730,67 @@ fn a_live_reply_shadows_other_record_ids_even_when_refused() {
 }
 
 #[test]
+fn idle_replay_retries_a_failed_load_but_keeps_an_empty_history() {
+    let offers = Offers::default();
+    let key = ReplayKey {
+        harness: "added".into(),
+        manifest: "profile".into(),
+        account: "account".into(),
+        folder: "project".into(),
+        session: "s".into(),
+    };
+    assert!(offers
+        .idle_replay(key.clone(), || Err("offline".into()))
+        .is_none());
+    let first = offers
+        .idle_replay(key.clone(), || Ok(integrated::History::default()))
+        .unwrap();
+    assert!(first.lines().next().is_none());
+    let again = offers.idle_replay(key, || panic!("loaded twice")).unwrap();
+    assert!(Arc::ptr_eq(&first, &again));
+}
+
+#[test]
+fn losing_a_session_drops_only_its_cached_records_and_sheets() {
+    let (core, _, _home, project) = held_by_a_window("phone-command-forget");
+    let core = Arc::new(core);
+    core.serve_phone_projects();
+    let first = held_row(&project, None);
+    let mut second = first.clone();
+    second.token = "second".into();
+    second.conversation = Some("c-2".into());
+    core.sessions_held_here(vec![first.clone(), second.clone()]);
+    std::fs::write(project.join("reply"), "`! echo saved`").unwrap();
+    let offers = &core.phone_starts.offers;
+    for row in [&first, &second] {
+        let list = call(&core, 1, "phone_command_offers", json!({"token":row.token})).unwrap();
+        assert_eq!(list["offers"][0]["command"], "echo saved");
+        let key = ReplayKey {
+            harness: row.harness.clone(),
+            manifest: "profile".into(),
+            account: "account".into(),
+            folder: project.clone(),
+            session: row.conversation.clone().unwrap(),
+        };
+        offers
+            .idle_replay(key, || Ok(integrated::History::default()))
+            .unwrap();
+    }
+    assert_eq!(offers.idle.lock().unwrap().len(), 2);
+    assert_eq!(offers.histories.lock().unwrap().len(), 2);
+    core.sessions_held_here(vec![second]);
+    let histories = offers.histories.lock().unwrap();
+    assert_eq!(histories.len(), 1);
+    assert!(histories.contains_key("second"));
+    let idle = offers.idle.lock().unwrap();
+    assert_eq!(idle.len(), 1);
+    assert_eq!(idle.keys().next().unwrap().session, "c-2");
+    let tickets = offers.tickets.lock().unwrap();
+    assert_eq!(tickets.issued.len(), 1);
+    assert!(tickets.issued.contains_key("second"));
+}
+
+#[test]
 fn unchanged_history_is_shared_and_a_slow_read_does_not_hold_the_run() {
     let (core, _, _home, project) = held_by_a_window("phone-command-cache");
     let core = Arc::new(core);
