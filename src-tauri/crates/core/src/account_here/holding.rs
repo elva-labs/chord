@@ -548,6 +548,12 @@ pub(super) fn offer_session(
     use crate::account_sync::moving::MoveNotes;
 
     let mut claim = offer(ticket);
+    if matches!(claim, Err(crate::account_sync::Error::TooLarge(_)))
+        && ticket.queue.iter().any(crate::acp::results::result)
+    {
+        crate::acp::results::summarize(&mut ticket.queue);
+        claim = offer(ticket);
+    }
     while matches!(claim, Err(crate::account_sync::Error::TooLarge(_))) {
         let Some(details) = ticket.details.as_mut() else {
             break;

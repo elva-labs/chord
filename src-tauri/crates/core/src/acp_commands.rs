@@ -19,7 +19,7 @@ struct Record {
     stderr: String,
 }
 
-pub(super) fn block(id: &str, ran: &Ran) -> Value {
+pub(crate) fn block(id: &str, ran: &Ran) -> Value {
     let head = if ran.offered { OFFERED } else { TYPED };
     let record = Record {
         id: id.into(),

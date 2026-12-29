@@ -207,7 +207,7 @@ pub(crate) fn read(home: &Path, token: &str) -> Result<Option<Mark>, String> {
 
 pub(crate) fn save(home: &Path, mark: &Mark) -> Result<(), String> {
     let text = serde_json::to_string(mark).map_err(|e| e.to_string())?;
-    crate::hook::write_whole_at(&file(home, &mark.token), &text, None).map(|_| ())
+    crate::kept_asks::write_own(&file(home, &mark.token), &text)
 }
 
 /// Every mark that reads.
@@ -252,7 +252,7 @@ fn write_queue(home: &Path, token: &str, queue: &Queue) -> Result<(), String> {
         };
     }
     let data = serde_json::to_string(queue).map_err(|e| e.to_string())?;
-    crate::hook::write_whole_at(&path, &data, None).map(|_| ())
+    crate::kept_asks::write_own(&path, &data)
 }
 
 /// The messages that wait for the session's next start here.
@@ -339,12 +339,23 @@ pub(crate) fn settle_queue(home: &Path, mark: &Mark, carried: bool) -> Result<()
         return Ok(());
     }
     let mut queue = queue(home, &mark.token)?;
-    if carried {
-        if let Some(harness) = mark.extra.get("resultsHarness").and_then(Value::as_str) {
-            let path = crate::acp::results::file(home, harness, &mark.conversation);
+    if let Some(harness) = mark.extra.get("resultsHarness").and_then(Value::as_str) {
+        use crate::acp::results;
+        let path = results::file(home, harness, &mark.conversation);
+        if carried {
             let takes = mark.extra.get("takesCommandResults") == Some(&Value::Bool(true));
-            crate::acp::results::moved(&path, &mark.queue, takes)?;
+            results::moved(&path, &mark.queue, takes)?;
+        } else {
+            let saved: Vec<_> = mark
+                .queue
+                .iter()
+                .filter(|e| results::result(e))
+                .cloned()
+                .collect();
+            results::import(&path, &saved)?;
         }
+    }
+    if carried {
         queue.messages.retain(|held| !holds(&mark.queue, held));
     } else {
         queue.messages = joined(&mark.queue, &queue.messages);

@@ -2450,12 +2450,9 @@ impl AcpDriver {
         }
         if matches!(
             kind,
-            "agent_message_chunk"
-                | "agent_thought_chunk"
-                | "tool_call"
-                | "tool_call_update"
-                | "plan"
+            "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "plan"
         ) {
+            // A tool update alone can belong to a cancelled turn.
             self.confirm_initial(out);
         }
         match kind {

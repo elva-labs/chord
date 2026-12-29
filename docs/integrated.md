@@ -1229,8 +1229,11 @@ The queue also carries [ACP command results](#commands-the-user-runs)
 when the destination says it understands them. The destination keeps
 them under the conversation it placed before it acknowledges the queue.
 Taking the same claim in again adds nothing. Undoing the move leaves the
-results on the source. When an older destination cannot take them, the
-source keeps them with a warning in the conversation.
+results on the source. Starting here again after the destination deleted
+the session restores both the messages and the results. When an older
+destination cannot take them, the source keeps them with a warning in
+the conversation. On Unix, only the user can read or write the saved
+queues and the copies Chord makes for a move.
 
 A message that is still `held` on the source once the session is on another
 machine becomes `refused`, so that its phone says that it was not sent. This
@@ -1890,14 +1893,23 @@ Chord saves each ACP result with its conversation before it tells the
 window the command ended. An idle stop, a quit or a crash leaves unsent
 results for the next run. Offered results start a turn once the agent is
 ready. Typed results still wait for a message. The thread shows the saved
-commands even before the agent has them in its history.
+commands even before the agent has them in its history. Chord keeps up
+to 64 KiB of saved results per conversation, including the space taken
+by encoding them. It replaces the oldest output first with a line that
+tells the user and the agent the output was not kept. A move whose
+messages leave too little room for the results carries that line too.
+Chord sets an unreadable queue of results aside, tells the thread once
+where it went and starts a fresh queue.
 
 Just before finishing the line that sends the prompt, Chord marks the
 results as sent. A failed write puts them back in the queue. The agent's
 answer or its first work on a turn confirms receipt of the opening prompt.
-A message sent into a running turn needs its own acknowledgement. When
-delivery remains uncertain, the thread keeps a warning with the command
-and Chord does not send the result again.
+A message sent into a running turn needs its own acknowledgement.
+A command in the agent's history also confirms receipt. Chord waits
+while the prompt is open. When delivery remains uncertain after it
+closes, the thread shows a warning beside the command at the time it
+ran. Chord does not send the result again. It clears the warning on
+confirmation, when the conversation moves on or after seven days.
 
 Chord reads a command from a recorded prompt only when the heading and
 the result both parse. Other text stays in the user’s message. When

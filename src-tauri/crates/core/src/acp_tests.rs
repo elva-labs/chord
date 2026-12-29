@@ -4062,3 +4062,170 @@ fn an_agent_answering_the_prompt_confirms_receipt_before_the_turn_ends() {
     let out = driver.read(r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"late"}}"#);
     assert!(!out.events.iter().any(|e| matches!(e, Event::Notice { .. })));
 }
+
+fn saved_driver(home: &Path) -> AcpDriver {
+    let env = HashMap::new();
+    let mut launch = launch(&env);
+    launch.home = Some(home);
+    let mut driver = AcpDriver::new(&ANTIGRAVITY, &launch);
+    open(&mut driver);
+    driver
+}
+
+#[test]
+fn an_open_prompt_does_not_warn_and_transcript_receipt_clears_the_reservation() {
+    let home = crate::scratch::Scratch::new("acp-receipt");
+    let path = results::file(&home, ANTIGRAVITY.name, "s");
+    let mut driver = saved_driver(&home);
+    driver.ran("c1", &command_result(false)).unwrap();
+    let line = driver.message("m1", "explain", &[]).unwrap();
+    driver.before_prompt().unwrap()(&mut Vec::new()).unwrap();
+    let now = results::with_history(&path, Ok(Default::default())).unwrap();
+    assert_eq!(now.items.len(), 1);
+    assert!(matches!(now.items[0].event, Event::Command { .. }));
+    drop(driver);
+
+    let req: Value = serde_json::from_str(&line).unwrap();
+    let updates =
+        [json!({"sessionUpdate":"user_message_chunk","content":req["params"]["prompt"][0]})];
+    let own = crate::manifest_records::replayed(crate::adapter::test_registry(), &updates, false);
+    let history = results::with_history(&path, Ok(own)).unwrap();
+    assert_eq!(
+        history
+            .items
+            .iter()
+            .filter(|s| matches!(s.event, Event::Command { .. }))
+            .count(),
+        1
+    );
+    assert!(!history
+        .items
+        .iter()
+        .any(|s| matches!(s.event, Event::Notice { .. })));
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_warning_stands_by_its_command_until_the_conversation_moves_on_or_it_expires() {
+    use crate::integrated::{History, Said};
+    let home = crate::scratch::Scratch::new("acp-warning");
+    let path = results::file(&home, ANTIGRAVITY.name, "s");
+    let mut driver = saved_driver(&home);
+    driver.ran("c1", &command_result(true)).unwrap();
+    driver.command_turn(None).unwrap();
+    driver.before_prompt().unwrap()(&mut Vec::new()).unwrap();
+    drop(driver);
+    let mut entry = results::load(&path).unwrap().pop().unwrap();
+    let at = entry["at"].as_u64().unwrap();
+    let later = |event| Said {
+        at: at + 1,
+        model: None,
+        event,
+    };
+    let history = |event| {
+        results::with_history(
+            &path,
+            Ok(History {
+                items: vec![later(event)],
+                cut: false,
+            }),
+        )
+        .unwrap()
+    };
+    let thread = history(Event::ReadsOnly { on: true });
+    assert!(matches!(thread.items[0].event, Event::Command { .. }));
+    assert!(matches!(thread.items[1].event, Event::Notice { .. }));
+    assert!(matches!(thread.items[2].event, Event::ReadsOnly { .. }));
+    assert_eq!(
+        history(Event::message("later", MessageState::Sent, None))
+            .items
+            .len(),
+        1
+    );
+    assert!(!path.exists());
+    results::import(&path, std::slice::from_ref(&entry)).unwrap();
+    let mut again = saved_driver(&home);
+    again.message("m2", "go on", &[]).unwrap();
+    again.read(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#);
+    assert!(!path.exists());
+    entry["warnedAt"] = 1.into();
+    results::import(&path, &[entry]).unwrap();
+    assert!(results::load(&path).unwrap().is_empty());
+}
+
+#[test]
+fn unreadable_results_are_set_aside_once_and_the_next_command_goes() {
+    let home = crate::scratch::Scratch::new("acp-unreadable");
+    let path = results::file(&home, ANTIGRAVITY.name, "s");
+    let mut driver = saved_driver(&home);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "[{").unwrap();
+    driver.ran("c1", &command_result(false)).unwrap();
+    let history = || results::with_history(&path, Ok(Default::default())).unwrap();
+    let first = history();
+    assert!(first.items.iter().any(
+        |s| matches!(&s.event, Event::Notice {message,..} if message.contains("unreadable-"))
+    ));
+    assert!(!history()
+        .items
+        .iter()
+        .any(|s| matches!(s.event, Event::Notice { .. })));
+    let aside = std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .find(|f| f.file_name().to_string_lossy().contains("unreadable-"))
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(aside.path()).unwrap(), "[{");
+    assert!(driver
+        .message("m1", "explain", &[])
+        .unwrap()
+        .contains("check-build"));
+}
+
+#[test]
+fn the_oldest_output_is_replaced_in_the_file_thread_and_prompt() {
+    let home = crate::scratch::Scratch::new("acp-budget");
+    let path = results::file(&home, ANTIGRAVITY.name, "s");
+    let mut driver = saved_driver(&home);
+    let big = "\u{1b}[32mok\u{1b}[0m \"a\\b\"\n".repeat(1_200);
+    let mut ran = command_result(false);
+    ran.stdout = &big;
+    for n in 0..20 {
+        driver.ran(&format!("c{n}"), &ran).unwrap();
+    }
+    assert!(std::fs::metadata(&path).unwrap().len() <= results::KEEP as u64);
+    let history = results::with_history(&path, Ok(Default::default())).unwrap();
+    assert!(
+        matches!(&history.items[0].event, Event::Command { output: Some(out), .. } if out.contains("output was not kept"))
+    );
+    let req: Value = serde_json::from_str(&driver.message("m", "explain", &[]).unwrap()).unwrap();
+    let blocks = &req["params"]["prompt"];
+    assert!(blocks[0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("output was not kept"));
+    assert!(blocks[19]["text"].as_str().unwrap().contains("[32mok"));
+    assert_eq!(blocks[20]["text"], "explain");
+}
+
+#[test]
+fn a_late_tool_update_cannot_confirm_the_next_prompt_before_a_failed_write() {
+    let home = crate::scratch::Scratch::new("acp-late-result");
+    let mut driver = saved_driver(&home);
+    driver.message("m1", "hello", &[]).unwrap();
+    driver.ran("c1", &command_result(false)).unwrap();
+    driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"cancelled"},"id":3}"#);
+    driver.message("m2", "next", &[]).unwrap();
+    let before = driver.before_prompt().unwrap();
+    update(
+        &mut driver,
+        r#"{"sessionUpdate":"tool_call_update","toolCallId":"old","status":"failed"}"#,
+    );
+    assert!(driver.pending_commands());
+    assert!(before(&mut &mut [][..]).is_err());
+    drop(driver);
+    assert!(saved_driver(&home)
+        .message("m3", "retry", &[])
+        .unwrap()
+        .contains("check-build"));
+}
