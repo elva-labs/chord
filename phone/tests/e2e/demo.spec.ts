@@ -14,6 +14,11 @@ async function strip(page: Page, top = 50) {
   await leave.click({ trial: true });
 }
 
+/** Waits out the moment in which the approvals sheet takes no answer. */
+async function settled(page: Page) {
+  await expect(page.getByTestId("run-sheet")).toHaveAttribute("data-armed", "");
+}
+
 async function scan(page: Page) {
   await expect(page.getByTestId("welcome")).toBeVisible();
   await expect(page.getByTestId("demo-strip")).toHaveCount(0);
@@ -80,7 +85,7 @@ for (const width of [360, 412]) for (const scheme of ["light", "dark"] as const)
       expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBeLessThanOrEqual(12);
       const calls = await record(page);
       await tap("try-demo");
-      await expect(id("session-row")).toHaveCount(5);
+      await expect(id("session-row")).toHaveCount(6);
       await expect(id("machine-chip")).toHaveText("Sample computer");
       await strip(page);
       await shot(page, "list");
@@ -100,6 +105,21 @@ for (const width of [360, 412]) for (const scheme of ["light", "dark"] as const)
       await tap("choice-allow");
       await expect(page.getByText(/All 42 tests pass/)).toBeVisible();
       await shot(page, "allowed");
+      await tap("back");
+      await row(page, "share").click();
+      await expect(id("run-line")).toContainText("Waits for you");
+      await strip(page);
+      await shot(page, "team");
+      await tap("approval-waits");
+      await expect(id("run-sheet")).toContainText("Check it on every visit.");
+      await strip(page);
+      await shot(page, "approval");
+      await settled(page);
+      await tap("approval-allow");
+      await expect(id("run-sheet")).toHaveCount(0);
+      await expect(page.getByText(/The Reviewer approved the change in round 4/)).toBeVisible();
+      await expect(id("run-line")).toContainText("Handed over");
+      await shot(page, "handed-over");
       await tap("back");
       await expect(id("needs-you")).toHaveCount(0);
       await shot(page, "both-answered");
@@ -229,6 +249,34 @@ for (const width of [360, 412]) for (const scheme of ["light", "dark"] as const)
   });
 }
 
+test("the sample's approval can be waived with a reason, and Leave works over the sheet", async ({ page }) => {
+  await installFakePhone(page, { insets });
+  await page.goto("/");
+  const id = (name: string) => page.getByTestId(name);
+  await expect(id("try-demo")).toBeVisible();
+  const calls = await record(page);
+  await id("try-demo").click();
+  await row(page, "share").click();
+  await id("approval-waits").click();
+  await expect(id("run-sheet")).toContainText("Check it on every visit.");
+  await settled(page);
+  await id("approval-waive").click();
+  await id("waive-reason").fill("Good enough for a first version");
+  await strip(page);
+  await settled(page);
+  await id("waive-send").click();
+  await expect(id("run-sheet")).toHaveCount(0);
+  await expect(page.getByText(/handed over without the Reviewer's approval/)).toBeVisible();
+  await id("run-line").click();
+  await expect(id("run-sheet")).toContainText("Waived by you");
+  expect(await calls.jsonValue()).toEqual([]);
+  await id("leave-demo").click();
+  await expect(id("welcome")).toBeVisible();
+  await id("try-demo").click();
+  await row(page, "share").click();
+  await expect(id("approval-waits")).toBeVisible();
+});
+
 test("a paired phone has no demo entry", async ({ page }) => {
   await installFakePhone(page, { sessions: { inAccount: true, relay: { state: "connected" }, machines: [], sessions: [] } });
   await page.goto("/");
@@ -284,7 +332,7 @@ test("short screen starts the list and Welcome at the top", async ({ page }) => 
   };
   await bottom();
   await id("try-demo").click();
-  await expect(id("session-row")).toHaveCount(5);
+  await expect(id("session-row")).toHaveCount(6);
   await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
   for (const name of ["settings-button", "view-button"]) {
     expect((await id(name).boundingBox())!.y).toBeGreaterThanOrEqual(64);
