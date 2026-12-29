@@ -1,4 +1,7 @@
 import type { ApprovalSummary, ListedSession, PhoneApproval, PhoneApprovals, SessionsList, TeamRunSummary, WaitingApproval } from "../src/phone";
+import type { IntegratedEventBody } from "../src/core";
+import { relaySnapshot, said } from "./conversations";
+import type { FakeConversation } from "./e2e/fake";
 import { machine, NOW, session, STUDIO } from "./lists";
 
 /** A team's run, as the approved mockup draws it: a plan with one
@@ -70,4 +73,22 @@ export function teamRows(of: TeamRunSummary, members: Record<string, { running?:
 
 export function teamList(of: TeamRunSummary, members?: Parameters<typeof teamRows>[1], lead?: Partial<ListedSession>): SessionsList {
   return { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio", { phoneApprovals: true })], sessions: teamRows(of, members, lead) };
+}
+
+/** The lead's conversation, with its turn over unless `turn`. */
+export function teamConversation(of: TeamRunSummary, over: Partial<FakeConversation> = {}, { turn = false, steps = false } = {}): FakeConversation {
+  const text = (block: string, words: string): IntegratedEventBody => ({ type: "text", block, parent: null, text: words, done: true });
+  const events: IntegratedEventBody[] = [
+    said("m1", "Sign people out of the other devices when they change their password."),
+    { type: "turnStarted", messages: ["m1"] },
+    text("b1", "I'll plan it, have the plan approved, then give it to the Developer."),
+    ...(steps ? [{ type: "plan", call: null, parent: null, text: null, steps: [{ text: "Plan the change", status: "done" }, { text: "Have the change approved", status: "active" }] } as IntegratedEventBody] : []),
+    text("b2", "The Reviewer has asked for changes three times, so its approval is yours to settle. The change is not handed over until you do."),
+    ...(turn ? [] : [{ type: "turnEnded", outcome: "done", error: null, totalCostUsd: null, durationMs: 60_000, usage: null } as IntegratedEventBody]),
+  ];
+  return {
+    snapshot: { ...relaySnapshot(turn), instance: "host" }, approvals: detail(of),
+    history: { cut: false, items: events.map((event, n) => ({ at: NOW - 30 * 60_000 + n * 60_000, event, ...(event.type === "turnStarted" ? { model: "opus" } : {}) })) },
+    ...over,
+  };
 }
