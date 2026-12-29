@@ -16,6 +16,7 @@
   import { tabWithin } from "$lib/tabStops";
   import AccountGlyph from "./AccountGlyph.svelte";
   import AccountPicture from "./AccountPicture.svelte";
+  import { windowDialog } from "$lib/windowDialogs.svelte";
 
   /**
    * The choice syncing waits on when this machine and the account both
@@ -144,6 +145,7 @@
     aria-labelledby="join-title"
     tabindex="-1"
     {onkeydown}
+    {@attach windowDialog(closeJoining)}
     {@attach fromAction(coversBrowser)}
     data-card
     data-page={current}

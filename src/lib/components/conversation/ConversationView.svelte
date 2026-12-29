@@ -106,7 +106,7 @@
   import { tick, untrack, type Snippet } from "svelte";
   import { agentHeld, enterReview, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import { switches } from "$lib/switches.svelte";
-  import { chats, isChatsFolder, lookAgain } from "$lib/chats.svelte";
+  import { chats, isChat, isChatsFolder, lookAgain } from "$lib/chats.svelte";
   import { shareCaller } from "$lib/stepCaller";
 
   /**
@@ -538,7 +538,9 @@
       : session.status === "starting"
       ? `Starting ${agent}…`
       : session.resumedFrom === null
-        ? session.workflow === null
+        ? isChat(session)
+          ? `A chat with ${agent}, outside any project${session.workflow === null ? "." : `, following ${session.workflow.name}. It directs; ${stepsGist(session.workflow)}.`}`
+        : session.workflow === null
           ? `A new ${agent} session in ${projectLabel(session.project)}, with your login, settings, hooks and tools.`
           : `A new ${agent} session in ${projectLabel(session.project)}, following ${session.workflow.name}. It directs; ${stepsGist(session.workflow)}.`
         : conversation.earlier === "read"

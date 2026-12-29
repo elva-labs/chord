@@ -209,6 +209,13 @@ test("opens a linked image over the window and leaves a link to the web closed",
   await expect(page.getByTestId("media-stack")).toBeVisible();
   await expect(inner.locator("#page")).toHaveText("Shots");
 
+  // Close puts it away too, and not the viewer behind it.
+  await inner.locator("#full").click();
+  await expect(opened).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+w");
+  await expect(opened).toHaveCount(0);
+  await expect(page.getByTestId("media-stack")).toBeVisible();
+
   // A link to the web goes nowhere, and says so.
   await inner.locator("#web").click();
   await expect(page.getByTestId("media-page-missed")).toContainText(

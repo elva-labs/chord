@@ -22,6 +22,7 @@
   import type { ManifestCommands } from "$lib/core";
   import { ANSWER_KEY } from "$lib/thread";
   import { shorten } from "$lib/paths";
+  import { windowDialog } from "$lib/windowDialogs.svelte";
 
   /**
    * An agent's ask to change the settings, in the place over the window
@@ -70,6 +71,11 @@
   function answered(answer: () => void) {
     answer();
     giveBack();
+  }
+
+  /** Don't allow, once the card takes an answer. */
+  function decline() {
+    if (armed) answered(declineChange);
   }
 
   const choices: AskChoice[] = [
@@ -133,7 +139,7 @@
 
 {#if ask !== null}
   {#key ask}
-    <div class="over" bind:this={over} data-card {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)} {@attach escapeGivesBack}>
+    <div class="over" bind:this={over} data-card {@attach windowDialog(decline, { floats: true })} {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)} {@attach escapeGivesBack}>
       <AskCard
         class="floating"
         role="alertdialog"

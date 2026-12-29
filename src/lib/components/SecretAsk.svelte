@@ -10,6 +10,7 @@
   import SecretCard from "$lib/components/SecretCard.svelte";
   import Plain from "$lib/components/conversation/Plain.svelte";
   import { SETTLE } from "$lib/components/AskChoices.svelte";
+  import { windowDialog } from "$lib/windowDialogs.svelte";
 
   /**
    * An agent's ask for a secret, over the window: for a session in a
@@ -26,6 +27,7 @@
 
   let over = $state<HTMLDivElement | null>(null);
   const giveBack = keepsKeyboard(() => shown?.request.id, () => over);
+  let card = $state<SecretCard | null>(null);
 
   let armed = $state(false);
   let settling: ReturnType<typeof setTimeout> | null = null;
@@ -49,8 +51,9 @@
 
 {#if shown !== null}
   {#key shown.request.id}
-    <div class="over" bind:this={over} data-card {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)} {@attach escapeGivesBack}>
+    <div class="over" bind:this={over} data-card {@attach windowDialog(() => card?.decline(), { floats: true })} {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)} {@attach escapeGivesBack}>
       <SecretCard
+        bind:this={card}
         ask={shown}
         who={askerName(shown)}
         {armed}

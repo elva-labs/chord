@@ -1,14 +1,16 @@
 <script lang="ts">
+  import { getContext } from "svelte";
   import type { TextPart, ToolCall } from "$lib/conversation.svelte";
   import { openFolds, toggle } from "$lib/folds";
-  import { workSummary } from "$lib/thread";
+  import { workSummary, type Wait } from "$lib/thread";
   import Icon from "./Icon.svelte";
   import Step from "./Step.svelte";
 
   /**
    * What the agent did between two things it said, folded into one line:
    * how long it worked and what came of it. Opened, the steps one per row.
-   * The line counts the time while the work goes on.
+   * The line counts the time while the work goes on, and stands still
+   * while the agent waits for the user's answer.
    */
   interface Props {
     parts: (ToolCall | TextPart)[];
@@ -25,11 +27,15 @@
   let open = $derived(folds().has(fold));
   let now = $state(Date.now());
 
-  let summary = $derived(workSummary(parts, now, review));
+  /** What the agent asked the user, given by the thread. */
+  const waits = getContext<(() => Wait[]) | undefined>("thread-waits");
+
+  let summary = $derived(workSummary(parts, now, review, waits?.()));
 
   $effect(() => {
     if (!summary.running) return;
     now = Date.now();
+    if (summary.waiting) return;
     const timer = setInterval(() => (now = Date.now()), 1000);
     return () => clearInterval(timer);
   });
@@ -38,7 +44,7 @@
 <div class={["fold", { open }]} data-testid="work">
   <button class="line" tabindex="-1" data-thread-item onclick={() => toggle(folds(), fold)} aria-expanded={open} data-testid="work-line">
     <span class="chev"><Icon name="chev" size={12} /></span>
-    <span class={["head", { running: summary.running }]}>{summary.head}{summary.detail ? "," : ""}</span>
+    <span class={["head", { running: summary.running && !summary.waiting }]}>{summary.head}{summary.detail ? "," : ""}</span>
     {#if summary.detail}<span class="detail">{summary.detail}</span>{/if}
   </button>
   {#if open}

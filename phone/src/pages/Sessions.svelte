@@ -152,7 +152,10 @@
         {#if notice.retry}<button class="btn" onclick={notice.retry}>Try again</button>{/if}
       </div>
     {/if}
-    <div class="viewlabel">{view.group === "needs" ? "Needs you first" : "By project"}</div>
+    <!-- The Needs you heading says it where it stands. -->
+    {#if view.group !== "needs" || !shown?.needs.length}
+      <div class="viewlabel" data-testid="view-label">{view.group === "needs" ? "Needs you first" : "By project"}</div>
+    {/if}
 
     {#if shown !== null}
       {#if shown.relay !== null}

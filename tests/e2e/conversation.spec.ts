@@ -242,6 +242,22 @@ test.describe("an integrated session", () => {
     expect(line.y + line.height).toBeLessThanOrEqual(said.y);
   });
 
+  test("counts no time as work while it waits for the user's answer", async ({ page }) => {
+    await openIntegrated(page);
+    await agent(
+      page,
+      `f.send("${H}", crypto.randomUUID(), "go"); f.startTurn("${H}");
+       const c = f.startTool("${H}", "Bash", { command: "ls" }, { kind: "command" });
+       f.ask("${H}", "Bash", { command: "ls" }, { call: c });`,
+    );
+    const head = page.getByTestId("work-line").locator(".head");
+    await expect(page.getByTestId("now")).toHaveText("Waiting for your answer");
+    await expect(head).not.toHaveClass(/running/);
+    await page.getByRole("button", { name: /Allow once/ }).click();
+    await expect(page.getByTestId("now")).toHaveText("Running ls");
+    await expect(head).toHaveClass(/running/);
+  });
+
   test("grows streaming text in place and says what the agent does meanwhile", async ({ page }) => {
     await openIntegrated(page);
     await agent(page, `f.send("${H}", crypto.randomUUID(), "go"); f.startTurn("${H}"); f.startTool("${H}", "Bash", { command: "cargo build" }, { kind: "command" });`);
@@ -4468,4 +4484,19 @@ test("says above the next message that Claude Code started again to compact wher
   const made = await calls(page);
   expect(made.filter((call) => call.method === "stop")).toEqual([{ method: "stop", id: H }]);
   expect(made.filter((call) => call.method === "send").at(-1)).toMatchObject({ id: "int-2", text: "next" });
+});
+
+test("the zoom shortcuts do nothing and say nothing with a conversation on screen", async ({ page }) => {
+  await openIntegrated(page);
+  const readout = page.getByTestId("flash-readout");
+  await readout.evaluate((el) => {
+    const said: string[] = [];
+    (window as unknown as { __said: string[] }).__said = said;
+    new MutationObserver(() => said.push(el.textContent ?? "")).observe(el, { childList: true, characterData: true, subtree: true });
+  });
+  for (const key of ["=", "-", "0"]) await page.keyboard.press(`ControlOrMeta+${key}`);
+  // A word that does come is the only one there was.
+  await page.keyboard.press("ControlOrMeta+.");
+  await expect(readout).toHaveText("Nothing else needs you");
+  expect(await page.evaluate(() => (window as unknown as { __said: string[] }).__said)).toEqual(["Nothing else needs you"]);
 });

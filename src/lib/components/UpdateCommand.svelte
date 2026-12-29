@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * The commands that update Chord on a machine, to run there: each in
+   * The commands that put or update Chord on a machine, to run there: each in
    * full, in the code font, with a copy button in its corner, and where
    * there is more than one, which to run when above it.
    */

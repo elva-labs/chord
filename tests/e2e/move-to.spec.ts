@@ -395,6 +395,33 @@ test("a turn ends first, and Move now interrupts it", async ({ page }) => {
   expect((await calls(page, "sessionHold")).some(([, , request]) => (request as { now?: boolean }).now)).toBe(true);
 });
 
+test("a row that gets a second line never lies over the next", async ({ page }) => {
+  await setup(page, "running");
+  await set(page, { __waitForMove: true });
+  const slots = page.locator("section[data-pane='sessions'] .row-slot");
+  await expect(slots).toHaveCount(2);
+  // Every way a row is set moving, by the frames it is given: one that
+  // starts above its place lies over the row there.
+  await page.evaluate(() => {
+    const seen = window as unknown as { __above: number[] };
+    seen.__above = [];
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (frames, options) {
+      if (this.matches("section[data-pane='sessions'] .row-slot"))
+        for (const [, up] of JSON.stringify(frames).matchAll(/translateY\((-[\d.]+)px\)/g)) seen.__above.push(Number(up));
+      return animate.call(this, frames, options);
+    };
+  });
+  const top = async () => (await slots.nth(1).boundingBox())!.y;
+  const before = await top();
+  await moveToJuniper(page);
+  await expect(page.getByTestId("session-move")).toHaveText("Moves to Juniper when it is done");
+  await expect.poll(top).toBeGreaterThan(before + 10);
+  const [above, below] = [(await slots.nth(0).boundingBox())!, (await slots.nth(1).boundingBox())!];
+  expect(above.y + above.height).toBeLessThanOrEqual(below.y + 1);
+  expect((await page.evaluate(() => (window as unknown as { __above: number[] }).__above)).filter((far) => far < -1)).toEqual([]);
+});
+
 test("one that could not move is here still, and can be sent again", async ({ page }) => {
   await setup(page);
   await set(page, { __takenIn: { state: "ended", outcome: { outcome: "failed", step: "files", reason: "No space left", left: null } } });
