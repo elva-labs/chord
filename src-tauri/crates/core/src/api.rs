@@ -5572,9 +5572,18 @@ impl Core {
                 .is_some_and(|home| crate::chats::path(home) == std::path::Path::new(&p.path))
         });
         let mut held = self.sessions_held.projects.lock().expect("held projects");
-        if *held != projects {
-            *held = projects;
-            crate::events::emit(&self.sink, crate::sessions_held::PROJECTS_HELD, &*held);
+        if *held == projects {
+            return;
+        }
+        *held = projects;
+        crate::events::emit(&self.sink, crate::sessions_held::PROJECTS_HELD, &*held);
+        let adopted = self
+            .sessions_held
+            .window_tells()
+            .then(|| held.iter().map(|p| p.path.clone()).collect::<Vec<_>>());
+        drop(held);
+        if let Some(paths) = adopted {
+            self.phone_adopted(&paths);
         }
     }
 

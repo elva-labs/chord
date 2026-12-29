@@ -15,6 +15,7 @@ pub(super) struct Starts {
     before_send: std::sync::OnceLock<fn(&Core)>,
     removed: Mutex<std::collections::HashSet<String>>,
     peers: Mutex<Option<crate::relay_host::Peers>>,
+    listings: project_jobs::Listings,
     host: std::sync::OnceLock<std::sync::Weak<Core>>,
     picks: Mutex<Picks>,
     awaiting_window: Mutex<std::collections::HashSet<String>>,
@@ -199,9 +200,9 @@ impl Core {
         *self.phone_starts.picks.lock().expect("project picks") = Picks { accounts, profiles };
     }
 
-    fn phone_folders(&self) -> Result<Vec<PathBuf>, String> {
-        let home = self.home().ok_or("No home directory.")?;
-        let chats = dunce::canonicalize(crate::chats::path(home)).ok();
+    // Keep reports separate from disk checks. Listing one place must not
+    // probe projects inside another place that needs permission.
+    fn reported_folders(&self) -> Result<Vec<PathBuf>, String> {
         // A window can report sessions even when its plugin report failed.
         let mut folders = if !self.daemon && self.sessions_held.window_tells() {
             self.projects_held()
@@ -211,16 +212,6 @@ impl Core {
         } else {
             self.open_projects()
         };
-        for path in self
-            .phone_opened_projects()
-            .unwrap_or_default()
-            .into_iter()
-            .map(PathBuf::from)
-        {
-            if !folders.contains(&path) {
-                folders.push(path);
-            }
-        }
         if self.daemon {
             let data = self.session_store_get()?.data;
             folders.extend(data.mine.into_keys().map(PathBuf::from));
@@ -233,17 +224,24 @@ impl Core {
             folders.sort();
             folders.dedup();
         }
-        Ok(folders
-            .into_iter()
-            .filter(|folder| folder.is_absolute())
-            .filter(|folder| {
-                !folder.starts_with(crate::chats::path(home))
-                    && folder.is_dir()
-                    && dunce::canonicalize(folder).is_ok_and(|path| {
-                        !chats.as_ref().is_some_and(|root| path.starts_with(root))
-                    })
-            })
-            .collect())
+        folders.retain(|p| p.is_absolute());
+        Ok(folders)
+    }
+
+    fn phone_folders(&self) -> Result<Vec<PathBuf>, String> {
+        let home = self.home().ok_or("No home directory.")?;
+        let private = project_jobs::Private::new(home);
+        let pending = self.phone_opened_projects().unwrap_or_default();
+        let mut folders = self.reported_folders()?;
+        for path in pending.into_iter().map(PathBuf::from) {
+            if !folders.contains(&path) {
+                folders.push(path);
+            }
+        }
+        folders.retain(|folder| {
+            folder.is_dir() && dunce::canonicalize(folder).is_ok_and(|p| !private.contains(&p))
+        });
+        Ok(folders)
     }
 
     fn phone_defaults(&self) -> Result<Settings, String> {
@@ -453,15 +451,24 @@ impl Core {
                 release();
                 return Err("The project folder changed.".into());
             }
+            if job.existing() {
+                job.review(self, harness, needs_trust)
+                    .inspect_err(|_| release())?;
+            }
             if needs_trust {
-                if !job.confirmed && job.made_with_settings(self) {
+                if !job.existing() && !job.confirmed && job.made_with_settings(self) {
                     release();
                     return Err("Review folder trust on this computer first.".into());
                 }
                 access()?;
-                self.integrated_trust(&agent, &folder, config.as_deref(), Some(&folder))
+                let expected = (!job.existing()).then_some(folder.as_path());
+                self.integrated_trust(&agent, &folder, config.as_deref(), expected)
                     .inspect_err(|_| release())?;
             }
+        }
+        if let Some(job) = created.filter(|j| j.existing()) {
+            job.review(self, harness, false)
+                .inspect_err(|_| release())?;
         }
         access()?;
         let started = self
