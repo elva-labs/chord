@@ -720,6 +720,46 @@ describe("a session that went", () => {
       expect(resumed).not.toHaveBeenCalled();
     });
 
+    it("does not pull a new live view home while the next departure waits to be listed", async () => {
+      close(live.key);
+      await vi.advanceTimersByTimeAsync(0);
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      fake.sessionHold.mockImplementationOnce(async () => ({ state: "held" }))
+        .mockImplementationOnce(async () => ({ state: "moved" }));
+      const next = moveTo(token, "d2");
+      await settled();
+      expect(await next).toBe(true);
+      expect(sending.sent[token].at).toBeNull();
+      const opened = create(live.project, "conv", "claude-code", null, null, null, null, undefined, "integrated");
+      opened.token = token;
+      sessions.active = opened.key;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sessions.active).toBe(opened.key);
+      expect(resumed).not.toHaveBeenCalled();
+
+      chordAccount.overview.movedAway = [away({ at: T0 + 500 })];
+      await vi.advanceTimersByTimeAsync(0);
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resumed).toHaveBeenCalledExactlyOnceWith(row.key);
+    });
+
+    it("forgets a pending return when its live row closes", async () => {
+      fake.accountMovedHere.mockRejectedValueOnce(new Error("unavailable"));
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      close(live.key);
+      await vi.advanceTimersByTimeAsync(0);
+      const opened = create(live.project, "conv", "claude-code", null, null, null, null, undefined, "integrated");
+      opened.token = token;
+      sessions.active = opened.key;
+      await settled();
+      expect(fake.accountMovedHere).toHaveBeenCalledOnce();
+      expect(sessions.active).toBe(opened.key);
+      expect(resumed).not.toHaveBeenCalled();
+    });
+
     it("leaves a fresh transfer to open the placed conversation", async () => {
       listed = [{ token, here: true } as MovedHere];
       chordAccount.overview.movedAway = [];

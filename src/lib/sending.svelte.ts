@@ -114,7 +114,10 @@ export function followSent(): () => void {
     // Undo on the other computer reaches this window through the account.
     // A saved move with a date was already confirmed before this window
     // opened. Its return may be in the first overview we hear.
-    const away = new Set(Object.keys(sending.sent).filter(token => sending.sent[token]?.at != null));
+    const away = new Map<string, { at: number; live?: string }>();
+    for (const [token, sent] of Object.entries(sending.sent)) {
+      if (sent?.at != null) away.set(token, { at: sent.at });
+    }
     $effect(() => {
       const { loaded, signedIn, sync, movedAway } = chordAccount.overview;
       if (!signedIn) {
@@ -122,19 +125,30 @@ export function followSent(): () => void {
         return;
       }
       if (!movedAway || sync.state !== "running") return;
-      const back = new Set(away);
+      const back = new Set(away.keys());
       for (const move of movedAway) {
-        back.delete(move.token);
-        if (move.stage === "done" && !move.deleted) away.add(move.token);
-        else away.delete(move.token);
+        const { token, at } = move;
+        back.delete(token);
+        if (move.stage !== "done" || move.deleted) {
+          away.delete(token);
+          continue;
+        }
+        const last = away.get(token);
+        const live = liveThere(token)?.key ?? (last?.at === at ? last.live : undefined);
+        away.set(token, { at, live });
       }
       for (const token of back) {
-        // The local project and the remote project reopen separately.
-        if (movingHere(token) || !rowHere(token) || !liveThere(token)) back.delete(token);
-        else if (moving(token)) {
+        // The projects reopen separately. Wait for the first live row,
+        // but never apply its return to a later row with the same token.
+        const move = away.get(token)!;
+        const live = liveThere(token)?.key;
+        if (moving(token) || sending.sent[token]?.at === null || (move.live && move.live !== live)) {
           away.delete(token);
           back.delete(token);
+          continue;
         }
+        move.live = live;
+        if (movingHere(token) || !rowHere(token) || !live) back.delete(token);
       }
       if (!back.size) return;
       // A new transfer also clears the old home. Its arrival opens the
