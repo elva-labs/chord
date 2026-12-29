@@ -1861,12 +1861,19 @@ What runs is what the sheet shows. If the folder or the offer changes
 while it is open, the sheet says so and the button reads **Look again**.
 That shows the command as it is offered now, to be pressed anew. The sheet
 also says when the session is limited to reading or planning, which does
-not hold the command, and when the same command is already running.
+not hold the command, and when the same command is already running or
+waiting.
 
 While the computer is asleep or away the marks stay, and the sheet says
 why nothing can run. For this the phone keeps the latest offers of the
 session, up to 32 KiB, sealed with the [drafts](#outgoing-messages).
-Signing out clears them, with the runs started from the phone.
+Signing out clears them, with the runs started from the phone. They are
+also cleared when the computer reports that the session was removed, when
+an account listing no longer has the computer, and when the computer stops
+advertising the support. A computer that is only away clears nothing.
+
+Commands that did not run are cleared with a removed session or computer.
+A run whose end is not known is kept until it is known, or for 30 days.
 
 A command that was started has a row in the conversation:
 
@@ -1877,8 +1884,10 @@ A command that was started has a row in the conversation:
 | Running | The output shows as it comes. **Stop** ends the command. |
 | Running, nothing new for 1 min | The phone has heard no output for that long. If the command waits for somebody, that is on the computer. |
 | Was running when the computer went away | Its state is read again once the computer is back. |
+| Asking the computer | The computer has the command. The phone is asking how it stands and asks again until it hears. |
+| The computer got this | It went away before it said how the command stands. The phone asks once it is back. |
 | Not known if it started | The reply was lost. The phone [asks the computer](#checking-a-run) and sends nothing again. |
-| Not run | The reason follows. The command stays until **Remove**. |
+| Not run | The reason follows. The command stays until **Remove**, or until the same command is run again. |
 | The computer can't tell whether it ran | It may have run. Check before running it again. |
 
 **Run again** opens the sheet for a new run where another try can help and
