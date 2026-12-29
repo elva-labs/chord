@@ -154,7 +154,7 @@ test("the palette's new session asks which agent it works as, starts as the one 
   await expect(as.getByTestId("palette-detail")).toHaveText("No agent");
   await expect(page.getByTestId("palette-field")).toHaveAttribute(
     "placeholder",
-    "Enter starts it, or type an agent, team, harness or account",
+    "Enter starts it, or type to change",
   );
 
   await as.click();
@@ -188,7 +188,7 @@ test("the palette's new session asks which agent it works as, starts as the one 
   await page.keyboard.type("new session");
   await page.keyboard.press("Enter");
   await expect(page.locator("[data-testid='palette-row'][data-kind='ready'] [data-testid='palette-detail']")).toHaveText(
-    "Claude Code · Reviewer",
+    "Claude Code · in Chord · Reviewer",
   );
   await expect(as.getByTestId("palette-detail")).toHaveText("Reviewer");
   await expect(as.getByTestId("palette-end")).toHaveText("last picked");

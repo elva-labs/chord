@@ -258,8 +258,7 @@ test.describe("something new", () => {
       await start(page, OTHER, 1);
       await page.keyboard.press("Meta+n");
       const field = page.getByTestId("palette-field");
-      // The terminal look's letters are too wide for the whole hint in any window.
-      if (look === "modern") await expect(field).toHaveAttribute("placeholder", /^Enter starts it, or type an agent/);
+      await expect(field).toHaveAttribute("placeholder", "Enter starts it, or type to change");
       await page.setViewportSize({ width: 480, height: 640 });
       await expect(field).toHaveAttribute(
         "placeholder",

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { NO_WORKFLOW, PROJECT, installFakeCore, startNew } from "./fake";
+import { NO_WORKFLOW, PROJECT, installFakeCore, startNew, startWith } from "./fake";
 
 /**
  * Make inactive stands in the menu of every project in the list. A session
@@ -97,11 +97,11 @@ test("a session unread holds the project", async ({ page }) => {
   // ends its turn unseen.
   await agent(page, `f.startTurn("${H}");`);
   await head(page, "other").hover();
-  await page.locator("[data-row='project:" + OTHER + "']").getByTestId("project-more").click();
-  await page.getByTestId("project-menu-other").click();
+  await page.locator("[data-row='project:" + OTHER + "']").getByTestId("project-new-session").click();
+  await startWith(page, "Claude Code");
   await expect(page.locator("section[data-pane='agent'] .xterm")).toBeVisible();
   await agent(page, `f.turn("${H}", "Done.");`);
-  await expect(page.locator("[data-row^='session:'] .dot").first()).toHaveClass(/unread/);
+  await expect(page.locator("[data-row^='session:'] .dot.unread")).toHaveCount(1);
   await head(page, "demo").click({ button: "right" });
   await expect(page.getByTestId("project-menu-inactive")).toBeDisabled();
   await expect(page.getByTestId("project-menu-inactive-detail")).toHaveText("A session is unread");
@@ -190,7 +190,7 @@ for (const appearance of ["light", "dark"] as const) {
     await openMenu(page);
     await expect(page.getByTestId("project-menu-inactive")).toBeEnabled();
     await expect(menu).toHaveCSS("opacity", "1");
-    await expect(page.getByTestId("project-menu-other")).toBeEnabled();
+    await expect(page.getByTestId("project-menu-new")).toBeEnabled();
     if (dir) await menu.screenshot({ path: `${dir}/make-inactive-enabled-${appearance}.png` });
     await closeMenu(page);
 

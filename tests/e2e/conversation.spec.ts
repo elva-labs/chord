@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { BUILD_AND_REVIEW, PROJECT, SETTINGS_FILE, WITH_WORKFLOW, installFakeCore, leaveRow, sessionRowOf, startNew, startIntegrated, startTerminal } from "./fake";
+import { BUILD_AND_REVIEW, PROJECT, SETTINGS_FILE, WITH_WORKFLOW, installFakeCore, leaveRow, sessionRowOf, startNew, startWith, startIntegrated, startTerminal } from "./fake";
 
 // An integrated session as the user meets it: the conversation the agent
 // pane draws in place of a terminal, driven by the fake core's scripted
@@ -1686,17 +1686,18 @@ test.describe("under a workflow, with Claude Code set to run integrated", () => 
     await expect(page.getByTestId("run-chip")).toHaveCount(0);
   });
 
-  test("the project menu offers a terminal session", async ({ page }) => {
-    await installFakeCore(page, UNDER);
+  test("the project menu has one New session, which says how it runs", async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] } });
     await page.goto("/");
     await page.locator(`[data-row="project:${PROJECT}"]`).hover();
     await page.getByTestId("project-more").click();
-    await expect(page.getByTestId("project-menu-new")).toHaveText("New session");
-    await expect(page.getByTestId("project-menu-other")).toHaveText("New session in a terminal");
-    await page.getByTestId("project-menu-other").click();
+    await expect(page.getByTestId("project-menu").getByText("New session")).toHaveCount(1);
+    await page.getByTestId("project-menu-new").click();
+    await expect(page.locator("[data-testid='palette-row'][data-kind='ready'] [data-testid='palette-detail']")).toHaveText(
+      "Claude Code · in Chord",
+    );
+    await startWith(page, "Claude Code");
     await expect(page.locator(`${AGENT} .xterm`)).toBeVisible();
-    await expect(page.getByTestId("workflow-tag")).toHaveCount(0);
-    await expect(page.getByTestId("run-chip")).toHaveCount(0);
   });
 
   test("the settings no longer say a session under a workflow runs in a terminal", async ({ page }) => {
@@ -3059,13 +3060,11 @@ test.describe("in the sessions pane, an integrated session", () => {
     await expect(own.locator(".dot")).toHaveClass(/working/);
     await expect(own.locator(".state")).toHaveText("working");
 
-    // A terminal session, started from the project's menu, comes on screen,
+    // A terminal session, started from the project's +, comes on screen,
     // and the integrated one finishes its turn behind it: its row says it
     // waits for the user.
-    await page.locator(`[data-row="project:${PROJECT}"]`).hover();
-    await page.getByTestId("project-more").click();
-    await expect(page.getByTestId("project-menu-other")).toHaveText("New session in a terminal");
-    await page.getByTestId("project-menu-other").click();
+    await page.getByTestId("project-new-session").click();
+    await startWith(page, "Claude Code");
     await expect(page.locator(`${AGENT} .xterm`)).toBeVisible();
     await agent(page, `f.turn("${H}", "Done.");`);
     await expect(own.locator(".dot")).toHaveClass(/unread/);

@@ -108,7 +108,7 @@ test.describe("starting a session under an account", () => {
     // reaches the spawn.
     await page.getByTestId("project-new-session").click();
     await expect(page.locator("[data-testid='palette-row'][data-kind='ready'] [data-testid='palette-detail']")).toHaveText(
-      "Work account · Claude Code · Work login",
+      "Work account · Claude Code · in a terminal · Work login",
     );
     await startNew(page);
     await expect.poll(() => spawns(page)).toHaveLength(1);
@@ -118,13 +118,13 @@ test.describe("starting a session under an account", () => {
 
     // Switched under Change, for this one session only.
     await page.getByTestId("project-new-session").click();
-    await startWith(page, "Default");
+    await startWith(page, "Default", "Claude Code");
     await expect.poll(() => spawns(page)).toHaveLength(2);
     expect((await spawns(page))[1].configDir).toBeUndefined();
     await expect(page.getByTestId("account-readout")).toHaveText("login: Default");
     await page.getByTestId("project-new-session").click();
     await expect(page.locator("[data-testid='palette-row'][data-kind='ready'] [data-testid='palette-detail']")).toHaveText(
-      "Work account · Claude Code · Work login",
+      "Work account · Claude Code · in a terminal · Work login",
     );
   });
 
@@ -137,6 +137,7 @@ test.describe("starting a session under an account", () => {
     await expect(paletteChoice(page, "Default")).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("ArrowDown");
     await expect(paletteChoice(page, "Work")).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("Enter");
     await page.keyboard.press("Enter");
     await expect.poll(() => spawns(page)).toHaveLength(1);
     expect((await spawns(page))[0].configDir).toBe("~/.claude-work");
@@ -243,7 +244,7 @@ test.describe("a new session from the palette with accounts", () => {
   }) => {
     await expect(page.getByTestId("palette-chip")).toHaveText(["New session", "demo"]);
     await expect(chosen(page)).toContainText("New session");
-    await expect(chosen(page).getByTestId("palette-detail")).toHaveText("Work account · Claude Code · Work login");
+    await expect(chosen(page).getByTestId("palette-detail")).toHaveText("Work account · Claude Code · in a terminal · Work login");
     await expect(page.getByTestId("palette-row")).toHaveText([/New session/, /Change/, /As/]);
 
     await page.keyboard.press("ArrowDown");
@@ -257,6 +258,8 @@ test.describe("a new session from the palette with accounts", () => {
     await expect(chosen(page)).toContainText("Work");
     await expect(chosen(page)).toContainText("this project's");
 
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("palette-field")).toHaveAttribute("placeholder", "How should it run");
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("palette")).toHaveCount(0);
     await expect.poll(() => spawns(page)).toHaveLength(1);
@@ -282,6 +285,7 @@ test.describe("a new session from the palette with accounts", () => {
     await page.keyboard.press("ArrowUp");
     await expect(chosen(page)).toContainText("Default");
     await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
     await expect.poll(() => spawns(page)).toHaveLength(1);
     expect((await spawns(page))[0].configDir).toBeUndefined();
     await expect(page.getByTestId("account-readout")).toHaveText("login: Default");
@@ -290,7 +294,7 @@ test.describe("a new session from the palette with accounts", () => {
     await page.keyboard.press(COMMANDS);
     await page.keyboard.type("new session in");
     await page.keyboard.press("Enter");
-    await expect(chosen(page).getByTestId("palette-detail")).toHaveText("Work account · Claude Code · Work login");
+    await expect(chosen(page).getByTestId("palette-detail")).toHaveText("Work account · Claude Code · in a terminal · Work login");
   });
 });
 
@@ -309,7 +313,7 @@ test.describe("typing on a new session's line with accounts named", () => {
     await page.keyboard.type("cod");
     await expect(page.getByTestId("palette-row").first()).toContainText("Codex");
     await expect(page.getByTestId("palette-row").first()).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByTestId("palette-group").first()).toHaveText("Which harness");
+    await expect(page.getByTestId("palette-group").first()).toHaveText("How it runs");
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("palette")).toHaveCount(0);
     await expect.poll(() => spawns(page)).toHaveLength(1);
@@ -330,12 +334,12 @@ test.describe("typing on a new session's line with accounts named", () => {
     await page.keyboard.press("Enter");
     const field = page.getByTestId("palette-field");
     const hints = page.getByTestId("palette-hints");
-    await expect(field).toHaveAttribute("placeholder", "Enter starts it, or type a harness or account");
+    await expect(field).toHaveAttribute("placeholder", "Enter starts it, or type to change");
     await expect(hints).toContainText("start");
     await page.keyboard.type("cod");
     await expect(field).toHaveAttribute("placeholder", "");
-    await expect(hints).toContainText("choose");
-    await expect(hints).not.toContainText("start");
+    await expect(hints).toContainText("start");
+    await expect(hints).not.toContainText("choose");
     // Nothing matches, so Enter has nothing to do and the footer offers it
     // for nothing.
     await page.keyboard.type("zzz");
@@ -367,16 +371,17 @@ test.describe("a new session in a project that names no account", () => {
     await page.goto("/");
     await expect(page.locator(AGENT)).toBeVisible();
     await newSession(page);
-    await expect(chosen(page).getByTestId("palette-detail")).toHaveText("Work account · Claude Code · Work login");
+    await expect(chosen(page).getByTestId("palette-detail")).toHaveText("Work account · Claude Code · in a terminal · Work login");
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
     await page.keyboard.press("ArrowUp");
     await expect(chosen(page)).toContainText("Default");
     await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
     await expect.poll(() => spawns(page)).toHaveLength(1);
 
     await newSession(page);
-    await expect(chosen(page).getByTestId("palette-detail")).toHaveText("Default account · Claude Code · Default login");
+    await expect(chosen(page).getByTestId("palette-detail")).toHaveText("Default account · Claude Code · in a terminal · Default login");
     await page.keyboard.press("Enter");
     await expect.poll(() => spawns(page)).toHaveLength(2);
     expect((await spawns(page))[1].configDir).toBeUndefined();
@@ -440,6 +445,7 @@ test.describe("a session started by a session under another account", () => {
     await expect(
       page.locator("[data-testid='palette-row'][aria-selected='true']"),
     ).toContainText("Work");
+    await page.keyboard.press("Enter");
     await page.keyboard.press("Enter");
     await expect.poll(() => spawns(page)).toHaveLength(1);
     expect((await spawns(page))[0].configDir).toBe("~/.claude-work");
