@@ -881,8 +881,9 @@ keeps all its checks. The buttons stay in view. The words between the
 steps and the buttons end in an ellipsis where they no longer fit.
 Pull request and issue links show the repository and number, such as
 `chord #991`. Other addresses show the host and a short path. Hover over
-the words or open the strip to read the full text and addresses. Screen
-readers get the full text and step names at every width.
+the words or open the strip to read the full text and addresses; an open
+strip repeats the words only where the line above does not hold them whole.
+Screen readers get the full text and step names at every width.
 
 The line opens to the team's flow, top to bottom: who plans, with the plan
 to open, each approval with how it stands, who builds and on which model,

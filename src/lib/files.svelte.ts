@@ -1012,14 +1012,25 @@ export function setView(view: View) {
 }
 
 /** The chord walks the views the file has, round and round. */
-export function toggleView() {
+/** The view the view key goes to, null while the file has only one. */
+export function nextView(): View | null {
   const own = views();
-  const at = own.indexOf(effectiveView());
-  setView(own[(at + 1) % own.length]);
+  if (own.length < 2) return null;
+  return own[(own.indexOf(effectiveView()) + 1) % own.length];
+}
+
+export function toggleView() {
+  const next = nextView();
+  if (next !== null) setView(next);
+}
+
+/** The scope the scope key goes to. */
+export function nextScope() {
+  return files.scope === "changed" ? "all" : "changed";
 }
 
 export function toggleScope() {
-  return setScope(files.scope === "changed" ? "all" : "changed");
+  return setScope(nextScope());
 }
 
 /** A folder row of the tree: its path, and the chain of folders it stands

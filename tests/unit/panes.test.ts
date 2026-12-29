@@ -17,7 +17,7 @@ import {
   returnFocus,
   togglePane,
 } from "$lib/layout.svelte";
-import { files, refresh, treeSettled, clear as clearFiles } from "$lib/files.svelte";
+import { files, refresh, select as selectFile, setView, treeSettled, clear as clearFiles } from "$lib/files.svelte";
 
 /** Stands in for git. Reassigned per test rather than mocked per call. */
 const fake = {
@@ -2052,6 +2052,24 @@ describe("the changes toolbar", () => {
     expect(files.scope).toBe("all");
     // Choosing closes the menu.
     expect(screen.queryByTestId("changes-menu-items")).not.toBeInTheDocument();
+  });
+
+  it("names each key once in the menu, on what it goes to", async () => {
+    files.scope = "changed";
+    render(ChangesPane);
+    await waitFor(() => expect(screen.getAllByRole("treeitem").length).toBeGreaterThan(0));
+    await selectFile("src/lib.rs");
+    setView("diff");
+    await fireEvent.click(screen.getByTestId("changes-menu"));
+    const named = () =>
+      [...screen.getByTestId("changes-menu-items").querySelectorAll("kbd")].map((key) =>
+        key.closest("button")?.getAttribute("data-testid"),
+      );
+    expect(named()).toEqual(["menu-scope-all", "menu-view-content"]);
+    setView("content");
+    await waitFor(() => expect(named()).toEqual(["menu-scope-all", "menu-view-diff"]));
+    files.scope = "all";
+    await waitFor(() => expect(named()[0]).toBe("menu-scope-changed"));
   });
 
   // Lines mode: the hits stand in for the tree, and one opens the file there.

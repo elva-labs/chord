@@ -35,6 +35,8 @@
     canDiff,
     canPreview,
     effectiveView,
+    nextScope,
+    nextView,
     clear,
     leaveRange,
     rangeSaid,
@@ -171,6 +173,8 @@
   let diffable = $derived(canDiff(selectedEntry()));
   let renderable = $derived(canPreview(selectedEntry()));
   let view = $derived(effectiveView());
+  /** One key walks the views: the menu names it on the one it goes to. */
+  let viewNext = $derived(nextView());
   let root = $derived(watchRoot());
   let worktree = $derived(followedWorktree());
   /** Another session's worktree, read for a file an agent asked to open. */
@@ -1790,7 +1794,7 @@
             onclick={() => choose(() => setScope("changed"))}
             data-testid="menu-scope-changed"
           >
-            <span>Changed files</span><kbd>{describe(chordFor("scope"))}</kbd>
+            <span>Changed files</span>{#if nextScope() === "changed"}<kbd>{describe(chordFor("scope"))}</kbd>{/if}
           </button>
           <button
             role="menuitemradio"
@@ -1798,7 +1802,7 @@
             onclick={() => choose(() => setScope("all"))}
             data-testid="menu-scope-all"
           >
-            <span>All files</span><kbd>{describe(chordFor("scope"))}</kbd>
+            <span>All files</span>{#if nextScope() === "all"}<kbd>{describe(chordFor("scope"))}</kbd>{/if}
           </button>
           {#if !editing}
             <!-- The viewer's views: in editor mode the tab's own control
@@ -1811,7 +1815,7 @@
             onclick={() => choose(() => setView("diff"))}
             data-testid="menu-view-diff"
           >
-            <span>Diff</span><kbd>{describe(chordFor("view"))}</kbd>
+            <span>Diff</span>{#if viewNext === "diff"}<kbd>{describe(chordFor("view"))}</kbd>{/if}
           </button>
           <button
             role="menuitemradio"
@@ -1820,7 +1824,7 @@
             onclick={() => choose(() => setView("content"))}
             data-testid="menu-view-content"
           >
-            <span>Whole file</span><kbd>{describe(chordFor("view"))}</kbd>
+            <span>Whole file</span>{#if viewNext === "content"}<kbd>{describe(chordFor("view"))}</kbd>{/if}
           </button>
           <button
             role="menuitemradio"
@@ -1829,7 +1833,7 @@
             onclick={() => choose(() => setView("rendered"))}
             data-testid="menu-view-rendered"
           >
-            <span>Rendered</span><kbd>{describe(chordFor("view"))}</kbd>
+            <span>Rendered</span>{#if viewNext === "rendered"}<kbd>{describe(chordFor("view"))}</kbd>{/if}
           </button>
           {/if}
           <hr />
