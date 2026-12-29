@@ -8,7 +8,7 @@
   import { covered } from "../route.svelte";
   import { following, machineName } from "../sessions.svelte";
   import { phone, words, type FollowedMachine } from "../phone";
-  import { problem, projectCall, ProjectError, repository, suggestions, type Suggestion, type Choices, type Creation, type Check, type Target, type Repository } from "../projects.svelte";
+  import { placeChoices, problem, projectCall, ProjectError, repository, suggestions, type Suggestion, type Choices, type Creation, type Check, type Target, type Repository } from "../projects.svelte";
 
   let { form, edit = $bindable(), machines, reason, computer }: {
     form: NewSession; edit: Creation; machines: FollowedMachine[]; reason: string | null; computer: string;
@@ -256,8 +256,7 @@
 </main>
 {#if places && choices}
   <ChoiceSheet title="In" testid="project-places" onClose={() => places = false} onPick={path => edit.path = path}
-    choices={choices.places.map((p, i) => ({ name: p.label, value: p.path, on: p.path === edit.path,
-      about: i === 0 && p.count ? "Your latest project is here" : p.home ? "Home folder" : p.count + (p.count === 1 ? " project" : " projects") }))} />
+    choices={placeChoices(choices.places, edit.path)} />
 {/if}
 
 <style>

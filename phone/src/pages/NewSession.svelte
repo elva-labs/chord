@@ -4,6 +4,7 @@
   import type { Choice } from "$lib/runChoices";
   import ChoiceSheet from "../components/ChoiceSheet.svelte";
   import TrustProject from "../components/TrustProject.svelte";
+  import FolderPicker from "./FolderPicker.svelte";
   import ProjectEditor from "./ProjectEditor.svelte";
   import CloneProgress from "../components/CloneProgress.svelte";
   import PushedBar from "../pairing/PushedBar.svelte";
@@ -20,9 +21,12 @@
   const unknown = $derived(reason || form.loading || (form.error && !form.projects.length));
   const creation = form.creation;
   const blocked = $derived(reason ?? (!host?.phoneMakeProjects ? "Update Chord on this computer." : null));
+  const noFolders = $derived(blocked ?? (!host?.phoneOpenFolders ? "Update Chord on this computer." : null));
+  const held = $derived(form.opens ? noFolders : form.job ? blocked : null);
+  /** The job or the folder that trust is asked for. */
   let trusting = $state<string>();
   $effect(() => {
-    if (trusting && (trusting !== form.job?.id || !form.chosen)) trusting = undefined;
+    if (trusting && (trusting !== (form.opens?.value ?? form.job?.id) || !form.chosen)) trusting = undefined;
   });
   const options = $derived({
     On: machines.map(m => ({ name: machineName(m), value: m.device, about: unavailable(m), off: !!unavailable(m), on: m === host })),
@@ -30,6 +34,7 @@
       about: form.available.some(other => other !== p && other.name === p.name) ? p.value : null })),
       { value: "make", name: "New project", icon: "plus", rule: true, off: !!blocked, about: blocked ?? "An empty folder on " + machineName(host) },
       { value: "clone", name: "Clone a repository", icon: "branch", off: !!blocked, about: blocked ?? "From GitHub or any Git address" },
+      { value: "open", name: "Open a folder", icon: "folder", off: !!noFolders, about: noFolders ?? "One that is already on " + machineName(host) },
     ],
     Agent: form.agents.map(a => ({ ...a, about: a.unverified ? "Sign-in unknown" : null, on: a.value === form.agent })),
   });
@@ -46,6 +51,9 @@
     else if (field === "Project" && (value === "make" || value === "clone")) {
       if (!blocked) creation.begin(value === "clone");
     }
+    else if (field === "Project" && value === "open") {
+      if (!noFolders) form.find();
+    }
     else if (field === "Project") form.pick(value.slice("project:".length), following.list?.sessions ?? []);
     else form.agent = value;
     form.error = "";
@@ -61,15 +69,15 @@
   });
 
   async function start(trust = false) {
-    if (reason || (form.job && blocked)) return;
-    if (form.job?.url && !form.retryJob && !trust) {
+    if (reason || held) return;
+    if (!form.opens && form.job?.url && !form.retryJob && !trust) {
       trusting = form.job.id;
       return;
     }
     const result = await form.start(phone(), saveStart, trust);
     if (!result || draft.current !== form || current().screen !== "new") return;
     if (result.needsTrust !== undefined) {
-      if (form.job?.id === result.needsTrust) trusting = result.needsTrust;
+      if ((form.opens?.value ?? form.job?.id) === result.needsTrust) trusting = result.needsTrust;
     } else if (result.queued) back();
     else replace({ screen: "session", ...result });
   }
@@ -83,7 +91,9 @@
   </button>
 {/snippet}
 
-{#if creation.active && creation.editing}
+{#if form.finding}
+  <FolderPicker {form} finding={form.finding} reason={noFolders} computer={machineName(host)} mac={host?.platform === "macos"} />
+{:else if creation.active && creation.editing}
   <ProjectEditor {form} bind:edit={creation.editing} {machines} reason={blocked} computer={machineName(host)} />
 {:else}
 <main data-testid="new-session">
@@ -99,8 +109,10 @@
     {#if form.uncertain}
       <p role="status">The session may already be running. Changing the message or choices starts a new session.</p>
     {/if}
-    {#if form.job && blocked}
-      <p role="status">{blocked}</p>
+    {#if held}
+      <p role="status">{held}</p>
+    {:else if form.lost && !reason && !form.error}
+      <p role="alert">{form.lost}</p>
     {:else if reason || form.error}
       <p role="alert">{reason ?? form.error}
         {#if !reason && !form.projects.length}<button onclick={() => load(reason)}>Try again</button>{/if}
@@ -114,7 +126,10 @@
     {:else if !form.loading && !form.agent && (form.project || blocked)}
       <p role="status">{form.selected?.signedOut ? "Sign in to an agent on this computer." : form.project ? "Install an agent on this computer." : "Open a project on this computer first."}</p>
     {/if}
-    <button class="go" data-testid="start-session" disabled={!!reason || !!(form.job && blocked) || !form.canStart || creation.making} onclick={() => start()}>
+    {#if form.opens && form.chosen && !reason && !held && !form.error && !form.uncertain && !form.projects.some(p => p.value === form.project)}
+      <p role="status" data-testid="becomes-project">{form.opens.name} becomes a project on {machineName(host)} when you start.</p>
+    {/if}
+    <button class="go" data-testid="start-session" disabled={!!reason || !!held || !form.canStart || creation.making} onclick={() => start()}>
       {form.sending ? "Starting…" : form.job?.state === "cloning" ? "Start when the clone is done" : host ? "Start on " + machineName(host) : "Start"}
     </button>
   </section>
@@ -122,7 +137,11 @@
 {#if sheet}
   <ChoiceSheet title={sheet} choices={options[sheet]} testid="new-choices" onClose={() => sheet = null} onPick={pick} />
 {/if}
-{#if form.job && trusting === form.job.id && form.chosen}
+{#if form.opens && trusting === form.opens.value && form.chosen}
+  <TrustProject project={form.opens.name} agent={form.chosen.name} computer={machineName(host)}
+    has={form.opens.has[form.agent] ?? []} scope={form.opens.scope[form.agent]} changed={form.opens.changed}
+    close={() => trusting = undefined} accept={() => start(true)} />
+{:else if form.job && trusting === form.job.id && form.chosen}
   <TrustProject project={form.job.name} agent={form.chosen.name} computer={machineName(host)}
     close={() => trusting = undefined} accept={() => start(true)} />
 {/if}

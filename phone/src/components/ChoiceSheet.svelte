@@ -8,6 +8,7 @@
    * where it was.
    */
   import { onMount } from "svelte";
+  import { SETTLE } from "$lib/components/AskChoices.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import type { Choice } from "$lib/runChoices";
   import { covered } from "../route.svelte";
@@ -18,12 +19,21 @@
     onPick: (value: string) => void;
     onClose: () => void;
     testid: string;
-    confirm?: { detail: string; cancel: string; accept: string };
+    confirm?: { detail: string; items?: string[]; after?: string; scope?: string; cancel: string; accept: string };
   }
 
   let { title, choices, onPick, onClose, testid, confirm }: Props = $props();
 
   let sheet = $state<HTMLElement | null>(null);
+
+  /** The answers rise to where the finger just was, so the second tap of a
+      double tap must not give one. */
+  let settling = $state(true);
+
+  onMount(() => {
+    const timer = setTimeout(() => { settling = false; }, SETTLE);
+    return () => clearTimeout(timer);
+  });
 
   const options = () => [...(sheet?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
 
@@ -59,11 +69,16 @@
   <div class="grip"></div>
   {#if confirm}
     <div class="ask">
-      <b>{title}</b>
-      <p>{confirm.detail}</p>
+      <section>
+        <b>{title}</b>
+        <p>{confirm.detail}</p>
+        {#if confirm.items?.length}<ul data-testid="{testid}-items">{#each confirm.items as item (item)}<li>{item}</li>{/each}</ul>{/if}
+        {#if confirm.after}<p>{confirm.after}</p>{/if}
+        {#if confirm.scope}<p data-testid="{testid}-scope">{confirm.scope}</p>{/if}
+      </section>
       <div>
-        <button onclick={onClose}>{confirm.cancel}</button>
-        <button class="accept" data-testid="{testid}-accept" onclick={() => { onClose(); onPick("accept"); }}>{confirm.accept}</button>
+        <button disabled={settling} onclick={onClose}>{confirm.cancel}</button>
+        <button class="accept" disabled={settling} data-testid="{testid}-accept" onclick={() => { onClose(); onPick("accept"); }}>{confirm.accept}</button>
       </div>
     </div>
   {:else}
@@ -97,10 +112,15 @@
 <style>
   hr { height: 1px; border: 0; background: var(--rule); margin: 6px 20px; }
   .words, .ask, .head { overflow-wrap: anywhere; }
-  .ask { overflow: auto; padding: 6px 20px 8px; }
+  /* The answers stay in reach while a long question scrolls. */
+  .ask { display: flex; flex-direction: column; min-height: 0; padding: 6px 0 8px; }
+  .ask section { overflow: auto; padding: 0 20px; }
   .ask b { font-size: 16px; font-weight: 600; }
   .ask p { margin: 6px 0 16px; color: var(--ink-2); font-size: 14.5px; }
-  .ask div { display: flex; gap: 8px; }
+  .ask section > :global(:last-child) { margin-bottom: 0; }
+  .ask p + p, .ask ul + p { margin-top: -6px; }
+  .ask ul { margin: -8px 0 16px; padding: 8px 12px; list-style: none; border-radius: var(--radius-sm); background: var(--surface-2); font: 13px/1.6 var(--mono); }
+  .ask div { flex: none; display: flex; gap: 8px; padding: 16px 20px 0; }
   .ask button { flex: 1; min-height: 48px; border: 1px solid var(--rule-strong); border-radius: var(--radius); background: none; color: inherit; font: inherit; font-weight: 600; }
   .ask .accept { background: var(--accent); color: var(--surface); border: 0; }
   .shade {
