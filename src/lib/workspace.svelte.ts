@@ -249,7 +249,7 @@ export async function openPath(path: string): Promise<boolean> {
     under, which the core may have written otherwise, or null when it
     could not be opened, with why in `workspace.error`. A project opened in
     the background leaves the session in front until its user picks one. */
-export async function openProject(path: string, where: "front" | "background" = "front"): Promise<string | null> {
+export async function openProject(path: string, where: "front" | "background" = "front", checked?: ProjectInfo): Promise<string | null> {
   workspace.error = null;
   if (isOrchestratorFolder(path)) return showFolder(path) ? path : null;
   if (isChatsFolder(path)) return showChats(path) ? path : null;
@@ -264,7 +264,7 @@ export async function openProject(path: string, where: "front" | "background" = 
   }
 
   try {
-    const info = await core().projectInfo(path);
+    const info = checked ?? await core().projectInfo(path);
     if (isOrchestratorFolder(info.path)) return showFolder(info.path) ? info.path : null;
     if (isChatsFolder(info.path)) return showChats(info.path) ? info.path : null;
     if (isRemote(info.path)) await ensureSessionStore(info.path);

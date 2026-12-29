@@ -4201,13 +4201,20 @@ async fn sessions_held(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
     host: String,
+    projects: Option<bool>,
 ) -> Result<Value, String> {
     routed_homeward(
         Arc::clone(&core),
         Arc::clone(&remotes),
         route(&host),
         "sessions_held",
-        |_| Value::Null,
+        move |_| {
+            if projects == Some(true) {
+                json!({"watchHeld":true})
+            } else {
+                Value::Null
+            }
+        },
         |host, rows| remote::homeward(host, chord_core::sessions_held::SESSIONS_HELD, rows),
         |core, _| Ok(json!({ "rows": core.sessions_held() })),
     )
