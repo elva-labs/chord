@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { rememberScroll } from "../place.svelte";
   import {onMount} from "svelte";
   import BladeMark from "$lib/components/BladeMark.svelte";
   import PushedBar from "../pairing/PushedBar.svelte";
@@ -42,7 +43,7 @@
     <i class={{ on }}></i>
   </button>
 {/snippet}
-<main class="settings" data-testid="notifications">
+<main {@attach rememberScroll} class="settings" data-testid="notifications">
   <PushedBar title="Notifications"/>
   {#if state.error}
     <p role="alert">Could not load notifications. <button onclick={()=>store.load()}>Try again</button></p>
@@ -114,7 +115,7 @@
         {#each machines as machine}
           {const name = $derived(machineName(machine))}
           {const platform = $derived(({macos:"Mac",linux:"Linux",windows:"Windows"} as Record<string,string>)[machine.platform] ?? machine.platform)}
-          {const seen = $derived(machine.state==="asleep" && machine.lastSeen ? " since "+new Date(machine.lastSeen*1000).toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"}) : "")}
+          {const seen = $derived(machine.state==="asleep" && machine.lastSeen ? " since "+new Date(machine.lastSeen*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}) : "")}
           {@render choice(name,name,outdated(machine)?`Update Chord on ${name} for notifications`:`${platform} · ${machine.state}${seen}`,!choices.machines.includes(machine.device),outdated(machine),()=>store.change(c=>c.machines=toggle(c.machines,[machine.device])),outdated(machine)?"update":machine.state)}
         {/each}
       </section>

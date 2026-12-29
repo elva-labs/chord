@@ -389,8 +389,7 @@ export type CloseTarget =
 export interface CloseState {
   /** The palette is up. */
   palette: boolean;
-  /** A dialog that holds the keyboard is up: the settings, the remote or
-      resume lists, or an action's input. */
+  /** A dialog holds the window. */
   dialog: boolean;
   /** A question in a strip has the keyboard. */
   question: boolean;

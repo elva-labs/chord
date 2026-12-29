@@ -25,6 +25,7 @@ vi.mock("$lib/core", () => ({
 }));
 
 import {
+  addServer,
   followMachines,
   heardDaemon,
   isDesktop,
@@ -97,6 +98,21 @@ describe("where a machine's Chord stands", () => {
         command: "curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | sh",
       },
     ]);
+  });
+});
+
+describe("the commands run on a machine from an app that is a pre-release", () => {
+  const SCRIPT = "curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh";
+
+  it("name the app's own version, which the latest stable release is not", () => {
+    machines.app = "1.0.0-beta.48";
+    const install = `${SCRIPT} | CHORD_VERSION=v1.0.0-beta.48 sh`;
+    expect(addServer()).toEqual([{ label: null, command: `${install} && ~/.chord/bin/chord-remote sign-in` }]);
+    heardDaemon(seen({ installed: "script" }));
+    expect(updateCommands(HOST)).toEqual([{ label: null, command: install }]);
+    machines.app = "1.0.0";
+    expect(addServer()).toEqual([{ label: null, command: `${SCRIPT} | sh && ~/.chord/bin/chord-remote sign-in` }]);
+    expect(updateCommands(HOST)).toEqual([{ label: null, command: `${SCRIPT} | sh` }]);
   });
 });
 

@@ -441,6 +441,10 @@ test.describe("closing an untitled file by the chord", () => {
     await page.keyboard.press("Meta+w");
     await page.keyboard.press("Meta+n");
     await page.keyboard.press("Meta+t");
+    await page.keyboard.press("Meta+f");
+    await page.keyboard.press("Meta+2");
+    await page.keyboard.press("Meta+Shift+p");
+    await expect(page.getByTestId("palette")).toHaveCount(0);
     await expect(field).toBeFocused();
     await expect(page.getByTestId("editor-tab")).toHaveCount(1);
     await expect(page.getByTestId("terminal-row")).toHaveCount(0);

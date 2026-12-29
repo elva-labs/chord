@@ -11,6 +11,12 @@ describe("how a row moves", () => {
     expect(move.css?.(1, 0)).toBe("transform: translateY(0px)");
   });
 
+  it("makes room at once for a row above that grew, and still closes a gap", () => {
+    const node = document.createElement("div");
+    expect(rowMove(node, { from: at(0, 10, 300, 40), to: at(0, 30, 300, 40) }, true).duration).toBe(0);
+    expect(rowMove(node, { from: at(0, 30, 300, 40), to: at(0, 10, 300, 40) }, true).duration).toBe(ROW_MOTION);
+  });
+
   it("stays still where only its width or inset changed", () => {
     const move = rowMove(document.createElement("div"), { from: at(0, 10, 300, 40), to: at(10, 10, 298, 36) });
     expect(move.duration).toBe(0);

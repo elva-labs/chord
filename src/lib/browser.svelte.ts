@@ -28,6 +28,7 @@ import {
   type BrowserTab,
 } from "$lib/core";
 import { isChatsFolder } from "$lib/chats.svelte";
+import { onDrawn } from "$lib/drawn";
 import { activeSession, byKey } from "$lib/sessions.svelte";
 import { workspace } from "$lib/workspace.svelte";
 
@@ -345,10 +346,20 @@ export function cover(): () => void {
 
 /**
  * An action for anything drawn over the viewer's body, a dialog or a menu:
- * the native view is covered for as long as the element is on the page.
+ * the native view is covered for as long as the element is drawn.
  */
-export function coversBrowser(_node: HTMLElement) {
-  return { destroy: cover() };
+export function coversBrowser(node: HTMLElement) {
+  let uncover = cover();
+  const unwatch = onDrawn(node, (drawn) => {
+    uncover();
+    if (drawn) uncover = cover();
+  });
+  return {
+    destroy() {
+      unwatch();
+      uncover();
+    },
+  };
 }
 
 let initialized = false;

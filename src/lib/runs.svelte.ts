@@ -18,13 +18,6 @@ import { beganHere } from "$lib/teamSwitch.svelte";
     null where it is in none. */
 export const runs = $state({ of: {} as Record<string, RunState | null> });
 
-/** Plan and gate record sheets currently holding the keyboard. */
-export const runSheets = new SvelteSet<HTMLElement>();
-export function runSheet(node: HTMLElement) {
-  runSheets.add(node);
-  return () => { runSheets.delete(node); };
-}
-
 /** Why the core could not read the run of a followed session, by session
     key, until a read succeeds. */
 export const unread = $state({ of: {} as Record<string, string> });

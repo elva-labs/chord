@@ -649,6 +649,17 @@ const NOT_HERE_BODY =
 const GONE_BODY =
   "Your account was started again on another machine, so it is not set up on this one. Setting it up again from here comes in a later version of Chord, and you can sign out meanwhile.";
 
+const MACHINE_ASKS = "A machine asks to join";
+const PHONE_ASKS = "A phone asks to join";
+
+/** That a machine or a phone waits for an answer about joining, in the
+    mark's words, or null while none does. */
+export function joinWords(overview: AccountOverview): string | null {
+  if (!overview.signedIn || overview.signedOutEverywhere !== null) return null;
+  if (overview.requests.length > 0) return MACHINE_ASKS;
+  return overview.phone?.status === "request" ? PHONE_ASKS : null;
+}
+
 /** Where the account stands and what the mark, the popover and the card
     say of it, the most pressing first. */
 export function said(overview: AccountOverview, now: number): AccountSaid {
@@ -697,7 +708,7 @@ export function said(overview: AccountOverview, now: number): AccountSaid {
       ...base,
       state: "request",
       tone: "accent",
-      words: "A machine asks to join",
+      words: MACHINE_ASKS,
       line: "A machine asks to join your account",
       icon: "info",
     };
@@ -706,7 +717,7 @@ export function said(overview: AccountOverview, now: number): AccountSaid {
       ...base,
       state: "phone",
       tone: "accent",
-      words: "A phone asks to join",
+      words: PHONE_ASKS,
       line: "A phone asks to join your account",
       icon: "info",
       body: "Compare the digits it shows with the ones in the settings, and add it there.",
@@ -1795,6 +1806,7 @@ export async function phoneNotMe() {
     put away and the list of machines the new key goes to opens. */
 export async function newKeyAfterPhone() {
   await hidePhone();
+  openChordAccount();
   await planNewKey();
 }
 

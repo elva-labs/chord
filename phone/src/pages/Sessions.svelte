@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { ownSheet, placeOf, rememberScroll } from "../place.svelte";
   import {notice,message} from "../notifications.svelte";
   /**
    * The root of the app: the account's projects and sessions, as the
@@ -54,8 +55,9 @@
     return summary.dot === "recent" ? "At rest, recently active" : "At rest, older activity";
   }
 
+  const page = placeOf();
+  ownSheet(page, "menu");
   let now = $state(Date.now());
-  let menuOpen = $state(false);
 
   onMount(() => {
     const tick = setInterval(() => (now = Date.now()), 30_000);
@@ -81,7 +83,7 @@
   }
 </script>
 
-<main class="sessions" data-testid="sessions">
+<main {@attach rememberScroll} class="sessions" data-testid="sessions">
   <header class="top">
     <h1>Projects &amp; sessions</h1>
     <button class="ib" aria-label="Settings" data-testid="settings-button" onclick={() => push({ screen: "settings" })}>
@@ -92,19 +94,19 @@
       </span>
     </button>
     <button
-      class={["ib", { open: menuOpen }]}
+      class={["ib", { open: page.menu }]}
       aria-label="View"
-      aria-expanded={menuOpen}
+      aria-expanded={page.menu}
       data-testid="view-button"
-      onclick={() => (menuOpen = !menuOpen)}><Icon name="sort" size={20} /></button
+      onclick={() => (page.menu = !page.menu)}><Icon name="sort" size={20} /></button
     >
     <button class="add" aria-label="New session" data-testid="new-session-button" onclick={() => {
       if (list) draft.current.open(list, view.machine);
       push({ screen: "new" });
     }}><span><Icon name="plus" size={22} /></span></button>
   </header>
-  {#if menuOpen}
-    <ViewMenu projects={shown ? [...shown.projects, ...shown.inactive] : []} onClose={() => (menuOpen = false)} />
+  {#if page.menu}
+    <ViewMenu projects={shown ? [...shown.projects, ...shown.inactive] : []} onClose={() => (page.menu = false)} />
   {/if}
 
   <div class="list">
@@ -152,7 +154,10 @@
         {#if notice.retry}<button class="btn" onclick={notice.retry}>Try again</button>{/if}
       </div>
     {/if}
-    <div class="viewlabel">{view.group === "needs" ? "Needs you first" : "By project"}</div>
+    <!-- The Needs you heading says it where it stands. -->
+    {#if view.group !== "needs" || !shown?.needs.length}
+      <div class="viewlabel" data-testid="view-label">{view.group === "needs" ? "Needs you first" : "By project"}</div>
+    {/if}
 
     {#if shown !== null}
       {#if shown.relay !== null}

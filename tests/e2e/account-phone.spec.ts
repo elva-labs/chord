@@ -109,13 +109,12 @@ test.describe("adding a phone", () => {
     await setMachines(page, [HERE, MINI, PIXEL]);
     await phone(page, { status: "added", device: "pixel" });
     await expect(page.getByTestId("phone-said")).toContainText("Pixel 9 is in your account");
-    await expect(page.getByTestId("settings-heading")).toHaveText("Chord account");
+    await expect(page.getByTestId("settings-heading")).toHaveText("Your machines");
 
     // This machine is closed to the others, and stays so unless asked.
     await expect(page.getByTestId("host-open-ask")).toContainText("The phone can open this machine once you let it.");
     await page.getByTestId("host-open-cancel").click();
     await expect(page.getByTestId("phone-said")).toHaveCount(0);
-    await page.getByTestId("settings-tab-machines").click();
     await expect(page.getByTestId("machines-count")).toHaveText("2 machines, 1 phone");
     await expect(page.getByTestId("machine-row").last()).toContainText("Pixel 9");
   });
@@ -152,9 +151,19 @@ test.describe("adding a phone", () => {
     await page.getByTestId("phone-not-me").click();
     await expect(page.getByTestId("phone-said")).toContainText("The phone was turned away");
     await page.getByTestId("phone-said-button").click();
-    await page.getByTestId("settings-tab-machines").click();
-    await page.getByTestId("add-device").click();
     await expect(page.getByTestId("phone-start")).toBeVisible();
+  });
+
+  test("says at Your machines that a phone asks while another tab is open, and a click goes to it", async ({ page }) => {
+    await open(page);
+    await page.getByTestId("phone-start").click();
+    await page.getByTestId("settings-tab-appearance").click();
+    await asks(page);
+    await expect(page.getByTestId("settings-tab-joining")).toHaveText("A phone asks to join");
+    await expect(page.getByTestId("settings-heading")).toHaveText("Appearance");
+    await page.getByTestId("settings-tab-machines").click();
+    await expect(page.getByTestId("phone-digits")).toBeInViewport();
+    await expect(page.getByTestId("settings-tab-joining")).toHaveCount(0);
   });
 
   test("says when a code ran out, and makes another", async ({ page }) => {
