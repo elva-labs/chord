@@ -141,7 +141,8 @@ import { lead, workAs } from "$lib/integrated.svelte";
  * one of the app's is left out.
  *
  * The settings a query finds follow the commands under a heading of their
- * own. Picking one opens the settings at its row.
+ * own, or come first where the query is in a setting's name and in no
+ * command's. Picking one opens the settings at its row.
  *
  * A new session asks for the project when it is not known, then offers
  * one line: the session it would start, on the agent it used last and the
@@ -360,6 +361,7 @@ export const NOT_OPENED = "Not opened yet";
 export const CHATS = "Chats";
 export const PROJECTS = "Projects";
 export const SETTINGS = "Settings";
+export const COMMANDS = "Commands";
 
 interface ProjectScope {
   paths: string[];
@@ -961,6 +963,23 @@ function settingItems(query: string): PaletteItem[] {
   }));
 }
 
+/** The commands, then the settings. A setting whose name holds the words
+    typed as they stand comes before commands that only have each of them
+    somewhere, so Enter opens what was named. The commands then follow under
+    a heading, apart from the settings. */
+function commandsAndSettings(query: string): PaletteItem[] {
+  const commands = commandItems(query);
+  const settings = settingItems(query);
+  const named = ({ label }: PaletteItem) => normal(label).includes(normal(query));
+  const first = settings.filter(named);
+  if (first.length === 0 || commands.length === 0 || commands.some(named)) return [...commands, ...settings];
+  return [
+    ...first,
+    ...settings.filter((item) => !named(item)),
+    ...commands.map((item) => ({ ...item, group: COMMANDS }) as PaletteItem),
+  ];
+}
+
 /** A label as two labels that read the same share it: lowercase, with any
     run of whitespace one space. */
 function normal(label: string): string {
@@ -1466,7 +1485,7 @@ export function paletteItems(): PaletteItem[] {
   if (palette.mode === "new") return stepItems(palette.query);
   return palette.mode === "goto"
     ? goToItems(palette.query)
-    : [...commandItems(palette.query), ...settingItems(palette.query), ...(palette.query.trim() && machineView.machines.length ? goToItems(palette.query).filter(item => item.kind === "listed" || item.kind === "session") : [])];
+    : [...commandsAndSettings(palette.query), ...(palette.query.trim() && machineView.machines.length ? goToItems(palette.query).filter(item => item.kind === "listed" || item.kind === "session") : [])];
 }
 
 /** Whether picking an item does anything: the jump with nothing waiting

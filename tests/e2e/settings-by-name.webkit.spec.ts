@@ -69,6 +69,17 @@ test("commands come first, and settings join from the second letter", async ({ p
   await expect(foot(page)).toContainText("open");
 });
 
+test("a setting typed by its name is what Enter opens, with the command under it", async ({ page }) => {
+  await open(page);
+  await type(page, "text size");
+  await expect(page.getByTestId("palette-group")).toHaveText(["Settings", "Commands"]);
+  await expect(rows(page).first()).toContainText("Conversation text size");
+  await expect(rows(page).nth(1)).toContainText("Text at its usual size");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("text-smaller")).toBeFocused();
+  await expect(lit(page)).toContainText("Conversation text size");
+});
+
 test("a tab is found by what it holds, and opens with the keyboard on it", async ({ page }) => {
   await open(page);
   await type(page, "shortcut");
@@ -140,7 +151,9 @@ test("the conversation's text follows the keys and the row in Settings, and is k
   const said = page.getByTestId("user-message");
   await expect(said).toBeVisible();
   const size = (of: typeof said) => of.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
-  const usual = { said: await size(said), input: await size(input) };
+  // The controls under the field keep their size.
+  const chip = page.getByTestId("composer").locator(".bar .chip").first();
+  const usual = { said: await size(said), input: await size(input), chip: await chip.boundingBox() };
 
   await page.keyboard.press(`${MOD}+=`);
   await expect(page.getByTestId("flash-readout")).toHaveText("Conversation text 110 %");
@@ -161,6 +174,8 @@ test("the conversation's text follows the keys and the row in Settings, and is k
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("settings")).toHaveCount(0);
   expect(await size(said)).toBeCloseTo(usual.said * 2, 1);
+  const large = (await chip.boundingBox())!;
+  expect([large.width, large.height]).toEqual([usual.chip!.width, usual.chip!.height]);
 
   // One line written fits the field, and a message in it grows the field.
   await input.fill("one");

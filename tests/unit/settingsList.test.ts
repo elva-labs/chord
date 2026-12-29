@@ -173,6 +173,21 @@ describe("the settings by name", () => {
     expect(theme.choice).toBe("system");
   });
 
+  it("come before the commands when what is typed is a setting's name", () => {
+    openCommands();
+    for (const typed of ["text size", "Text  Size ", "conversation text"]) {
+      setQuery(typed);
+      expect(paletteItems()[0]).toMatchObject({ kind: "setting", label: "Conversation text size", group: "Settings" });
+    }
+    setQuery("text size");
+    expect(paletteItems()[1]).toMatchObject({ kind: "action", action: "zoom.reset", group: "Commands" });
+    // One word that both hold keeps the commands first.
+    for (const typed of ["text", "size", "usual size"]) {
+      setQuery(typed);
+      expect(paletteItems()[0]).toMatchObject({ kind: "action", group: null });
+    }
+  });
+
   it("are opened at the row, with the keyboard on its control", async () => {
     openSettingsAt("notifications", "chime");
     render(Settings);
