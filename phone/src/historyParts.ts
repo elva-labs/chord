@@ -33,7 +33,7 @@ export type ReadHistory = {
   /** The list of steps made before what this holds, from a computer that
       tells it. */
   plan?: import("./core").CurrentPlan;
-  part?: { head?: string; chain?: string[]; deletedGaps?: string[]; start?: string; startCut?: boolean; unlinked?: boolean; cursor?: string; anchors?: (string | null)[]; keys?: string[]; edges?: boolean[]; ids: string[]; before: boolean; after: boolean; missing: boolean; shortened: boolean };
+  part?: { head?: string; chain?: string[]; confirmedGaps?: string[]; start?: string; startCut?: boolean; unlinked?: boolean; cursor?: string; anchors?: (string | null)[]; keys?: string[]; edges?: boolean[]; ids: string[]; before: boolean; after: boolean; missing: boolean; shortened: boolean };
 };
 
 /** Joins only answers from the same cursor chain. A missing cursor replaces it,
@@ -47,18 +47,21 @@ export function joinHistory(kept: ReadHistory | null, read: ReadHistory, directi
     earlierPresentations: read.earlierPresentations,
   };
   if (direction === "before") {
-    // Only the before reply can confirm the exact deletion. A saved
-    // chain may be stale, and older computers skip read errors too.
-    const skipped = gap(read.part.chain, read.items.at(-1)?.scope, kept.items[0]?.scope);
-    const deletedGaps = new Set(kept.part.deletedGaps);
-    if (skipped) deletedGaps.add(skipped);
+    // The cache can trim the older side of a gap. Only the current
+    // before reply can confirm that every scope crossed is empty or gone.
+    const newer = kept.items[0]?.scope;
+    const older = read.items.at(-1)?.scope;
+    const confirmedGaps = (kept.part.confirmedGaps ?? []).filter(saved =>
+      !newer || !older || newer === older || !saved.startsWith(newer + "/"));
+    const skipped = gap(read.part.chain, older, newer);
+    if (skipped) confirmedGaps.push(skipped);
     const known = new Set(read.part.keys ?? read.part.ids);
     const keep = kept.part.ids.map((_, at) => at).filter((at) => !known.has(kept.part!.keys?.[at] ?? kept.part!.ids[at]));
     return {
       ...descriptions,
       models: kept.models ?? read.models,
       items: [...read.items, ...keep.map((at) => kept.items[at])], cut: read.cut, plan: read.items[0]?.scope === kept.part.head ? read.plan : kept.plan,
-      part: { ...kept.part, deletedGaps: [...deletedGaps],
+      part: { ...kept.part, confirmedGaps,
         keys: [...(read.part.keys ?? read.part.ids), ...keep.map((at) => kept.part!.keys?.[at] ?? kept.part!.ids[at])],
         edges: read.part.edges && kept.part.edges ? [...read.part.edges, ...keep.map((at) => kept.part!.edges![at])] : undefined,
         shortened: kept.part.shortened || read.part.shortened, before: read.part.before,
@@ -85,7 +88,7 @@ export function joinHistory(kept: ReadHistory | null, read: ReadHistory, directi
   // An empty delta can still tell us that this item has a predecessor.
   const linked = read.part.start !== undefined && read.part.start === ids[0];
   if (linked) items[0] = { ...items[0], wentOn: true, startCut: read.part.startCut };
-  return { ...descriptions, items, models: kept.models ?? read.models, cut: kept.cut || linked, plan: kept.part.head === read.part.head ? kept.plan ?? read.plan : read.plan, part: { ...read.part, deletedGaps: kept.part.deletedGaps, cursor: read.part.cursor ?? kept.part.cursor, ids, keys, edges,
+  return { ...descriptions, items, models: kept.models ?? read.models, cut: kept.cut || linked, plan: kept.part.head === read.part.head ? kept.plan ?? read.plan : read.plan, part: { ...read.part, confirmedGaps: kept.part.confirmedGaps, cursor: read.part.cursor ?? kept.part.cursor, ids, keys, edges,
     shortened: kept.part.shortened || read.part.shortened, before: kept.part.before || linked } };
 }
 
@@ -103,7 +106,7 @@ export function cutAtGap(history: ReadHistory, canCut?: () => boolean): ReadHist
   if (!part?.chain) return history;
   for (let at = history.items.length - 1; at > 0; at--) {
     const skipped = gap(part.chain, history.items[at - 1].scope, history.items[at].scope);
-    if (!skipped || part.deletedGaps?.includes(skipped)) continue;
+    if (!skipped || part.confirmedGaps?.includes(skipped)) continue;
     if (canCut && !canCut()) return history;
     return { ...history, items: history.items.slice(at), cut: true, part: { ...part, before: true,
       ids: part.ids.slice(at), keys: part.keys?.slice(at), edges: part.edges?.slice(at) } };

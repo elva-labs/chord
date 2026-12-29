@@ -650,14 +650,19 @@ reads the missing conversations and then the older messages in order.
 While the reader is scrolled up, the phone keeps both sides until a later
 catch-up with the reader at the foot, or the next opening.
 
-When the computer cannot read an earlier conversation, the phone keeps
-its place. Paging up again retries the same read. The computer can skip
-conversations it confirms are gone. Within the newest 256 scopes, a
-`before` reply then lists the scopes it crossed in `chain`, from the
-requested scope through the one it returns. The phone remembers that sequence
-even before its first catch-up. Later catch-ups keep those messages
-together as long as the sequence matches. An older computer can omit
-this confirmation, so the phone may offer those messages again.
+Paging up past an unreadable conversation shows the next earlier
+messages the computer can read. The reply omits `chain`. At the next
+catch-up with the reader at the foot, or on reopening, the phone keeps
+the newer side of the gap and offers earlier messages again. Paging up
+then retries the unreadable conversation. When no earlier messages can
+be read, the phone shows the error and keeps its place for another try.
+
+Within the newest 256 scopes, a `before` reply includes `chain` when
+every intervening conversation is either gone or was read successfully
+and contained no messages. It lists the scopes from the requested one
+through the one returned. The phone remembers that sequence even before
+its first catch-up and keeps the messages together while it matches.
+Older computers may omit this confirmation.
 
 Even an empty catch-up can name the first retained item of a linked
 conversation in `start`. When that item starts the phone’s saved history,

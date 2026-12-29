@@ -441,7 +441,7 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn paging_retries_an_unreadable_predecessor_at_the_same_cursor() {
+    fn paging_passes_an_unreadable_predecessor_without_confirming_it() {
         let home = Scratch::new("retry-predecessor");
         let project = home.join("project");
         let core = setup(&home);
@@ -470,11 +470,25 @@ mod tests {
         // A loop makes metadata fail even for a privileged test runner.
         let path = folder.join("c.jsonl");
         std::os::unix::fs::symlink("c.jsonl", &path).unwrap();
-        let failed = ask(before.clone());
-        assert!(
-            failed.is_err(),
-            "skipped an unreadable transcript: {failed:?}"
-        );
+        for _ in 0..2 {
+            let older = ask(before.clone()).unwrap();
+            assert_eq!(older["items"][0]["event"]["text"], "a");
+            assert!(older["part"].get("chain").is_none());
+            let delta = ask(json!({"after":tail["part"]["cursor"]})).unwrap();
+            assert_eq!(delta["part"]["chain"].as_array().unwrap().len(), 3);
+        }
+        // A confirmed deletion alongside the read error cannot confirm the gap.
+        assert!(core
+            .session_store()
+            .unwrap()
+            .link_briefing("c", "b", Some("a"), None)
+            .unwrap());
+        let mixed = ask(before.clone()).unwrap();
+        assert_eq!(mixed["items"][0]["event"]["text"], "a");
+        assert!(mixed["part"].get("chain").is_none());
+        // Without any older messages the error keeps the cursor retryable.
+        fs::remove_file(folder.join("a.jsonl")).unwrap();
+        assert!(ask(before.clone()).is_err());
         fs::remove_file(path).unwrap();
         write("c");
         let retry = ask(before).unwrap();

@@ -373,7 +373,7 @@ test("a first page across a deletion survives catch-up until the chain changes",
   expect(talk.hasEarlier).toBe(true);
 });
 
-test("an older computer's page cannot confirm a deletion from a previous catch-up", async () => {
+test("an unconfirmed crossing is retried at each catch-up until the transcript can be read", async () => {
   const { fake, talk } = setup();
   const tail = turns(2, 3, "d");
   tail.part!.chain = ["d", "b", "a"];
@@ -387,12 +387,34 @@ test("an older computer's page cannot confirm a deletion from a previous catch-u
     return delta;
   });
   await talk.open();
-  await talk.earlier();
-  expect(questions(talk)).toEqual(["Question 0", "Question 2"]);
+  for (let i = 0; i < 2; i++) {
+    await talk.earlier();
+    expect(questions(talk)).toEqual(["Question 0", "Question 2"]);
+    await talk.retry();
+    expect(questions(talk)).toEqual(["Question 2"]);
+    expect(talk.hasEarlier).toBe(true);
+  }
   available = true;
-  await talk.retry();
   await talk.earlier();
   expect(questions(talk)).toEqual(["Question 1", "Question 2"]);
+});
+
+test("a new read across a trimmed gap supersedes its saved confirmation", async () => {
+  const { fake, talk } = setup();
+  const tail = turns(2, 3, "d");
+  Object.assign(tail.part!, { confirmedGaps: ["d/b/a"] });
+  fake.phone.historyCache = async () => tail;
+  fake.answerCall("integrated_history", ({ part }) => {
+    if ((part as { before?: string }).before) return turns(0, 1, "a");
+    const delta = turns(3, 3, "d");
+    delta.part!.chain = ["d", "b", "a"];
+    return delta;
+  });
+  await talk.open();
+  await talk.earlier();
+  await talk.retry();
+  expect(questions(talk)).toEqual(["Question 2"]);
+  expect(talk.hasEarlier).toBe(true);
 });
 
 test("a crossing saved without confirmation can be paged again after an upgrade", async () => {

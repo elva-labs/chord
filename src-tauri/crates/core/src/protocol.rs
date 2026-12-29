@@ -3223,13 +3223,19 @@ mod tests {
         assert_eq!(legacy["part"]["before"], false);
         assert!(legacy["items"][0].get("scope").is_none());
 
-        // The cursor's own transcript can disappear between reads. It
-        // says nothing about an empty transcript on the way to first.
+        // A metadata-only transcript and a deleted one can sit side by side.
         std::fs::remove_file(folder.join("middle.jsonl")).unwrap();
-        std::fs::write(folder.join("gone.jsonl"), "").unwrap();
+        std::fs::write(
+            folder.join("gone.jsonl"),
+            r#"{"type":"system","subtype":"init"}"#,
+        )
+        .unwrap();
         let empty = ask(json!({"before":middle["part"]["ids"][0]}));
         assert_eq!(empty["part"]["ids"], first["part"]["ids"]);
-        assert!(empty["part"].get("chain").is_none());
+        assert_eq!(empty["part"]["chain"], first["part"]["chain"]);
+        let both = ask(json!({"before":tail["part"]["ids"][0]}));
+        assert_eq!(both["part"]["ids"], first["part"]["ids"]);
+        assert_eq!(both["part"]["chain"], next["part"]["chain"]);
     }
 
     #[test]

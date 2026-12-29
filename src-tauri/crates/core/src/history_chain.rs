@@ -107,7 +107,6 @@ pub(crate) fn read(
     }
     let before = request.before.as_ref().and(named);
     let mut index = named.unwrap_or(0);
-    let mut deleted = 0;
     let mut forward = request.after.is_some();
     let mut first = false;
     let mut empty = None;
@@ -117,21 +116,18 @@ pub(crate) fn read(
         let history = match load(&conversation.id) {
             Ok(Some(history)) => history,
             Ok(None) => return Ok(Value::Null),
-            Err(error) if conversations.len() == 1 || (index == 0 && named == Some(0)) => {
+            Err(error)
+                if conversations.len() == 1
+                    || (before.is_none() && index == 0 && named == Some(0)) =>
+            {
                 return Err(error)
             }
             Err(error) => {
-                // Leave the phone's before cursor in place on a failed read.
-                // Only a confirmed absence lets the page pass this link.
-                if let Some(start) = before {
-                    if !missing(&conversation.id) {
-                        return Err(error);
-                    }
-                    if index > start {
-                        deleted += 1;
-                    }
+                // Keep looking for older messages. A read failure leaves
+                // the entire crossing unconfirmed, even across empty links.
+                if before.is_none() || !missing(&conversation.id) {
+                    unavailable.get_or_insert(error);
                 }
-                unavailable.get_or_insert(error);
                 History::default()
             }
         };
@@ -146,9 +142,9 @@ pub(crate) fn read(
                 chain: if catch_up {
                     &scopes
                 } else if let Some(start) = before.filter(|&start| {
-                    deleted > 0 && index == start + deleted + 1 && index < scopes.len()
+                    unavailable.is_none() && index > start + 1 && index < scopes.len()
                 }) {
-                    // Both endpoints and only deleted conversations between.
+                    // Everything between the endpoints was empty or gone.
                     &scopes[start..=index]
                 } else {
                     &[]
@@ -184,7 +180,7 @@ pub(crate) fn read(
         } else if !forward && index + 1 < conversations.len() {
             index += 1;
         } else {
-            if named.is_none() {
+            if named.is_none() || before.is_some() {
                 if let Some(error) = unavailable {
                     return Err(error);
                 }
