@@ -1345,6 +1345,17 @@ describe("SessionsPane", () => {
     expect(elsewhere.querySelector(".where")).toHaveTextContent("other");
     expect(within(row()).getByTestId("orchestrator-summary")).toHaveTextContent("1 running, 1 asking, 1 done");
     expect(within(row()).getByTestId("session-model")).toHaveTextContent("Opus 4.1");
+    // A session whose turn is over is done though its process still runs,
+    // unless work it left in the background goes on.
+    here.turnEnd = "done";
+    await tick();
+    expect(within(row()).getByTestId("orchestrator-summary")).toHaveTextContent(/^1 asking, 2 done$/);
+    here.background = ["npm test"];
+    await tick();
+    expect(within(row()).getByTestId("orchestrator-summary")).toHaveTextContent(/^1 running, 1 asking, 1 done$/);
+    here.turnEnd = null;
+    here.background = [];
+    await tick();
 
     const chevron = within(row()).getByTestId("collapse-started");
     expect(chevron).toHaveAttribute("aria-expanded", "true");
