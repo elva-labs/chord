@@ -334,6 +334,7 @@ mod stand_in {
         rejects_early: bool,
         settling: bool,
         settlement_fails: bool,
+        settlement_held: bool,
         settlements: u32,
         binds_late: bool,
         bound: bool,
@@ -374,6 +375,7 @@ mod stand_in {
                     rejects_early: false,
                     settling: false,
                     settlement_fails: false,
+                    settlement_held: false,
                     settlements: 0,
                     binds_late: false,
                     bound: true,
@@ -578,6 +580,13 @@ mod stand_in {
             self.state().settlement_fails = fails;
         }
 
+        /// Each settlement from now on waits for its answer until this is
+        /// called with false. A held one that fails was failing when it began.
+        pub fn hold_settlement(&self, held: bool) {
+            self.state().settlement_held = held;
+            self.scanned.notify_all();
+        }
+
         pub fn settling(&self) -> bool {
             self.state().settling
         }
@@ -751,6 +760,14 @@ mod stand_in {
             let mut state = self.state();
             state.settlements += 1;
             if state.settlement_fails {
+                state.settling = true;
+                while state.settlement_held {
+                    state = self
+                        .scanned
+                        .wait(state)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+                state.settling = false;
                 return Err(PlatformError::Unavailable);
             }
             if state.rejects_early {
