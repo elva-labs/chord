@@ -182,7 +182,7 @@ export function forgetPlace() {
 
 /** Only destinations, identifiers and positions belong here. Rows, notice
     payloads and editable text can all contain private words. */
-export function placeRecord(device: string | null) {
+function recordOf(device: string | null) {
   const route = current();
   const p = placeOf(route);
   const { screen } = route;
@@ -207,7 +207,19 @@ export function placeRecord(device: string | null) {
   } else if (screen === "sessions" && (p.menu || p.rowMenu || p.clone)) {
     destination = { menu: p.menu, rowMenu: p.rowMenu, clone: p.clone, top: p.top };
   }
-  return destination ? JSON.stringify({ device, screen, ...destination }) : null;
+  return destination && { device, screen, ...destination };
+}
+
+export function placeRecord(device: string | null) {
+  const record = recordOf(device);
+  return record ? JSON.stringify(record) : null;
+}
+
+const positions = new Set(["x", "y", "scale", "top", "mediaTop"]);
+
+/** What the record says is on screen, whatever the positions in it. */
+export function placeShown(device: string | null) {
+  return JSON.stringify(recordOf(device), (key, value) => positions.has(key) ? undefined : value);
 }
 
 export function savePlace(of: string | null) {

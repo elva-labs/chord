@@ -1,5 +1,5 @@
 import { current, push, resetRoute, route } from "../../src/route.svelte";
-import { beforeLock, capturePlace, forgetPlace, lockPlace, placeOf, restorePlace, savePlace } from "../../src/place.svelte";
+import { beforeLock, capturePlace, forgetPlace, lockPlace, placeOf, placeShown, restorePlace, savePlace } from "../../src/place.svelte";
 
 afterEach(() => {
   forgetPlace();
@@ -105,6 +105,21 @@ it("restores a file once more only after it has shown", () => {
   expect(current().screen).toBe("session");
   expect(placeOf().viewer).toBeUndefined();
   expect(placeOf().media).toBe(true);
+});
+
+it("tells another file apart from another position", () => {
+  push({ screen: "session", machine: "desk", token: "walk" });
+  placeOf().viewer = "guide";
+  const first = placeShown("phone");
+  placeOf().point.y = 40;
+  placeOf().point.scale = 2;
+  placeOf().mediaTop = 9;
+  expect(placeShown("phone")).toBe(first);
+  placeOf().choose(1);
+  const second = placeShown("phone");
+  expect(second).not.toBe(first);
+  placeOf().sheet = "compact";
+  expect(placeShown("phone")).not.toBe(second);
 });
 
 it("does not hold a page ended while hidden or locked against the file", () => {

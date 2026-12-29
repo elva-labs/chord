@@ -41,7 +41,7 @@
   import { phone } from "./phone";
   import { clearOutboxes, followOutgoing, outgoing } from "./outbox.svelte";
   import { current, followHistory, route, startAtRoot, startup } from "./route.svelte";
-  import { capturePlace, closeUnder, forgetPlace, lockPlace, placeRecord, restorePlace, savePlace, screenUsed } from "./place.svelte";
+  import { capturePlace, closeUnder, forgetPlace, lockPlace, placeRecord, placeShown, restorePlace, savePlace, screenUsed } from "./place.svelte";
   import { followScreen, showStrip } from "./screen.svelte";
   import { accountCopy, followSettings, forgetSettings } from "./settings.svelte";
   import { display, followSessions, following } from "./sessions.svelte";
@@ -142,15 +142,21 @@
   function keep() {
     if (keeps) savePlace(device);
   }
-  // Written once a scroll or a pinch has come to rest. What hides or locks
-  // the app writes it at once.
+  // Another screen, file, sheet or picture is written at once, as is what
+  // hides or locks the app. Positions are written every 300 ms while they
+  // change.
+  const showing = $derived(keeps ? placeShown(device) : null);
+  $effect(() => {
+    if (showing !== null) untrack(keep);
+  });
+  let writing: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
     if (!keeps) return;
     void placeRecord(device);
     if (lock.state === "locked" || document.hidden) return untrack(keep);
-    const timer = setTimeout(keep, 300);
-    return () => clearTimeout(timer);
+    writing ??= setTimeout(() => { writing = undefined; keep(); }, 300);
   });
+  onMount(() => () => clearTimeout(writing));
   $effect(() => {
     const leaving = () => {
       if (document.hidden) capturePlace(false);

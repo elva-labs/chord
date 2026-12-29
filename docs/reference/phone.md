@@ -1409,8 +1409,9 @@ restart. One that a question takes the place of, or whose session leaves
 the list, stays closed. A second tap right after an answer, on the same
 spot, does nothing.
 
-It keeps identifiers and positions in the web view, written when
-scrolling stops and before the app is hidden or locked.
+It keeps identifiers and positions in the web view. Opening something
+else is written at once, and a position at least every 300 milliseconds
+while you scroll or zoom and before the app is hidden or locked.
 It reads the file again from the saved copy or the computer and the draft
 from [sealed storage](#privacy). Signing out or removing the screen lock
 clears the remembered place.

@@ -140,7 +140,35 @@ test("a conversation reloaded with nothing over it leaves no entry behind", asyn
   expect(page.url()).toBe("about:blank");
 });
 
-test("scrolling writes the place once it rests, and at once as the app is hidden", async ({ page }) => {
+test("a file is written as it opens, and its place while scrolling goes on", async ({ page }) => {
+  await installFakePhone(page, options());
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  await expect(page.getByTestId("presentation-card")).toBeVisible();
+  // No timer of the page's runs out, so only what is written at once is.
+  await page.evaluate(() => {
+    const real = window.setTimeout;
+    window.setTimeout = ((run: () => void, after?: number, ...rest: unknown[]) => after === 300 ? 0 : real(run, after, ...rest)) as typeof window.setTimeout;
+  });
+  await page.getByTestId("presentation-card").click();
+  await expect.poll(async () => (await record(page))?.viewer).toBe("guide");
+  await page.reload();
+  const doc = page.getByTestId("presented-document");
+  await expect(doc).toContainText("Walk");
+  const stored = await doc.evaluate(async (el, key) => {
+    const until = performance.now() + 3000;
+    for (let i = 1; performance.now() < until; i++) {
+      el.scrollTop = 100 + i % 200;
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const { y } = JSON.parse(localStorage.getItem(key)!);
+      if (y >= 100) return y;
+    }
+    return 0;
+  }, KEY);
+  expect(stored).toBeGreaterThanOrEqual(100);
+});
+
+test("scrolling writes the place now and then, and at once as the app is hidden", async ({ page }) => {
   await start(page, options(), { viewer: "guide", index: 0 });
   const doc = page.getByTestId("presented-document");
   await expect(doc).toContainText("Walk");
@@ -158,7 +186,6 @@ test("scrolling writes the place once it rests, and at once as the app is hidden
     }
     return count;
   }, KEY);
-  // A slow machine can let one rest pass between two frames.
   expect(writes).toBeLessThan(10);
   await expect.poll(async () => (await record(page)).y).toBe(300);
   const hidden = await doc.evaluate((el, key) => {
