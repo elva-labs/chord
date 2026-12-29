@@ -24,6 +24,11 @@ async function scan(page: Page) {
 
 /** Record calls on both bridges, including calls with no visible effect. */
 async function record(page: Page) {
+  // The iPhone's bridge measures the page once by itself as it is first laid
+  // out. Observers hear in the order they were made, so it has by now.
+  await page.evaluate(() => new Promise<void>(resolve => {
+    new ResizeObserver((_, own) => { own.disconnect(); resolve(); }).observe(document.documentElement);
+  }));
   return page.evaluateHandle(() => {
     const calls: string[] = [];
     function watch<T extends object>(bridge: T) {
