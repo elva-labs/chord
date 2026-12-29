@@ -15,7 +15,7 @@ import { chordAccount } from "$lib/chordAccount.svelte";
 import { followContinuing, nextMoveQuestion, dismissMove, answerMove, cancelMove, continuing, moveHere, moveNow, onItsWay, onResumeRun, refreshArrived, resetContinuing, stayHere } from "$lib/continuing.svelte";
 import { elsewhere, closeElsewhere, isHosted, projectShowing, rowParts } from "$lib/elsewhere.svelte";
 import { harnesses } from "$lib/harness.svelte";
-import { bringUnsent, linkFor, resetIntegrated } from "$lib/integrated.svelte";
+import { bringUnsent, linkFor, resetIntegrated, send } from "$lib/integrated.svelte";
 import { outgoing } from "$lib/mention";
 import { mentionedIn } from "$lib/mentioned.svelte";
 import { sentBy, WORKBENCH } from "$lib/senders.svelte";
@@ -110,6 +110,7 @@ const fake = {
     machine: "Juniper", unpushed: 0, changed: 0, workAt: null, leftOut: [], leftOutMore: 0, workNotCarried: null, fromPlatform: "macos", projectRootThere: null,
   }),
   integratedStop: vi.fn(async () => {}),
+  integratedSend: vi.fn(async () => {}),
   setWindowTitle: async () => {},
 };
 
@@ -746,6 +747,46 @@ describe("a session that went", () => {
         mentions: ["a.ts", "notes.md"],
         images: [image("AAAA"), image("BBBB"), image("CCCC")],
       });
+    });
+
+    it.each(["accepted", "refused"])("settles a send %s after the live row closes", async (answer) => {
+      const result = Promise.withResolvers<void>();
+      fake.integratedSend.mockReturnValueOnce(result.promise);
+      linkFor(live.key).handle = "remote";
+      const image = { mediaType: "image/png", data: "AAAA" };
+      const first = outgoing("Check @a.ts", ["a.ts"], []);
+      const id = send(live.key, first.text, [image], null, first.mentions)!;
+      expect(fake.integratedSend).toHaveBeenCalledOnce();
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sessions.all.map(one => one.key)).toEqual([row.key]);
+      const home = linkFor(row.key);
+      expect(home.draft).toBe("still writing");
+      home.draft = "edited here";
+      if (answer === "refused") result.reject(new Error("no such session"));
+      else result.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(home.draft).toBe(answer === "refused" ? "Check @a.ts\n\nedited here" : "edited here");
+      expect(home.images).toEqual(answer === "refused" ? [image] : []);
+      expect(home.mentions).toEqual(answer === "refused" ? ["a.ts"] : []);
+      expect(home.conversation.messages[id]).toBeUndefined();
+      expect(fake.integratedSend).toHaveBeenCalledOnce();
+    });
+
+    it("restores late refusals in send order even when the first reply arrives first", async () => {
+      const first = Promise.withResolvers<void>();
+      const second = Promise.withResolvers<void>();
+      fake.integratedSend.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      linkFor(live.key).handle = "remote";
+      send(live.key, "First");
+      send(live.key, "Second");
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      first.reject(new Error("no such session"));
+      await vi.advanceTimersByTimeAsync(0);
+      second.reject(new Error("no such session"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(linkFor(row.key).draft).toBe("First\n\nSecond\n\nstill writing");
     });
 
     it("resumes only once when this window starts Undo", async () => {

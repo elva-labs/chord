@@ -310,24 +310,41 @@ test("Undo on Juniper brings the live draft and the next send back here", async 
   })).toEqual([[ASKED, HARBOR, token], [draft, HARBOR, token]]);
 });
 
-test("a message refused as Juniper gives the session back returns ahead of the draft", async ({ page }) => {
-  await setup(page);
-  await moveToJuniper(page);
-  await expect(page.getByTestId("elsewhere-machine")).toHaveText("Juniper");
-  await agent(page, fake => {
-    fake.send = () => { throw new Error("no such session"); };
-  }, null);
-  await composer(page).fill("Find the dock");
-  await composer(page).press("Enter");
-  await expect(page.getByTestId("put-back")).toBeVisible();
-  await composer(page).fill("And the berth");
+async function givenBack(page: Page) {
   await page.evaluate(() => {
     const w = window as unknown as { __setAccountOverview(input: object): void };
     w.__setAccountOverview({ signedIn: true, login: "ada", keys: "held", sync: { state: "running" }, movedAway: [] });
   });
   await expect(page.getByTestId("elsewhere-machine")).toHaveCount(0);
-  await expect(composer(page)).toHaveValue("Find the dock\n\nAnd the berth");
-});
+}
+
+for (const when of ["before", "after"]) {
+  test(`a message refused ${when} Juniper gives the session back returns ahead of the draft`, async ({ page }) => {
+    await setup(page);
+    await moveToJuniper(page);
+    await expect(page.getByTestId("elsewhere-machine")).toHaveText("Juniper");
+    await agent(page, fake => {
+      fake.send = () => new Promise((_, reject) => {
+        Object.assign(window, { refuse: () => reject(new Error("no such session")) });
+      });
+    }, null);
+    await composer(page).fill("Find the dock");
+    await composer(page).press("Enter");
+    await page.waitForFunction(() => "refuse" in window);
+    const refuse = () => page.evaluate(() => (window as unknown as { refuse(): void }).refuse());
+    if (when === "before") {
+      await refuse();
+      await expect(page.getByTestId("put-back")).toBeVisible();
+    }
+    await composer(page).fill("And the berth");
+    await givenBack(page);
+    if (when === "after") {
+      await expect(composer(page)).toHaveValue("And the berth");
+      await refuse();
+    }
+    await expect(composer(page)).toHaveValue("Find the dock\n\nAnd the berth");
+  });
+}
 
 test("its first message there ends Undo, and it opens there again from its row", async ({ page }) => {
   await setup(page);

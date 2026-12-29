@@ -290,6 +290,8 @@ export class Link {
   /** The messages this window asked to take back, kept whole until the
       agent lets go of each, when they go back to the composer. */
   takingBack = new Map<string, Message>();
+  /** Sends whose acceptance or refusal is still on the way. */
+  pendingSends = new Map<string, Promise<void>>();
   /** The commands this window asked to take back, kept until the core
       lets go of each, when its line goes back to the composer. */
   commandsBack = new Map<string, Command>();
@@ -2667,15 +2669,29 @@ function putDraft(key: string, drafts: Unsent[]) {
   link.files = files.filter((file, at) => files.findIndex((other) => other.path === file.path) === at);
 }
 
-/** A refused send lives only in this window's thread. Restore prepends
-    each message, so start with the last one the user sent. */
-function restoreFailed(key: string) {
-  const conversation = links.get(key)?.conversation;
-  if (!conversation) return;
+/** Restore prepends each message, so read replies in reverse send order.
+    Until the first wait the draft is still on the live row. After it,
+    the local row holds the draft and the live row has closed. */
+async function restoreFailed(key: string, to: string) {
+  const link = links.get(key);
+  if (!link) return;
+  let target = link;
+  const { conversation } = link;
   for (const id of [...conversation.order].reverse()) {
+    const pending = link.pendingSends.get(id);
+    if (pending) {
+      await pending;
+      if (!byKey(to)) return;
+      target = linkFor(to);
+    }
     const said = conversation.messages[id];
-    if (said?.state === "failed" && senderOf(said) === null && here(said.by)) restore(key, said);
+    if (said?.state === "failed" && senderOf(said) === null && here(said.by)) restoreWords(target, said);
   }
+}
+
+function trackSend(link: Link, id: string, done: Promise<void>) {
+  link.pendingSends.set(id, done);
+  void done.then(() => link.pendingSends.delete(id));
 }
 
 onDrafts({ take: takeDraft, put: putDraft, restoreFailed });
@@ -2922,11 +2938,12 @@ export function send(
       });
       going = issued.then(({ sending }) => sending);
     }
-    going
+    const done = going
       .then(() => {
         if (briefing !== null) briefingGone(key, briefing);
       })
       .catch(missed);
+    if (from === null) trackSend(link, id, done);
   };
   // The user's words, where the run they waited for never came up, go back
   // to the composer they were written in.
@@ -3866,24 +3883,7 @@ export function restore(key: string, said: Message, caret: "start" | "end" | nul
     if (!said.placed) link.conversation.forget(said.id);
     return;
   }
-  const back = unsent(spoken(said.text, senderOf(said) === null).text, mentionsOf(said.id));
-  if (back.draft.trim() && back.draft.trim() !== said.userRequest) link.mixedDraft = true;
-  const images = ownImages(said.text, said.images);
-  const chain = link.upChain;
-  if (chain !== null && chain.ids.includes(said.id) && link.draft === chain.draft) {
-    chain.back[said.id] = { draft: back.draft, mentions: back.picked, images };
-    const kept = chain.ids.flatMap((id) => chain.back[id] ?? []);
-    link.draft = kept.map((one) => one.draft).join("\n");
-    link.mentions = [...new Set(kept.flatMap((one) => one.mentions))];
-    link.images = kept.flatMap((one) => one.images);
-    chain.draft = link.draft;
-    caret = "start";
-  } else {
-    if (chain !== null && link.draft !== chain.draft) link.upChain = null;
-    link.draft = link.draft.trim() === "" ? back.draft : `${back.draft}\n\n${link.draft}`;
-    link.mentions = [...new Set([...link.mentions, ...back.picked])];
-    link.images = [...images, ...link.images];
-  }
+  if (restoreWords(link, said)) caret = "start";
   if (!said.placed) link.conversation.forget(said.id);
   void tick().then(() => {
     const field = document.querySelector<HTMLTextAreaElement>(
@@ -3895,6 +3895,29 @@ export function restore(key: string, said: Message, caret: "start" | "end" | nul
       field.setSelectionRange(at, at);
     }
   });
+}
+
+/** Restores only the draft, without moving focus. Answers whether Up
+    gathered this message with the others it took back. */
+function restoreWords(link: Link, said: Message): boolean {
+  const back = unsent(spoken(said.text, senderOf(said) === null).text, mentionsOf(said.id));
+  if (back.draft.trim() && back.draft.trim() !== said.userRequest) link.mixedDraft = true;
+  const images = ownImages(said.text, said.images);
+  const chain = link.upChain;
+  if (chain !== null && chain.ids.includes(said.id) && link.draft === chain.draft) {
+    chain.back[said.id] = { draft: back.draft, mentions: back.picked, images };
+    const kept = chain.ids.flatMap((id) => chain.back[id] ?? []);
+    link.draft = kept.map((one) => one.draft).join("\n");
+    link.mentions = [...new Set(kept.flatMap((one) => one.mentions))];
+    link.images = kept.flatMap((one) => one.images);
+    chain.draft = link.draft;
+    return true;
+  }
+  if (chain !== null && link.draft !== chain.draft) link.upChain = null;
+  link.draft = link.draft.trim() === "" ? back.draft : `${back.draft}\n\n${link.draft}`;
+  link.mentions = [...new Set([...link.mentions, ...back.picked])];
+  link.images = [...images, ...link.images];
+  return false;
 }
 
 /**

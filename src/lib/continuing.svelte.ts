@@ -129,14 +129,14 @@ export function onReattach(given: typeof reattach) {
 type Drafts<T = unknown> = {
   take: (key: string) => T;
   put: (key: string, drafts: T[]) => void;
-  restoreFailed: (key: string) => void;
+  restoreFailed: (key: string, to: string) => void;
 };
 let drafts: Drafts = { take: () => null, put: () => {}, restoreFailed: () => {} };
 export function onDrafts<T>(given: Drafts<T>) {
   drafts = given as Drafts;
 }
 
-export const restoreFailed = (key: string) => drafts.restoreFailed(key);
+export const restoreFailed = (key: string, to: string) => drafts.restoreFailed(key, to);
 
 /** Puts what is not sent yet in the rows `from` into the row `to`. */
 export function moveDrafts(from: string[], to: string) {
