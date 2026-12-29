@@ -400,7 +400,8 @@ pub fn reads_only_unkept(runs: &[RunHere], store: &SessionData) -> Vec<(String, 
         .collect()
 }
 
-/// A chat's children in real projects stand on their own on a phone.
+/// A chat's children in real projects stand on their own on a phone. A
+/// member's row says nothing of a team whose lead the phone is not given.
 pub(crate) fn for_phone<'a>(
     rows: &'a [HeldRow],
     chats: Option<&std::path::Path>,
@@ -413,10 +414,20 @@ pub(crate) fn for_phone<'a>(
         .collect();
     let is_chat =
         |token: &str| chat_tokens.contains(token) || host.is_some_and(|h| h.was_chat(token));
+    let listed: std::collections::HashSet<_> = rows
+        .iter()
+        .map(|row| row.token.as_str())
+        .filter(|token| !chat_tokens.contains(token))
+        .collect();
+    let led_unseen = |row: &HeldRow| {
+        row.team_run
+            .as_ref()
+            .is_some_and(|run| !listed.contains(run.lead.as_str()))
+    };
     if chat_tokens.is_empty()
         && !rows
             .iter()
-            .any(|row| row.starter.as_deref().is_some_and(is_chat))
+            .any(|row| row.starter.as_deref().is_some_and(is_chat) || led_unseen(row))
     {
         return std::borrow::Cow::Borrowed(rows);
     }
@@ -427,6 +438,9 @@ pub(crate) fn for_phone<'a>(
             .map(|mut row| {
                 if row.starter.as_deref().is_some_and(is_chat) {
                     row.starter = None;
+                }
+                if led_unseen(&row) {
+                    row.team_run = None;
                 }
                 row
             })
@@ -592,6 +606,36 @@ impl Kept {
                 fresh
             }
         }
+    }
+
+    /// Place ordering uses the latest available activity. Looking up
+    /// transcripts can resolve every project path, even on a dead drive.
+    pub fn recent_projects(&self) -> Vec<(String, u64)> {
+        if let Some(rows) = self.told_by_window() {
+            return rows
+                .into_iter()
+                .map(|row| {
+                    (
+                        row.project,
+                        row.last_turn.or(row.started).unwrap_or_default(),
+                    )
+                })
+                .collect();
+        }
+        let Ok(stored) = self.stored.try_lock() else {
+            return vec![];
+        };
+        let Some((_, (store, found))) = stored.as_ref() else {
+            return vec![];
+        };
+        store
+            .mine
+            .iter()
+            .filter_map(|(project, ids)| {
+                let time = ids.iter().filter_map(|id| found.get(id)?.last_turn).max()?;
+                Some((project.clone(), time))
+            })
+            .collect()
     }
 
     /// Takes the rows the window holds.

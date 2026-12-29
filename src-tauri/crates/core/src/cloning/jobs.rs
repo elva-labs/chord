@@ -37,6 +37,8 @@ enum State {
 struct Job {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     phone: bool,
+    #[serde(skip)]
+    installing: bool,
     id: String,
     path: PathBuf,
     project: PathBuf,
@@ -193,7 +195,7 @@ impl Jobs {
         for entry in self.entries.lock().unwrap().iter() {
             let mut j = entry.lock().unwrap();
             if j.id == id {
-                if j.active() {
+                if j.active() && !j.installing {
                     j.state = State::Cancelling;
                 }
                 return Ok(json!(*j));
@@ -227,6 +229,7 @@ impl Jobs {
         let path = plan.path.join(&plan.name);
         let job = Arc::new(Mutex::new(Job {
             phone,
+            installing: false,
             id: uuid::Uuid::new_v4().to_string(),
             project: plan
                 .subpath
@@ -309,8 +312,8 @@ impl Plan {
             .tempfile_in(dir)
             .map_err(message)?;
         record.as_file().try_lock().map_err(message)?;
-        serde_json::to_writer(record.as_file(), &(&*job.lock().unwrap(), stage.path()))
-            .map_err(message)?;
+        let snapshot = json!(*job.lock().unwrap());
+        serde_json::to_writer(record.as_file(), &(snapshot, stage.path())).map_err(message)?;
         record.as_file().sync_all().map_err(message)?;
         let path = stage.keep();
         // The parent and staging directories stay open through the exclusive
@@ -352,9 +355,14 @@ impl Plan {
             }
             let mut j = job.lock().unwrap();
             if j.state == State::Running && deadline.get().is_none() {
+                // Cancellation ends when installation begins. Progress
+                // and other jobs stay readable during the filesystem call.
+                j.installing = true;
+                drop(j);
                 parent
                     .install_project(&source, &self.name)
                     .map_err(message)?;
+                let mut j = job.lock().unwrap();
                 j.percent = 100;
                 j.state = State::Complete;
             }
@@ -387,6 +395,7 @@ fn recovery_skips_locked_records_and_reports_interrupted_work() {
     file.try_lock().unwrap();
     let job = Job {
         phone: false,
+        installing: false,
         id: "one".into(),
         path: "demo".into(),
         project: "demo".into(),
