@@ -1366,7 +1366,7 @@
                           data-testid="board-open"
                         >
                           <span class="row-line">
-                            <SessionDot {session} {now} testid="board-dot" />
+                            <SessionDot {session} {now} title={null} testid="board-dot" />
                             <span class="media-caption" data-testid="board-name"><Plain text={startedName(session)} /></span>
                           </span>
                           <span class="media-meta" data-testid="board-detail">{startedDetail(board, session, now)}</span>

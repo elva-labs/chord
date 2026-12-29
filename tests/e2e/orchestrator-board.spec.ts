@@ -331,6 +331,8 @@ test.describe("the board for any session", () => {
     await expect(boardRows(page)).toHaveCount(3);
 
     // Folded again, it stays so when another asks.
+      // The row says it in words, so its dot says nothing on hover.
+      await expect(boardRow(page, name).getByTestId("board-dot")).not.toHaveAttribute("title");
     await fold.click();
     await expect(boardRows(page)).toHaveCount(0);
     await event(page, "session-3", "permission");

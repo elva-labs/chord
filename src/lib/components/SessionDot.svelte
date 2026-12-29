@@ -1,8 +1,10 @@
 <script lang="ts">
   import { dotAge, isLive, type Session } from "$lib/sessions.svelte";
   import { conducting, isAsking, stateWord } from "$lib/orchestrator.svelte";
-  let { session, now = Date.now(), current = false, testid = "chat-state-mark" }: {
-    session: Session; now?: number; current?: boolean; testid?: string;
+  let { session, now = Date.now(), current = false, title = stateWord(session), testid = "chat-state-mark" }: {
+    session: Session; now?: number; current?: boolean;
+    /** What the dot says on hover; null where the row says it in words. */
+    title?: string | null; testid?: string;
   } = $props();
   let quiet = $derived(current && !conducting(session) && !session.unread && !isAsking(session));
 </script>
@@ -13,7 +15,7 @@
   working: conducting(session),
   unread: session.unread,
   permission: isAsking(session),
-}]} title={stateWord(session)} data-testid={testid}></span>
+}]} {title} data-testid={testid}></span>
 <style>
   .dot { width: var(--dot, 7px); height: var(--dot, 7px); flex: none; box-sizing: border-box; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--ink-3) 60%, transparent); background: color-mix(in srgb, var(--ink-3) 60%, transparent); }
   .live, .recent { background: var(--add); border-color: var(--add); }
