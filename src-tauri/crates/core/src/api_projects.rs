@@ -75,9 +75,6 @@ impl Core {
         paths: Vec<String>,
     ) -> Result<(), String> {
         let plugins = self.plugins()?;
-        if client.is_none() {
-            self.phone_adopted(&paths);
-        }
         let mut reports = self.project_reports.lock().expect("project reports");
         if let Some(id) = client {
             let key = Reporter::new(id, crate::caller::current().unwrap_or_default().client);
@@ -89,7 +86,12 @@ impl Core {
         } else {
             reports.window = paths;
         }
+        let adopted = (client.is_none() && !self.sessions_held.window_tells())
+            .then(|| reports.window.clone());
         self.publish_projects(reports, plugins);
+        if let Some(paths) = adopted {
+            self.phone_adopted(&paths);
+        }
         Ok(())
     }
 

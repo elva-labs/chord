@@ -516,6 +516,14 @@ pub fn trust_folder(home: &Path, folder: &Path) -> Result<(), String> {
 
 /// The path checked against the card is the exact string to append.
 pub(crate) fn record_folder(home: &Path, folder: &Path) -> Result<(), String> {
+    record_checked(home, folder, &mut || Ok(()))
+}
+
+pub(crate) fn record_checked(
+    home: &Path,
+    folder: &Path,
+    check: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<(), String> {
     const KEY: &str = "trustedWorkspaces";
     let Some(named) = folder.to_str() else {
         return Err(format!(
@@ -524,7 +532,7 @@ pub(crate) fn record_folder(home: &Path, folder: &Path) -> Result<(), String> {
         ));
     };
     let path = user_settings_path(home);
-    let _state = crate::hook::lock_state();
+    let _state = crate::hook::checked_state(check)?;
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
