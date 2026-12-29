@@ -72,6 +72,17 @@ test("the strip and the lead's row name the step as the run moves", async ({ pag
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("run-plan-open")).toBeFocused();
 
+  // The sheet holds the window: no shortcut acts behind it, and close closes it.
+  await page.getByTestId("run-plan-open").click();
+  await expect(page.getByTestId("run-plan")).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+f");
+  await page.keyboard.press("ControlOrMeta+\\");
+  await expect(page.getByTestId("conversation-find-bar")).toHaveCount(0);
+  await expect(page.locator("section[data-pane='changes']")).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+w");
+  await expect(page.getByTestId("run-plan")).toHaveCount(0);
+  await expect(page.getByTestId("run-plan-open")).toBeFocused();
+
   await tell(page, own, { plan: true, changed: true, gates: [approved, { ...change, standing: "approved" }] });
   await expect(strip).toHaveAttribute("data-step", "handOver");
   await expect(page.getByTestId("run-step-hand-over")).toHaveAttribute("aria-current", "step");

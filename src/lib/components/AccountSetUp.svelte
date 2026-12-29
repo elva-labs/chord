@@ -29,6 +29,7 @@
   import AccountGlyph from "./AccountGlyph.svelte";
   import KeyPasswordAsk, { wrongPasswordWords } from "./KeyPasswordAsk.svelte";
   import AccountPicture from "./AccountPicture.svelte";
+  import { windowDialog } from "$lib/windowDialogs.svelte";
 
   /**
    * Setting the account up on this machine, over the main window. The
@@ -154,6 +155,11 @@
     if (event.key !== "Escape") return;
     event.preventDefault();
     event.stopPropagation();
+    leave();
+  }
+
+  /** Leaves the page as Escape does. */
+  function leave() {
     // The key made here waits to be saved.
     if (page === "saveKey") return;
     if (page === "declined") void declinedNotNow();
@@ -188,6 +194,7 @@
     aria-labelledby="set-up-title"
     tabindex="-1"
     {onkeydown}
+    {@attach windowDialog(leave)}
     {@attach fromAction(coversBrowser)}
     data-card
     data-page={page}

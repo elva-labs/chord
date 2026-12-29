@@ -10,6 +10,7 @@
   import { hasName, historyLabel, turnAt, type HistoryEntry } from "$lib/sessions.svelte";
   import { workspace } from "$lib/workspace.svelte";
   import SheetClose from "$lib/components/SheetClose.svelte";
+  import { windowDialog } from "$lib/windowDialogs.svelte";
 
   /**
    * The sessions to resume, over the workbench like the settings: a filter
@@ -94,7 +95,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="s-scrim" onclick={closeResume} {@attach fromAction(coversBrowser)} data-testid="resume-scrim">
+<div class="s-scrim" onclick={closeResume} {@attach windowDialog(closeResume)} {@attach fromAction(coversBrowser)} data-testid="resume-scrim">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div

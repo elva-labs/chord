@@ -11,9 +11,9 @@
   import TerminalPanel from "$lib/panes/TerminalPanel.svelte";
   import Settings from "$lib/components/Settings.svelte";
   import Remote from "$lib/components/Remote.svelte";
-  import { closeRemote, remote } from "$lib/remote.svelte";
+  import { remote } from "$lib/remote.svelte";
   import Resume from "$lib/components/Resume.svelte";
-  import { closeResume, resume } from "$lib/resume.svelte";
+  import { resume } from "$lib/resume.svelte";
   import Palette from "$lib/components/Palette.svelte";
   import { closePalette, openCommands, openGoTo, palette } from "$lib/palette.svelte";
   import AsksSaid from "$lib/components/AsksSaid.svelte";
@@ -35,7 +35,6 @@
   import SettingsAsk from "$lib/components/SettingsAsk.svelte";
   import SecretAsk from "$lib/components/SecretAsk.svelte";
   import { followSecrets, secrets } from "$lib/secrets.svelte";
-  import { secretDockedIn } from "$lib/docked.svelte";
   import UserStyles from "$lib/components/UserStyles.svelte";
   import ImageMenu from "$lib/components/ImageMenu.svelte";
   import StatusBar from "$lib/components/StatusBar.svelte";
@@ -52,7 +51,7 @@
   } from "$lib/conductor.svelte";
   import { handle as browserRequested } from "$lib/browserTools.svelte";
   import { callSettled, conductsHere, heardAsking, heardConductedThere } from "$lib/computers.svelte";
-  import { handle as settingsRequested, settingsAsk } from "$lib/settingsTools.svelte";
+  import { handle as settingsRequested } from "$lib/settingsTools.svelte";
   import { folderToRead, load as loadOrchestratorFolder } from "$lib/orchestratorFolder.svelte";
   import { chats, isChatsFolder, load as loadChats } from "$lib/chats.svelte";
   import { core } from "$lib/core";
@@ -94,8 +93,9 @@
     watchPluginProjects,
     watchPluginUpdates,
   } from "$lib/plugins.svelte";
+  import { windowDialogs } from "$lib/windowDialogs.svelte";
   import ActionInput from "$lib/components/ActionInput.svelte";
-  import { cancelAction, noticed as pluginNoticed, pluginSections, sectionChanged } from "$lib/pluginSections.svelte";
+  import { noticed as pluginNoticed, pluginSections, sectionChanged } from "$lib/pluginSections.svelte";
   import { paletteChanged as pluginPaletteChanged } from "$lib/pluginPalette.svelte";
   import { markChanged } from "$lib/pluginMarks.svelte";
   import { dataArrived as pluginViewData, pluginNotified, viewChanged as pluginViewChanged } from "$lib/pluginView.svelte";
@@ -130,7 +130,7 @@
   import { leaveAsked, watchRunning } from "$lib/leaving.svelte";
   import { firstStepFromEvent, keys, sameFirst } from "$lib/keys.svelte";
   import { say } from "$lib/flash.svelte";
-  import { closeSettings, openSettings, settings } from "$lib/settings.svelte";
+  import { openSettings, settings } from "$lib/settings.svelte";
   import { cycleTheme, theme } from "$lib/theme.svelte";
   import {
     closeViewer,
@@ -171,9 +171,9 @@
   import { heedAsks, openAsks } from "$lib/askNotices.svelte";
   import { PANE_MOTION, reduced } from "$lib/motion";
   import { startup } from "$lib/startup.svelte";
-  import { hearRuns, runSheets } from "$lib/runs.svelte";
-  import { followReconnect, idleOn, reconnect } from "$lib/reconnect.svelte";
-  import { followMachines, machines } from "$lib/machines.svelte";
+  import { hearRuns } from "$lib/runs.svelte";
+  import { followReconnect, idleOn } from "$lib/reconnect.svelte";
+  import { followMachines } from "$lib/machines.svelte";
   import { followRelay } from "$lib/relay.svelte";
   import { followHosting } from "$lib/hosting.svelte";
   import {
@@ -424,7 +424,7 @@
           closePalette();
           await tick();
         }
-        openSettings();
+        showSettings();
       })
       .then((unlisten) => offs.push(unlisten));
     core()
@@ -862,30 +862,28 @@
       the window. */
   let meetingKey = $derived(`${columns}|${layout.terminalDrawn}|${viewport}|${stack}|${theme.look}`);
 
-  /** Whether a modal dialog other than the palette is on screen: the
-      settings, the remote and resume lists, an action's input, or a prompt
-      for the user's say. */
-  function otherDialogUp(): boolean {
-    return (
-      settings.open ||
-      remote.open ||
-      resume.open ||
-      pluginSections.pending !== null ||
-      conductor.asking !== null ||
-      settingsAsk.asking !== null ||
-      secrets.asks.some((ask) => secretDockedIn(ask) === null)
-    );
-  }
-
-  const moveAsk = $derived(nextMoveQuestion());
-  const showMove = $derived(moveAsk !== null && !otherDialogUp() && !palette.open && !palette.leaving &&
-    !joiningShown(chordAccount.overview) && !setUpShown(chordAccount.overview, Date.now()) &&
-    !(leaving.deleteOpen && chordAccount.overview.signedIn) && !editor.savingAs && editor.asking?.kind !== "leave" && !machines.asking && !reconnect.stopping &&
-    runSheets.size === 0);
-
+  /** Whether a dialog other than the palette holds the window. */
   function dialogUp(): boolean {
-    return otherDialogUp() || showMove;
+    return windowDialogs().length > 0;
   }
+
+  /** Whether the shortcuts are kept from what is on screen: a dialog holds
+      the window, or the path asked for in the editor has the keyboard. */
+  function shortcutsHeld(): boolean {
+    return dialogUp() || (editor.savingAs !== null && questionHoldsKeyboard());
+  }
+
+  /** The settings, but not under a dialog that would stand over them. */
+  function showSettings() {
+    if (windowDialogs().every((one) => one.floats)) openSettings();
+  }
+
+  /** The question of a move, which waits for every other dialog, the
+      palette and the path asked for in the editor to go. */
+  const moveAsk = $derived(nextMoveQuestion());
+  const showMove = $derived(
+    moveAsk !== null && windowDialogs().every((one) => one.yields) && !palette.open && !palette.leaving && !editor.savingAs,
+  );
 
   /** Whether a dialog, or a question in a strip, holds the keyboard where
       a chord that moves it may not take it from. */
@@ -897,7 +895,7 @@
   function closeState(question: boolean): CloseState {
     return {
       palette: palette.open,
-      dialog: settings.open || remote.open || resume.open || pluginSections.pending !== null,
+      dialog: dialogUp(),
       question,
       focus: layout.focus,
       editing,
@@ -919,10 +917,7 @@
         closePalette();
         break;
       case "dialog":
-        if (settings.open) closeSettings();
-        else if (remote.open) closeRemote();
-        else if (resume.open) closeResume();
-        else cancelAction();
+        windowDialogs()[0]?.close();
         break;
       case "shell":
         // Closed at once, the keyboard goes to the shell in front next, or
@@ -1003,7 +998,7 @@
       keeps its keys, the recorder in the settings among them. */
   function onSequenceKey(e: KeyboardEvent) {
     if (e.isComposing) return;
-    if (dialogUp() || palette.open) {
+    if (shortcutsHeld() || palette.open) {
       endSequence();
       return;
     }
@@ -1043,7 +1038,7 @@
     // the webview gets nothing from one either. What closes the dialog, the
     // settings and the theme, which is the whole window's, still act. An
     // open palette is put away by its own chords below.
-    if (dialogUp() && !palette.open && !["close", "openSettings", "cycleTheme"].includes(action.type)) {
+    if (shortcutsHeld() && !palette.open && !["close", "openSettings", "cycleTheme"].includes(action.type)) {
       e.preventDefault();
       return;
     }
@@ -1166,7 +1161,7 @@
         else toggleTerminal();
         break;
       case "openSettings":
-        openSettings();
+        showSettings();
         break;
       case "find":
         // The field lives in the changes pane, so the pane comes out if it
