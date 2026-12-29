@@ -61,7 +61,7 @@ export type Follows = "held" | "connecting" | "update" | "away";
 
 /** One of the account's machines that hold sessions. */
 export interface FollowedMachine {
-  phoneRun?: boolean;
+  phoneApprovals?: boolean;
   phonePresentations?: boolean;
   phoneStart?: boolean;
   phoneMakeProjects?: boolean;
@@ -87,7 +87,16 @@ export interface WaitingApproval {
   allowed: number;
 }
 
+export interface ApprovalSummary {
+  id: number;
+  who: string;
+  when: "plan" | "change";
+  standing: import("./core").GateStanding;
+}
+
 export interface TeamRunSummary {
+  team: string;
+  approvals: ApprovalSummary[];
   lead: string;
   agent: string | null;
   step: import("$lib/runSteps").Step | null;
@@ -109,12 +118,12 @@ export interface PhoneApproval extends WaitingApproval {
   verdict: { token: string; approved: boolean; at: number; findings: string; followUps: string } | null;
   folders: { name: string | null; standing: import("./core").GateStanding; asks: number; allowed: number; atLimit: boolean }[];
   kept: { reason: string; at: number } | null;
-  waiver: { reason: string; at: number; by: import("./core").RunWaiver["by"] | null } | null;
+  waiver: { reason: string; at: number; by: { user: true; phone: boolean } | null } | null;
   /** Opaque. Return this with the id of this approval only. */
   seen: string;
 }
 
-export interface PhoneRun {
+export interface PhoneApprovals {
   lead: string;
   team: string;
   planner: string | null;
@@ -126,10 +135,10 @@ export interface PhoneRun {
   handedOver: { line: string; at: number } | null;
 }
 
-export type PhoneRound = { gate: number; seen: string };
-export type PhoneWaive = PhoneRound & { reason: string };
-export type PhoneAllowed = { allowed: true; told: boolean; message: string; text: string; lead: string };
-export type PhoneWaived = { waived: true };
+export type PhoneApprovalsAllowRound = { gate: number; seen: string };
+export type PhoneApprovalsWaive = PhoneApprovalsAllowRound & { reason: string };
+export type PhoneApprovalsAllowed = { allowed: true; told: boolean; message: string; text: string; lead: string };
+export type PhoneApprovalsWaived = { waived: true };
 
 /** One session of the list. */
 export interface ListedSession {
@@ -214,9 +223,9 @@ export const CONVERSATION_CHANGED = "chord-conversation";
     message, the start it needs and reads that check its delivery. Any
     other is refused. */
 export type ConversationMethod =
-  | "phone_run"
-  | "phone_run_allow_round"
-  | "phone_run_waive"
+  | "phone_approvals"
+  | "phone_approvals_allow_round"
+  | "phone_approvals_waive"
   | "phone_project"
   | "phone_projects"
   | "phone_start"

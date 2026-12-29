@@ -147,10 +147,10 @@ pub fn shape(
     }
     let row = row.ok_or_else(|| Failure::new("That session is no longer on the machine."))?;
     match method {
-        "phone_run" | "phone_run_waive" | "phone_run_allow_round" => {
+        "phone_approvals" | "phone_approvals_waive" | "phone_approvals_allow_round" => {
             let keys: &[&str] = match method {
-                "phone_run" => &[],
-                "phone_run_waive" => &["gate", "seen", "reason"],
+                "phone_approvals" => &[],
+                "phone_approvals_waive" => &["gate", "seen", "reason"],
                 _ => &["gate", "seen"],
             };
             let mut params = taken(keys);
@@ -286,8 +286,8 @@ pub fn call(
     }
     if matches!(
         method,
-        "phone_run" | "phone_run_waive" | "phone_run_allow_round"
-    ) && !machine.phone_run()
+        "phone_approvals" | "phone_approvals_waive" | "phone_approvals_allow_round"
+    ) && !machine.phone_approvals()
     {
         return Err(Failure::new("This computer does not offer team approvals."));
     }
@@ -426,16 +426,16 @@ mod tests {
         let given =
             json!({"token":"other","device":"other","gate":2,"seen":"shown","reason":"checked"});
         let ask = |method| shape(method, &given, &followed(None), Some(&row(None))).unwrap();
-        assert_eq!(ask("phone_run"), json!({"token":"t-1"}));
+        assert_eq!(ask("phone_approvals"), json!({"token":"t-1"}));
         assert_eq!(
-            ask("phone_run_allow_round"),
+            ask("phone_approvals_allow_round"),
             json!({"token":"t-1","gate":2,"seen":"shown"})
         );
         assert_eq!(
-            ask("phone_run_waive"),
+            ask("phone_approvals_waive"),
             json!({"token":"t-1","gate":2,"seen":"shown","reason":"checked"})
         );
-        assert!(shape("phone_run_waive", &given, &followed(None), None).is_err());
+        assert!(shape("phone_approvals_waive", &given, &followed(None), None).is_err());
     }
 
     #[test]

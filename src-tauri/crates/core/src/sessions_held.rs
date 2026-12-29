@@ -75,9 +75,19 @@ pub struct WaitingApproval {
     pub allowed: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ApprovalSummary {
+    pub id: i64,
+    pub who: String,
+    pub when: crate::team::When,
+    pub standing: crate::run::Standing,
+}
+
 /// The core owns standings. A window may supply the step and member words.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TeamRun {
+    pub team: String,
+    pub approvals: Vec<ApprovalSummary>,
     pub lead: String,
     pub agent: Option<String>,
     pub step: Option<String>,

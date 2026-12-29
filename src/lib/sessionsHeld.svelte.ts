@@ -9,9 +9,9 @@
  * clock; and one that machine says was read there is marked read here.
  */
 
-import { core, type SessionHereRow, type SessionsHeldChanges } from "$lib/core";
+import { core, type RunState, type SessionHereRow, type SessionsHeldChanges } from "$lib/core";
 import { runs, stepNow, workingOf } from "$lib/runs.svelte";
-import { memberWords } from "$lib/runSteps";
+import { memberWords, stepOf } from "$lib/runSteps";
 import { pendingBriefingFrom } from "$lib/goingOn.svelte";
 import { inEarlier } from "$lib/earlier.svelte";
 import { drawnIn, isActive } from "$lib/projects.svelte";
@@ -21,7 +21,7 @@ import { sharedStarter } from "$lib/senders.svelte";
 import { hostOf } from "$lib/remotePath";
 import { elsewhere, rowOf } from "$lib/elsewhere.svelte";
 import { effortNow, followHeldRun, linkOf, modeNow, readsOnlyNext, runIdOf, waitsFor, waitsOn } from "$lib/integrated.svelte";
-import { byToken, closeHere, checkRestoredWaiting, knownActive, lastActive, markRead, markUnread, rowStarter, sessions, type Session } from "$lib/sessions.svelte";
+import { byKey, byToken, closeHere, checkRestoredWaiting, knownActive, lastActive, markRead, markUnread, rowStarter, sessions, type Session } from "$lib/sessions.svelte";
 
 /** The tokens of sessions of projects on other machines marked read here
     because their machine said so, which are not sent back to it. */
@@ -49,10 +49,20 @@ const inactive = $derived.by(() => {
   return found;
 });
 
+/** A member need not have an open conversation to share the lead's run. */
+const memberRuns = $derived.by(() => {
+  const members = new Map<string, RunState>();
+  for (const [key, state] of Object.entries(runs.of)) {
+    if (state == null || state.run.lead !== byKey(key)?.token) continue;
+    for (const member of state.members ?? []) members.set(member.token, state);
+  }
+  return members;
+});
+
 /** What the core is told of a session this window holds. */
 export function heldRowOf(session: Session): SessionHereRow {
   const row = rowOf(session);
-  const team = runs.of[session.key];
+  const team = memberRuns.get(session.token) ?? runs.of[session.key];
   const step = team && stepNow(team);
   const working = team && workingOf(team);
   const active = working && (working.lead || team?.members?.some(m => working.member(m.agent)));
@@ -60,9 +70,9 @@ export function heldRowOf(session: Session): SessionHereRow {
   const owner = rowStarter(session);
   return {
     ...row,
-    ...(team && step ? {
+    ...(team && working ? {
       teamStep: active || step === "done" ? step : null,
-      teamWords: memberWords(team, step, session.token, row.running),
+      teamWords: memberWords(team, step ?? stepOf(team, working), session.token, row.running),
     } : {}),
     ...(briefingFrom ? { briefingFrom } : {}),
     ...(session.note || session.notice ? { lastLine: session.note ?? session.notice } : {}),

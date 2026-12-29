@@ -114,7 +114,7 @@ pub struct Machine {
     /// The machine reads a history by its account's name.
     by_account: AtomicBool,
     conduct: AtomicBool,
-    phone_run: AtomicBool,
+    phone_approvals: AtomicBool,
     starts: AtomicBool,
     makes_projects: AtomicBool,
     presentations: AtomicBool,
@@ -211,7 +211,7 @@ impl Machine {
             resumed: AtomicBool::new(false),
             by_account: AtomicBool::new(false),
             conduct: AtomicBool::new(false),
-            phone_run: AtomicBool::new(false),
+            phone_approvals: AtomicBool::new(false),
             starts: AtomicBool::new(false),
             makes_projects: AtomicBool::new(false),
             presentations: AtomicBool::new(false),
@@ -332,8 +332,8 @@ impl Machine {
         self.by_account.load(Ordering::SeqCst)
     }
 
-    pub fn phone_run(&self) -> bool {
-        self.phone_run.load(Ordering::SeqCst)
+    pub fn phone_approvals(&self) -> bool {
+        self.phone_approvals.load(Ordering::SeqCst)
     }
 
     pub fn starts(&self) -> bool {
@@ -453,8 +453,8 @@ impl Machine {
                 can(answer, chord_link::protocol::PHONE_PRESENTED_LARGE_PARTS),
                 Ordering::SeqCst,
             );
-            self.phone_run.store(
-                can(answer, chord_link::protocol::PHONE_RUN),
+            self.phone_approvals.store(
+                can(answer, chord_link::protocol::PHONE_APPROVALS),
                 Ordering::SeqCst,
             );
             self.conduct.store(
@@ -563,7 +563,7 @@ impl Machine {
                     .cloned()
                     .map(|mut row| {
                         row.instance = self.instance();
-                        if !self.phone_run() {
+                        if !self.phone_approvals() {
                             row.team_run = None;
                         }
                         if !self.conduct.load(Ordering::SeqCst) {
@@ -1215,7 +1215,7 @@ pub(crate) mod tests {
                     if supported {
                         answer["can"] = json!([
                             chord_link::protocol::PHONE_COMPOSER,
-                            chord_link::protocol::PHONE_RUN,
+                            chord_link::protocol::PHONE_APPROVALS,
                             chord_link::protocol::PHONE_START,
                             chord_link::protocol::PHONE_PRESENTATIONS,
                             chord_link::protocol::CONDUCT_QUESTIONS
@@ -1227,7 +1227,7 @@ pub(crate) mod tests {
             }));
             let machine = Machine::open(carried, "Phone", quiet(), unheard()).unwrap();
             assert_eq!(machine.composer_controls(), supported);
-            assert_eq!(machine.phone_run(), supported);
+            assert_eq!(machine.phone_approvals(), supported);
             assert_eq!(machine.starts(), supported);
             assert_eq!(machine.presentations(), supported);
             assert_eq!(machine.conduct.load(Ordering::SeqCst), supported);

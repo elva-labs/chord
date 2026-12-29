@@ -163,7 +163,13 @@ impl Core {
 
     /// The sheet settled this showing. A waiver grants no permission to
     /// start another session. Keep the receipt just as for a card answer.
-    pub(crate) fn finish_gate_question(&self, lead: &str, gate: i64, round: &str, waived: bool) {
+    pub(crate) fn finish_gate_question(
+        &self,
+        lead: &str,
+        gate: i64,
+        round: &str,
+        waived: bool,
+    ) -> bool {
         let mut open = self.questions.lock().unwrap();
         let mut taken = Vec::new();
         open.retain(|q| {
@@ -184,9 +190,11 @@ impl Core {
             self.keep_choice(q, choice);
         }
         drop(open);
+        let answered = !taken.is_empty();
         for q in taken {
             self.publish_choice(q, choice);
         }
+        answered
     }
 
     fn keep_choice(&self, q: &Open, choice: Choice) {

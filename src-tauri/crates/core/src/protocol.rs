@@ -91,7 +91,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
         chord_link::protocol::CREATE_PROJECT,
         HISTORY_BY_ACCOUNT,
         HISTORY_PARTS,
-        chord_link::protocol::PHONE_RUN,
+        chord_link::protocol::PHONE_APPROVALS,
         chord_link::protocol::PHONE_COMPOSER,
         chord_link::protocol::PHONE_START,
         chord_link::protocol::PHONE_MAKE_PROJECTS,
@@ -1994,9 +1994,9 @@ fn run(
             }
             Ok(answer)
         }
-        "phone_run" => core.phone_run(parse(params)?),
-        "phone_run_allow_round" => core.phone_decide(parse(params)?, false),
-        "phone_run_waive" => core.phone_decide(parse(params)?, true),
+        "phone_approvals" => core.phone_approvals(parse(params)?),
+        "phone_approvals_allow_round" => core.phone_decide(parse(params)?, false),
+        "phone_approvals_waive" => core.phone_decide(parse(params)?, true),
         "phone_project" => core.phone_project(params),
         "phone_projects" => core.phone_projects(),
         "phone_presentation_follow" => crate::presentations::follow(core, parse(params)?),

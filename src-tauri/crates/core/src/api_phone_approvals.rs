@@ -3,7 +3,7 @@
 use super::Core;
 use crate::caller;
 use crate::run::{self, GateState, State};
-use crate::sessions_held::{HeldRow, TeamRun, WaitingApproval, Waits};
+use crate::sessions_held::{ApprovalSummary, HeldRow, TeamRun, WaitingApproval, Waits};
 use crate::team::When;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -73,7 +73,7 @@ fn detail(state: &State) -> Result<Value, String> {
             "standing":g.standing, "asks":g.asks, "atLimit":g.at_limit, "allowed":g.allowed,
             "allowedAt":g.allowed_at, "verdict":v, "folders":folders,
             "kept":g.kept.as_ref().map(|k| json!({"reason":cut(&k.reason,run::REASON_MOST),"at":k.at})),
-            "waiver":g.waiver.as_ref().map(|w| json!({"reason":cut(&w.reason,run::REASON_MOST),"at":w.at,"by":w.by})),
+            "waiver":g.waiver.as_ref().map(|w| json!({"reason":cut(&w.reason,run::REASON_MOST),"at":w.at,"by":w.by.as_ref().map(run::DecisionBy::public)})),
             "seen":seen(state,g)?,
         }));
     }
@@ -142,6 +142,7 @@ impl Summary {
             .collect();
         let revision = digest((
             &state.approval_epoch,
+            &state.run.team.name,
             state.seen(),
             &state.plan,
             &state.gates,
@@ -157,6 +158,17 @@ impl Summary {
             agents,
             line,
             data: TeamRun {
+                team: state.run.team.name.clone(),
+                approvals: state
+                    .gates
+                    .iter()
+                    .map(|g| ApprovalSummary {
+                        id: g.gate.id,
+                        who: g.gate.who.clone(),
+                        when: g.gate.when,
+                        standing: g.standing,
+                    })
+                    .collect(),
                 lead: state.run.lead.clone(),
                 when,
                 passed,
@@ -176,11 +188,14 @@ impl Summary {
 #[derive(Default)]
 pub(super) struct Summaries {
     leads: HashMap<String, Summary>,
+    teams: HashMap<String, String>,
+    generation: u64,
     stamp: Option<std::time::SystemTime>,
 }
 
 impl Summaries {
     pub(super) fn forget(&mut self, lead: &str) {
+        self.generation += 1;
         self.leads.remove(lead);
     }
 }
@@ -202,11 +217,12 @@ impl Core {
         };
         let mut cache = self.team_summaries.lock().unwrap();
         let lead = &state.run.lead;
-        if cache
+        if let Some(old) = cache
             .leads
-            .get(lead)
-            .is_some_and(|s| s.data.revision == next.data.revision)
+            .get_mut(lead)
+            .filter(|s| s.data.revision == next.data.revision)
         {
+            old.read = next.read;
             return;
         }
         cache.leads.insert(lead.clone(), next);
@@ -214,60 +230,90 @@ impl Core {
         self.tell_sessions_held();
     }
 
-    pub(super) fn team_rows(&self, rows: &mut [HeldRow]) {
-        let Some(home) = self.home().filter(|_| !rows.is_empty()) else {
+    /// Reading a run hashes its working trees. Do that before taking
+    /// the send lock and without holding the summary cache.
+    pub(super) fn refresh_teams(&self) {
+        let Some(home) = self.home() else { return };
+        let generation = self.team_summaries.lock().unwrap().generation;
+        let Ok(store) = run::Runs::existing(home) else {
             return;
         };
-        let Ok(Some(runs)) = run::Runs::existing(home) else {
-            return;
+        let mut teams = match store {
+            Some(runs) => match runs.active_teams() {
+                Ok(teams) => teams,
+                Err(_) => return,
+            },
+            None => HashMap::new(),
         };
-        let Ok(teams) = runs.active_teams() else {
-            return;
-        };
-        if teams.is_empty() || !self.switched_on(|s| s.agents_on) {
-            self.team_summaries.lock().unwrap().leads.clear();
-            return;
+        if !teams.is_empty() {
+            if self.switched_on(|s| s.agents_on) {
+                let rows = self.held_rows();
+                let held: std::collections::HashSet<_> = rows.iter().map(|r| &r.token).collect();
+                teams.retain(|token, _| held.contains(token));
+            } else {
+                teams.clear();
+            }
         }
-        let mut cache = self.team_summaries.lock().unwrap();
         let stamp = run::folder(home)
             .join(run::FILE)
             .metadata()
             .and_then(|m| m.modified())
             .ok();
+        let leads: std::collections::HashSet<_> = teams.values().cloned().collect();
+        let mut cache = self.team_summaries.lock().unwrap();
+        if generation != cache.generation {
+            return;
+        }
         let changed = cache.stamp != stamp;
         cache.stamp = stamp;
-        cache
-            .leads
-            .retain(|lead, _| rows.iter().any(|r| teams.get(&r.token) == Some(lead)));
-        let mut refreshed = std::collections::HashSet::new();
-        for row in rows {
-            let Some(lead) = teams.get(&row.token) else {
-                continue;
-            };
-            if refreshed.insert(lead)
-                && (changed
+        cache.teams = teams;
+        cache.leads.retain(|lead, _| leads.contains(lead));
+        let due: Vec<_> = leads
+            .into_iter()
+            .filter(|lead| {
+                changed
                     || cache.leads.get(lead).is_none_or(|s| {
                         s.read.elapsed()
                             >= Duration::from_millis(crate::sessions_held::CHECK_EVERY_MS)
-                    }))
+                    })
+            })
+            .collect();
+        drop(cache);
+        for lead in due {
+            let start = Instant::now();
+            let next = run::state_at_once(home, &lead)
+                .ok()
+                .flatten()
+                .and_then(|s| Summary::new(&s).ok());
+            let mut cache = self.team_summaries.lock().unwrap();
+            // An answer or a newer reading takes precedence over this read.
+            if cache.generation != generation
+                || !cache.teams.values().any(|l| *l == lead)
+                || cache.leads.get(&lead).is_some_and(|s| s.read >= start)
             {
-                let Some(mut new) = run::state_at_once(home, lead)
-                    .ok()
-                    .flatten()
-                    .and_then(|s| Summary::new(&s).ok())
-                else {
-                    cache.leads.remove(lead);
-                    continue;
-                };
+                continue;
+            }
+            if let Some(mut new) = next {
                 if let Some(old) = cache
                     .leads
-                    .get(lead)
+                    .get(&lead)
                     .filter(|s| s.data.revision == new.data.revision)
                 {
                     new.data.at = old.data.at;
                 }
-                cache.leads.insert(lead.clone(), new);
+                cache.leads.insert(lead, new);
+            } else {
+                cache.leads.remove(&lead);
             }
+        }
+    }
+
+    pub(super) fn team_rows(&self, rows: &mut [HeldRow]) {
+        let cache = self.team_summaries.lock().unwrap();
+        for row in rows {
+            let Some(lead) = cache.teams.get(&row.token) else {
+                continue;
+            };
             let Some(summary) = cache.leads.get(lead) else {
                 continue;
             };
@@ -295,6 +341,9 @@ impl Core {
 
     fn phone_team(&self, token: &str) -> Result<String, String> {
         self.paired()?;
+        if !self.switched_on(|s| s.agents_on) {
+            return Err(UNAVAILABLE.into());
+        }
         let rows = self.sessions_held();
         let listed = self.phone_rows(&rows);
         let row = listed
@@ -312,7 +361,7 @@ impl Core {
         Ok(lead.to_owned())
     }
 
-    pub(crate) fn phone_run(&self, request: Read) -> Result<Value, String> {
+    pub(crate) fn phone_approvals(&self, request: Read) -> Result<Value, String> {
         let lead = self.phone_team(&request.token)?;
         let state = run::state_of(self.home().ok_or(UNAVAILABLE)?, &request.token)
             .ok()
@@ -371,20 +420,21 @@ impl Core {
             _ => "This approval could not be recorded. Read the run again.".into(),
         })?;
         self.run_changed(&lead);
-        self.finish_gate_question(&lead, request.gate, &round, waive);
+        let answered = self.finish_gate_question(&lead, request.gate, &round, waive);
         self.tell_sessions_held();
         if waive {
             return Ok(json!({"waived":true}));
         }
         let message = uuid::Uuid::new_v4().to_string();
-        let told = self
-            .live_run(&lead)
-            .or_else(|| {
-                self.sessions_held_resume(&lead)
-                    .ok()
-                    .map(|started| started.id)
-            })
-            .is_some_and(|id| self.integrated_send(&id, &message, &line, &[], &[]).is_ok());
+        let told = answered
+            || self
+                .live_run(&lead)
+                .or_else(|| {
+                    self.sessions_held_resume(&lead)
+                        .ok()
+                        .map(|started| started.id)
+                })
+                .is_some_and(|id| self.integrated_send(&id, &message, &line, &[], &[]).is_ok());
         Ok(json!({"allowed":true,"told":told,"message":message,"text":line,"lead":lead}))
     }
 }
@@ -435,7 +485,13 @@ mod tests {
     }
 
     fn answer(core: &Core) -> Value {
-        let view = call(core, Some(peer(1)), "phone_run", json!({"token":"rev"})).unwrap();
+        let view = call(
+            core,
+            Some(peer(1)),
+            "phone_approvals",
+            json!({"token":"rev"}),
+        )
+        .unwrap();
         json!({"token":"lead","gate":1,"seen":view["gates"][0]["seen"],"reason":"Checked it."})
     }
 
@@ -449,12 +505,12 @@ mod tests {
             json!({"protocol":[1,1],"phoneList":true}),
         )
         .unwrap();
-        assert!(chord_link::protocol::can(&hello, "phoneRun"));
+        assert!(chord_link::protocol::can(&hello, "phoneApprovals"));
         for method in ["run_state", "run_waive", "run_allow_round", "run_end"] {
             assert!(!caller::may_call(Some(peer(1)), method));
         }
         let early = answer(&core);
-        let waive = |device, params| call(&core, device, "phone_run_waive", params);
+        let waive = |device, params| call(&core, device, "phone_approvals_waive", params);
         assert!(waive(Some(peer(1)), early.clone()).is_err());
         spend_rounds(&home, "rev");
         let shown = answer(&core);
@@ -483,7 +539,13 @@ mod tests {
         }
         core.phone_removed(&peer(1).id.to_string());
         assert!(waive(Some(peer(1)), shown.clone()).is_err());
-        let view = call(&core, Some(peer(2)), "phone_run", json!({"token":"lead"})).unwrap();
+        let view = call(
+            &core,
+            Some(peer(2)),
+            "phone_approvals",
+            json!({"token":"lead"}),
+        )
+        .unwrap();
         assert_eq!(view["gates"][0]["verdict"]["findings"], "Fix it.");
         assert!(!view.to_string().contains("brief"));
         assert!(!view.to_string().contains(&json!(dir.path()).to_string()));
@@ -500,9 +562,29 @@ mod tests {
             team::ROUNDS
         );
         assert_eq!(rows["rows"][1]["teamRun"]["agent"], "Reviewer");
+        let summary = &rows["rows"][0]["teamRun"];
+        assert_eq!(summary["team"], team::QUICK_FIX);
+        assert_eq!(
+            summary["approvals"],
+            json!([{
+                "id":1,"who":"Reviewer","when":"change","standing":"waiting"
+            }])
+        );
         assert!(rows["rows"][1]["waits"].is_null());
         waive(Some(peer(2)), shown.clone()).unwrap();
         assert!(waive(Some(peer(2)), shown).is_err());
+        let after = call(
+            &core,
+            Some(peer(2)),
+            "phone_approvals",
+            json!({"token":"lead"}),
+        )
+        .unwrap();
+        assert_eq!(
+            after["gates"][0]["waiver"]["by"],
+            json!({"user":true, "phone":true})
+        );
+        assert!(!after.to_string().contains(&peer(2).id.to_string()));
         let record = core
             .run_state("lead")
             .unwrap()
@@ -524,7 +606,7 @@ mod tests {
         let (home, dir, core) = setup("late-approval");
         spend_rounds(&home, "rev");
         let shown = answer(&core);
-        let waive = |params| call(&core, Some(peer(1)), "phone_run_waive", params);
+        let waive = |params| call(&core, Some(peer(1)), "phone_approvals_waive", params);
         write(&dir, "more", "moved");
         assert!(waive(shown).is_err());
         let shown = answer(&core);
@@ -534,7 +616,14 @@ mod tests {
         assert!(waive(shown).is_err());
         let mut shown = answer(&core);
         shown.as_object_mut().unwrap().remove("reason");
-        let allow = || call(&core, Some(peer(2)), "phone_run_allow_round", shown.clone());
+        let allow = || {
+            call(
+                &core,
+                Some(peer(2)),
+                "phone_approvals_allow_round",
+                shown.clone(),
+            )
+        };
         assert_eq!(
             allow().unwrap()["text"],
             "I allowed Reviewer another round on the change."
@@ -562,11 +651,8 @@ mod tests {
         waive(answer(&core)).unwrap();
     }
 
-    #[test]
-    fn the_sheet_closes_only_the_question_for_that_round() {
+    fn open_questions(core: &Core) -> run::Seen {
         use crate::conduct_questions::Open;
-        let (home, _dir, core) = setup("approval-card");
-        spend_rounds(&home, "rev");
         let view = core.run_state("lead").unwrap().unwrap();
         let round = &view.approvals[&1];
         for (request, id, shown) in [
@@ -583,7 +669,48 @@ mod tests {
                 mark:request.into(),run:"run".into(),conductor:"window".into()
             });
         }
-        call(&core, Some(peer(1)), "phone_run_waive", answer(&core)).unwrap();
+        let mut seen = view.state.seen();
+        seen.approvals = Some(view.approvals);
+        seen
+    }
+
+    #[test]
+    fn the_grant_records_its_source_and_answers_the_card_without_a_second_message() {
+        for phone in [true, false] {
+            let (home, _dir, core) = setup("allow-by");
+            spend_rounds(&home, "rev");
+            let seen = open_questions(&core);
+            if phone {
+                let mut params = answer(&core);
+                params.as_object_mut().unwrap().remove("reason");
+                let reply =
+                    call(&core, Some(peer(1)), "phone_approvals_allow_round", params).unwrap();
+                // There is no live lead here to accept a separate message.
+                assert_eq!(reply["told"], true);
+            } else {
+                let grants = core.run_allow_round("lead", 1, &seen).unwrap();
+                assert!(grants[0].answered);
+            }
+            assert_eq!(
+                core.claim_question("window", "conduct-one", Some("conduct-one"), false),
+                json!({"phone":"allow"})
+            );
+            let grants = run::Runs::open(&home).unwrap().allowances("lead").unwrap();
+            let by = grants[0].by.as_ref().unwrap();
+            assert!(by.user);
+            assert_eq!(by.phone, phone);
+            assert_eq!(by.device, phone.then(|| peer(1).id.to_string()));
+            assert_eq!(json!(grants[0])["by"], json!({"user":true,"phone":phone}));
+            assert!(!grants[0].answered);
+        }
+    }
+
+    #[test]
+    fn the_sheet_closes_only_the_question_for_that_round() {
+        let (home, _dir, core) = setup("approval-card");
+        spend_rounds(&home, "rev");
+        open_questions(&core);
+        call(&core, Some(peer(1)), "phone_approvals_waive", answer(&core)).unwrap();
         let remaining: Vec<_> = core
             .questions
             .lock()
@@ -619,12 +746,18 @@ mod tests {
         .unwrap()]);
         let row = || serde_json::to_value(core.sessions_held().remove(0)).unwrap();
         assert_eq!(row()["waitsFor"], "2 approvals wait for you");
-        let view = call(&core, Some(peer(2)), "phone_run", json!({"token":"lead"})).unwrap();
+        let view = call(
+            &core,
+            Some(peer(2)),
+            "phone_approvals",
+            json!({"token":"lead"}),
+        )
+        .unwrap();
         for (n, gate) in view["gates"].as_array().unwrap().iter().enumerate() {
             call(
                 &core,
                 Some(peer(2)),
-                "phone_run_waive",
+                "phone_approvals_waive",
                 json!({"token":"lead","gate":gate["id"],"seen":gate["seen"],"reason":"Reviewed."}),
             )
             .unwrap();
@@ -648,7 +781,7 @@ mod tests {
             if n == 0 {
                 core.run_waive("lead", 1, "Window.", &seen).is_ok()
             } else {
-                call(&core, Some(peer(n)), "phone_run_waive", shown.clone()).is_ok()
+                call(&core, Some(peer(n)), "phone_approvals_waive", shown.clone()).is_ok()
             }
         };
         std::thread::scope(|s| {

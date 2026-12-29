@@ -3454,7 +3454,7 @@ async function startFitted(
       ...refused(
         beyond === null
           ? "The user did not allow the session to be started."
-          : notAllowed(beyond),
+          : await notAllowed(beyond),
       ),
       byUser: true,
     };
@@ -4046,17 +4046,26 @@ export function roundQuestion(beyond: Beyond): string {
   return `${beyond.step} has run ${times} on ${beyond.name}, ${most}. Allow another round?`;
 }
 
-/** What a caller is told when the user did not allow a round past the
-    limit. */
-function notAllowed(beyond: Beyond): string {
-  if (beyond.gate !== undefined)
+/** A waiver closes the question without starting another round. */
+async function notAllowed(beyond: Beyond): Promise<string> {
+  if (beyond.gate !== undefined) {
+    const { project, lead, id } = beyond.gate;
+    const state = await core().runState(project, lead).catch(() => null);
+    const held = state?.gates.find((one) => one.gate.id === id);
+    if (state?.run.lead === lead && held?.standing === "waived")
+      return waivedRound(held.gate);
     return `The user did not allow ${beyond.step} another round on ${beyond.name}, so its gate still waits for them. Ask the user how to go on.`;
+  }
   const most = beyond.limit + 1;
   const against =
     beyond.done === most
       ? "as many as the workflow gives a piece"
       : `more than the ${most} the workflow gives a piece`;
   return `${quotedName(beyond.name)}, the work of session ${idText(beyond.work)}, has had ${beyond.done} rounds of ${quoted(beyond.step)}, ${against}, and the user did not allow another. Ask the user how to go on.`;
+}
+
+function waivedRound(gate: { who: string; when: string }): string {
+  return `The user waived the approval by ${gate.who} on the ${gate.when}. No new round is needed.`;
 }
 
 /** Whether the caller's row says it leads a team, the only caller whose
@@ -4115,6 +4124,7 @@ async function allowGateRound(gate: GateRound): Promise<string | null> {
   try {
     const state = await core().runState(gate.project, gate.lead);
     const held = state?.gates.find((one) => one.gate.id === gate.id);
+    if (held?.standing === "waived") return waivedRound(held.gate);
     if (state == null || held === undefined || !gateHolds(held) || !held.atLimit) return null;
     if (gate.roundId && gate.roundId !== state.approvals?.[gate.id]) return "That approval has changed. Read the run again.";
     await core().runAllowRound(gate.project, gate.lead, gate.id, seenOf(state));
@@ -4124,8 +4134,7 @@ async function allowGateRound(gate: GateRound): Promise<string | null> {
   }
 }
 
-/** A round past a limit the user said no to: a workflow's piece stops at
-    it, and a team's gate waits for them still. */
+/** Only a workflow piece stops at a refused round. */
 function stopRound(caller: string, beyond: Beyond) {
   if (beyond.gate === undefined) stopAtLimit(caller, beyond);
 }
@@ -4328,7 +4337,7 @@ async function resumeSession(
       if (callerGone(request) || handed.has(request.id)) return refused(CALLER_GONE);
       if (answer === "no") {
         stopRound(caller, beyond);
-        return { ...refused(notAllowed(beyond)), byUser: true };
+        return { ...refused(await notAllowed(beyond)), byUser: true };
       }
       if (beyond.gate !== undefined) {
         const notAllowedNow = await allowGateRound(beyond.gate);
@@ -4572,7 +4581,7 @@ async function sendText(request: Placed): Promise<Answered> {
         if (callerGone(request) || handed.has(request.id)) return refused(CALLER_GONE);
         if (answer === "no") {
           stopAtLimit(caller, beyond);
-          return refused(notAllowed(beyond));
+          return refused(await notAllowed(beyond));
         }
       }
       if (!reachable(session)) return unreachable();
@@ -4594,7 +4603,7 @@ async function sendText(request: Placed): Promise<Answered> {
     if (beyond !== null) {
       const answer = await askUser(request, session.project, typed, false, null, null, beyond);
       if (callerGone(request)) return refused(CALLER_GONE);
-      if (answer === "no") return refused(notAllowed(beyond));
+      if (answer === "no") return refused(await notAllowed(beyond));
       const notAllowedNow = await allowGateRound(beyond.gate!);
       if (notAllowedNow !== null) return refused(notAllowedNow);
       if (!reachable(session)) return unreachable();

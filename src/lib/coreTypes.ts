@@ -3065,7 +3065,7 @@ export interface RunVerdict {
 /** The user's waiver of a gate, for the plan or the change it judged when
     the waiver was given. */
 export interface RunWaiver {
-  by?: { user: true; phone: boolean; device: string | null };
+  by?: { user: true; phone: boolean };
   gate: number;
   reason: string;
   at: number;
@@ -3074,6 +3074,9 @@ export interface RunWaiver {
 /** The user's allowance of another round of a gate that waited for them,
     on the plan, or in one folder of the change. */
 export interface RunAllowance {
+  by?: RunWaiver["by"];
+  /** This grant answered the lead's pending request. */
+  answered?: boolean;
   gate: number;
   folder: string | null;
   at: number;

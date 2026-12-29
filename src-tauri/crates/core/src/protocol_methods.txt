@@ -82,14 +82,14 @@ notification_choices_changed
 page_anyhow
 path_delete
 path_rename
+phone_approvals
+phone_approvals_allow_round
+phone_approvals_waive
 phone_presentation_follow
 phone_presentations
 phone_presented_file
 phone_project
 phone_projects
-phone_run
-phone_run_allow_round
-phone_run_waive
 phone_start
 ping
 plugin_action

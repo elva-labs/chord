@@ -30,8 +30,8 @@ mod goal_seat;
 mod moving;
 #[path = "api_phone.rs"]
 mod phone;
-#[path = "api_phone_run.rs"]
-mod phone_run;
+#[path = "api_phone_approvals.rs"]
+mod phone_approvals;
 #[path = "api_projects.rs"]
 mod projects;
 #[path = "api_review.rs"]
@@ -247,7 +247,7 @@ pub struct Core {
     leading: Arc<std::sync::Mutex<Vec<String>>>,
     move_gate: std::sync::RwLock<()>,
     phone_starts: phone::Starts,
-    team_summaries: Mutex<phone_run::Summaries>,
+    team_summaries: Mutex<phone_approvals::Summaries>,
     /// The sessions held, as other devices are told of them.
     sessions_held: Arc<crate::sessions_held::Kept>,
 }
@@ -5660,13 +5660,22 @@ impl Core {
     /// the window's local rows and new phone projects it has yet to adopt.
     /// Without a window the core lists runs and stored conversations.
     pub fn sessions_held(&self) -> Vec<crate::sessions_held::HeldRow> {
-        let mut rows = match self.sessions_held.told_by_window() {
+        self.refresh_teams();
+        self.held_snapshot()
+    }
+
+    fn held_rows(&self) -> Vec<crate::sessions_held::HeldRow> {
+        match self.sessions_held.told_by_window() {
             Some(mut rows) => {
                 self.include_phone_projects(&mut rows);
                 rows
             }
             None => self.sessions_held_headless(),
-        };
+        }
+    }
+
+    fn held_snapshot(&self) -> Vec<crate::sessions_held::HeldRow> {
+        let mut rows = self.held_rows();
         let questions = self.questions.lock().unwrap();
         for row in &mut rows {
             row.conduct = questions
@@ -6046,8 +6055,9 @@ impl Core {
     /// last told, and the tokens of those that went. A machine with no window calls it every
     /// [`crate::sessions_held::CHECK_EVERY_MS`].
     pub fn tell_sessions_held(&self) {
+        self.refresh_teams();
         self.sessions_held.tell(
-            || self.sessions_held(),
+            || self.held_snapshot(),
             |changes, before, now| {
                 use crate::sessions_held::Changes;
                 let old = self.phone_rows(before);
@@ -6596,10 +6606,13 @@ impl Core {
     ) -> Result<Vec<crate::run::Allowance>, String> {
         let home = self.home.as_deref().ok_or("no home directory")?;
         let lead = crate::run::lead_of(home, token)?.ok_or("That session is in no run.")?;
-        let allowed = crate::run::allow_round(home, &lead, gate, seen)?;
+        let mut allowed = crate::run::allow_round(home, &lead, gate, seen)?;
         self.run_changed(&lead);
         if let Some(round) = seen.approvals.as_ref().and_then(|a| a.get(&gate)) {
-            self.finish_gate_question(&lead, gate, round, false);
+            let answered = self.finish_gate_question(&lead, gate, round, false);
+            for grant in &mut allowed {
+                grant.answered = answered;
+            }
         }
         self.tell_sessions_held();
         Ok(allowed)

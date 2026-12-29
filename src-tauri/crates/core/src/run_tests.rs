@@ -9880,3 +9880,14 @@ fn an_outgoing_branch_counts_only_its_own_paths_after_main_moves_on() {
     assert!(push_held(home.path(), "also-infra").is_some());
     assert!(hook_held(home.path(), &dir, "also-infra").is_some());
 }
+
+#[test]
+fn a_missing_approval_epoch_leaves_the_run_readable() {
+    let (home, _dir) = started("empty-epoch", QUICK_FIX, &[]);
+    Runs::open(&home)
+        .unwrap()
+        .conn
+        .execute("UPDATE runs SET approval_epoch = NULL", [])
+        .unwrap();
+    assert_eq!(state(&home, "lead").unwrap().unwrap().approval_epoch, "");
+}

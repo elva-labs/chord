@@ -809,7 +809,7 @@ secret requests from Chord tools and opening web pages need the computer.
 
 ## Team approvals
 
-A computer that offers `phoneRun` in its greeting shares a summary of a
+A computer that offers `phoneApprovals` in its greeting shares a summary of a
 [team's run](../teams.md#a-teams-run) with each listed session in it.
 The computer counts approved, kept and waived approvals for the plan or
 the change. An approval that does not apply stays out of the count.
@@ -820,25 +820,31 @@ notification for the wait in place of a notice that the lead finished.
 
 A server can report the count and what waits without a window. A window
 can also name the current step and what a member is doing. The phone
-keeps the summary with its sealed list while the computer is away.
-A computer without this capability still offers its usual question cards.
+keeps the team name and the standing of each approval in its sealed
+list. While the computer is away, the phone dates the list by the
+last time it heard from the computer. A computer without this
+capability still offers its usual question cards.
 
-On a live connection, `phone_run` reads the plan, the approvals and the
+On a live connection, `phone_approvals` reads the plan, the approvals and the
 hand-over. Each approval has its last verdict, any follow-ups, the
 reviewer's session, the rounds used and allowed and any keep or waiver.
 Folders are identified by name. Session briefs stay on the computer.
 
-Every paired phone can allow one more round or waive an approval that
-waits for the user. A waiver requires a reason of up to 500 characters.
+Every paired phone can allow one more round with
+`phone_approvals_allow_round` or waive an approval with
+`phone_approvals_waive` once it waits for the user. A waiver requires a
+reason of up to 500 characters.
 The computer checks the paired device, the listed session and its lead.
 It checks the run, approval, round and work against what the phone read
 in the same transaction that records the answer. A later answer cannot
 replace it or grant another round. Ending a run invalidates its answers
 even when the lead starts again with the same team.
 
-An answer closes the matching question from the lead. Allowing a round
-also sends the lead a message. The reply distinguishes the recorded
-allowance from delivery of that message. A lost connection can leave
+An answer closes the matching question from the lead. A waiver tells
+the lead that no new round is needed. Allowing a round lets the
+requested action proceed. With no matching question the computer
+sends the lead a message about the allowance instead. The reply says
+whether the allowance reached the lead. A lost connection can leave
 the outcome unknown. Read the run again on reconnect. These decisions
 cannot be left in the account for later delivery.
 

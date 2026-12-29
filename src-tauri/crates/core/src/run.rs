@@ -420,8 +420,8 @@ pub struct Verdict {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Waiver {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub by: Option<WaivedBy>,
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "public_by")]
+    pub by: Option<DecisionBy>,
     pub gate: i64,
     pub reason: String,
     pub at: i64,
@@ -433,12 +433,34 @@ pub struct Waiver {
 }
 
 /// Recorded inside the coverage so a replacement by an older window
-/// cannot inherit attribution from the previous waiver.
+/// cannot inherit attribution from the previous decision.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct WaivedBy {
+pub struct DecisionBy {
     pub user: bool,
     pub device: Option<String>,
     pub phone: bool,
+}
+
+impl DecisionBy {
+    fn current() -> Self {
+        Self {
+            user: true,
+            device: crate::caller::device(),
+            phone: crate::caller::phone(),
+        }
+    }
+
+    pub(crate) fn public(&self) -> serde_json::Value {
+        serde_json::json!({"user":self.user,"phone":self.phone})
+    }
+}
+
+/// The device id belongs to the stored coverage only.
+fn public_by<S: serde::Serializer>(
+    by: &Option<DecisionBy>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    by.as_ref().map(DecisionBy::public).serialize(serializer)
 }
 
 impl Waiver {
@@ -459,6 +481,11 @@ impl Waiver {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Allowance {
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "public_by")]
+    pub by: Option<DecisionBy>,
+    /// Only on the direct reply when this grant answered a question.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub answered: bool,
     /// Its id, which orders it against the gate's passes.
     #[serde(skip)]
     pub id: i64,
@@ -525,7 +552,7 @@ pub struct Covered {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     tips: git::BranchTips,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    by: Option<WaivedBy>,
+    by: Option<DecisionBy>,
 }
 
 /// The lead's keep of an approval that went out of date in one place,
@@ -2451,13 +2478,16 @@ impl Runs {
         let rows = statement
             .query_map(params![lead], |row| {
                 let covers: String = row.get(3)?;
+                let covers: Option<Covered> = serde_json::from_str(&covers).ok();
                 Ok(Allowance {
+                    by: covers.as_ref().and_then(|c| c.by.clone()),
+                    answered: false,
                     id: row.get(5)?,
                     gate: row.get(0)?,
                     folder: row.get::<_, Option<String>>(1)?.map(PathBuf::from),
                     at: row.get(2)?,
                     grant: row.get(4)?,
-                    covers: serde_json::from_str(&covers).ok(),
+                    covers,
                 })
             })
             .map_err(failed)?;
@@ -3516,11 +3546,7 @@ pub(crate) fn waive_in(
     {
         return Ok(previous);
     }
-    let by = Some(WaivedBy {
-        user: true,
-        device: crate::caller::device(),
-        phone: crate::caller::phone(),
-    });
+    let by = Some(DecisionBy::current());
     let mut covers = covers;
     if let Some(first) = covers.first_mut() {
         first.by.clone_from(&by);
@@ -3606,7 +3632,9 @@ pub(crate) fn allow_in(
         )
         .map_err(failed)?;
     let mut allowed = Vec::new();
-    for covered in given {
+    let by = DecisionBy::current();
+    for mut covered in given {
+        covered.by = Some(by.clone());
         let covers = serde_json::to_string(&covered).map_err(|e| e.to_string())?;
         let folder = covered
             .folder
@@ -3622,6 +3650,8 @@ pub(crate) fn allow_in(
                 )
                 .map_err(failed)?;
         allowed.push(Allowance {
+            by: covered.by.clone(),
+            answered: false,
             id: runs.conn.last_insert_rowid(),
             gate,
             folder: covered.folder.clone(),
@@ -4348,7 +4378,7 @@ fn state_in(runs: &Runs, lead: &str, known: Known) -> Result<Option<State>, Stri
         approval_epoch: runs
             .conn
             .query_row(
-                "SELECT approval_epoch FROM runs WHERE lead = ?1",
+                "SELECT COALESCE(approval_epoch, '') FROM runs WHERE lead = ?1",
                 [lead],
                 |row| row.get(0),
             )
