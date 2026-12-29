@@ -553,7 +553,7 @@ pub(crate) fn switched_on(state: &State, part: Part) -> bool {
     match part {
         Part::Look => state.switches.look,
         Part::AgentsAndPreferences => state.switches.agents_and_preferences,
-        Part::Moves => true,
+        Part::Moves | Part::Hints => true,
     }
 }
 
@@ -1436,7 +1436,9 @@ impl Engine {
 
     /// Stamps the changes made on this machine since they were last
     /// synced. Answers whether there were any. Nothing is stamped before
-    /// the records are set up, nor in a part switched off.
+    /// the records are set up, nor in a part switched off. Hints the record
+    /// kept here holds and the settings lack, as after the file was lost or
+    /// put back from an old copy, are laid over the settings again.
     pub fn note_local(&self, now: u64) -> Result<bool, Error> {
         let mut locked = self.folder.lock()?;
         if locked.state.setup != Setup::Done {
@@ -1454,6 +1456,19 @@ impl Engine {
         if locked.state.text() != before {
             approval::prune(&locked, &ids, &here)?;
             locked.save()?;
+        }
+        let lacks_hints = here.stored
+            && locked
+                .state
+                .mirror(kinds::HINTS.kind, MAIN)
+                .filter(|mirror| !mirror.gone)
+                .is_some_and(|mirror| hints::lacks(mirror, &here.settings));
+        drop(locked);
+        if lacks_hints {
+            // One that cannot be laid now is found lacking again at the
+            // next change.
+            let kept = Incoming::Body(&Body::default());
+            let _ = self.apply(&kinds::HINTS, MAIN, At::Kept, kept, true, now);
         }
         Ok(stamped)
     }
@@ -2980,10 +2995,15 @@ pub fn trusted_location(id: &str, location: &str) -> bool {
 
 /// The parts whose switch is on.
 pub(super) fn parts_on(state: &State) -> Vec<Part> {
-    [Part::Look, Part::AgentsAndPreferences, Part::Moves]
-        .into_iter()
-        .filter(|part| switched_on(state, *part))
-        .collect()
+    [
+        Part::Look,
+        Part::AgentsAndPreferences,
+        Part::Moves,
+        Part::Hints,
+    ]
+    .into_iter()
+    .filter(|part| switched_on(state, *part))
+    .collect()
 }
 
 enum Opened {

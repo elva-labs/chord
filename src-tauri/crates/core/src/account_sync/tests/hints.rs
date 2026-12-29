@@ -1,6 +1,7 @@
 use serde_json::{json, Value};
 
 use super::world::{Machine, World, T0};
+use crate::account_sync::kinds::Part;
 use crate::account_sync::{Choice, Names, Started};
 
 fn shown(machine: &Machine) -> Vec<String> {
@@ -133,4 +134,36 @@ fn a_hint_of_a_newer_version_is_kept_and_an_odd_one_is_not() {
         .settings
         .set(&json!({"hintsShown": ["not a name"]}))
         .is_err());
+}
+
+#[test]
+fn hints_sync_with_every_part_switched_off() {
+    let world = World::new();
+    let a = world.machine(2).started(T0);
+    let b = world.machine(3).started(T0 + 10);
+    for part in [Part::Look, Part::AgentsAndPreferences] {
+        b.engine.switch(part, false, T0 + 20).unwrap();
+    }
+    a.send(json!({"hintsShown": ["team"], "hints": false}), T0 + 100);
+    b.engine.pull(T0 + 9_000).unwrap();
+    assert_eq!(shown(&b), ["team"]);
+    assert_eq!(b.settings().hints, Some(false));
+    b.send(json!({"hintsShown": ["browser"]}), T0 + 10_000);
+    a.engine.pull(T0 + 20_000).unwrap();
+    assert_eq!(shown(&a), ["browser", "team"]);
+}
+
+#[test]
+fn an_old_settings_file_put_back_is_given_the_hints_again() {
+    let world = World::new();
+    let a = world.machine(2).started(T0);
+    a.send(json!({"hintsShown": ["team"], "hints": false}), T0 + 100);
+    std::fs::write(a.settings.path(), "{}").unwrap();
+    a.engine.note_local(T0 + 20_000).unwrap();
+    assert_eq!(shown(&a), ["team"], "with no word from the account");
+    assert_eq!(a.settings().hints, Some(false));
+    // A switch turned since is the user's, and is not taken back.
+    a.send(json!({"hints": true}), T0 + 30_000);
+    a.engine.note_local(T0 + 40_000).unwrap();
+    assert_eq!(a.settings().hints, Some(true));
 }

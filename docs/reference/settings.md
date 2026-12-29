@@ -951,7 +951,7 @@ About is a small window of its own over the main window, with the mark, which dr
 
 ## Chord account
 
-The Chord account is optional and signed in with GitHub through the browser. It keeps the look (the theme, palette, fonts, background and custom styles) and the agents and preferences (agents, teams, workflows, settings, hooks, key chords, which plugins are on, the hints shown and the harness manifest files, each arriving off) the same on every machine signed in to it. What syncs is encrypted on the machine before it is sent.
+The Chord account is optional and signed in with GitHub through the browser. It keeps the look (the theme, palette, fonts, background and custom styles) and the agents and preferences (agents, teams, workflows, settings, hooks, key chords, which plugins are on and the harness manifest files, each arriving off) the same on every machine signed in to it. A switch turns each of the two off for a machine. The [hints](#notifications) shown and their switch follow the account whatever those say. What syncs is encrypted on the machine before it is sent.
 
 The account shows only in a development build, a beta build and a build made with `VITE_CHORD_ACCOUNT=1`. In any other build there is no mark, no tab and no way to sign in, and the app does not follow the account. The welcome asks you to sign in once; see [the account's ask](#the-accounts-ask). A machine that went through the welcome before opens it again for the ask only in a build made with `VITE_CHORD_ACCOUNT=1`, as beta builds are.
 
@@ -1335,7 +1335,10 @@ something it can do, as [hints](sessions.md#hints) describes. It is on to
 begin with, and it is one switch for all your devices: the account keeps it,
 with which hints were shown. Without an account the machine keeps both. When
 you sign in the two are joined and nothing is asked: a hint shown on either
-side stays shown, and hints turned off on either side stay off.
+side stays shown, and hints turned off on either side stay off. This syncs
+on every machine signed in to the account, also one where Agents and
+preferences is off. Two devices that are offline, or that show the same hint
+in the same moment, can both show it.
 
 ## An agent changing them
 

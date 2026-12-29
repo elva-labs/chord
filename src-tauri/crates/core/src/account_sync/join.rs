@@ -522,7 +522,7 @@ impl Engine {
             match part {
                 Part::Look => state.switches.look = on,
                 Part::AgentsAndPreferences => state.switches.agents_and_preferences = on,
-                Part::Moves => return Ok(pulled),
+                Part::Moves | Part::Hints => return Ok(pulled),
             }
             locked.save()?;
             if was == on || !on {

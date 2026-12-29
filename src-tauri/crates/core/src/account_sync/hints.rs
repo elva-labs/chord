@@ -5,7 +5,8 @@
 //! switch is `on`, there once the user chose. So what two sides hold is
 //! never a difference to ask about: they are joined, everything shown on
 //! either stays shown, and while a machine is being set up with an
-//! account, off on either side stays off.
+//! account, off on either side stays off. The record syncs whatever the
+//! machine's sync switches say.
 
 use serde_json::{Map, Value};
 
@@ -68,6 +69,13 @@ pub fn join(mirror: &Mirror, current: &Settings, joining: bool) -> Value {
         }
     }
     Value::Object(change)
+}
+
+/// Whether the record holds something the settings lack.
+pub fn lacks(mirror: &Mirror, current: &Settings) -> bool {
+    join(mirror, current, false)
+        .as_object()
+        .is_some_and(|change| !change.is_empty())
 }
 
 /// Notes as seen what the record and this machine both hold. What only

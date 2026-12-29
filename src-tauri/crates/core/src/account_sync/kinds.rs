@@ -24,15 +24,20 @@ use serde_json::{Map, Value};
 use crate::account_crypto::wire::SINGLETON_ID;
 use crate::settings::{self, Settings};
 
-/// A part of what a machine syncs, which one switch turns on and off.
+/// A part of what a machine syncs. One switch turns each on and off, but
+/// for those that are always on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Part {
     /// `look`, `theme`, `style` and assets.
     Look,
     /// `prefs`, `key-chords`, `plugins`, `hooks`, `project-hooks`, `agent`,
-    /// `team`, `workflow`, `harness` and `hints`.
+    /// `team`, `workflow` and `harness`.
     AgentsAndPreferences,
+    /// `session`. It has no switch and is always on.
     Moves,
+    /// `hints`. It has no switch and is always on, so a hint shown on one
+    /// machine shows on no other.
+    Hints,
 }
 
 /// What a kind's records hold of the machine.
@@ -225,7 +230,7 @@ pub const HARNESS: Kind = Kind {
 
 pub const HINTS: Kind = Kind {
     kind: "hints",
-    part: Part::AgentsAndPreferences,
+    part: Part::Hints,
     shape: Shape::Hints,
     approval: false,
 };
