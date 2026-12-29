@@ -35,8 +35,9 @@ async function openSheet(page: Page, sheet: "compact" | "confirm") {
   }
   await expect(page.getByTestId(`${sheet}-sheet`)).toBeVisible();
 }
-/** Taps Allow twice at one spot, as fast as a double tap is, and tells what
-    the computer was asked to do. */
+/** Taps Allow twice at one spot, the second time once the composer has come up
+    and before taps are taken again, and tells what the computer was asked to
+    do. WebKit drops a tap that arrives while its target is being replaced. */
 async function allowTwice(page: Page) {
   const allow = page.getByTestId("choice-allow");
   await expect(allow).toBeEnabled();
@@ -48,12 +49,15 @@ async function allowTwice(page: Page) {
     // A tap that is not taken can go by without any mouse event.
     window.addEventListener("touchstart", () => { taps.taps += 1; }, true);
   });
+  await holdRest(page);
   await page.touchscreen.tap(box.x + 30, box.y + box.height / 2);
+  await expect(page.getByTestId("composer-field")).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("data-rest", "answer");
   await page.touchscreen.tap(box.x + 30, box.y + box.height / 2);
   await expect.poll(() => page.evaluate(() => (window as unknown as { taps: number }).taps)).toBe(2);
-  await expect(page.getByTestId("composer-field")).toBeVisible();
   await expect(page.locator("[role=dialog], dialog[open]")).toHaveCount(0);
   await expect(page.getByTestId("composer-field")).not.toBeFocused();
+  await letGo(page);
   return (await heard(page)).calls.map(call => call.method).filter(method => /answer|reply|compact|configure|interrupt|send/.test(method));
 }
 
