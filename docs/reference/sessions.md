@@ -86,7 +86,9 @@ permission mode or a missing Reads only restriction stops the change.
 
 Chord matches projects by git remote and folder within the repository.
 Among several matches it prefers active projects, then the most recently
-used one. The menu names the folder. When the project is missing,
+used one. The menu names the folder. Chord skips a folder that no
+longer exists and tries the next match. Other errors stop the move or
+start. When the project is missing,
 the menu says which repository Chord will clone first. A server can
 start a session where it can open or clone the project. Only a desktop
 can [take a moving session](#moving-a-session-here).

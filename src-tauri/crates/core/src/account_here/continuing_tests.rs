@@ -4923,6 +4923,47 @@ fn continued(answer: &TakenIn) -> bool {
 }
 
 #[test]
+fn a_move_uses_the_open_checkout_after_another_computer_reports_its_projects() {
+    let two = Two::new("move-open");
+    two.publish(true);
+    let home = Scratch::new("move-host");
+    let hub = crate::hub::Hub::new(Default::default());
+    let mut core = crate::Core::at_home_with_registry(
+        hub.clone(),
+        Some(home.to_path_buf()),
+        crate::adapter::Registry::for_test(vec![]),
+    );
+    core.set_test_account(two.here.clone());
+    core.plugin_projects(two.folders()).unwrap();
+    let (client, _) = hub.connect(Box::new(std::io::sink()), None, None);
+    hub.serve(
+        &core,
+        client,
+        crate::protocol::Request {
+            id: 1,
+            method: "plugin_projects".into(),
+            params: json!({"paths":[home.path()]}),
+        },
+    );
+    let answer = core
+        .session_take_in(&TakeIn {
+            token: TOKEN.into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let TakenIn::Checks {
+        checks: Some(checks),
+        ..
+    } = answer
+    else {
+        panic!("missing move checks");
+    };
+    assert_eq!(checks.project.as_deref(), two.repo.to_str());
+    assert!(!kinds(&checks).iter().any(|(kind, _)| *kind == "noProject"));
+    hub.leave(client);
+}
+
+#[test]
 fn a_session_sent_here_gets_a_row_and_its_messages_once() {
     let two = Two::new("sent-queue");
     let (source, asked, req) = two.sent(vec![message("next")]);

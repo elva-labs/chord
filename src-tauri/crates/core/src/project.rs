@@ -157,15 +157,18 @@ impl crate::Core {
 }
 
 pub fn describe(path: &Path) -> Result<ProjectInfo, String> {
-    if !path.is_dir() {
+    let resolve_error = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::NotFound => format!("No such folder: {}", path.display()),
+        _ => format!("could not resolve {}: {error}", path.display()),
+    };
+    if !std::fs::metadata(path).map_err(resolve_error)?.is_dir() {
         return Err(format!("{} is not a directory", path.display()));
     }
 
     // The plain form of the path. Windows' own canonical form carries the
     // verbatim \\?\ prefix, which cmd.exe does not accept as a directory:
     // an agent started there lands in the Windows directory instead.
-    let path = dunce::canonicalize(path)
-        .map_err(|e| format!("could not resolve {}: {e}", path.display()))?;
+    let path = dunce::canonicalize(path).map_err(resolve_error)?;
 
     let repository = find_repository(&path);
     let (identity, identity_why) = match identify(&path) {
@@ -715,7 +718,11 @@ mod tests {
 
     #[test]
     fn refuses_a_directory_that_is_not_there() {
-        assert!(describe(Path::new("/no/such/directory/anywhere")).is_err());
+        let missing = temp("missing-directory").join("gone");
+        assert_eq!(
+            describe(&missing).unwrap_err(),
+            format!("No such folder: {}", missing.display())
+        );
     }
 
     #[test]

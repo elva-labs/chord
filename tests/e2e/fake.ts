@@ -4420,7 +4420,11 @@ export async function installFakeCore(
           (w.__sessionsHere ??= []).push(rows);
         },
         notificationPresent: async (_project: string) => true,
-        sessionsHeld: async (host: string) => {
+        sessionsHeld: async (host: string, projects?: boolean) => {
+          if (projects) {
+            const lists = (window as unknown as { __heldProjects?: Record<string, unknown[]> }).__heldProjects;
+            return { rows: [], projects: lists?.[host] ?? [] };
+          }
           remoteCalls().push(`sessions_held ${host}`);
           const stale = window as unknown as { __staleHeld?: boolean };
           if (stale.__staleHeld) {

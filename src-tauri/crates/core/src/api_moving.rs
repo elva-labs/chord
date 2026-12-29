@@ -193,10 +193,7 @@ impl Core {
         asked: &crate::account_here::taking::TakeIn,
     ) -> Result<crate::account_here::taking::TakenIn, String> {
         let folders: Vec<String> = self
-            .plugins
-            .as_ref()
-            .map(|plugins| plugins.open_projects())
-            .unwrap_or_default()
+            .open_projects()
             .iter()
             .map(|path| path.to_string_lossy().into_owned())
             .collect();
