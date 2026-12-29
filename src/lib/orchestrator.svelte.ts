@@ -139,12 +139,16 @@ export function conducting(session: Session): boolean {
     is not running, or its last turn is over with nothing left in the
     background, no session of its own at work and no turn it goes on with
     by itself. Where nothing says a turn ended, a running session is not
-    done. */
+    done. Whether it is unread has no say in it. */
 export function isDone(session: Session): boolean {
   if (isAsking(session)) return false;
   if (!isLive(session)) return true;
   return (
-    session.turnEnd !== null && session.background.length === 0 && !conducting(session) && resumesWords(session) === null
+    session.turnEnd !== null &&
+    session.background.length === 0 &&
+    !session.working &&
+    !summary(session).working &&
+    resumesWords(session) === null
   );
 }
 
