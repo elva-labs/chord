@@ -36,7 +36,15 @@ export interface Run extends Ask {
 export interface SavedCommands {
   runs: readonly Run[];
   offers: PhoneCommandOffers | null;
+  /** The runs that came to nothing and were put away, whose rows a
+      conversation read again leaves out. */
+  away?: readonly string[];
 }
+
+/** How many of those are kept. */
+const AWAY_KEPT = 200;
+
+export const putAway = (away: readonly string[] | undefined, ids: readonly string[]) => [...new Set([...(away ?? []), ...ids])].slice(-AWAY_KEPT);
 
 /** How long a computer remembers what became of a command. */
 export const REMEMBERED = 30 * 24 * 60 * 60 * 1000;
@@ -56,7 +64,8 @@ export function restoredCommands(saved: SavedCommands | undefined, now: SavedCom
   if (!saved) return now;
   const known = new Set(now.runs.map(({ id }) => id));
   const runs = saved.runs.filter(({ id }) => !known.has(id)).map((run) => (run.phase === "going" ? { ...run, phase: "lost" as const } : run));
-  return { runs: [...runs, ...now.runs], offers: now.offers ?? saved.offers };
+  const away = putAway(saved.away, now.away ?? []);
+  return { runs: [...runs, ...now.runs], offers: now.offers ?? saved.offers, ...(away.length ? { away } : {}) };
 }
 
 /** Why a command did not run, and whether looking at it again may help. */
@@ -73,7 +82,7 @@ export function refusal(run: Pick<Run, "why" | "waited">, place: string): { text
     case "folder": return told("The session is now in another folder.");
     case "session": return told("The session changed.");
     case "restart": return told(`Chord restarted on ${place}.`);
-    case "spent": return told("It was already run from there. Look for it in the conversation first.");
+    case "spent": return told("It was already run. Look for it in the conversation.");
     case "expired": return told("It was looked at too long ago.");
     case "removed": return told(`This phone no longer has access to ${place}.`, false);
     case "account": return told(`${place} couldn’t check this phone with your account.`);

@@ -763,20 +763,23 @@ export class Talk {
   ending = $state.raw<ReadonlySet<string>>(new Set());
 
   /** Stops a command that runs, or takes back one that waits, whichever
-      device it was started from. */
-  async endCommand(id: string, runs: boolean) {
-    if (this.#closed || this.ending.has(id) || (runs && this.run === null)) return;
+      device it was started from. Says whether that was done. */
+  async endCommand(id: string, runs: boolean): Promise<boolean> {
+    if (this.#closed || this.ending.has(id) || (runs && this.run === null)) return false;
     this.stopError = null;
     this.ending = new Set([...this.ending, id]);
     try {
       if (runs) await this.#phone.conversationCall(this.machine, this.token, "integrated_stop_command", { run: this.run, instance: this.instance, command: id });
       else await this.#phone.conversationCall(this.machine, this.token, "integrated_withdraw", { message: id });
-      if (!runs) this.conversation.forget(id);
     } catch (error) {
-      if (completed(error)) return;
-      this.stopError = words(error);
-      this.ending = new Set([...this.ending].filter((other) => other !== id));
+      if (!completed(error)) {
+        this.stopError = words(error);
+        this.ending = new Set([...this.ending].filter((other) => other !== id));
+        return false;
+      }
     }
+    if (!runs) this.conversation.forget(id);
+    return true;
   }
 
   /** Follows anew and reads from the last known history item, once at a time, and

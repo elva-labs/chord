@@ -2271,7 +2271,7 @@ export class Outbox {
       ...(this.attachments.released ? { released: true } : {}),
       ...(this.unlistedSince ? { unlistedSince: this.unlistedSince } : {}),
       ...(Object.keys(this.approvals).length ? { approvals: this.approvals } : {}),
-      ...(this.commands.runs.length || this.commands.offers ? { commands: this.commands } : {}),
+      ...(this.commands.runs.length || this.commands.offers || this.commands.away?.length ? { commands: this.commands } : {}),
       missingImages: this.attachments.needsReattachment, unsent: this.#unsent, doubts, ...this.answers.saved() };
   }
 

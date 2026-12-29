@@ -10,7 +10,7 @@
 import { untrack } from "svelte";
 import type { CommandState } from "$lib/conversation.svelte";
 import { onceOpen } from "./gate.svelte";
-import { keptOffers, REMEMBERED, type Ask, type Run, type Why } from "./commandRuns";
+import { keptOffers, putAway, REMEMBERED, type Ask, type Run, type Why } from "./commandRuns";
 import { allOutboxes, outboxOf, saveStart, type Outbox } from "./outbox.svelte";
 import { accountPhone, AWAY, completed, connected, LOCKED, refused, words, type Phone, type PhoneCommandOffers, type PhoneCommandState, type SessionsList } from "./phone";
 
@@ -28,6 +28,8 @@ export class Commands {
   #reads = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #asking = new Set<string>();
+  /** The runs whose last question had no answer. */
+  #unanswered = new Set<string>();
   /** Counts the questions to be asked again. */
   retries = $state(0);
 
@@ -88,6 +90,32 @@ export class Commands {
     if (this.run(id)) this.#runs(this.runs.filter((run) => run.id !== id));
   }
 
+  /** Puts away a run that came to nothing, with its row in the thread. */
+  remove(id: string) {
+    if (!this.run(id)) return;
+    this.#away([id]);
+    this.drop(id);
+  }
+
+  #away(ids: readonly string[]) {
+    if (ids.length) this.box.commands = { ...this.box.commands, away: putAway(this.box.commands.away, ids) };
+  }
+
+  /** Whether the thread leaves out the row of this run. */
+  away(id: string): boolean {
+    return this.box.commands.away?.includes(id) === true;
+  }
+
+  /** The session or its computer is gone for good: nothing of it stays but
+      the runs whose end is not known, for as long as a computer could tell. */
+  gone() {
+    const { runs, offers, away } = this.box.commands;
+    const kept = runs.filter(({ phase, at }) => phase !== "refused" && Date.now() - at <= REMEMBERED);
+    if (offers === null && !away?.length && kept.length === runs.length) return;
+    this.stale();
+    this.box.commands = { runs: kept, offers: null };
+  }
+
   /** The connection is gone: what was offered may have changed since. */
   stale() {
     this.#reads += 1;
@@ -129,8 +157,11 @@ export class Commands {
     if (before && open(before)) return;
     const { offer, block, command, folder } = ask;
     const id = crypto.randomUUID();
+    // The new run's row stands for those that came to nothing.
+    const over = this.runs.filter((run) => run.command === command && run.phase !== "taken");
+    this.#away(over.map((run) => run.id));
     this.#runs([
-      ...this.runs.filter((run) => run.command !== command || run.phase === "taken"),
+      ...this.runs.filter((run) => !over.includes(run)),
       { id, offer, block, command, folder, at: Date.now(), phase: "going", ...(starts ? { starts } : {}) },
     ]);
     const refuse = (why: Why) => { if (this.run(id)?.phase === "going") this.#set(id, { phase: "refused", why }); };
@@ -177,8 +208,9 @@ export class Commands {
       says why one came to nothing. */
   heard(phone: Phone, id: string, state: CommandState) {
     const run = this.run(id);
-    if (!run || (!open(run) && run.phase !== "taken")) return;
+    if (!run) return;
     if (state === "done" || state === "stopped" || state === "timedOut") this.drop(id);
+    else if (!open(run) && run.phase !== "taken") return;
     else if (state === "failed" || state === "dropped") void this.ask(phone, id);
     else if ((state === "queued" && !run.waited) || (state === "running" && open(run))) this.#told(id, { state, reason: null });
   }
@@ -191,11 +223,18 @@ export class Commands {
     try {
       const scoped = accountPhone(phone);
       this.#told(id, await onceOpen(() => scoped.conversationCall<PhoneCommandState>(this.machine, this.token, "phone_command_state", { id })));
+      this.#unanswered.delete(id);
     } catch {
+      this.#unanswered.add(id);
       setTimeout(() => { this.retries += 1; }, AGAIN);
     } finally {
       this.#asking.delete(id);
     }
+  }
+
+  /** Whether the computer was asked about a run and did not answer. */
+  unanswered(id: string): boolean {
+    return this.#unanswered.has(id);
   }
 
   /** No computer can say any more what became of it. */
@@ -216,7 +255,9 @@ export function commandsOf(machine: string, token: string): Commands {
 }
 
 /** Asks after every command whose reply was lost once its computer is
-    there, and after those it had each time it comes back. */
+    there, and after those it had each time it comes back, until it answers.
+    Lets go of what is kept for a session its computer removed, or of a
+    computer that left the account. One that is only away says neither. */
 export function followCommands(phone: Phone, list: () => SessionsList | null): () => void {
   let before = new Set<string>();
   return $effect.root(() => {
@@ -227,12 +268,15 @@ export function followCommands(phone: Phone, list: () => SessionsList | null): (
       const back = new Set([...now].filter((device) => !before.has(device)));
       before = now;
       for (const { machine, token, commands } of allOutboxes()) {
-        if (commands.runs.length === 0) continue;
+        if (commands.runs.length === 0 && commands.offers === null && !commands.away?.length) continue;
         const store = commandsOf(machine, token);
         void store.retries;
         const left = live.inAccount && live.relay.state === "connected" && !live.machines.some((row) => row.device === machine);
+        const deleted = connected(live, machine) && live.machines.some((row) => row.device === machine && row.removed?.includes(token))
+          && !live.sessions.some((row) => row.machine === machine && row.token === token);
+        if (left || deleted) untrack(() => store.gone());
         for (const { id, phase, at } of commands.runs) {
-          if (phase !== "lost" && !(phase === "taken" && back.has(machine))) continue;
+          if (phase !== "lost" && !(phase === "taken" && (back.has(machine) || store.unanswered(id)))) continue;
           if (left || Date.now() - at > REMEMBERED) untrack(() => store.untold(id));
           else if (now.has(machine)) untrack(() => void store.ask(phone, id));
         }

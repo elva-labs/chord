@@ -321,7 +321,7 @@
       if (row !== undefined && row.state !== "sending") {
         const { state } = row;
         untrack(() => commands.heard(phone(), run.id, state));
-      } else if (row === undefined) {
+      } else if (row === undefined && !(run.phase === "taken" && talk.ending.has(run.id))) {
         untrack(() => {
           conversation.running(run.id, run.command);
           conversation.commands[run.id].at = run.at;
@@ -330,7 +330,7 @@
       }
     }
     for (const { id, state } of Object.values(conversation.commands))
-      if (state === "sending" && !commands.run(id)) untrack(() => conversation.forget(id));
+      if ((commands.away(id) && (state === "sending" || state === "dropped" || state === "failed")) || (state === "sending" && !commands.run(id))) untrack(() => conversation.forget(id, true));
   });
 
   /** For how many minutes the command that runs has printed nothing, as far
@@ -358,6 +358,12 @@
     void commands.start(phone(), ask, talk?.run === null);
   }
 
+  /** One taken back is over, whatever was asked about it meanwhile. */
+  async function takeBack(id: string) {
+    const from = commands;
+    if (await talk?.endCommand(id, false)) from.drop(id);
+  }
+
   /** The same command as on the sheet, where it runs in this session or
       waits to. */
   const already = $derived.by(() => {
@@ -379,11 +385,18 @@
         text: why.text, bad: run.phase === "refused",
         acts: [
           ...(anew ? [{ label: "Run again", name: `Run ${text} again`, testid: "run-again", run: () => lookAt(anew) }] : []),
-          { label: "Remove", name: `Remove ${text}`, testid: "remove-command", run: () => commands.drop(id) },
+          { label: "Remove", name: `Remove ${text}`, testid: "remove-command", run: () => commands.remove(id) },
         ],
       };
     }
     const gone = relay === "connected" ? `${place} went away` : "this phone went offline";
+    const asks = removed ? undefined : `Asks ${place} when it is back`;
+    // The computer has it, and the thread not yet, or it came to nothing
+    // and the computer is asked why.
+    if (run?.phase === "taken" && (state === "sending" || state === "dropped")) {
+      if (away) return state === "sending" ? { text: `${place} got this`, more: asks } : { text: "Not run", more: asks };
+      return { text: `Asking ${place}…` };
+    }
     if (state === "sending") {
       if (!run) return null;
       if (run.phase === "lost" || away) return { text: "Not known if it started", more: reachable ? `Asking ${place}…` : `Asks ${place} when it is back` };
@@ -405,7 +418,7 @@
       if (ending) return { text: "Taking back" };
       return {
         text: "Waiting for the agent to finish what it is doing",
-        acts: !reachable ? [] : [{ label: "Take back", name: `Take back ${text}`, testid: "take-back-command", run: () => void talk?.endCommand(id, false) }],
+        acts: !reachable ? [] : [{ label: "Take back", name: `Take back ${text}`, testid: "take-back-command", run: () => void takeBack(id) }],
       };
     }
     return null;
