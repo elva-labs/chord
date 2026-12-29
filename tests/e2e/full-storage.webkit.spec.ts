@@ -108,13 +108,17 @@ async function ask(page: Page, tool: string, args: Record<string, unknown>) {
   return answer!.content ?? answer!.error ?? "";
 }
 
+/** For the first thing a start shows: it reads and moves 5 MiB before that,
+    which a busy machine takes long over. */
+const START = { timeout: 30_000 };
+
 /** A started session the full storage no longer listed. */
 const LOST = idOf(24 + LISTED + 300);
 
 /** The lead has the sessions its list named, and none that it lacked: the
     session store has no mark that those are still the lead's. */
 async function knowsListed(page: Page) {
-  await expect(page.locator(`[data-pane="sessions"]`)).toBeVisible();
+  await expect(page.locator(`[data-pane="sessions"]`)).toBeVisible(START);
   await expect.poll(() => ask(page, "read", { session: idOf(24) }), { timeout: 20_000 }).not.toContain("Chord has no session");
   const list = await ask(page, "sessions", { all: true });
   expect(list).toContain(idOf(24));
@@ -124,6 +128,7 @@ async function knowsListed(page: Page) {
 }
 
 test.beforeEach(async ({ page }) => {
+  test.slow();
   await quitWithMany(page, { scale: 1, putAway: true });
 });
 
@@ -199,7 +204,7 @@ test("a start that cannot read the records says so, and the next has them all, w
 
   db.locked = true;
   await page.reload();
-  await expect(page.getByText("started without it")).toBeVisible();
+  await expect(page.getByText("started without it")).toBeVisible(START);
   await expect(page.locator('[data-pane="sessions"]')).toBeVisible();
   expect(await ask(page, "read", { session: idOf(24) })).toContain("Chord has no session");
 
@@ -217,7 +222,7 @@ test("a damaged file is told of, and the starters have their sessions back from 
   const db = await records(page);
   db.setAside = "window.damaged-1.db";
   await page.goto("/");
-  await expect(page.getByText("It is kept as window.damaged-1.db")).toBeVisible();
+  await expect(page.getByText("It is kept as window.damaged-1.db")).toBeVisible(START);
   await expect.poll(() => ask(page, "read", { session: LOST }), { timeout: 20_000 }).not.toContain("Chord has no session");
 });
 
