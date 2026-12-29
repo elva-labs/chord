@@ -148,6 +148,14 @@ export function isDone(session: Session): boolean {
   );
 }
 
+/** How many of the sessions a session started run, ask and are done, each
+    counted once. */
+export function startedCounts(rows: Session[]): { running: number; asking: number; done: number } {
+  const asking = rows.filter(isAsking).length;
+  const done = rows.filter(isDone).length;
+  return { running: rows.length - asking - done, asking, done };
+}
+
 /** What a session is doing, in the words every place that says it uses:
     the status bar, a row's words and its dot's hover, a started session's
     line. It decides as the dot does, so a session at rest while
@@ -423,20 +431,15 @@ export function madeTrees(session: Session | null): boolean {
   return session !== null && treesMadeBy(session.token).length > 0;
 }
 
-/** A started row's dot, as the pane draws a plugin row's: hollow once the
-    session no longer runs, the accent while it waits on you, breathing
-    while it works. */
-export function startedDot(session: Session): "none" | "waiting" | "busy" | "ok" {
-  if (trustPending(session.key)) return "waiting";
-  if (!isLive(session)) return "none";
-  if (isAsking(session)) return "waiting";
-  return conducting(session) ? "busy" : "ok";
-}
-
-/** What a started session is doing, in the words its rows elsewhere use. */
+/** What a started session is doing, in the words the counts use, so a row
+    never says otherwise than the count it is in: running until it is done,
+    then idle. */
 export function startedState(session: Session): string {
   if (trustPending(session.key)) return "waiting for you to trust a folder";
-  return isAsking(session) ? "asking" : stateWord(session);
+  if (isAsking(session)) return "asking";
+  const word = stateWord(session);
+  if (word === "working" || word === "running" || word === "idle") return isDone(session) ? "idle" : "running";
+  return word;
 }
 
 /** The line under a started session's name: its step and round where it

@@ -97,8 +97,8 @@
   import { runs, stepNow } from "$lib/runs.svelte";
   import { memberWords, rowStep, waitingOnYou } from "$lib/runSteps";
   import { switches } from "$lib/switches.svelte";
-  import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf as allChildren, conducting, isAsking, isDone, ownFor,
-    parentOf, stateWord } from "$lib/orchestrator.svelte";
+  import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf as allChildren, conducting, isAsking, ownFor,
+    parentOf, startedCounts, stateWord } from "$lib/orchestrator.svelte";
   import { chats, isChat, isChatsFolder } from "$lib/chats.svelte";
   import { bringsBack, heldNow, holdWords, listed, reopenEnds } from "$lib/sessionMoves.svelte";
   import { folderShown, folderToRead, startsIn } from "$lib/orchestratorFolder.svelte";
@@ -1182,9 +1182,7 @@
   }
 
   function startedWords(kids: Session[]): string {
-    const asking = kids.filter(isAsking).length;
-    const done = kids.filter(isDone).length;
-    const running = kids.length - asking - done;
+    const { running, asking, done } = startedCounts(kids);
     return [
       running > 0 ? `${running} running` : null,
       asking > 0 ? `${asking} asking` : null,

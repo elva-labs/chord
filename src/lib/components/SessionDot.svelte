@@ -2,7 +2,10 @@
   import { dotAge, isLive, type Session } from "$lib/sessions.svelte";
   import { conducting, stateWord } from "$lib/orchestrator.svelte";
   import { secretWaits } from "$lib/secrets.svelte";
-  let { session, now = Date.now(), current = false }: { session: Session; now?: number; current?: boolean } = $props();
+  import { trustPending } from "$lib/conductor.svelte";
+  let { session, now = Date.now(), current = false, testid = "chat-state-mark" }: {
+    session: Session; now?: number; current?: boolean; testid?: string;
+  } = $props();
   let quiet = $derived(current && !conducting(session) && !session.unread && session.needs !== "permission" && !secretWaits(session.token));
 </script>
 <span class={["dot", {
@@ -11,8 +14,8 @@
   stale: !quiet && dotAge(session, now) === "stale",
   working: conducting(session),
   unread: session.unread,
-  permission: session.needs === "permission" || secretWaits(session.token),
-}]} title={stateWord(session)} data-testid="chat-state-mark"></span>
+  permission: session.needs === "permission" || secretWaits(session.token) || trustPending(session.key),
+}]} title={stateWord(session)} data-testid={testid}></span>
 <style>
   .dot { width: var(--dot, 7px); height: var(--dot, 7px); flex: none; box-sizing: border-box; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--ink-3) 60%, transparent); background: color-mix(in srgb, var(--ink-3) 60%, transparent); }
   .live, .recent { background: var(--add); border-color: var(--add); }

@@ -712,9 +712,9 @@ the computer can serve to a paired phone.
 of its own or worktrees they left behind. There is a row for each session,
 with the controls to stop
 them, send them a line and clean up after them; the
-[orchestrator](../orchestrator.md#in-the-panes) says what they are. It stands
-open until folded, and opens by itself when one of them asks for a
-permission. **Processes** is
+[orchestrator](../orchestrator.md#in-the-panes) says what they are. It is
+folded until you open it and never opens by itself; folded, its header says
+how many of them run and how many ask. **Processes** is
 what runs under the session on screen, its shells and the project's own
 shells listed beside them, named after the project, or with no session on
 screen under the project's own shells: the dev server the agent typed for
