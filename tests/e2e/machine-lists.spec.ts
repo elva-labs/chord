@@ -117,10 +117,8 @@ test("overflow fits while dragging, counts hidden requests and promotes a long n
   await page.setViewportSize({ width: 800, height: 640 });
   await page.keyboard.press("ControlOrMeta+b");
   if (process.platform === "darwin") {
-    await expect(more).toContainText(name);
+    await expect(page.getByTestId("folded-machine")).toContainText(name);
     await shot(page, "narrow");
-    await more.click();
-    await expect(menu.getByText("All")).toBeVisible();
   }
 });
 
@@ -387,18 +385,18 @@ test("local names ignore hidden peers and a removed computer leaves its project 
   await expect(page.getByTestId("project-head")).toHaveCount(2);
 });
 
-test("the folded button counts other machines and its menu follows the keyboard", async ({ page }) => {
-  test.skip(process.platform !== "darwin", "Only the Mac column has a machine button");
+test("the folded column names the machine in view and a click there opens the list", async ({ page }) => {
+  test.skip(process.platform !== "darwin", "Only the Mac column names the machine");
   await boot(page, [juniper, attic]);
   await page.keyboard.press("ControlOrMeta+b");
-  const button = page.getByTestId("machine-more");
-  await expect(button).toContainText("1");
-  await button.focus();
-  await page.keyboard.press("Enter");
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("Enter");
-  await expect(button).toContainText("Juniper");
-  await expect(button).not.toContainText("1");
+  const name = page.getByTestId("folded-machine");
+  await expect(name).toContainText("This Mac");
+  await expect(name).toContainText("1");
+  await expect(page.getByTestId("machine-more")).toHaveCount(0);
+  const box = (await name.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(chip(page, "Juniper")).toBeVisible();
+  await expect(name).toHaveCount(0);
 });
 
 test("a locally started remote session keeps its controls when the host reports it", async ({ page }) => {
@@ -434,18 +432,6 @@ test("a resumed machine row keeps its close control and Delete sends it to Earli
   await expect(page.getByTestId("earlier-fold")).toContainText("1");
 });
 
-test("the folded menu accepts arrows after a pointer press", async ({ page }) => {
-  test.skip(process.platform !== "darwin", "Only the Mac column has a machine button");
-  await boot(page, [juniper, { ...attic, state: "asleep" }]);
-  await page.keyboard.press("ControlOrMeta+b");
-  const more = page.getByTestId("machine-more");
-  await more.click();
-  await page.keyboard.press("ArrowUp");
-  await page.keyboard.press("ArrowUp");
-  await page.keyboard.press("Enter");
-  await expect(more).toHaveAccessibleName(/Attic.*Asleep.*1 elsewhere/);
-});
-
 test("in terminal look a three-digit mark keeps the same overflow and button positions", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("chord.layout", JSON.stringify({ sessions: 244 })));
   await boot(page, [computer("Juniper"), attic]);
@@ -472,12 +458,12 @@ test("an unknown request counts once and has the same marks as a question", asyn
   await expect(chip(page, "Juniper")).toHaveText("Juniper1");
 });
 
-test("the folded Mac column shows its machine button above the folds", async ({ page }) => {
+test("the folded Mac column names its machine above the folds", async ({ page }) => {
   await page.addInitScript(() => Object.defineProperty(Navigator.prototype, "platform", { get: () => "MacIntel" }));
   await boot(page, [juniper, attic]);
   await chip(page, "Juniper").click();
   await page.keyboard.press("Meta+b");
-  const button = page.getByTestId("machine-more");
+  const button = page.getByTestId("folded-machine");
   await expect(button).toContainText("Juniper");
   const column = (await pane(page).boundingBox())!;
   const pick = (await button.boundingBox())!;
