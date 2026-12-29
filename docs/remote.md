@@ -771,6 +771,22 @@ daemon was installed: `brew` where Homebrew put it there, `relay` for any
 other build while it hosts over the relay, since `chord-remote update` updates
 it, and `script` otherwise.
 
+### Project reports
+
+A desktop or server keeps a separate list of open projects for each
+client id in the greeting. A new report replaces that client’s list,
+including when it is empty. A client without an id has a list for its
+connection. Plugins and conversation permissions use the combined list.
+On a desktop, phone starts and incoming moves look for projects open in
+the local window.
+
+A dropped connection leaves the list in place. A returning client with
+the same id keeps its list until it sends another report. Once a client
+has been absent for twelve hours, Chord drops its unused projects at
+the next periodic check. A running conversation keeps its project and
+the main checkout of its worktree until it ends. This applies on both
+desktops and servers.
+
 ### The idle limit
 
 With nobody connected, an integrated session that is not at work stops once

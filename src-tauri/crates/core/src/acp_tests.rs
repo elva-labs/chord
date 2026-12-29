@@ -3688,3 +3688,59 @@ fn settling_a_changed_approval_returns_the_denial_and_reason_together() {
     assert!(why.unwrap().contains("changed"));
     assert!(d.asked.is_empty());
 }
+
+#[test]
+fn a_worktree_keeps_its_main_scope_when_the_reporter_drops() {
+    check_remote_scope(true);
+}
+
+#[test]
+fn a_desktop_worktree_has_its_main_scope_for_a_remote_window() {
+    check_remote_scope(false);
+}
+
+fn check_remote_scope(daemon: bool) {
+    let temp = crate::scratch::Scratch::new("review-scope");
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let (main, linked) = (base.join("main"), base.join("linked"));
+    let repo = git2::Repository::init(&main).unwrap();
+    let sig = git2::Signature::now("Fixture", "test@example.org").unwrap();
+    let tree = repo
+        .find_tree(repo.index().unwrap().write_tree().unwrap())
+        .unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
+        .unwrap();
+    repo.worktree("linked", &linked, None).unwrap();
+    let hub = crate::hub::Hub::new(Default::default());
+    let core = std::sync::Arc::new(crate::Core::with_store(
+        hub.clone(),
+        Some(base.join("home")),
+        crate::adapter::Registry::for_test(vec![]),
+        daemon,
+    ));
+    hub.know_core(&core);
+    let client = hub.connect(Box::new(std::io::sink()), None, None).0;
+    hub.serve(
+        &core,
+        client,
+        crate::protocol::Request {
+            id: 1,
+            method: "plugin_projects".into(),
+            params: json!({"paths":[main]}),
+        },
+    );
+    let allowed = || {
+        let mut driver = permission_driver(
+            &linked,
+            Some(crate::conversation_policy::Policy::AcceptEdits),
+        );
+        driver.projects = core.integrated.projects.clone();
+        let params = permission_request(
+            json!({"toolCallId":"a","kind":"edit","rawInput":{"path":main.join("src/a")}}),
+        );
+        decide_request(&mut driver, &params).writes.len() == 1
+    };
+    assert!(allowed(), "connected");
+    hub.leave(client);
+    assert!(allowed(), "after the reporter dropped");
+}

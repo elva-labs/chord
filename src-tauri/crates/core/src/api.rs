@@ -12738,6 +12738,38 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn expiring_a_report_keeps_the_main_checkout_of_a_running_conversation() {
+        let (core, _recorder, home, main) = held_by_a_window("project-expiry");
+        let linked = home.join("linked");
+        let repo = git2::Repository::init(&main).unwrap();
+        let sig = git2::Signature::now("Fixture", "test@example.org").unwrap();
+        let tree = repo
+            .find_tree(repo.index().unwrap().write_tree().unwrap())
+            .unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[])
+            .unwrap();
+        repo.worktree("linked", &linked, None).unwrap();
+        core.report_projects(
+            Some(1),
+            vec![
+                main.to_string_lossy().into_owned(),
+                home.to_string_lossy().into_owned(),
+            ],
+        )
+        .unwrap();
+        let started = window_starts_it(&core, &linked).unwrap();
+        let now = std::time::Instant::now();
+        core.expire_projects(now, vec![]);
+        core.expire_projects(now + std::time::Duration::from_secs(13 * 3600), vec![]);
+        assert_eq!(
+            *core.integrated.projects.lock().unwrap(),
+            [dunce::canonicalize(main).unwrap()]
+        );
+        core.integrated_stop(&started.id).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_second_window_finds_the_live_run_and_a_stopped_run_can_restart() {
         let (core, _recorder, _home, project) = held_by_a_window("api-held-second-window");
         {

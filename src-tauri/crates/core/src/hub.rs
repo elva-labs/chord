@@ -237,6 +237,7 @@ pub struct Attached {
 
 pub struct Hub {
     limits: Limits,
+    project_watch: std::sync::Once,
     state: Mutex<State>,
     /// Held from working out the files to watch or a pty's size under the
     /// state lock until the core has them, so what is applied last is what
@@ -362,7 +363,6 @@ struct Client {
     closer: Option<Closer>,
     end_reports: Option<Closer>,
     end_media: Option<Closer>,
-    end_projects: Option<Closer>,
     /// The protocol this client's hello agreed, 0 until one has.
     protocol: u32,
     /// Who the client's hello said it is, empty until one has.
@@ -594,6 +594,7 @@ impl Hub {
     pub fn new(limits: Limits) -> Arc<Hub> {
         Arc::new_cyclic(|me| Hub {
             limits,
+            project_watch: std::sync::Once::new(),
             state: Mutex::new(State {
                 clients: HashMap::new(),
                 next_client: 1,
@@ -660,6 +661,29 @@ impl Hub {
             here.events.emit(event, payload.clone());
         }
         self.publish(event, payload);
+    }
+
+    // A project close can write to a plugin pipe. Do that away from the
+    // thread delivering an event, including when it cuts a slow reader.
+    fn watch_project_reports(&self) {
+        let Some(core) = self.core.get() else { return };
+        self.project_watch.call_once(|| {
+            let (hub, core) = (self.me.clone(), core.clone());
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(60));
+                let (Some(hub), Some(core)) = (hub.upgrade(), core.upgrade()) else {
+                    break;
+                };
+                let now = Instant::now();
+                let present = hub
+                    .lock()
+                    .clients
+                    .values()
+                    .map(|c| (c.id, c.who.client.clone()))
+                    .collect();
+                core.expire_projects(now, present);
+            });
+        });
     }
 
     /// Keeps the files `client`'s viewer shows and watches every client's.
@@ -1152,7 +1176,6 @@ impl Hub {
                 closer,
                 end_reports: None,
                 end_media: None,
-                end_projects: None,
                 phone_list,
                 watch,
                 protocol,
@@ -1229,7 +1252,6 @@ impl Hub {
         if let Some(mut gone) = state.clients.remove(&client) {
             let end_reports = gone.end_reports.take();
             let end_media = gone.end_media.take();
-            let end_projects = gone.end_projects.take();
             gone.queue.close();
             for ring in state.rings.values_mut() {
                 ring.attached.remove(&client);
@@ -1239,9 +1261,6 @@ impl Hub {
             }
             self.left(&mut state, &[gone]);
             drop(state);
-            if let Some(end) = end_projects {
-                end();
-            }
             if let Some(end) = end_media {
                 end();
             }
@@ -1457,6 +1476,12 @@ impl Hub {
                     client: format!("connection-{client}"),
                     ..By::default()
                 }
+            } else if request.method == "plugin_projects" {
+                // A worker that starts after leave has no hello to identify its report.
+                let Some(who) = self.lock().clients.get(&client).map(|c| c.who.clone()) else {
+                    return;
+                };
+                who
             } else if request.method == "hello" {
                 By::from_hello(&request.params)
             } else {
@@ -1516,23 +1541,7 @@ impl Hub {
                     transfers.disconnect(&named);
                 }
             } else if request.method == "plugin_projects" && result.is_ok() {
-                let mut state = self.lock();
-                if let Some(connection) = state.clients.get_mut(&client) {
-                    if let Some(host) = self.core.get() {
-                        connection.end_projects.get_or_insert_with(|| {
-                            let host = host.clone();
-                            Box::new(move || {
-                                if let Some(core) = host.upgrade() {
-                                    let _ = core.report_projects(Some(client), Vec::new());
-                                }
-                            })
-                        });
-                    }
-                } else {
-                    // The worker can finish after the connection left.
-                    drop(state);
-                    let _ = core.report_projects(Some(client), Vec::new());
-                }
+                self.watch_project_reports();
             } else if request.method == "sessions_held_open" {
                 self.track_reports(core, client, named.client);
             } else if let Some(picked) = agreed(&request.method, &result) {
@@ -1923,7 +1932,6 @@ impl Hub {
                 gone.queue.close();
                 closers.extend(gone.end_reports.take());
                 closers.extend(gone.end_media.take());
-                closers.extend(gone.end_projects.take());
                 closers.extend(gone.closer.take());
                 for ring in state.rings.values_mut() {
                     ring.attached.remove(client);
