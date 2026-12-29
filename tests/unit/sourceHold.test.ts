@@ -17,6 +17,7 @@ it("renews only the original hold until the claim finishes", async () => {
   vi.useFakeTimers();
   hold.mockResolvedValue({ state: "held" });
   await holdSource(one, () => false);
+  expect(hold.mock.calls[0][1].takesCommandResults).toBe(true);
   await vi.advanceTimersByTimeAsync(30_000);
   expect(hold.mock.calls[1][1]).toEqual({ token: one.token, claim: hold.mock.calls[0][1].claim, renew: true });
   await releaseSource(one.token, false);
