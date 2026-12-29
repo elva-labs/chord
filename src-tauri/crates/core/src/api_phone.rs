@@ -13,7 +13,6 @@ use std::sync::Mutex;
 pub(super) struct Starts {
     #[cfg(all(test, unix))]
     before_send: std::sync::OnceLock<fn(&Core)>,
-    daemon: bool,
     removed: Mutex<std::collections::HashSet<String>>,
     peers: Mutex<Option<crate::relay_host::Peers>>,
     host: std::sync::OnceLock<std::sync::Weak<Core>>,
@@ -80,15 +79,6 @@ fn availability(
         signed_in => Availability::Offered {
             unverified: signed_in.is_none(),
         },
-    }
-}
-
-impl Starts {
-    pub(super) fn new(daemon: bool) -> Self {
-        Self {
-            daemon,
-            ..Default::default()
-        }
     }
 }
 
@@ -212,15 +202,14 @@ impl Core {
     fn phone_folders(&self) -> Result<Vec<PathBuf>, String> {
         let home = self.home().ok_or("No home directory.")?;
         let chats = dunce::canonicalize(crate::chats::path(home)).ok();
-        // Connected computers also report their own lists to plugins.
-        // The window's sessions list includes inactive and empty projects.
-        let mut folders = if !self.phone_starts.daemon && self.sessions_held.window_tells() {
+        // A window can report sessions even when its plugin report failed.
+        let mut folders = if !self.daemon && self.sessions_held.window_tells() {
             self.projects_held()
                 .into_iter()
                 .map(|project| PathBuf::from(project.path))
                 .collect()
         } else {
-            self.plugins()?.open_projects()
+            self.open_projects()
         };
         for path in self
             .phone_opened_projects()
@@ -232,7 +221,7 @@ impl Core {
                 folders.push(path);
             }
         }
-        if self.phone_starts.daemon {
+        if self.daemon {
             let data = self.session_store_get()?.data;
             folders.extend(data.mine.into_keys().map(PathBuf::from));
             folders.extend(data.tokens.into_values().map(|t| PathBuf::from(t.project)));
@@ -543,7 +532,7 @@ impl Core {
                 }),
             )
         });
-        if created.is_some() && !self.phone_starts.daemon {
+        if created.is_some() && !self.daemon {
             self.phone_starts
                 .awaiting_window
                 .lock()
@@ -631,7 +620,11 @@ mod tests {
                     id: [4; 16].into(),
                     platform: Some(platform),
                 }),
-                || crate::protocol::dispatch(&core, method, params, |_| Box::new(|_| true)),
+                || {
+                    crate::caller::connected(1, || {
+                        crate::protocol::dispatch(&core, method, params, |_| Box::new(|_| true))
+                    })
+                },
             )
         };
         call(

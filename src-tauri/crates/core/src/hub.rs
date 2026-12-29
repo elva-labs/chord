@@ -362,6 +362,7 @@ struct Client {
     closer: Option<Closer>,
     end_reports: Option<Closer>,
     end_media: Option<Closer>,
+    end_projects: Option<Closer>,
     /// The protocol this client's hello agreed, 0 until one has.
     protocol: u32,
     /// Who the client's hello said it is, empty until one has.
@@ -1151,6 +1152,7 @@ impl Hub {
                 closer,
                 end_reports: None,
                 end_media: None,
+                end_projects: None,
                 phone_list,
                 watch,
                 protocol,
@@ -1227,6 +1229,7 @@ impl Hub {
         if let Some(mut gone) = state.clients.remove(&client) {
             let end_reports = gone.end_reports.take();
             let end_media = gone.end_media.take();
+            let end_projects = gone.end_projects.take();
             gone.queue.close();
             for ring in state.rings.values_mut() {
                 ring.attached.remove(&client);
@@ -1236,6 +1239,9 @@ impl Hub {
             }
             self.left(&mut state, &[gone]);
             drop(state);
+            if let Some(end) = end_projects {
+                end();
+            }
             if let Some(end) = end_media {
                 end();
             }
@@ -1508,6 +1514,24 @@ impl Hub {
                 } else {
                     drop(state);
                     transfers.disconnect(&named);
+                }
+            } else if request.method == "plugin_projects" && result.is_ok() {
+                let mut state = self.lock();
+                if let Some(connection) = state.clients.get_mut(&client) {
+                    if let Some(host) = self.core.get() {
+                        connection.end_projects.get_or_insert_with(|| {
+                            let host = host.clone();
+                            Box::new(move || {
+                                if let Some(core) = host.upgrade() {
+                                    let _ = core.report_projects(Some(client), Vec::new());
+                                }
+                            })
+                        });
+                    }
+                } else {
+                    // The worker can finish after the connection left.
+                    drop(state);
+                    let _ = core.report_projects(Some(client), Vec::new());
                 }
             } else if request.method == "sessions_held_open" {
                 self.track_reports(core, client, named.client);
@@ -1899,6 +1923,7 @@ impl Hub {
                 gone.queue.close();
                 closers.extend(gone.end_reports.take());
                 closers.extend(gone.end_media.take());
+                closers.extend(gone.end_projects.take());
                 closers.extend(gone.closer.take());
                 for ring in state.rings.values_mut() {
                     ring.attached.remove(client);

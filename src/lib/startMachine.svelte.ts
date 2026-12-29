@@ -17,7 +17,7 @@ import { harnessLabel, installed } from "$lib/harness.svelte";
 import { focusPane } from "$lib/layout.svelte";
 import { hostFor, machineStatus } from "$lib/machineGroups";
 import { machineLabel, revealMachine } from "$lib/machineView.svelte";
-import { checkouts, cloneHint, identityOf, notice, prepareProject, preparations, projectAt } from "$lib/sessionProject.svelte";
+import { checkouts, cloneHint, confirmedProject, identityOf, notice, prepareProject, preparations, projectAt } from "$lib/sessionProject.svelte";
 import { diagnostic } from "$lib/cloneJobs.svelte";
 
 export function canPick(session: Session) {
@@ -43,11 +43,13 @@ export function option(session: Session, machine?: MachineList) {
 export async function checkStart(session: Session, machine?: MachineList) {
   const { current, why, hint } = option(session, machine);
   if (current || why) return why;
+  const identity = identityOf(session.project);
   let found: boolean;
   if (machine) {
     const { host } = await core().relayOpen(machine.device);
     if (host !== hostFor(machine)) return "The machine changed. Pick it again.";
-    if (hint && !(await core().cloneAvailable(host)).supported)
+    if (hint && identity && !(await core().cloneAvailable(host)).supported &&
+      !(await confirmedProject(identity, machine)))
       return "This project is not on this machine and it cannot clone it";
     const report = await core().setupChecks(false, host + "/");
     found = report.checks.some(c => c.agent && c.id === session.agent && c.path !== null);
@@ -55,7 +57,6 @@ export async function checkStart(session: Session, machine?: MachineList) {
   const where = machine ? "there" : "here";
   if (!found) return `${harnessLabel(session.agent)} is not installed ${where}`;
   const picked = agentOfRow(session.key, session.id);
-  const identity = identityOf(session.project);
   const path = identity && projectAt(identity, machine ? hostFor(machine) : null);
   if (picked && path) {
     await loadInstalled(path);

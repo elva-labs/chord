@@ -77,6 +77,8 @@ const cancels = () => fake.sessionHold.mock.calls.filter(([, request]) => reques
 const fake = {
   goingOn: vi.fn(async () => ({ context: 100_000 as number | null, idle: 0, goesOn: false, briefing: null })),
   setupChecks: async () => ({ checks: [{ id: row.agent, agent: true, path: "/bin/agent", version: "2.0.0" }] }),
+  sessionsHeld: vi.fn(async () => ({ rows: [], projects: [] as import("$lib/core").HeldProject[] })),
+  projectInfo: vi.fn(async (path: string) => ({ ...workspace.open[0], path })),
   cloneAvailable: vi.fn(async () => ({ supported: false })),
   relayOpen: vi.fn(async () => ({ host: "chord://m2" })),
   relayMachines: vi.fn(async () => ({ relay: relay.standing, machines: relay.machines })),
@@ -157,6 +159,19 @@ afterEach(() => {
 });
 
 describe("sending a session to another machine", () => {
+  it("uses the destination's open checkout before cloning when the machine list is missing", async () => {
+    const folder = "/work/checkout";
+    fake.sessionsHeld.mockResolvedValueOnce({ rows: [], projects: [
+      { path: folder, name: "checkout", identity: workspace.open[0].identity!, inactive: true },
+    ] });
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: null, prerequisites: [] });
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(fake.cloneAvailable).not.toHaveBeenCalled();
+    expect(await went).toBe(true);
+    expect(claimed()[0].folder).toBe(folder);
+  });
+
   it.each([true, false])("asks about the missing account before cloning (listed %s)", async (listed) => {
     row.account = NO_ACCOUNT.account;
     const reply: TakenIn = listed

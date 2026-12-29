@@ -30,6 +30,8 @@ mod goal_seat;
 mod moving;
 #[path = "api_phone.rs"]
 mod phone;
+#[path = "api_projects.rs"]
+mod projects;
 #[path = "api_review.rs"]
 mod review;
 #[path = "api_reviewers.rs"]
@@ -162,6 +164,8 @@ impl Drop for HarnessReservation {
 }
 
 pub struct Core {
+    daemon: bool,
+    project_reports: Mutex<projects::Reports>,
     pub(crate) questions: Arc<Mutex<Vec<crate::conduct_questions::Open>>>,
     pub(crate) phone_choices: Mutex<crate::conduct_questions::Receipts>,
     pub(crate) clones: crate::cloning::Jobs,
@@ -809,7 +813,9 @@ impl Core {
             presentations: Default::default(),
             pictures: Default::default(),
             history_checks: Default::default(),
-            phone_starts: phone::Starts::new(daemon),
+            daemon,
+            project_reports: Mutex::default(),
+            phone_starts: Default::default(),
             phone_choices: Mutex::default(),
             questions: Arc::default(),
             sessions_held: Arc::default(),
@@ -822,6 +828,15 @@ impl Core {
         self.plugins
             .as_ref()
             .ok_or_else(|| "no home directory".to_string())
+    }
+
+    #[cfg(all(
+        test,
+        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        not(target_env = "musl")
+    ))]
+    pub(crate) fn set_test_account(&mut self, account: crate::account_here::AccountHere) {
+        self.account = Some(account);
     }
 
     /// The Chord account on this machine.
@@ -887,24 +902,6 @@ impl Core {
         on: bool,
     ) -> Result<crate::plugins::SourceInfo, String> {
         self.synced(self.plugins()?.enable(id, name, on))
-    }
-
-    /// The projects the window has open on this machine, shared with
-    /// plugins and policy-controlled conversations.
-    pub fn plugin_projects(&self, paths: Vec<String>) -> Result<(), String> {
-        if crate::conversation_policy::ENABLED {
-            let roots = paths
-                .iter()
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .filter_map(|p| dunce::canonicalize(p).ok())
-                .filter(|p| p.is_dir())
-                .collect();
-            *self.integrated.projects.lock().expect("open projects") = roots;
-        }
-        self.phone_adopted(&paths);
-        self.plugins()?.set_projects(paths);
-        Ok(())
     }
 
     /// Runs an action of a plugin's section, on a row or on the header.
@@ -4064,11 +4061,7 @@ impl Core {
         if let Some(name) = &run.team {
             let lead = token.ok_or("A lead started with a team needs its token.")?;
             let team = self.team_named(name)?;
-            let projects = self
-                .plugins
-                .as_ref()
-                .map(|plugins| plugins.open_projects())
-                .unwrap_or_default();
+            let projects = self.open_projects();
             crate::run::begin_with_projects(
                 &registry,
                 home,
@@ -8137,6 +8130,8 @@ pub(crate) mod tests {
             watchers: Arc::new(Watchers::default()),
             sink: Arc::new(Recorder::default()),
             home: Some(home.to_path_buf()),
+            daemon: false,
+            project_reports: Mutex::default(),
             plugins: None,
             settings: None,
             secrets: None,

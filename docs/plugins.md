@@ -129,7 +129,10 @@ build by, so a plugin in one is built every time it starts.
 The process speaks JSON lines over its standard input and output, the
 same shape the daemon speaks. It is told about every open project on the
 machine and every session in them, and every message about a project
-names the project, so one process serves them all.
+names the project, so one process serves them all. A project opens for
+the plugin when the first window reports it. It closes when the last
+window closes it or disconnects. A window that reconnects reports its
+open projects again.
 
 From the app to the plugin: a greeting with the app's version and the
 projects open; a project opened or closed; a session started or ended;

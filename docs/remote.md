@@ -614,11 +614,13 @@ has no record of a copy there. It does not search the disk.
   chosen destination with the same normalized remote. A clone started
   elsewhere does not open a project here.
 
-When a session needs a checkout on another desktop, Chord uses these
-same operations with the project's git identity. It checks for a matching
-checkout under the last known clone parent on that computer, or its home
-folder. It checks access before cloning and leaves trust and changes of
-destination to the dialog. The move waits until the project opens and
+For a move or a new session on another desktop, Chord looks for an open
+project with the same Git remote and folder within the repository. When
+the local list has no match, Chord asks the destination for its open
+projects. With no open match, it checks for a matching checkout under
+the last known clone parent on that computer, or its home folder. It
+checks access before cloning and leaves trust and changes of destination
+to the dialog. The move waits until the project opens and
 passes its folder as the receiving computer names it.
 
 Git checks out into a private staging folder beside the destination.
