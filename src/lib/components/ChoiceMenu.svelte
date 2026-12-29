@@ -386,7 +386,7 @@
   {onkeydown}
   data-testid={testid}
 >
-  {#if heading !== null}<p class="heading" data-testid="{testid}-heading">{heading}</p>{/if}
+  {#if heading !== null && (query.trim() === "" || shown[0]?.section === undefined)}<p class="heading" data-testid="{testid}-heading">{heading}</p>{/if}
   {#each shown as choice, at (choice.value)}
     {const starts = $derived(choice.section !== undefined && shown[at - 1]?.section !== choice.section)}
     {#if at > 0 && (choice.rule || starts)}<div class="rule" role="separator" data-testid="{testid}-rule"></div>{/if}

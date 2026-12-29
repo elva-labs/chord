@@ -95,6 +95,8 @@ test("the composer names its list Agent or team, and the word finds the teams th
   await expect(chip(page)).toHaveAccessibleName("Agent or team: none");
   await page.keyboard.type("team");
   await expect(page.getByTestId("agent-option")).toHaveText([/^\s*Solo with a review/, /^\s*Quick fix/, /^\s*Pair/, /New agent/]);
+  await expect(page.getByTestId("agent-menu-heading")).toHaveCount(0);
+  await expect(page.getByTestId("agent-menu-section")).toHaveText("Teams");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await expect(chip(page)).toHaveAccessibleName("Team: Quick fix");
