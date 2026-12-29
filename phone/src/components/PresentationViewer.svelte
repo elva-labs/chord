@@ -5,8 +5,8 @@
   import MediaScreen from "./MediaScreen.svelte";
   import PresentedFile from "./PresentedFile.svelte";
 
-  let { page: visit, retry, reason, row, files, online, loading = false, place, subtitle, close, dock }: {
-    page: Place; retry?: () => void; reason: string; row?: Presentation | null; loading?: boolean; files: Files; online: boolean; place: string; subtitle: string;
+  let { page: visit, gone, retry, reason, row, files, online, loading = false, place, subtitle, close, dock }: {
+    page: Place; /** The way on where the presentation cannot come back. */ gone?: Snippet; retry?: () => void; reason: string; row?: Presentation | null; loading?: boolean; files: Files; online: boolean; place: string; subtitle: string;
     close: () => void; dock?: Snippet;
   } = $props();
   $effect(() => {
@@ -88,12 +88,12 @@
       {#if retry}
         <p role="alert">Couldn’t load the presentation.<button onclick={retry}>Try again</button></p>
       {:else if loading || !row}
-        <p role="status">{loading ? "Loading…" : reason}</p>
+        <div class="words"><p role="status">{loading ? "Loading…" : reason}</p>{#if !loading}{@render gone?.()}{/if}</div>
       {:else if !row.files[index]}
         <p role="alert">This file is no longer available.</p>
       {:else}
         {#key index}
-          <PresentedFile reached={state => visit.reached(state)} point={visit.point} {swipe} {reason} {row} file={row.files[index]} {files} {online} {place} {step} />
+          <PresentedFile {gone} reached={state => visit.reached(state)} point={visit.point} {swipe} {reason} {row} file={row.files[index]} {files} {online} {place} {step} />
         {/key}
       {/if}
     </div>
@@ -111,6 +111,7 @@
 
 <style>
   p { margin: auto; padding: 14px; text-align: center; overflow-wrap: anywhere; }
+  .words { margin: auto; text-align: center; }
   p button { width: 100%; color: var(--accent); font: inherit; }
   .adjacent { position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; pointer-events: none; color: var(--quiet-ink); }
   .excerpt { padding: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }

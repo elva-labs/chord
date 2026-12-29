@@ -1397,7 +1397,9 @@ file there. A refresh of either list leaves the viewer open. When a file
 cannot be read, the viewer says so and stays open. Tapping a notification
 opens its destination instead.
 
-A file that ended the app before it could be shown again is
+When the computer has been removed from your account, or the session is
+gone from it, the viewer and **Media** say so and offer **Go to
+sessions**. A file that ended the app before it could be shown again is
 left closed at the next start, and Chord opens the session or **Media**
 under it.
 

@@ -50,6 +50,22 @@ async function crash(page: Page, phone: FakePhone) {
 const record = (page: Page) => page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? "null"), KEY);
 const viewer = (page: Page) => page.getByTestId("presentation-viewer");
 
+const shots = process.env.CHORD_PHONE_SHOTS;
+for (const look of shots ? ["modern", "terminal"] : ["modern"]) for (const appearance of shots ? ["light", "dark"] : ["light"]) {
+  for (const [over, place] of [["a file", { viewer: "guide", index: 0 }], ["Media", { media: true }], ["the menu", { menu: true }]] as const) {
+    test(`a computer gone from the account under ${over} says so and leads to the sessions, ${look} ${appearance}`, async ({ page }) => {
+      await start(page, { ...options(), sessions: list([], LAB, "Laptop"), appearance: { look: { look, appearance }, themes: [] } }, place);
+      const top = over === "a file" ? viewer(page) : over === "Media" ? page.getByTestId("media") : page.getByTestId("conversation");
+      await expect(top).toContainText("This computer was removed from your account.");
+      if (shots) await page.screenshot({ scale: "css", path: `${shots}/${test.info().project.name}-${over.replace(" ", "-")}-${look}-${appearance}.png` });
+      await top.getByTestId("to-sessions").click();
+      await expect(page.getByTestId("sessions")).toBeVisible();
+      await expect(page.locator("dialog[open]")).toHaveCount(0);
+      await expect.poll(() => page.evaluate(() => history.state?.depth ?? 0)).toBe(0);
+    });
+  }
+}
+
 test("a computer that is only late is waited for", async ({ page }) => {
   const late = list([]);
   late.relay = { state: "connecting" };
@@ -58,6 +74,14 @@ test("a computer that is only late is waited for", async ({ page }) => {
   await expect(viewer(page)).toContainText("Connecting…");
   await setSessions(page, list());
   await expect(page.getByTestId("presented-document")).toContainText("Walk");
+});
+
+test("Media over a session that is gone says so", async ({ page }) => {
+  await start(page, { ...options(), sessions: list([]) }, { media: true });
+  const media = page.getByTestId("media");
+  await expect(media).toContainText("This session is no longer on Studio.", { timeout: 10_000 });
+  await media.getByTestId("to-sessions").click();
+  await expect(page.getByTestId("sessions")).toBeVisible();
 });
 
 test("a file that never showed is not opened by the next start", async ({ page }) => {

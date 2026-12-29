@@ -45,7 +45,7 @@
   import { core } from "../core";
   import { phone } from "../phone";
   import { beforeLock, ownSheet, placeOf } from "../place.svelte";
-  import { back, current } from "../route.svelte";
+  import { back, current, home } from "../route.svelte";
   import { delayedNotice } from "../recovery.svelte";
   import { awayOf, display, following, machineName } from "../sessions.svelte";
   import { onlyOnTheMachine, shownTalk, talkFor, type Talk } from "../talk.svelte";
@@ -80,12 +80,17 @@
   const kept = $derived(remembered?.machine === machine && remembered?.token === token ? remembered : undefined);
   $effect(() => {
     if (listed !== undefined) { remembered = listed; expired = false; return; }
-    if (!followed || (kept === undefined && !notice?.presentation && !page.viewer)) return;
+    if (!followed || (kept === undefined && !notice?.presentation && !page.viewer && !page.picture && !page.media)) return;
     const timer = setTimeout(() => { expired = true; }, 5000);
     return () => clearTimeout(timer);
   });
   const session = $derived(listed ?? (expired ? undefined : kept));
-  const place = $derived(machineName(where ?? display.previous(machine)));
+  const computer = $derived(where ?? display.previous(machine));
+  let named = $state<string>();
+  $effect(() => { if (computer) named = machineName(computer); });
+  const place = $derived(computer ? machineName(computer) : named ?? machineName(undefined));
+  // A connected list holds every computer of the account.
+  const removed = $derived(following.list?.inAccount === true && following.list.relay.state === "connected" && !where && !display.pending(machine));
   /** The machine tells this session over its connection. */
   const reachable = $derived(followed && session?.held === true);
   const shown = $derived(notice?.presentation);
@@ -94,6 +99,9 @@
   const relay = $derived(following.list?.relay.state);
   const reason = $derived(relay === "waiting" || relay === "unavailable" ? "This phone is offline."
     : relay !== "connected" ? "Connecting…" : where ? awayOf(where, Date.now())?.text ?? `Connecting to ${place}…` : `Looking for ${place}…`);
+  /** Why neither the session nor what it presented can come back. */
+  const lost = $derived(removed ? `${named ?? notice?.name ?? "This computer"} was removed from your account.`
+    : expired && !listed ? `This session is no longer on ${place}.` : undefined);
   const failed = $derived(relay === "unavailable" || relay === "waiting" || relay === "blocked" ||
     (relay === "connected" && (where?.state === "offline" || where?.follows === "update")));
   $effect(() => {
@@ -609,7 +617,12 @@
     <button class="ib more" aria-label="Session menu" data-testid="top-menu" onclick={() => (page.menu = true)}>···</button>
   </header>
 
-  {#if opening && notice && !reachable}
+  {#if removed && session === undefined && (talk === null || opening)}
+    <div class="card plain">
+      <p class="line" data-testid="conversation-gone">{lost}</p>
+      {@render toSessions()}
+    </div>
+  {:else if opening && notice && !reachable}
     <div class="card plain">
       {#if failed || timedOut}
         <p class="line" data-testid="conversation-away">Opens when {notice.name ?? place} is back.</p>
@@ -627,10 +640,9 @@
   {:else if talk === null}
     <div class="card plain"><p class="line" data-testid="conversation-away">Opens when {place} is back.</p></div>
   {:else if conversation !== null}
-    <div class={["card", {
-      unread: conversation.entries.length === 0 && conversation.below.length === 0 && (talk.phase === "failed" || away),
-    }]} data-card bind:this={card} tabindex="-1" data-testid="conversation-card" data-phase={talk.phase}>
-      {#if expired && listed === undefined}<p class="note" data-testid="conversation-gone">This session is no longer on {place}.</p>{/if}
+    {const unread = $derived(conversation.entries.length === 0 && conversation.below.length === 0)}
+    <div class={["card", { unread: unread && (talk.phase === "failed" || away) }]} data-card bind:this={card} tabindex="-1" data-testid="conversation-card" data-phase={talk.phase}>
+      {#if lost && !(removed && unread && talk.phase === "reading")}<div class="gone"><p data-testid="conversation-gone">{lost}</p>{@render toSessions()}</div>{/if}
       {#if talk.phase === "failed"}
         <div class="status">
         <p class="line" data-testid="conversation-failed">{talk.why}</p>
@@ -638,7 +650,11 @@
         </div>
       {/if}
       {#if talk.phase === "reading" && conversation.entries.length === 0 && conversation.below.length === 0}
+        {#if removed}
+          <div class="status"><p class="line" data-testid="conversation-gone">{lost}</p>{@render toSessions()}</div>
+        {:else}
         <div class="status"><p class={["line", { quiet: !away }]} data-testid="conversation-reading">{!away ? "Reading the conversation…" : `Opens when ${place} is back.`}</p></div>
+        {/if}
       {/if}
       {#if talk.phase === "open" || conversation.entries.length > 0 || conversation.below.length > 0}
         <Thread
@@ -661,7 +677,7 @@
           <PresentationCard row={shown.row} files={talk.files} online={false} open={() => page.select(shown?.row)} />
         </div>
       {/if}
-      {#if away && talk.phase === "open" && !(expired && listed === undefined)}
+      {#if away && talk.phase === "open" && !lost}
         <p class="note" data-testid="conversation-stalled">{place} is away. The conversation goes on when it is back.</p>
       {:else if showCatchUp()}
         <p class="note" data-testid="conversation-catching-up">Catching up…</p>
@@ -705,6 +721,10 @@
     </div>
   {/if}
 </main>
+
+{#snippet toSessions()}
+  <button class="again" data-testid="to-sessions" onclick={home}>Go to sessions</button>
+{/snippet}
 
 {#snippet question(inside: boolean)}
   {#if talk && conversation && asked}
@@ -767,13 +787,13 @@
     thumbnail={picture.thumbnail} point={page.point} online={reachable} reached={state => page.reached(state)} close={() => page.picture = undefined} />
 {/if}
 {#if talk && media}
-  <Media {reason} {talk} {subtitle} online={reachable} close={() => page.media = false} open={row => page.select(row)} />
+  <Media reason={lost ?? reason} gone={lost ? toSessions : undefined} {talk} {subtitle} online={reachable && talk.followed} close={() => page.media = false} open={row => page.select(row)} />
 {/if}
 {#if talk && page.viewer}
   <Viewer {page} retry={!viewing && reachable && (readFailed || talk.phase === "failed") ? () => {
     if (talk?.phase === "failed") void talk.retry();
     else attempt++;
-  } : undefined} reason={unavailable ? "This presentation is no longer available." : reason} row={viewing} files={talk.files} online={reachable && talk.followed}
+  } : undefined} gone={lost ? toSessions : undefined} reason={removed ? lost! : unavailable ? "This presentation is no longer available." : reason} row={viewing} files={talk.files} online={reachable && talk.followed}
     loading={reachable && !viewing && !unavailable}
     {place} {subtitle} close={closeViewer}>
     {#snippet dock()}
@@ -1000,6 +1020,22 @@
     margin: 0 10px 10px;
     font-size: 13.5px;
     color: var(--ink-2);
+  }
+
+  .gone {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 24px;
+    text-align: center;
+    font-size: 15px;
+    color: var(--ink-2);
+  }
+
+  .gone p {
+    margin: 0;
   }
 
   .note.error {

@@ -4,9 +4,11 @@
   import Page from "./PresentedPage.svelte";
   import Document from "./PresentedDocument.svelte";
 
-  import { untrack } from "svelte";
+  import { untrack, type Snippet } from "svelte";
   import type { Position } from "../place.svelte";
-  let { reached, point, swipe, reason, row, file, files, online, place, step }: {
+  let { gone, reached, point, swipe, reason, row, file, files, online, place, step }: {
+    /** The way on where the file cannot come back. */
+    gone?: Snippet;
     reached: (state: "opening" | "waiting" | "shown") => void;
     point: Position;
     swipe: Swipe; reason?: string; row: Presentation; file: Presented; files: Files; online: boolean; place: string; step: (by: number) => void;
@@ -94,6 +96,7 @@
     {#if reason && !reason.includes(" is asleep.")}<strong>{reason}</strong>{:else}
     <strong>{place} is asleep</strong>
     <small>The {what} {many ? "are" : "is"} on {place}, and {many ? "open" : "opens"} here when it wakes.</small>{/if}
+    {@render gone?.()}
   </div>
 {:else if failed}
   <div class="notice" role="alert">Couldn’t open this file.<button onclick={() => { if (stalled) smallParts = true; attempt++; }}>Try again</button></div>
