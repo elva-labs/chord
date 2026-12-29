@@ -3217,17 +3217,8 @@ impl Core {
             .adapter_for(&run.agent)
             .ok_or_else(|| format!("no adapter for {}", run.agent))?;
         let records = self.records(&registry, &run.agent, run.config_dir.as_deref());
-        let none = |_| None;
-        let take = crate::records::TakeUp {
-            notes_on: false,
-            notes: &none,
-            now: crate::notes::now() as u64 * 1000,
-            always: false,
-        };
         let kept = records.as_ref().is_none_or(|(records, ctx)| {
-            !records
-                .going_on(ctx, &run.project, run.cwd.as_deref(), session, &take)
-                .missing
+            !records.missing(ctx, &run.project, run.cwd.as_deref(), session)
         });
         if kept {
             let at = self.held_at(&run, session);

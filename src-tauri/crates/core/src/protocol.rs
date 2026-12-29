@@ -1729,6 +1729,12 @@ fn run(
                             config_dir.as_deref(),
                         )
                     },
+                    |session| {
+                        core.records(&core.registry(), &p.agent, config_dir.as_deref())
+                            .is_some_and(|(records, ctx)| {
+                                records.missing(&ctx, &p.project, p.cwd.as_deref(), session)
+                            })
+                    },
                 );
             }
             let read = if p.images_apart || p.part.is_some() {
@@ -3181,6 +3187,10 @@ mod tests {
         assert_eq!(first["part"]["before"], false);
         assert!(first["items"][0].get("wentOn").is_none());
         let next = ask(json!({"after":first["part"]["cursor"]}));
+        assert_eq!(
+            first["part"]["chain"],
+            json!(&next["part"]["chain"].as_array().unwrap()[1..])
+        );
         assert_eq!(next["part"]["ids"], middle["part"]["ids"]);
         assert_eq!(next["part"]["after"], true);
         let fresh = ask(json!({"after":kept["part"]["cursor"]}));
@@ -3212,6 +3222,14 @@ mod tests {
         .unwrap();
         assert_eq!(legacy["part"]["before"], false);
         assert!(legacy["items"][0].get("scope").is_none());
+
+        // The cursor's own transcript can disappear between reads. It
+        // says nothing about an empty transcript on the way to first.
+        std::fs::remove_file(folder.join("middle.jsonl")).unwrap();
+        std::fs::write(folder.join("gone.jsonl"), "").unwrap();
+        let empty = ask(json!({"before":middle["part"]["ids"][0]}));
+        assert_eq!(empty["part"]["ids"], first["part"]["ids"]);
+        assert!(empty["part"].get("chain").is_none());
     }
 
     #[test]

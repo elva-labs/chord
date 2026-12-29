@@ -86,6 +86,7 @@ pub(crate) fn read(
     mut request: Read,
     presentations: Option<Value>,
     load: impl Fn(&str) -> Result<Option<History>, String>,
+    missing: impl Fn(&str) -> bool,
 ) -> Result<Value, String> {
     let conversations = chain(core, head)?;
     // A cursor proves the prefix of one transcript only. Include the
@@ -104,7 +105,9 @@ pub(crate) fn read(
     if reset && !(request.before.is_some() && request.after.is_some()) {
         request = Read::default();
     }
+    let before = request.before.as_ref().and(named);
     let mut index = named.unwrap_or(0);
+    let mut deleted = 0;
     let mut forward = request.after.is_some();
     let mut first = false;
     let mut empty = None;
@@ -118,6 +121,16 @@ pub(crate) fn read(
                 return Err(error)
             }
             Err(error) => {
+                // Leave the phone's before cursor in place on a failed read.
+                // Only a confirmed absence lets the page pass this link.
+                if let Some(start) = before {
+                    if !missing(&conversation.id) {
+                        return Err(error);
+                    }
+                    if index > start {
+                        deleted += 1;
+                    }
+                }
                 unavailable.get_or_insert(error);
                 History::default()
             }
@@ -130,7 +143,16 @@ pub(crate) fn read(
             presentations.clone(),
             Some(Segment {
                 scope: &conversation.scope,
-                chain: if catch_up { &scopes } else { &[] },
+                chain: if catch_up {
+                    &scopes
+                } else if let Some(start) = before.filter(|&start| {
+                    deleted > 0 && index == start + deleted + 1 && index < scopes.len()
+                }) {
+                    // Both endpoints and only deleted conversations between.
+                    &scopes[start..=index]
+                } else {
+                    &[]
+                },
                 head: &conversations[0].scope,
                 older: index + 1 < conversations.len(),
                 first,

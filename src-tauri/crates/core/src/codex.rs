@@ -248,7 +248,10 @@ pub fn thread_missing(codex_home: &Path, id: &str) -> bool {
         [id],
         |row| row.get::<_, String>(0),
     ) {
-        Ok(path) => Path::new(&path).is_file(),
+        Ok(path) => match Path::new(&path).try_exists() {
+            Ok(exists) => exists,
+            Err(_) => return false,
+        },
         Err(rusqlite::Error::QueryReturnedNoRows) => false,
         Err(_) => return false,
     };

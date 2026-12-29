@@ -469,7 +469,15 @@ pub fn read_until(path: &Path, until: Option<&str>) -> History {
 /// image's data left out as it is read and a ref in its place that
 /// [`images_in`] reads it by.
 pub fn read_from(path: &Path, until: Option<&str>, images_apart: bool) -> History {
-    crate::history_read_cache::read(
+    try_read_from(path, until, images_apart).unwrap_or_default()
+}
+
+pub(crate) fn try_read_from(
+    path: &Path,
+    until: Option<&str>,
+    images_apart: bool,
+) -> Result<History, String> {
+    crate::history_read_cache::try_read(
         path,
         format!(
             "{until:?}:{images_apart}:{:?}",
@@ -505,20 +513,21 @@ fn subagent_stamp(folder: &Path) -> Vec<(PathBuf, u64, Option<std::time::SystemT
     found
 }
 
-fn read_uncached(path: &Path, until: Option<&str>, images_apart: bool) -> History {
+fn read_uncached(path: &Path, until: Option<&str>, images_apart: bool) -> Result<History, String> {
     let mut reader = Reader::new(Subagents::beside(path));
     reader.images_apart = images_apart;
-    let partial = replay(path, until, |value| reader.main(value));
+    let partial = replay(path, until, |value| reader.main(value))
+        .ok_or("Could not read the Claude Code transcript.")?;
     let mut history = reader.finish(modified_millis(path));
     history.cut |= partial;
-    history
+    Ok(history)
 }
 
 /// The task folder mixes every agent's tasks and keeps finished lists.
 /// Replay their creation and updates on the same branch as the history.
 pub(crate) fn resumed_lists(path: &Path, until: Option<&str>) -> crate::claude_steps::Lists {
     let mut reader = Reader::new(Subagents::beside(path));
-    replay(path, until, |entry| {
+    let _ = replay(path, until, |entry| {
         match entry["type"].as_str() {
             Some("assistant") => {
                 for block in entry["message"]["content"].as_array().into_iter().flatten() {
@@ -544,11 +553,9 @@ pub(crate) fn resumed_lists(path: &Path, until: Option<&str>) -> crate::claude_s
 
 /// Visits the entries on the selected branch. Returns whether its start
 /// falls outside the part of the transcript we can read.
-fn replay(path: &Path, until: Option<&str>, mut each: impl FnMut(&Value)) -> bool {
+fn replay(path: &Path, until: Option<&str>, mut each: impl FnMut(&Value)) -> Option<bool> {
     let found = survey(path);
-    let Some(span) = found.span else {
-        return false;
-    };
+    let span = found.span?;
     let partial = span.start > 0;
     let kept = conversation(&found.placed, &found.parents, partial, until);
     let mut index = 0;
@@ -565,8 +572,8 @@ fn replay(path: &Path, until: Option<&str>, mut each: impl FnMut(&Value)) -> boo
             return;
         }
         each(&value);
-    });
-    partial
+    })?;
+    Some(partial)
 }
 
 /// The images that refs of a history read with its images apart name, in
@@ -956,7 +963,7 @@ pub(crate) fn lines(path: &Path, span: Option<Span>, mut each: impl FnMut(&[u8])
             let buffer = match reader.fill_buf() {
                 Ok(buffer) => buffer,
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
+                Err(_) => return None,
             };
             if buffer.is_empty() {
                 break;

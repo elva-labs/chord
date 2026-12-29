@@ -647,10 +647,16 @@ pub(crate) fn test_mcp_call(name: &str, args: &Value) -> Option<(String, Value)>
 
 /// What one record says was said and done. Empty where it cannot be read.
 pub fn read(registry: &crate::adapter::Registry, path: &Path) -> History {
+    try_read(registry, path).unwrap_or_default()
+}
+
+pub(crate) fn try_read(
+    registry: &crate::adapter::Registry,
+    path: &Path,
+) -> Result<History, String> {
     let mut reader = Reader::new(registry);
-    let Some(span) = lines(path, None, |line| reader.line(line)) else {
-        return History::default();
-    };
+    let span = lines(path, None, |line| reader.line(line))
+        .ok_or("Could not read the Antigravity CLI transcript.")?;
     if reader.last_broken && !ends_a_line(path, span.end) {
         reader.broken -= 1;
     }
@@ -660,7 +666,7 @@ pub fn read(registry: &crate::adapter::Registry, path: &Path) -> History {
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |since| since.as_millis() as u64);
-    reader.finish(fallback, span.start > 0)
+    Ok(reader.finish(fallback, span.start > 0))
 }
 
 /// The record beside the readable one that a briefing names, where it is

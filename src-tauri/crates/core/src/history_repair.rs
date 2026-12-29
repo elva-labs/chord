@@ -403,6 +403,48 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn paging_retries_an_unreadable_predecessor_at_the_same_cursor() {
+        let home = Scratch::new("retry-predecessor");
+        let project = home.join("project");
+        let core = setup(&home);
+        let folder = crate::claude_records::directory_for(&home.join(".claude"), &project);
+        fs::create_dir_all(&folder).unwrap();
+        let write = |id: &str| {
+            let item = json!({"type":"user","uuid":id,"parentUuid":null,"timestamp":"2026-03-04T10:00:00Z","message":{"role":"user","content":id}});
+            fs::write(folder.join(format!("{id}.jsonl")), format!("{item}\n")).unwrap();
+        };
+        write("a");
+        write("child");
+        core.sessions_held_here(vec![serde_json::from_value(json!({
+            "token":"row","project":project,"harness":"claude-code","conversation":"child"
+        }))
+        .unwrap()]);
+        let ask = |part| {
+            crate::protocol::dispatch(
+                &core,
+                "integrated_history",
+                json!({"heldToken":"row","can":["historyContinuations"],"part":part}),
+                |_| unreachable!(),
+            )
+        };
+        let tail = ask(json!({})).unwrap();
+        let before = json!({"before":tail["part"]["ids"][0]});
+        // A loop makes metadata fail even for a privileged test runner.
+        let path = folder.join("c.jsonl");
+        std::os::unix::fs::symlink("c.jsonl", &path).unwrap();
+        let failed = ask(before.clone());
+        assert!(
+            failed.is_err(),
+            "skipped an unreadable transcript: {failed:?}"
+        );
+        fs::remove_file(path).unwrap();
+        write("c");
+        let retry = ask(before).unwrap();
+        assert_eq!(retry["items"][0]["event"]["text"], "c");
+    }
+
+    #[test]
     fn run_record_repairs_an_empty_delta_and_the_phone_can_page_into_b() {
         let home = Scratch::new("repair-delta");
         let project = home.join("project");

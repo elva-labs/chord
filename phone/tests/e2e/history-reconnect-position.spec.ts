@@ -39,12 +39,44 @@ for (const partItems of [undefined, 16]) test(`the text read stays put through a
   expect(Math.abs(box!.y - before)).toBeLessThan(3);
 });
 
-for (const reading of ["foot", "newer", "older"] as const) test(`a repaired gap waits for a safe cut, reading at the ${reading}`, async ({ page }) => {
-  const pageOf = (start: number, end: number, scope: string): ReadHistory => {
-    const items = history().items.slice(4 * start, 4 * end).map(item => ({ ...item, scope }));
-    return { items, cut: false, part: { head: "d", before: false, after: false, missing: false,
-      shortened: false, ids: items.map((_, n) => scope + (4 * start + n)) } };
+const pageOf = (start: number, end: number, scope: string): ReadHistory => {
+  const items = history().items.slice(4 * start, 4 * end).map(item => ({ ...item, scope }));
+  return { items, cut: false, part: { head: "d", before: false, after: false, missing: false,
+    shortened: false, ids: items.map((_, n) => scope + (4 * start + n)) } };
+};
+
+test("paging past a deletion before the first catch-up keeps the earlier answer", async ({ page }) => {
+  const turn = (n: number) => {
+    const read = pageOf(n, n + 1, n === 0 ? "a" : "d");
+    for (const { event } of read.items) {
+      if (event.type === "message") event.text = `Question ${n}`;
+      if (event.type === "text") event.text = `Answer ${n}`;
+    }
+    return read;
   };
+  const tail = turn(1);
+  tail.part!.before = true;
+  await installFakePhone(page, { sessions: list(), conversations: { parts: { history: tail, snapshot: null } } });
+  await page.goto("/");
+  await page.locator('[data-testid="session-row"][data-token="parts"]').click();
+  const earlier = page.getByTestId("show-earlier-messages");
+  await expect(earlier).toBeVisible();
+  const first = turn(0);
+  first.part!.chain = ["d", "gone", "a"];
+  await setConversation(page, "parts", { history: first, snapshot: null });
+  await earlier.click();
+  const answer = page.getByText("Answer 0");
+  await expect(answer).toBeInViewport();
+  const delta = turn(2);
+  delta.part!.chain = first.part!.chain;
+  await setConversation(page, "parts", { history: delta, snapshot: null });
+  await tellAgain(page);
+  await expect(page.getByText("Answer 2")).toBeInViewport();
+  await expect(answer).toBeInViewport();
+  await expect(earlier).toHaveCount(0);
+});
+
+for (const reading of ["foot", "newer", "older"] as const) test(`a repaired gap waits for a safe cut, reading at the ${reading}`, async ({ page }) => {
   const readingOlder = reading === "older";
   const saved = pageOf(0, 10, "a");
   const d = pageOf(30, readingOlder ? 40 : 80, "d");

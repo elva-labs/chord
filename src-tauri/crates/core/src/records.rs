@@ -204,6 +204,18 @@ pub trait Records: Send + Sync {
         crate::going_on::whole()
     }
 
+    /// With notes off the harness checks for absence without preparing a
+    /// briefing. A failed lookup leaves the conversation's status unknown.
+    fn missing(&self, ctx: &RecordsCtx, project: &Path, cwd: Option<&Path>, session: &str) -> bool {
+        let take = TakeUp {
+            notes_on: false,
+            notes: &|_| None,
+            now: crate::notes::now() as u64 * 1000,
+            always: false,
+        };
+        self.going_on(ctx, project, cwd, session, &take).missing
+    }
+
     /// The entry a conversation is held at, where it went back to one and
     /// has not gone on since. None by default.
     fn held(
