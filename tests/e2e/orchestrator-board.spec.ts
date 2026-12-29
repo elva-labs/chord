@@ -204,6 +204,11 @@ const countShown = (page: Page, text: string) =>
     return one !== undefined && one.top >= box.top - 0.5 && one.bottom <= box.bottom + 0.5 && one.left >= box.left - 0.5;
   }, text);
 
+/** Widens the count that says what runs, so that both counts never fit beside
+    the title, whatever font the machine has. */
+const widenRunning = (page: Page) =>
+  page.addStyleTag({ content: '[data-testid="board-counts"] > span:not(.asking) { padding-left: 24px; }' });
+
 const layoutKept = (page: Page) =>
   page.evaluate(() => JSON.parse(localStorage.getItem("chord.layout") ?? "{}") as Record<string, unknown>);
 
@@ -440,6 +445,7 @@ test.describe("the board for any session", () => {
     await toStarter(page);
     const counts = page.getByTestId("board-counts");
     await expect(counts.getByText("1 asking")).toBeVisible();
+    const wide = await widenRunning(page);
     // The count that needs nothing of you gives way to the title.
     await expect.poll(() => countShown(page, "1 asking")).toBe(true);
     await expect.poll(() => countShown(page, "1 running")).toBe(false);
@@ -450,6 +456,7 @@ test.describe("the board for any session", () => {
     const title = page.getByTestId("board-fold").locator(".fold-title");
     expect(await title.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
     // With none asking, there is room for what runs.
+    await wide.evaluate((style) => (style as HTMLStyleElement).remove());
     await event(page, "session-2", "prompt");
     await expect.poll(() => countShown(page, "2 running")).toBe(true);
   });
@@ -473,6 +480,7 @@ test.describe("the board for any session", () => {
       await toStarter(page);
       const counts = page.getByTestId("board-counts");
       await expect(counts.getByText("1 asking")).toBeVisible();
+      if (!both) await widenRunning(page);
       await expect.poll(() => countShown(page, "1 asking")).toBe(true);
       await expect.poll(() => countShown(page, "1 running")).toBe(both);
       const title = page.getByTestId("board-fold").locator(".fold-title");
