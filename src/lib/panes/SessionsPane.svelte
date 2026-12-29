@@ -2840,7 +2840,7 @@
                     recent: dotAge(kid, now) === "recent",
                     stale: dotAge(kid, now) === "stale",
                     working: conducting(kid),
-                    permission: kid.needs === "permission" || trustPending(kid.key),
+                    permission: isAsking(kid),
                   }]}
                 ></span>{/each}
             </span>
@@ -2853,7 +2853,7 @@
                     stale: dotAge(kid, now) === "stale",
                     working: conducting(kid),
                     unread: kid.unread,
-                    permission: kid.needs === "permission" || trustPending(kid.key),
+                    permission: isAsking(kid),
                   }]}
                 ></span>{/each}
             </span>
@@ -3139,7 +3139,7 @@
                 stale: dotAge(kid, now) === "stale",
                 working: conducting(kid),
                 unread: kid.unread,
-                permission: kid.needs === "permission" || trustPending(kid.key),
+                permission: isAsking(kid),
               }]}
               title={kidStays === null ? stateWord(kid) : `${stateWord(kid)}, ${kidStays.line}`}
             ></span>

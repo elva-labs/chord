@@ -350,6 +350,38 @@ test.describe("the board for any session", () => {
     await expect(boardRows(page)).toHaveCount(1);
     await expect(page.getByTestId("board-stop-all-ask")).toHaveCount(0);
     await expect(tree).toBeFocused();
+  test("draws one that waits for a secret with the ring in the list too", async ({ page }) => {
+    await begin(page);
+    await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
+    await event(page, "session-2", "prompt");
+    await toBoard(page);
+    const listed = page.locator(SESSIONS).getByTestId("started-session").locator(".dot");
+    const drawn = boardRows(page).getByTestId("board-dot");
+    await expect(listed).not.toHaveClass(/permission/);
+    await page.evaluate(
+      (cwd) =>
+        (window as unknown as { __secretRequest: (r: unknown) => void }).__secretRequest({
+          id: "s-1",
+          name: "DB_PASSWORD",
+          why: "To read the database",
+          cwd,
+          session: "session-2",
+        }),
+      PROJECT,
+    );
+    await expect(boardRows(page).getByTestId("board-detail")).toHaveText("asking, now");
+    await expect(drawn).toHaveClass(/permission/);
+    await expect(listed).toHaveClass(/permission/);
+    const look = (node: Element) => {
+      const style = getComputedStyle(node);
+      return [style.backgroundColor, style.borderTopColor, style.boxShadow];
+    };
+    expect(await drawn.evaluate(look)).toEqual(await listed.evaluate(look));
+    // The starter's own row, folded, has it as a small dot.
+    await page.locator(SESSIONS).getByTestId("collapse-started").click();
+    await expect(page.getByTestId("started-dots").locator(".dot")).toHaveClass(/permission/);
+  });
+
     await page.keyboard.press("ArrowLeft");
     await expect(boardRows(page)).toHaveCount(0);
     await page.keyboard.press("ArrowRight");

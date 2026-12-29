@@ -40,9 +40,11 @@ import { projectLabel, workspace } from "$lib/workspace.svelte";
 import { drawnWith } from "$lib/projects.svelte";
 import { secretWaits } from "$lib/secrets.svelte";
 
-/** A started session that is waiting on the user: it needs a permission,
-    or a secret, which only the user can give. Everything else it waits on
-    is its orchestrator's to hear, so its row speaks up for nothing else. */
+/** A started session that is waiting on the user: it needs a permission, a
+    secret or trust in its folder, which only the user can give. Everything
+    else it waits on is its orchestrator's to hear, so its row speaks up for
+    nothing else. Its dot has the ring by this wherever one is drawn, and it
+    is what the counts call asking. */
 export function isAsking(session: Session): boolean {
   return trustPending(session.key) || isLive(session) && (session.needs === "permission" || secretWaits(session.token));
 }

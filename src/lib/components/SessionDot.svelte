@@ -1,12 +1,10 @@
 <script lang="ts">
   import { dotAge, isLive, type Session } from "$lib/sessions.svelte";
-  import { conducting, stateWord } from "$lib/orchestrator.svelte";
-  import { secretWaits } from "$lib/secrets.svelte";
-  import { trustPending } from "$lib/conductor.svelte";
+  import { conducting, isAsking, stateWord } from "$lib/orchestrator.svelte";
   let { session, now = Date.now(), current = false, testid = "chat-state-mark" }: {
     session: Session; now?: number; current?: boolean; testid?: string;
   } = $props();
-  let quiet = $derived(current && !conducting(session) && !session.unread && session.needs !== "permission" && !secretWaits(session.token));
+  let quiet = $derived(current && !conducting(session) && !session.unread && !isAsking(session));
 </script>
 <span class={["dot", {
   live: !quiet && isLive(session),
@@ -14,7 +12,7 @@
   stale: !quiet && dotAge(session, now) === "stale",
   working: conducting(session),
   unread: session.unread,
-  permission: session.needs === "permission" || secretWaits(session.token) || trustPending(session.key),
+  permission: isAsking(session),
 }]} title={stateWord(session)} data-testid={testid}></span>
 <style>
   .dot { width: var(--dot, 7px); height: var(--dot, 7px); flex: none; box-sizing: border-box; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--ink-3) 60%, transparent); background: color-mix(in srgb, var(--ink-3) 60%, transparent); }
