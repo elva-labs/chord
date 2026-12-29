@@ -532,30 +532,23 @@ pub(crate) fn record_checked(
         ));
     };
     let path = user_settings_path(home);
-    let _state = crate::hook::checked_state(check)?;
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(format!("could not read {}: {error}", path.display())),
-    };
-    let left = |why: String| format!("{} was left as it is: {why}", path.display());
-    let object = crate::json_text::object(&text).map_err(left)?;
-    if crate::json_text::twice(&object, &[KEY]).is_some() {
-        return Err(left(format!("it gives {KEY:?} twice")));
-    }
-    let folder = serde_json::Value::String(named.to_string());
-    match crate::json_text::get(&object, &[], KEY) {
-        None => {}
-        Some(serde_json::Value::Array(listed)) if listed.contains(&folder) => return Ok(()),
-        Some(serde_json::Value::Array(_)) => {}
-        Some(_) => return Err(left(format!("its {KEY:?} is not a list"))),
-    }
-    let changed = crate::json_text::push(&object, &[], KEY, &folder).map_err(left)?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
-    }
-    crate::hook::write_whole(&path, &changed)
+    crate::hook::edit_checked_text(&path, check, |text| {
+        let left = |why: String| format!("{} was left as it is: {why}", path.display());
+        let object = crate::json_text::object(text).map_err(left)?;
+        if crate::json_text::twice(&object, &[KEY]).is_some() {
+            return Err(left(format!("it gives {KEY:?} twice")));
+        }
+        let folder = serde_json::Value::String(named.to_string());
+        match crate::json_text::get(&object, &[], KEY) {
+            None => {}
+            Some(serde_json::Value::Array(listed)) if listed.contains(&folder) => return Ok(None),
+            Some(serde_json::Value::Array(_)) => {}
+            Some(_) => return Err(left(format!("its {KEY:?} is not a list"))),
+        }
+        crate::json_text::push(&object, &[], KEY, &folder)
+            .map(Some)
+            .map_err(left)
+    })
 }
 
 /// Whether the user's own settings already trust the folder, or the
