@@ -51,6 +51,7 @@ const NUDGE_GAP: Duration = Duration::from_secs(1);
 pub type Carriers = Vec<Carrier>;
 
 enum Event {
+    LocalAccess,
     Poll,
     RelayRead(Box<Renewal>),
     Heard(u64, Heard),
@@ -414,6 +415,10 @@ impl Running {
         for (from, head) in waited {
             self.wanted.entry(from).or_insert(head);
         }
+        let events = self.events.clone();
+        self.authority.watch(&*account, &me, move || {
+            let _ = events.send(Event::LocalAccess);
+        });
         let (peers, withheld) = self.authority.read(&*account, &me, log, &mut self.wanted)?;
         self.keep_removals(&me.account, &me.device, &me.aspks, peers.removals());
         self.peers_read = Instant::now();
@@ -572,6 +577,12 @@ impl Running {
     fn event(&mut self, event: Event) -> bool {
         let now = Instant::now();
         match event {
+            Event::LocalAccess => {
+                if let Some(host) = &mut self.host {
+                    let out = host.local_access(&self.authority, now);
+                    self.apply(out);
+                }
+            }
             Event::Line(session, line) => {
                 if let Some(host) = &mut self.host {
                     let out = host.send(session, &line, now);
@@ -897,7 +908,9 @@ impl Running {
             match item {
                 Out::Publish { to, frame } => {
                     if let Some(up) = &self.up {
-                        let _ = up.connection.publish(to, frame);
+                        let _ = self
+                            .authority
+                            .submit(to, frame, |frame| up.connection.publish(to, frame));
                     }
                 }
                 Out::Attach { session, peer } => {

@@ -409,6 +409,7 @@ mod through_the_broker {
         ticket: Mutex<Result<Option<String>, Unready>>,
         relay_gate: AccountReadGate,
         account_gate: Arc<AccountReadGate>,
+        access: Mutex<std::sync::Weak<chord_link::account_store::Access>>,
         address: Address,
         state: Mutex<RelayState>,
         devices: Mutex<DeviceList>,
@@ -486,6 +487,10 @@ mod through_the_broker {
             })
         }
 
+        fn watch_access(&self, access: &Arc<chord_link::account_store::Access>) {
+            *self.access.lock().unwrap() = Arc::downgrade(access);
+        }
+
         fn removed_here(&self) -> Vec<Id> {
             Vec::new()
         }
@@ -508,6 +513,7 @@ mod through_the_broker {
             ticket: Mutex::new(Ok(None)),
             relay_gate: AccountReadGate::default(),
             account_gate: Arc::new(AccountReadGate::default()),
+            access: Mutex::default(),
             device: of.id,
             keys: DeviceKeys::from_secrets(&of.keys.secrets()),
             aspk: ask(1).public(),
@@ -2146,6 +2152,41 @@ mod through_the_broker {
             )
             .unwrap();
         (world, connection)
+    }
+
+    #[test]
+    fn a_saved_removal_detaches_before_the_server_replies() {
+        use chord_link::account_crypto::rotation::RemovedDevices;
+        use chord_link::account_store::{keychain::MemoryKeychain, AccountStore, Tokens};
+        let (world, connection) = opened_world();
+        let store = AccountStore::new(MemoryKeychain::default(), world._scratch.path());
+        store.enter(&account()).unwrap();
+        store
+            .update(&account(), |record| {
+                record.set_device(world.desktop.id, world.desktop.keys.clone());
+                record.set_tokens(Tokens::new(
+                    Zeroizing::new("access".into()),
+                    UNIX,
+                    Zeroizing::new("refresh".into()),
+                ));
+                Ok(())
+            })
+            .unwrap();
+        store.watch_access(&world.reading.access.lock().unwrap().upgrade().unwrap());
+        store
+            .update(&account(), |record| {
+                let mut gone = RemovedDevices::default();
+                gone.insert(world.host.id);
+                record.remember_removed(&gone);
+                Ok(())
+            })
+            .unwrap();
+        until("the local removal ends the session", || {
+            !connection.is_alive()
+        });
+        // The server still lists the removed device.
+        world.client.look();
+        assert!(world.client.open(world.host.id).is_err());
     }
 
     #[test]

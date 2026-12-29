@@ -42,6 +42,7 @@
 pub mod keychain;
 pub mod pairings;
 
+mod access;
 mod account;
 mod built;
 mod record;
@@ -56,6 +57,7 @@ use std::time::Duration;
 
 use zeroize::Zeroizing;
 
+pub use access::Access;
 pub(crate) use account::PendingDevice;
 pub use account::{
     Account, PendingKeys, PendingRotation, PhoneFinish, Profile, RetiredKeys, Tokens,
@@ -225,6 +227,11 @@ struct Held<'a> {
 }
 
 impl AccountStore {
+    /// Signal a relay when a saved record revokes its identity or a peer.
+    pub fn watch_access(&self, access: &Arc<Access>) {
+        self.shared.built.access.add(access);
+    }
+
     /// Wake a reader when a record gains or loses its session. The
     /// callback runs under the store lock and must only signal.
     pub fn on_session_change(&self, wake: impl Fn() + Send + Sync + 'static) {
@@ -501,6 +508,7 @@ impl AccountStore {
         };
         index.current = Some(*id);
         keychain.set(INDEX_ITEM, &index.encode())?;
+        built.access.current(index.current);
         Ok(account)
     }
 
@@ -648,6 +656,7 @@ impl AccountStore {
             if let Some(result) = chain.clear_service(&["phone-unwiped", "phone-cancelling"]) {
                 result?;
                 self.shared.built.clear();
+                self.shared.built.access.current(None);
                 chain.delete("phone-unwiped")?;
                 return Ok(());
             }
@@ -699,6 +708,7 @@ impl AccountStore {
             Ok(index) => index,
             Err(Error::Corrupt(_)) => {
                 keychain.delete(INDEX_ITEM).map_err(Error::from)?;
+                built.access.current(None);
                 return Err(Error::RecordsMayRemain.into());
             }
             Err(Error::Newer(_, version)) => return Err(Error::WipeNeedsNewer(version).into()),
@@ -720,6 +730,7 @@ impl AccountStore {
                 .set(INDEX_ITEM, &index.encode())
                 .map_err(Error::from)?;
         }
+        built.access.current(None);
         for id in &index.accounts {
             delete_account(keychain, built, id).map_err(Error::from)?;
         }
@@ -868,7 +879,10 @@ fn read_index(keychain: &dyn Keychain) -> Result<Index, Error> {
 fn listed(keychain: &dyn Keychain, built: &BuiltKeys) -> Result<Index, Error> {
     let index = read_index(keychain);
     match &index {
-        Ok(index) => built.keep_only(&index.accounts),
+        Ok(index) => {
+            built.access.current(index.current);
+            built.keep_only(&index.accounts)
+        }
         Err(_) => built.clear(),
     }
     index

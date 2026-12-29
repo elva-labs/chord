@@ -278,8 +278,8 @@ impl Host {
         } else {
             Vec::new()
         };
-        self.peers = peers;
-        self.withheld = withheld;
+        let before = std::mem::replace(&mut self.peers, peers);
+        let already_withheld = std::mem::replace(&mut self.withheld, withheld);
         if !withheld && self.connection != 0 {
             for device in added {
                 if device != self.me.device {
@@ -293,7 +293,8 @@ impl Host {
         let allowed = |device: &Id| !withheld && self.peers.allowed(device).is_ok();
         self.outbox.retain(|(to, frame)| {
             if let Some(peer) = to.as_ref().filter(|peer| !allowed(peer)) {
-                return self.sent.keep_on_removal(*peer, frame);
+                return self.sent.keep_on_removal(*peer, frame)
+                    && (already_withheld || before.allowed(peer).is_err());
             }
             true
         });
@@ -328,6 +329,18 @@ impl Host {
         self.queue_all(closed);
         out.extend(self.flush(now));
         out
+    }
+
+    pub(super) fn local_access(
+        &mut self,
+        authority: &chord_link::relay_client::Authority,
+        now: Instant,
+    ) -> Vec<Out> {
+        let mut peers = self.peers.clone();
+        if authority.apply_local(&mut peers).is_err() {
+            return self.close_all(CloseReason::Removed, now);
+        }
+        self.set_peers(peers, self.withheld, now)
     }
 
     /// The removal log the peers were read with.
@@ -440,7 +453,7 @@ impl Host {
             self.outbox.clear();
         } else if self.pacer.is_none() {
             for (to, frame) in self.outbox.split_off(waited) {
-                if let Some(to) = to {
+                if let Some(to) = to.filter(|to| !self.withheld && self.peers.allowed(to).is_ok()) {
                     self.sent.sent(now, to, &frame);
                 }
                 out.push(Out::Publish { to, frame });
@@ -453,6 +466,15 @@ impl Host {
     /// Ends the sessions of `device` with `reason`, as when the person at
     /// this machine disconnects it. It may open a session again.
     pub fn close_device(&mut self, device: &Id, reason: CloseReason, now: Instant) -> Vec<Out> {
+        self.outbox.retain(|(to, frame)| {
+            if to.as_ref() == Some(device) {
+                self.sent.discard_queued(*device, frame);
+                return false;
+            }
+            true
+        });
+        self.sent.keep_devices(|to| to != device);
+        self.notices.retain(|notice| notice.peer != *device);
         let ids: Vec<Id> = self
             .sessions
             .iter()
@@ -893,7 +915,12 @@ impl Host {
             return Vec::new();
         };
         self.sent.forget_session(session);
-        if self.offline_until.is_some() {
+        if self.offline_until.is_some()
+            || matches!(
+                end,
+                End::Closed(CloseReason::Removed | CloseReason::NotAllowed)
+            )
+        {
             self.purge_session(session);
         }
         if let End::Close(reason) = end {
@@ -976,7 +1003,7 @@ impl Host {
             }
         }
         let (to, frame) = self.outbox.remove(index)?;
-        if let Some(to) = to {
+        if let Some(to) = to.filter(|to| !self.withheld && self.peers.allowed(to).is_ok()) {
             self.sent.sent(now, to, &frame);
         }
         Some((to, frame))

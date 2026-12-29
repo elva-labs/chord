@@ -2014,3 +2014,27 @@ fn a_missing_index_is_not_proof_that_an_unenumerable_phone_namespace_is_empty() 
     assert!(matches!(store.wipe_phone(), Err(Error::RecordsMayRemain)));
     assert!(chain.items().len() > 1);
 }
+
+#[test]
+fn a_local_removal_during_submission_stops_the_next_frame() {
+    let (_, store) = filled(usize::MAX);
+    let access = Arc::new(Access::new(id(1), id(9), Arc::new(|| {})));
+    store.watch_access(&access);
+    let peer = id(6);
+    let first = access.submit(Some(peer), || {
+        store
+            .update(&id(1), |record| {
+                let mut gone = RemovedDevices::default();
+                gone.insert(peer);
+                record.remember_removed(&gone);
+                Ok(())
+            })
+            .unwrap();
+        1
+    });
+    assert_eq!(first, Some(1));
+    assert_eq!(access.submit(Some(peer), || 2), None);
+    assert_eq!(access.submit(Some(id(7)), || 3), Some(3));
+    store.wipe().unwrap();
+    assert_eq!(access.submit(Some(id(7)), || 4), None);
+}

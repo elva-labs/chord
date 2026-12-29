@@ -50,7 +50,7 @@ struct FakeAccount {
     aspks: Mutex<Vec<SigningPublicKey>>,
     state: Mutex<RelayState>,
     address: Address,
-    requested: Mutex<Option<Duration>>,
+    elapsed: Mutex<Duration>,
     /// Switch the next lookup after this attempt has read the old address.
     switch_during_setup: Mutex<Option<(u16, bool)>>,
     devices: DeviceList,
@@ -104,8 +104,12 @@ impl HostAccount for FakeAccount {
         })
     }
 
+    fn authority_now(&self) -> Option<Duration> {
+        Some(*self.elapsed.lock().unwrap())
+    }
+
     fn devices(&self) -> Result<DeviceList, Unready> {
-        *self.requested.lock().unwrap() = chord_link::relay_client::Authority::now();
+        *self.elapsed.lock().unwrap() += Duration::from_secs(1);
         if let Some((port, fail)) = self.switch_during_setup.lock().unwrap().take() {
             self.address.set(Some(port));
             if fail {
@@ -230,7 +234,7 @@ fn hosting_reading(
         device: host.id,
         keys: DeviceKeys::from_secrets(&host.keys.secrets()),
         aspks: Mutex::new(vec![ask.public()]),
-        requested: Mutex::default(),
+        elapsed: Mutex::default(),
         switch_during_setup: Mutex::default(),
         state: Mutex::new(RelayState::On),
         address: Address::new(broker.port),
@@ -902,7 +906,7 @@ fn reading(host: &Machine, devices: DeviceList, removals: Vec<RemovalStatement>)
         device: host.id,
         keys: DeviceKeys::from_secrets(&host.keys.secrets()),
         aspks: Mutex::new(vec![ask(1).public()]),
-        requested: Mutex::default(),
+        elapsed: Mutex::default(),
         switch_during_setup: Mutex::default(),
         state: Mutex::new(RelayState::On),
         address: Address::new(0),
@@ -910,6 +914,52 @@ fn reading(host: &Machine, devices: DeviceList, removals: Vec<RemovalStatement>)
         removals,
         mail: mpsc::channel().0,
     }
+}
+
+#[test]
+fn a_withheld_read_does_not_grant_authority() {
+    let key = ask(1);
+    let host = machine(1, &key);
+    let client = machine(2, &key);
+    let fake = reading(&host, listed(&[&host, &client]), vec![]);
+    let me = fake.identity().unwrap();
+    let statement = removal(&client, &id(3));
+    let head = statement.head(statement_hash(&account(), &statement));
+    let mut wanted = std::collections::HashMap::from([(client.id, head)]);
+    let mut authority = chord_link::relay_client::Authority::default();
+    assert!(
+        authority
+            .read(&fake, &me, Default::default(), &mut wanted)
+            .unwrap()
+            .1
+    );
+    assert_eq!(authority.last_verified(&me), None);
+}
+
+#[test]
+fn the_device_lists_missing_removal_is_withheld() {
+    use chord_link::relay_client::Authority;
+    let key = ask(1);
+    let host = machine(1, &key);
+    let client = machine(2, &key);
+    let mut list = listed(&[&host, &client]);
+    let statement = removal(&client, &id(3));
+    list.removals = statement.head(statement_hash(&account(), &statement));
+    let mut fake = reading(&host, list, vec![]);
+    let me = fake.identity().unwrap();
+    let mut authority = Authority::default();
+    let mut wanted = Default::default();
+    let (_, withheld) = authority
+        .read(&fake, &me, Default::default(), &mut wanted)
+        .unwrap();
+    assert!(withheld);
+    assert_eq!(authority.last_verified(&me), None);
+    fake.removals.push(statement);
+    let (_, withheld) = authority
+        .read(&fake, &me, Default::default(), &mut wanted)
+        .unwrap();
+    assert!(!withheld);
+    assert!(authority.last_verified(&me).is_some());
 }
 
 #[test]
@@ -927,7 +977,8 @@ fn failed_incomplete_and_withheld_reads_leave_authority_at_the_last_good_read() 
         .read(&fake, &me, Default::default(), &mut wanted)
         .unwrap();
     let good = authority.last_verified(&me).unwrap();
-    assert!(good <= fake.requested.lock().unwrap().unwrap());
+    assert_eq!(good, Duration::ZERO);
+    *fake.elapsed.lock().unwrap() += Duration::from_secs(600);
     *fake.switch_during_setup.lock().unwrap() = Some((0, true));
     assert!(authority
         .read(&fake, &me, Default::default(), &mut wanted)
@@ -936,6 +987,7 @@ fn failed_incomplete_and_withheld_reads_leave_authority_at_the_last_good_read() 
     let statement = removal(&client, &id(3));
     let head = statement.head(statement_hash(&account(), &statement));
     let refused = reading(&host, list, vec![statement.clone(), statement]);
+    *refused.elapsed.lock().unwrap() = Duration::from_secs(605);
     authority
         .read(&refused, &me, Default::default(), &mut wanted)
         .unwrap();
@@ -948,6 +1000,13 @@ fn failed_incomplete_and_withheld_reads_leave_authority_at_the_last_good_read() 
             .1
     );
     assert_eq!(authority.last_verified(&me), Some(good));
+    wanted.clear();
+    let next = *fake.elapsed.lock().unwrap();
+    authority
+        .read(&fake, &me, Default::default(), &mut wanted)
+        .unwrap();
+    assert_eq!(authority.last_verified(&me), Some(next));
+    assert!(next > good + Duration::from_secs(600));
     assert!(authority
         .last_verified(&Identity {
             device: client.id,
