@@ -10,6 +10,7 @@
   import { lastSegment } from "$lib/paths";
   import { openAgentAccounts, openSetup } from "$lib/settings.svelte";
   import { tabWithin } from "$lib/tabStops";
+  import { windowDialog } from "$lib/windowDialogs.svelte";
 
   let { token, question, name, project, source }: {
     token: string; question: Question; name: string; project: string; source: string;
@@ -69,13 +70,17 @@
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      if (armed && !event.repeat) cancelMove(token);
+      if (!event.repeat) cancel();
     }
+  }
+
+  function cancel() {
+    if (armed) cancelMove(token);
   }
 </script>
 
 <div class="veil" aria-hidden="true" onmousedown={event => event.preventDefault()}></div>
-<div class="move" data-card {@attach fromAction(coversBrowser)}>
+<div class="move" data-card {@attach windowDialog(cancel, { yields: true })} {@attach fromAction(coversBrowser)}>
   {#key question}
     <AskCard variant="sheet" role="alertdialog" aria-modal="true" aria-labelledby="move-title" whatId="move-title"
       aria-describedby="move-body" bind:element={sheet} tabindex={-1} onkeydown={keys} data-testid="move-dialog">

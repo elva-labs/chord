@@ -545,7 +545,13 @@ for (const scheme of ["light", "dark"] as const) {
     await openConversation(page, { snapshot: { ...relaySnapshot(), state: "asking", requests: [ASKS_TO_RUN] }, history: relayHistory() }, { scheme });
     await page.clock.runFor(500);
     await expect(page.getByTestId("choice-allow")).toBeEnabled();
+    // The digits show once a keyboard is in use, and until then nothing does.
+    const digit = page.getByTestId("choice-allow").locator("[data-ask-key]");
+    await expect(digit).toBeHidden();
     await shoot(page, `ask-permission-${scheme}`);
+    await page.getByTestId("choice-allow").focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(digit).toBeVisible();
     await page.getByTestId("choice-allow").click();
     await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
   });

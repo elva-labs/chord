@@ -410,7 +410,7 @@ pub(crate) fn replayed(
     told.close();
     told.end();
     History {
-        items: told.items,
+        items: crate::acp::commands::restore(told.items),
         cut: false,
     }
 }
@@ -432,7 +432,7 @@ impl Told {
         self.items.push(Said {
             at: 0,
             model: None,
-            event: History::kept(event),
+            event: crate::acp::commands::keep(event),
         });
     }
 

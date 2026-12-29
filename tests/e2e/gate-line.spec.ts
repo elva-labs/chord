@@ -1028,6 +1028,23 @@ test("one row keeps the full gate reason for hover, speech and the opened steps"
   expect(await detail.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true);
 });
 
+test("the opened strip repeats its line only where the bar cuts it off", async ({ page }) => {
+  const own = await open(page);
+  await tellGate(page, own, AT_LIMIT);
+  const why = page.getByTestId("gate-line-why");
+  await expect(why).toHaveText("Reviewer asked for changes 3 times");
+  await page.getByTestId("gate-line-toggle").click();
+  await expect(page.getByTestId("gate-rows")).toBeVisible();
+  const whole = page.getByTestId("gate-line-whole");
+  await expect(whole).toHaveCount(0);
+  await page.getByTestId("gate-line").evaluate(el => {
+    el.style.width = "260px";
+  });
+  await expect.poll(() => why.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+  await expect(whole).toBeVisible();
+  await expect(whole).toHaveText("Reviewer asked for changes 3 times");
+});
+
 test("one row leaves room for both answers with large type and tracked capitals", async ({ page }) => {
   const own = await open(page);
   const strip = page.getByTestId("gate-line");

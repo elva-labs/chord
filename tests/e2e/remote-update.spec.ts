@@ -299,7 +299,7 @@ test.describe("opening a machine whose Chord is too old", () => {
     await expect(old.getByTestId("update-command-label")).toHaveText(["With Homebrew:", "Otherwise:"]);
     await expect(old.getByTestId("update-command")).toHaveText([
       "brew upgrade chord-remote",
-      "curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | sh",
+      "curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | CHORD_VERSION=v1.0.0-test sh",
     ]);
     // One below the other, the label above its command.
     const labels = await old.getByTestId("update-command-label").all();

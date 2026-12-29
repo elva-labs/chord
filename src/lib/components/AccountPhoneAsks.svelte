@@ -15,8 +15,8 @@
   import KeyPasswordAsk, { wrongPasswordWords } from "./KeyPasswordAsk.svelte";
 
   /**
-   * A phone that asks to join, first among the account's machines: who it
-   * says it is, and the six digits it shows too, with Not me and Add. Add
+   * A phone that asks to join, on the Chord account page and under the
+   * account's machines on Your machines: who it says it is, and the six digits it shows too, with Not me and Add. Add
    * asks the operating system who is there, or here for the computer's
    * password where the system cannot. How it went stays in its place until
    * it is put away. Once a phone is added while this machine is closed to

@@ -101,7 +101,7 @@ export function machineStatus(machine: MachineList, now: number): string {
       if (!machine.lastSeen) return state;
       const seen = new Date(machine.lastSeen * 1000);
       const time = seen.toDateString() === new Date(now).toDateString()
-        ? seen.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+        ? seen.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
         : seen.toLocaleDateString();
       return `${state} since ${time}`;
     }

@@ -594,6 +594,43 @@ test.describe("approving a machine from here", () => {
     await expect(page.getByTestId("account-request")).toBeVisible();
   });
 
+  test("with the settings open, is said at Your machines and answered there", async ({ page }) => {
+    await open(page);
+    await page.keyboard.press("ControlOrMeta+,");
+    await page.getByTestId("settings-tab-appearance").click();
+    await setOverview(page, {
+      signedIn: true,
+      ...MAJA,
+      keys: "held",
+      sync: { state: "running" },
+      lastSynced: Date.now(),
+      requests: [{ ...REQUEST, created: NOW_S(), expires: NOW_S() + 600 }],
+    });
+    // Nothing opens behind the settings, and the tab stays.
+    const words = page.getByTestId("settings-tab-joining");
+    await expect(words).toHaveText("A machine asks to join");
+    await expect(page.getByTestId("account-popover")).toHaveCount(0);
+    await expect(page.getByTestId("settings-heading")).toHaveText("Appearance");
+    const entry = await box(page.getByTestId("settings-tab-machines"));
+    const said = await box(words);
+    expect(said.x + said.width).toBeLessThanOrEqual(entry.x + entry.width);
+    // Closed, the popover asks as it would have.
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("account-popover")).toBeVisible();
+    await expect(page.getByTestId("account-request")).toBeVisible();
+    await page.keyboard.press("ControlOrMeta+,");
+    await expect(page.getByTestId("account-popover")).toHaveCount(0);
+
+    await words.click();
+    await expect(page.getByTestId("settings-heading")).toHaveText("Your machines");
+    await expect(words).toHaveCount(0);
+    const code = page.getByTestId("request-row-code");
+    await expect(code).toBeInViewport();
+    await code.fill("482913");
+    await page.getByTestId("request-row-approve").click();
+    await expect.poll(async () => (await accountCalls(page)).at(-1)).toEqual(["requestApprove", "p1", "482913"]);
+  });
+
   test("says a code that did not match", async ({ page }) => {
     await asked(page);
     await answered(page, { state: "mismatch" });

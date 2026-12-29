@@ -62,6 +62,7 @@ for (const scheme of ["light", "dark"] as const) {
     // Needs you on top, the asking row first, each with its tags.
     const needs = page.getByTestId("needs-you");
     await expect(needs.getByRole("heading")).toHaveText("Needs you2");
+    await expect(page.getByText(/^Needs you/)).toHaveCount(1);
     const pinned = needs.getByTestId("session-row");
     await expect(pinned).toHaveCount(2);
     await expect(pinned.nth(0)).toContainText("Bound the relay's frame queue");
@@ -382,7 +383,7 @@ for (const scheme of ["light", "dark"] as const) {
     await row.focus();
     await page.keyboard.press("Shift+F10");
     await expect(page.getByTestId("session-menu")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Fork On the desktop" })).toBeDisabled();
+    await expect(page.getByTestId("session-menu").getByRole("button")).toHaveText(["Open", "Mark as unread", "Stop"]);
     await shoot(page, `row-menu-${scheme}`);
     await page.getByTestId("mark-unread").click();
     await expect(page.getByTestId("session-menu")).toHaveCount(0);

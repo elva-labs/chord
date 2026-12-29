@@ -20,6 +20,7 @@
   } from "$lib/settingsTools.svelte";
   import type { ManifestCommands } from "$lib/core";
   import { shorten } from "$lib/paths";
+  import { windowDialog } from "$lib/windowDialogs.svelte";
 
   /**
    * An agent's ask to change the settings, in the place over the window
@@ -57,6 +58,11 @@
   onDestroy(() => {
     if (settling !== null) clearTimeout(settling);
   });
+
+  /** Don't allow, once the card takes an answer. */
+  function decline() {
+    if (armed) declineChange();
+  }
 
   const choices: AskChoice[] = [
     { id: "allow", label: "Allow", testid: "settings-allow", key: 1, primary: true, run: allowChange },
@@ -119,7 +125,7 @@
 
 {#if ask !== null}
   {#key ask}
-    <div class="over" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)}>
+    <div class="over" data-card {@attach windowDialog(decline, { floats: true })} {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)}>
       <AskCard
         class="floating"
         role="alertdialog"

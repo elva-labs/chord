@@ -858,6 +858,13 @@ open. Each step says whether it is done, under way or not started. Opened
 from a keyboard, the list takes the focus and Escape gives it back to the
 line.
 
+## Answering on the phone
+
+A permission or a question takes the message box's place, with its answers
+to tap. With a keyboard connected, the arrows move between the answers and a
+digit picks one. The digits show on the answers once a key is pressed on
+that keyboard, and go when the app is left.
+
 ## Answers during reconnection
 
 Where answers can be [left in the account](#answers-left-in-the-account), a

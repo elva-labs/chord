@@ -5,7 +5,7 @@
   let { n }: { n: number } = $props();
 </script>
 
-<span class="key" aria-hidden="true">{n}</span>
+<span class="key" aria-hidden="true" data-ask-key>{n}</span>
 
 <style>
   .key {

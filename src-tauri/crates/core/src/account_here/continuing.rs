@@ -1747,7 +1747,7 @@ impl Inner {
             };
         }
         let text = serde_json::to_string(&all).map_err(|e| e.to_string())?;
-        crate::hook::write_whole(&path, &text)
+        crate::kept_asks::write_own(&path, &text)
     }
 
     /// The run waiting on `token`, as the card shows it.
@@ -2025,7 +2025,14 @@ impl Inner {
                 &continued.placed.session,
                 &ticket.asks,
             )?;
-            crate::held_moves::take_in(&self.home, &continued.token, &ticket.id, &ticket.queue)?;
+            crate::held_moves::take_transfer(
+                &self.home,
+                &continued.token,
+                &continued.harness,
+                &continued.placed.session,
+                &ticket.id,
+                &ticket.queue,
+            )?;
         }
         Ok(())
     }
@@ -2185,7 +2192,7 @@ impl Inner {
             };
         }
         let text = serde_json::to_string(all).map_err(|e| e.to_string())?;
-        crate::hook::write_whole_at(&path, &text, None).map(|_| ())
+        crate::kept_asks::write_own(&path, &text)
     }
 
     /// Keeps the move of `token` here, in place of an earlier one. One that
