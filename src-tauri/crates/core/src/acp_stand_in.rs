@@ -3567,3 +3567,51 @@ fn review_send_now_stops_stalled_task() {
     control(&h.sessions, &h.id, &Control::SendNow).unwrap();
     h.until_type("ended");
 }
+
+#[test]
+fn only_the_opening_replay_precedes_live_acp_offers() {
+    static REPLAY: Acp = Acp::new(&crate::antigravity_acp::ANTIGRAVITY).replay_records(true);
+    let scenario = [
+        handshake(AGY_CAPS),
+        r#"expect "method":"session/load""#.to_string(),
+        chunk("user_message_chunk", "Earlier"),
+        chunk("agent_message_chunk", "`! saved`"),
+        format!(r#"reply {{"jsonrpc":"2.0","id":@ID@,"result":{}}}"#, session_result()),
+        prompted(),
+        chunk("agent_message_chunk", "`! live`"),
+        stopped(PROMPT, "end_turn"),
+        prompted(),
+        chunk("agent_message_chunk", "`! refused`"),
+        format!(r#"say {{"jsonrpc":"2.0","id":{SECOND_PROMPT},"error":{{"code":-32603,"message":"stream broke"}}}}"#),
+        closed(),
+    ].join("\n");
+    let h = start_on("offer-replay", &REPLAY, &scenario, |launch| {
+        launch.resume = true;
+        launch.session = Some(SESSION);
+    });
+    h.until_type("ready");
+    h.send("First");
+    h.until_type("turnEnded");
+    h.send("Second");
+    h.until(|e| e["type"] == "turnEnded" && e["outcome"] == "failed");
+    let blocks = crate::integrated::phone_blocks(&h.sessions, &h.id, SESSION).unwrap();
+    let mut prior = crate::api::phone_command_offers::Blocks::default();
+    for item in &blocks.replay.as_ref().unwrap().items {
+        prior.observe(&item.event);
+    }
+    assert_eq!(
+        prior
+            .lines()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>(),
+        ["saved"]
+    );
+    assert_eq!(
+        blocks
+            .lines()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>(),
+        ["live"]
+    );
+    h.stop();
+}

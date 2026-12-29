@@ -40,6 +40,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 if-addrs = "0.16"
 toml_edit = "0.25"
 regex = "1"
+pulldown-cmark = { version = "0.13.6", default-features = false }
 # Compare file names that differ only in their Unicode form or in characters
 # a file system may ignore.
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
@@ -86,6 +87,6 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Networ
 chord-core = { path = ".", features = ["test-support"] }
 chord-link = { path = "../link", features = ["test-support"] }
 hex = "0.4.3"
-chord-account-wire = { git = "https://github.com/elva-labs/chord-account", tag = "wire-v0.13.0" }
+chord-account-wire = { git = "https://github.com/elva-labs/chord-account", tag = "wire-v0.14.0" }
 hmac = "0.13.0"
 rand_core = "0.10.1"

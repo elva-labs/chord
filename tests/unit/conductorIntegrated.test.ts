@@ -5,7 +5,7 @@ import { resetStartAsk, startAsk } from "$lib/startAsk.svelte";
 import { allow, conductChoice, handedOver, cancelled, once, conductor, handle, offeredRanAnswer, PUT_AWAY_AFTER, refuse, resetConductor, START_WAIT, STOP_WHEN_DONE, stopStarted, unheard, USER_WROTE, WAKE_AFTER, WAKES_MAX, watchStops } from "$lib/conductor.svelte";
 import { conversationOf, handleOf, launch, linkFor, listenIntegrated, offeredWaiting, resetIntegrated, resume, run, send, userWaiting } from "$lib/integrated.svelte";
 import { startedState } from "$lib/orchestrator.svelte";
-import { launch as terminalLaunch, byKey, close, create, ended as endedTerminal, failed, forProject, identified as identifiedRow, keepName, label, reopenOtherWay, reset as resetSessions, sessions, started, titled, type Session } from "$lib/sessions.svelte";
+import { launch as terminalLaunch, byKey, close, create, ended as endedTerminal, failed, forProject, identified as identifiedRow, keepName, label, reopenOtherWay, reset as resetSessions, sessions, started, titled, userStarted, type Session } from "$lib/sessions.svelte";
 import { adoptWorkflows, defaultWorkflow, reset as resetWorkflows } from "$lib/workflows.svelte";
 import { orchestratorPrompt } from "$lib/workflowInstructions";
 import { resetSessionKinds, setKind } from "$lib/sessionKind.svelte";
@@ -840,7 +840,7 @@ describe("the orchestrator's tools with an integrated session", () => {
         const message = Object.values(conversationOf(key).messages).at(-1)!;
         expect(message.text).toBe(text);
         expect(wakeShown(message.text, sessionName)).toBe("Fix the cache stopped working. It has left no line.");
-        stopStarted(kid.key);
+        await stopStarted(kid.key);
         expect(byKey(kid.key)).toBeNull();
         expect(wakeShown(message.text, sessionName)).toBe("Fix the cache stopped working. It has left no line.");
       });
@@ -1102,6 +1102,41 @@ describe("the orchestrator's tools with an integrated session", () => {
     expect(answerTo(stopped)?.content).toBe(`Stopped session ${id}. It is off your list now, and not offered to resume.`);
     expect(byKey(key)).toBeNull();
     expect(forProject(A)).toHaveLength(0);
+  });
+});
+
+describe("a stop of a session the caller started", () => {
+  const failing = (why: string) => {
+    const seam = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    seam.integratedStop = async () => {
+      throw why;
+    };
+  };
+
+  it("that fails leaves it on the caller's list and says so", async () => {
+    const { key, id } = await own();
+    failing("the machine did not answer");
+    const asked = call("stop", { session: id });
+    await handle(asked);
+    expect(answerTo(asked)?.error).toBe(`Session ${id} did not stop. It goes on as it was, and is still on your list.`);
+    expect(byKey(key)?.status).toBe("running");
+    expect(conductor.startedBy[key]).toBe(callerToken());
+  });
+
+  it("asked for twice at once is one stop, with one answer", async () => {
+    const { key, handle: core } = await own();
+    expect(await Promise.all([stopStarted(key), stopStarted(key)])).toEqual([true, true]);
+    expect(fake.calls.filter((made) => made.method === "stop" && made.id === core)).toHaveLength(1);
+  });
+
+  it("hands the user's words to their next new session, without the prompt its starter gave", async () => {
+    const row = create(A, null, "claude-code", null, "Fix the cache", null, null, undefined, "integrated");
+    conductor.startedBy[row.key] = callerToken();
+    linkFor(row.key).draft = "Mind the tests";
+    await stopStarted(row.key);
+    const next = create(A, null, "claude-code", null, null, null, null, null, "integrated");
+    userStarted(next);
+    expect(linkFor(next.key).draft).toBe("Mind the tests");
   });
 });
 

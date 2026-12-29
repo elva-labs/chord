@@ -28,6 +28,16 @@ impl Records for AntigravityRecords {
         crate::antigravity_index::title_of(&ctx.dir, session)
     }
 
+    fn command_file(
+        &self,
+        ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        session: &str,
+    ) -> Option<std::path::PathBuf> {
+        crate::antigravity_index::transcript_path(&ctx.dir, session)
+    }
+
     /// Read from the conversation's readable record, which is kept by id
     /// wherever the conversation ran.
     fn history(

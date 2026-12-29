@@ -140,9 +140,8 @@ test("a session the phone resumed here still has a local Stop action", async ({ 
   await expect.poll(async () => (await lastTold(page)).find(row => row.token === token)?.run).toBe(run);
   const row = page.getByTestId("session-row");
   await row.click({ button: "right" });
-  await expect(page.getByTestId("session-menu-close-here")).toHaveCount(0);
   const stop = page.getByTestId("session-menu-stop");
-  await expect(stop).toHaveText("Stop");
+  await expect(stop).toHaveText("Stop session");
   await stop.click();
   await expect(row).toHaveCount(0);
   await expect.poll(() => runsOf(page, conversation)).toEqual([]);

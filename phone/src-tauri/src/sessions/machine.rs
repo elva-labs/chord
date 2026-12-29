@@ -114,6 +114,7 @@ pub struct Machine {
     /// The machine reads a history by its account's name.
     by_account: AtomicBool,
     conduct: AtomicBool,
+    phone_commands: AtomicBool,
     phone_approvals: AtomicBool,
     starts: AtomicBool,
     makes_projects: AtomicBool,
@@ -212,6 +213,7 @@ impl Machine {
             resumed: AtomicBool::new(false),
             by_account: AtomicBool::new(false),
             conduct: AtomicBool::new(false),
+            phone_commands: AtomicBool::new(false),
             phone_approvals: AtomicBool::new(false),
             starts: AtomicBool::new(false),
             makes_projects: AtomicBool::new(false),
@@ -332,6 +334,10 @@ impl Machine {
     /// Whether the machine reads a history by its account's name.
     pub fn reads_by_account(&self) -> bool {
         self.by_account.load(Ordering::SeqCst)
+    }
+
+    pub fn phone_commands(&self) -> bool {
+        self.phone_commands.load(Ordering::SeqCst)
     }
 
     pub fn phone_approvals(&self) -> bool {
@@ -469,6 +475,10 @@ impl Machine {
             );
             self.makes_projects.store(
                 can(answer, chord_link::protocol::PHONE_MAKE_PROJECTS),
+                Ordering::SeqCst,
+            );
+            self.phone_commands.store(
+                can(answer, chord_link::protocol::PHONE_COMMANDS),
                 Ordering::SeqCst,
             );
             self.opens_folders.store(
@@ -1241,6 +1251,7 @@ pub(crate) mod tests {
                     if supported {
                         answer["can"] = json!([
                             chord_link::protocol::PHONE_COMPOSER,
+                            chord_link::protocol::PHONE_COMMANDS,
                             chord_link::protocol::PHONE_APPROVALS,
                             chord_link::protocol::PHONE_START,
                             chord_link::protocol::PHONE_PRESENTATIONS,
@@ -1253,6 +1264,7 @@ pub(crate) mod tests {
             }));
             let machine = Machine::open(carried, "Phone", quiet(), unheard()).unwrap();
             assert_eq!(machine.composer_controls(), supported);
+            assert_eq!(machine.phone_commands(), supported);
             assert_eq!(machine.phone_approvals(), supported);
             assert_eq!(machine.starts(), supported);
             assert_eq!(machine.presentations(), supported);

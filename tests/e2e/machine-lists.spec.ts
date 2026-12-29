@@ -434,6 +434,15 @@ test("a resumed machine row keeps its close control and Delete sends it to Earli
   await page.getByTestId("sessions-nav").focus();
   await page.keyboard.press("End");
   await page.keyboard.press("Delete");
+  await expect(page.getByTestId("left-line")).toContainText("Moved to Earlier");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("left-line")).toHaveCount(0);
+  await expect(rows(page)).toBeVisible();
+  await page.keyboard.press("Delete");
+  await expect(page.getByTestId("left-line")).toBeVisible();
+  // The line goes once the pointer and the keyboard are off the list.
+  await page.mouse.move(1000, 400);
+  await page.getByTestId("composer-input").focus();
   await expect(page.getByTestId("earlier-fold")).toContainText("1");
 });
 

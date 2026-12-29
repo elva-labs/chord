@@ -1395,10 +1395,9 @@ test.describe("working, and waiting for you", () => {
     await expect(page.getByTestId("session-note")).toHaveText("Done.");
   });
 
-  // A row's × appears over its end on hover and stops the session; the
-  // past row it leaves has the archive button, which files it with the
-  // sessions to resume, behind the fold.
-  test("closes a session from its row, then archives it from its past row", async ({
+  // A row's × appears over its end on hover and puts the session away. Stop
+  // session in its menu ends it, and the past row it leaves has no ×.
+  test("stops a session from its menu, which leaves it among the past ones with no ×", async ({
     page,
   }) => {
     await page.evaluate(() => {
@@ -1411,20 +1410,17 @@ test.describe("working, and waiting for you", () => {
     await expect(row.locator(".actions")).toHaveCSS("opacity", "0");
     await named(page, "session 1").hover();
     await expect(row.locator(".actions")).toHaveCSS("opacity", "1");
-    await expect(row.getByTestId("archive-past")).toHaveCount(0);
     await named(page, "session 1").click({ button: "right" });
     await page.getByTestId("session-menu-stop").click();
     await expect(rows(page)).toHaveCount(before - 1);
+    // The line it leaves goes once the pointer is off the list.
+    await page.mouse.move(1000, 400);
     // Closed, it can be resumed from Earlier, so it stays on the account.
     const gone = () => page.evaluate(() => (window as unknown as { __sessionsGone?: string[] }).__sessionsGone ?? []);
     expect(await gone()).toEqual([]);
     await expect(page.getByTestId("past-session")).toHaveText(/the one/);
     await page.getByTestId("past-session").hover();
-    await page.getByTestId("archive-past").click();
-    await expect(page.getByTestId("past-session")).toHaveCount(0);
-    await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 1");
-    // Archived, it leaves the account.
-    await expect.poll(gone).toEqual([expect.stringMatching(/.+/)]);
+    await expect(page.locator(".past-row .actions")).toHaveCount(0);
   });
 
   test("does not mark the session you are looking at", async ({ page }) => {
@@ -1811,9 +1807,9 @@ test.describe("with codex installed too", () => {
     });
     await expect(rows(page).first()).toContainText("Refactor billing");
 
-    await page.evaluate(() => window.__fake.end("pty-1", 0, true));
     await rows(page).first().click({ button: "right" });
     await page.getByTestId("session-menu-stop").click();
+    await page.mouse.move(1000, 400);
     await expect(page.getByTestId("past-session")).toContainText(
       "Refactor billing",
     );

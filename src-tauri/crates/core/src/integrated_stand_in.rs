@@ -1939,6 +1939,8 @@ fn checked_quit_only_stops_selected_runs_started_by_this_client() {
     assert!(checked(preview).is_null());
     let events = agent.until_type("ended");
     assert_eq!(events.last().unwrap()["stopped"], true);
+    // A forced hangup returns before the terminal's reaper removes it.
+    core.sessions.wait_until_gone(&ours);
     let remaining = core.sessions.ids();
     core.pty_end_all(Duration::from_secs(2));
     assert!(!remaining.contains(&ours));

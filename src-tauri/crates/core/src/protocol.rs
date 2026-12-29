@@ -93,6 +93,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
         HISTORY_PARTS,
         chord_link::protocol::PHONE_APPROVALS,
         chord_link::protocol::PHONE_COMPOSER,
+        chord_link::protocol::PHONE_COMMANDS,
         chord_link::protocol::PHONE_START,
         chord_link::protocol::PHONE_MAKE_PROJECTS,
         chord_link::protocol::PHONE_OPEN_FOLDERS,
@@ -1599,11 +1600,15 @@ fn run(
             Ok(Value::Null)
         }
         "integrated_run" => {
+            crate::caller::computer_only(method)?;
             let p: IntegratedRunParams = parse(params)?;
             core.integrated_run(&p.id, &p.command, &p.text, p.offered)?;
             Ok(Value::Null)
         }
         "integrated_stop_command" => {
+            if crate::caller::computer_only(method).is_err() {
+                core.run_device()?;
+            }
             let p: IntegratedCommandParams = parse(params)?;
             core.integrated_stop_command(&p.id, &p.command)?;
             Ok(Value::Null)
@@ -1664,9 +1669,16 @@ fn run(
                 p.policy,
             )?)
         }
+        "phone_command_offers" => core.phone_command_offers(parse(params)?),
+        "phone_command_run" => core.phone_command_run(parse(params)?),
+        "phone_command_state" => core.phone_command_state(parse(params)?),
         "integrated_snapshot" => {
             let p: IdParams = parse(params)?;
-            value(core.integrated_snapshot(&p.id)?)
+            let mut answer = value(core.integrated_snapshot(&p.id)?)?;
+            if crate::caller::phone() {
+                core.phone_snapshot(&p.id, &mut answer);
+            }
+            Ok(answer)
         }
         "switches" => {
             let p: SwitchesParams = parse(params)?;
@@ -3933,6 +3945,33 @@ mod tests {
             found, recorded,
             "the dispatcher's methods changed: update protocol_methods.txt, and PROTOCOL if one changed shape or went"
         );
+    }
+
+    #[test]
+    fn phone_methods_and_greeting_flags_have_unique_names() {
+        let core = core();
+        for phone in [true, false] {
+            let answer = dispatch(
+                &core,
+                "hello",
+                json!({
+                    "phoneList": phone,
+                    "protocol": [PROTOCOL, PROTOCOL],
+                    "can": [chord_link::protocol::CONDUCT_QUESTIONS],
+                }),
+                no_output,
+            )
+            .unwrap();
+            assert!(can(&answer, "phoneCommands"));
+            let mut names = std::collections::HashSet::new();
+            for &method in PHONE_METHODS {
+                assert!(names.insert(method), "duplicate phone method {method}");
+            }
+            for flag in answer["can"].as_array().unwrap() {
+                let name = flag.as_str().unwrap();
+                assert!(names.insert(name), "duplicate greeting name {name}");
+            }
+        }
     }
 
     #[test]
