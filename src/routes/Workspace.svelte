@@ -1039,14 +1039,11 @@
       integrated: activeSession()?.kind === "integrated",
     });
     if (!action) return;
-    // Opening the palette and the jump move the keyboard, so with a dialog up
-    // they do nothing and the webview gets nothing from them either. The
-    // chord still puts an open palette away.
-    if (
-      (action.type === "attention" ||
-        ((action.type === "palette" || action.type === "goto") && !palette.open)) &&
-      dialogUp()
-    ) {
+    // A dialog holds the keyboard, so nothing behind it answers a chord, and
+    // the webview gets nothing from one either. What closes the dialog, the
+    // settings and the theme, which is the whole window's, still act. An
+    // open palette is put away by its own chords below.
+    if (dialogUp() && !palette.open && !["close", "openSettings", "cycleTheme"].includes(action.type)) {
       e.preventDefault();
       return;
     }
@@ -1229,7 +1226,7 @@
 
   /** An item of the File menu: what its action does. */
   function menuAction(action: string) {
-    if (action === "file.new") newFile();
+    if (action === "file.new" && !palette.open && !dialogUp()) newFile();
     else if (action === "file.untitled" && !palette.open && !keyboardHeld()) newUntitled();
     else if (action === "terminal.new" && !palette.open && !keyboardHeld()) newShell();
     else if (action === "file.save" && editing) void save();

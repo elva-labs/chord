@@ -266,11 +266,12 @@ While the palette is up it has the keyboard and no other shortcut reaches past
 it, except that Settings opened from the app's menu puts the palette away
 first.
 
-While a dialog, or an agent's question over the window, is up, neither
-shortcut opens a palette and <kbd>Cmd</kbd><kbd>.</kbd> does nothing, so the keyboard stays
-where the dialog has it. A new shell, a new untitled file and the shortcut to
-the status bar do nothing either while a dialog or a question in a strip
-holds the keyboard.
+While a dialog, the settings among them, or an agent's question over the
+window is up, no shortcut acts on what is behind it, so the keyboard stays
+where the dialog has it. Only the shortcuts that close what is in front, open
+the settings and change the theme still do something. A new shell, a new
+untitled file and the shortcut to the status bar do nothing either while a
+question in a strip holds the keyboard.
 Answering the question gives the keyboard back to
 the pane that has the focus.
 
