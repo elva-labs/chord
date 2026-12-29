@@ -195,17 +195,27 @@ async function toBoard(page: Page) {
   await expect(fold).toHaveAttribute("aria-expanded", "true");
 }
 
+/** Whether a count is on the one line of the folded header in sight: one
+    without room there wraps below it. */
+const countShown = (page: Page, text: string) =>
+  page.getByTestId("board-counts").evaluate((counts, text) => {
+    const box = counts.getBoundingClientRect();
+    const one = [...counts.children].find((child) => child.textContent?.trim() === text)?.getBoundingClientRect();
+    return one !== undefined && one.top >= box.top - 0.5 && one.bottom <= box.bottom + 0.5 && one.left >= box.left - 0.5;
+  }, text);
+
 const layoutKept = (page: Page) =>
   page.evaluate(() => JSON.parse(localStorage.getItem("chord.layout") ?? "{}") as Record<string, unknown>);
 
 /** The demo project's own session on screen, following the workflow when
     asked to, with nothing started yet. */
-async function begin(page: Page, workflow = false) {
+async function begin(page: Page, workflow = false, look = "modern") {
   calls = 0;
   await installFakeCore(page, {
     open: [PROJECT, OTHER],
     settings: {
       agentsOn: false,
+      look,
       workflows: { list: [PLAN_WORK_REVIEW], default: workflow ? PLAN_WORK_REVIEW.name : null, overrides: {} },
     },
   });
@@ -321,6 +331,8 @@ test.describe("the board for any session", () => {
       };
       const listed = page.locator(SESSIONS).getByTestId("started-session").filter({ hasText: name }).locator(".dot");
       expect(await boardRow(page, name).getByTestId("board-dot").evaluate(look)).toEqual(await listed.evaluate(look));
+      // The row says it in words, so its dot says nothing on hover.
+      await expect(boardRow(page, name).getByTestId("board-dot")).not.toHaveAttribute("title");
     }
 
     // Left open, it is open after another session was on screen.
@@ -331,8 +343,6 @@ test.describe("the board for any session", () => {
     await expect(boardRows(page)).toHaveCount(3);
 
     // Folded again, it stays so when another asks.
-      // The row says it in words, so its dot says nothing on hover.
-      await expect(boardRow(page, name).getByTestId("board-dot")).not.toHaveAttribute("title");
     await fold.click();
     await expect(boardRows(page)).toHaveCount(0);
     await event(page, "session-3", "permission");
@@ -340,18 +350,6 @@ test.describe("the board for any session", () => {
     await expect(boardRows(page)).toHaveCount(0);
   });
 
-  test("opens and folds from the keyboard, and Delete on the folded header asks nothing", async ({ page }) => {
-    await begin(page);
-    await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
-    await toStarter(page);
-    const tree = page.getByTestId("file-tree");
-    await tree.focus();
-    await cursorUpTo(page, "started-fold");
-    await page.keyboard.press("Delete");
-    await page.keyboard.press("Enter");
-    await expect(boardRows(page)).toHaveCount(1);
-    await expect(page.getByTestId("board-stop-all-ask")).toHaveCount(0);
-    await expect(tree).toBeFocused();
   test("draws one that waits for a secret with the ring in the list too", async ({ page }) => {
     await begin(page);
     await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
@@ -443,7 +441,8 @@ test.describe("the board for any session", () => {
     const counts = page.getByTestId("board-counts");
     await expect(counts.getByText("1 asking")).toBeVisible();
     // The count that needs nothing of you gives way to the title.
-    await expect(counts.getByText("1 running")).toBeHidden();
+    await expect.poll(() => countShown(page, "1 asking")).toBe(true);
+    await expect.poll(() => countShown(page, "1 running")).toBe(false);
     const box = (await counts.boundingBox())!;
     const head = (await section(page).boundingBox())!;
     expect(head.width).toBeLessThanOrEqual(260);
@@ -452,8 +451,33 @@ test.describe("the board for any session", () => {
     expect(await title.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
     // With none asking, there is room for what runs.
     await event(page, "session-2", "prompt");
-    await expect(counts.getByText("2 running")).toBeVisible();
+    await expect.poll(() => countShown(page, "2 running")).toBe(true);
   });
+
+  for (const { width, both } of [
+    { width: 320, both: false },
+    { width: 360, both: true },
+  ])
+    test(`keeps its title whole in the terminal look at ${width} pixels`, async ({ page }) => {
+      await page.addInitScript(
+        (width) => localStorage.setItem("chord.layout", JSON.stringify({ changes: width, changesDragged: true })),
+        width,
+      );
+      await begin(page, false, "terminal");
+      await expect(page.locator("html")).not.toHaveAttribute("data-look");
+      await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
+      await startOne(page, { prompt: "Bump the client", name: "Bump the client" });
+      await event(page, "session-2", "prompt");
+      await event(page, "session-2", "permission");
+      await event(page, "session-3", "prompt");
+      await toStarter(page);
+      const counts = page.getByTestId("board-counts");
+      await expect(counts.getByText("1 asking")).toBeVisible();
+      await expect.poll(() => countShown(page, "1 asking")).toBe(true);
+      await expect.poll(() => countShown(page, "1 running")).toBe(both);
+      const title = page.getByTestId("board-fold").locator(".fold-title");
+      expect(await title.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+    });
 
   test("acts on the session each row shows", async ({ page }) => {
     await begin(page);

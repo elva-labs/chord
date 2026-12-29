@@ -2503,38 +2503,43 @@
     flex: none;
   }
 
-  /* The counts stand off the title by the header's own gap. */
+  /* The header's room goes to the title before the counts, which stand off
+     it by their own padding and the little gap left here. */
+  .section-head:has(> .counts) {
+    gap: 2px;
+  }
+
   .section-head .fold:has(+ .counts) {
+    flex: 1 1 auto;
+    width: auto;
     padding-right: 0;
   }
 
   /* What the folded section holds, at the header's end where Stop all
-     stands once it is open. */
+     stands once it is open. One line is in sight, filled from the end with
+     what asks first: where both counts do not fit beside the whole title,
+     what runs wraps out of sight. The padding leaves room for the ring's
+     glow. */
   .counts {
-    flex: none;
+    flex: 0 1000000 auto;
+    min-width: min-content;
+    box-sizing: border-box;
     display: flex;
-    align-items: center;
-    gap: 6px;
-    padding-right: var(--pane-pad);
+    flex-flow: row-reverse wrap;
+    align-content: flex-start;
+    gap: 4px 6px;
+    height: 16px;
+    overflow: hidden;
+    padding: 0 var(--pane-pad) 0 2px;
     font-family: var(--chrome);
     font-size: var(--label-size);
+    line-height: 16px;
     white-space: nowrap;
     color: var(--ink-3);
   }
 
-  /* Too narrow for both counts beside the title, the header keeps the one
-     that needs you. */
-  .board-section {
-    container-type: inline-size;
-  }
-
-  @container (max-width: 310px) {
-    .counts > :not(.asking):not(:only-child) {
-      display: none;
-    }
-  }
-
   .counts .asking {
+    order: -1;
     display: inline-flex;
     align-items: center;
     gap: 6px;
