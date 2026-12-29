@@ -33,14 +33,18 @@ pub struct Address {
 }
 
 impl Address {
+    fn contains(self, ip: Ipv4Addr) -> bool {
+        (16..=30).contains(&self.prefix)
+            && (u32::from(self.ip) ^ u32::from(ip)).leading_zeros() >= u32::from(self.prefix)
+    }
+
     fn contains_host(self, ip: Ipv4Addr) -> bool {
-        if !(16..=30).contains(&self.prefix) || !ip.is_private() {
+        if !self.contains(ip) || !ip.is_private() {
             return false;
         }
-        let mask = u32::MAX << (32 - self.prefix);
-        let network = u32::from(self.ip) & mask;
-        let host = u32::from(ip);
-        (host & mask) == network && host != network && host != (network | !mask)
+        let host_mask = u32::MAX >> self.prefix;
+        let host = u32::from(ip) & host_mask;
+        host != 0 && host != host_mask
     }
 
     fn accepts(self, peer: Ipv4Addr) -> bool {
@@ -116,8 +120,10 @@ pub fn mac_address(
     }
     let index = route(phone)?;
     let interface = eligible(interfaces, index)?;
-    let address = *only(interface.addresses.iter().filter(|a| a.accepts(phone)))?;
-    Some(Binding {
+    // Count overlapping subnets before excluding network and broadcast
+    // addresses. A wider alias can see either one as an ordinary host.
+    let address = *only(interface.addresses.iter().filter(|a| a.contains(phone)))?;
+    address.accepts(phone).then_some(Binding {
         interface: index,
         address,
     })

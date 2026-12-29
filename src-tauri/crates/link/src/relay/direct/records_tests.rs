@@ -41,7 +41,7 @@ fn ask_and_offer_have_fixed_encodings_in_both_directions() {
     let offer = Record::Offer {
         ask_id,
         link_id: std::array::from_fn(|i| 16 + i as u8),
-        secret: Zeroizing::new(std::array::from_fn(|i| 32 + i as u8)),
+        secret: Box::new(Zeroizing::new(std::array::from_fn(|i| 32 + i as u8))),
         public_key: std::array::from_fn(|i| 64 + i as u8),
         seconds: 15,
         address: SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 254), 49153),
@@ -50,6 +50,51 @@ fn ask_and_offer_have_fixed_encodings_in_both_directions() {
         let bytes = fixture(expected);
         assert!(record.encode().unwrap().as_slice() == bytes);
         assert!(decode(&bytes) == Some(record));
+    }
+}
+
+#[test]
+fn moving_a_decoded_offer_keeps_its_secret_in_one_zeroizing_allocation() {
+    let mut bytes = fixture(OFFER_BYTES);
+    let offer = decode(&bytes).unwrap();
+    let Record::Offer { secret, .. } = &offer else {
+        panic!("expected an offer");
+    };
+    let allocation = secret.as_ptr();
+    bytes.fill(0);
+    let moved = Box::new(offer);
+    let Record::Offer { secret, .. } = &*moved else {
+        panic!("expected an offer");
+    };
+    let stored: &Zeroizing<[u8; 32]> = secret;
+    assert!(stored.as_ptr() == allocation);
+    assert!(stored.iter().copied().eq(32..64));
+}
+
+#[test]
+fn invalid_outbound_records_are_refused() {
+    let public = Ipv4Addr::new(203, 0, 113, 1);
+    let ask = Record::Ask {
+        ask_id: [0; 16],
+        address: public,
+    };
+    assert!(ask.encode().is_none());
+    let private = Ipv4Addr::new(192, 168, 1, 2);
+    for (ip, port, seconds) in [
+        (public, 1024, 1),
+        (private, 1023, 1),
+        (private, 1024, 0),
+        (private, 1024, 16),
+    ] {
+        let offer = Record::Offer {
+            ask_id: [0; 16],
+            link_id: [0; 16],
+            secret: Box::new(Zeroizing::new([0; 32])),
+            public_key: [0; 32],
+            seconds,
+            address: SocketAddrV4::new(ip, port),
+        };
+        assert!(offer.encode().is_none());
     }
 }
 

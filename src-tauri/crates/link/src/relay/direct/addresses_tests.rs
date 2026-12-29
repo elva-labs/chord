@@ -109,6 +109,21 @@ fn a_phone_needs_one_private_address_and_a_mac_needs_one_matching_address() {
 }
 
 #[test]
+fn a_wider_alias_cannot_hide_a_network_or_broadcast_address() {
+    let wide = address("10.1.1.1", 16);
+    let narrow = address("10.1.2.1", 24);
+    for aliases in [[wide, narrow], [narrow, wide]] {
+        let interfaces = [wifi(&aliases)];
+        for last in [0, 22, 255] {
+            let peer = Ipv4Addr::new(10, 1, 2, last);
+            assert!(mac_address(&interfaces, peer, |_| Some(1)).is_none());
+        }
+        let peer = Ipv4Addr::new(10, 1, 3, 22);
+        assert!(mac_address(&interfaces, peer, |_| Some(1)).unwrap().address == wide);
+    }
+}
+
+#[test]
 fn both_ends_require_private_hosts_on_the_same_local_subnet() {
     for (local, prefix, peer, accepted) in [
         ("10.0.0.1", 16, "10.0.255.254", true),

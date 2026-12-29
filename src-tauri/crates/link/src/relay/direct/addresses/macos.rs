@@ -51,37 +51,13 @@ fn lookup(mut table: &[u8], peer: Ipv4Addr) -> Option<u32> {
         let header = unsafe { header.as_ptr().cast::<rt_msghdr2>().read_unaligned() };
         if i32::from(header.rtm_version) != libc::RTM_VERSION
             || i32::from(header.rtm_type) != libc::RTM_GET2
-            || header.rtm_addrs & libc::RTA_DST == 0
         {
             return None;
         }
         let (message, rest) = table.split_at_checked(usize::from(header.rtm_msglen))?;
         table = rest;
-        let mut fields = message.get(size_of::<rt_msghdr2>()..)?;
-        let destination = sockaddr(&mut fields)?;
-        if i32::from(*destination.get(1)?) != libc::AF_INET {
-            return None;
-        }
-        let ip = u32::from_be_bytes(destination.get(4..8)?.try_into().ok()?);
-        if header.rtm_addrs & libc::RTA_GATEWAY != 0 {
-            sockaddr(&mut fields)?;
-        }
-        let mask = if header.rtm_flags & RTF_HOST != 0 {
-            u32::MAX
-        } else if header.rtm_addrs & libc::RTA_NETMASK != 0 {
-            // Darwin omits trailing zeros, including the entire default mask.
-            let field = sockaddr(&mut fields)?;
-            let mut mask = [0; 4];
-            for (byte, value) in mask.iter_mut().zip(field.iter().skip(4)) {
-                *byte = *value;
-            }
-            u32::from_be_bytes(mask)
-        } else {
-            return None;
-        };
-        if mask.leading_ones() != mask.count_ones() {
-            return None;
-        }
+        let fields = message.get(size_of::<rt_msghdr2>()..)?;
+        let (ip, mask) = network(&header, fields)?;
         if ip & mask == u32::from(peer) & mask {
             matches.push(Route {
                 index: u32::from(header.rtm_index),
@@ -116,6 +92,84 @@ fn lookup(mut table: &[u8], peer: Ipv4Addr) -> Option<u32> {
         return None;
     }
     Some(best.index)
+}
+
+/// Darwin writes one padded sockaddr per set bit, in increasing order.
+/// Even a host route must account for the entire message.
+fn network(header: &rt_msghdr2, mut fields: &[u8]) -> Option<(u32, u32)> {
+    if header.rtm_addrs >> libc::RTAX_MAX != 0 {
+        return None;
+    }
+    let mut destination = None;
+    let mut mask = None;
+    for index in 0..libc::RTAX_MAX {
+        if header.rtm_addrs & (1 << index) == 0 {
+            continue;
+        }
+        let field = sockaddr(&mut fields)?;
+        match index {
+            libc::RTAX_NETMASK | libc::RTAX_GENMASK => {
+                let value = ipv4_mask(field)?;
+                if index == libc::RTAX_NETMASK {
+                    mask = Some(value);
+                }
+            }
+            libc::RTAX_IFP => link_address(field)?,
+            libc::RTAX_GATEWAY if i32::from(*field.get(1)?) == libc::AF_LINK => {
+                link_address(field)?;
+            }
+            libc::RTAX_DST
+            | libc::RTAX_GATEWAY
+            | libc::RTAX_IFA
+            | libc::RTAX_AUTHOR
+            | libc::RTAX_BRD => {
+                if field.len() != size_of::<libc::sockaddr_in>()
+                    || i32::from(field[1]) != libc::AF_INET
+                {
+                    return None;
+                }
+                if index == libc::RTAX_DST {
+                    destination = Some(u32::from_be_bytes(field[4..8].try_into().ok()?));
+                }
+            }
+            _ => return None,
+        }
+    }
+    if !fields.is_empty() {
+        return None;
+    }
+    if header.rtm_flags & RTF_HOST != 0 {
+        mask = Some(u32::MAX);
+    }
+    Some((destination?, mask?))
+}
+
+fn link_address(field: &[u8]) -> Option<()> {
+    // The name, address and selector follow the fixed sockaddr_dl header.
+    let [_, family, _, _, _, name, address, selector, data @ ..] = field else {
+        return None;
+    };
+    let used = usize::from(*name) + usize::from(*address) + usize::from(*selector);
+    (i32::from(*family) == libc::AF_LINK
+        && field.len() <= size_of::<libc::sockaddr_dl>()
+        && used <= data.len())
+    .then_some(())
+}
+
+fn ipv4_mask(field: &[u8]) -> Option<u32> {
+    // Darwin omits trailing zeros, including the entire default mask.
+    if field.is_empty() {
+        return Some(0);
+    }
+    if !(5..=8).contains(&field.len()) && field.len() != size_of::<libc::sockaddr_in>() {
+        return None;
+    }
+    let mut mask = [0; 4];
+    for (byte, value) in mask.iter_mut().zip(&field[4..]) {
+        *byte = *value;
+    }
+    let mask = u32::from_be_bytes(mask);
+    (mask.leading_ones() == mask.count_ones()).then_some(mask)
 }
 
 /// Routing messages pad each sockaddr to a multiple of four bytes.
@@ -158,9 +212,20 @@ mod tests {
         }
         let start = offset_of!(rt_msghdr2, rtm_addrs);
         bytes[start..start + 4].copy_from_slice(&addrs.to_ne_bytes());
+        set_len(&mut bytes);
+        bytes
+    }
+
+    fn set_len(bytes: &mut [u8]) {
         let len = bytes.len() as u16;
         bytes[..2].copy_from_slice(&len.to_ne_bytes());
-        bytes
+    }
+
+    fn declare(bytes: &mut [u8], extra: i32) {
+        let start = offset_of!(rt_msghdr2, rtm_addrs);
+        let bits = &mut bytes[start..start + 4];
+        let current = i32::from_ne_bytes(bits[..].try_into().unwrap());
+        bits.copy_from_slice(&(current | extra).to_ne_bytes());
     }
 
     #[test]
@@ -204,6 +269,64 @@ mod tests {
             let mut bad = lan.clone();
             bad[index] = if index == 0 { 0 } else { 253 };
             assert_eq!(lookup(&bad, PHONE), None);
+        }
+
+        let blocked = route(2, libc::RTF_UP | RTF_HOST | libc::RTF_BLACKHOLE, 32);
+        let mut combined = [lan.clone(), blocked].concat();
+        assert_eq!(lookup(&combined, PHONE), None);
+        set_len(&mut combined);
+        assert_eq!(lookup(&combined, PHONE), None);
+
+        let mut odd = lan.clone();
+        odd.push(0);
+        set_len(&mut odd);
+        assert_eq!(lookup(&odd, PHONE), None);
+
+        let start = size_of::<rt_msghdr2>();
+        let mut short = lan.clone();
+        short[start] = 8;
+        short.drain(start + 8..start + 16);
+        set_len(&mut short);
+        assert_eq!(lookup(&short, PHONE), None);
+
+        for (offset, value) in [(16, 5), (22, 1), (24, 4)] {
+            let mut bad = lan.clone();
+            bad[start + offset] = value;
+            assert_eq!(lookup(&bad, PHONE), None);
+        }
+    }
+
+    #[test]
+    fn every_declared_field_must_fit_even_on_host_routes() {
+        let start = size_of::<rt_msghdr2>();
+        for (flags, prefix) in [(libc::RTF_UP, 24), (libc::RTF_UP | RTF_HOST, 32)] {
+            let mut bytes = route(2, flags, prefix);
+            if flags & RTF_HOST != 0 {
+                declare(&mut bytes, libc::RTA_NETMASK);
+                assert_eq!(lookup(&bytes, PHONE), None);
+                bytes.extend_from_slice(&[8, 0, 0, 0, 255, 255, 255, 255]);
+                set_len(&mut bytes);
+            }
+            assert_eq!(lookup(&bytes, PHONE), Some(2));
+            for bit in [
+                libc::RTA_GENMASK,
+                libc::RTA_IFP,
+                libc::RTA_IFA,
+                libc::RTA_AUTHOR,
+                libc::RTA_BRD,
+            ] {
+                declare(&mut bytes, bit);
+                assert_eq!(lookup(&bytes, PHONE), None);
+                match bit {
+                    libc::RTA_GENMASK => bytes.extend_from_slice(&[0; 4]),
+                    libc::RTA_IFP => bytes.extend_from_slice(&[8, 18, 0, 0, 0, 0, 0, 0]),
+                    _ => bytes.extend_from_within(start..start + 16),
+                }
+                set_len(&mut bytes);
+                assert_eq!(lookup(&bytes, PHONE), Some(2));
+            }
+            declare(&mut bytes, 1 << libc::RTAX_MAX);
+            assert_eq!(lookup(&bytes, PHONE), None);
         }
     }
 }

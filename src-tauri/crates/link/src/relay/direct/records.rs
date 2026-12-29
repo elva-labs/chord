@@ -26,36 +26,27 @@ pub enum Record {
     Offer {
         ask_id: [u8; 16],
         link_id: [u8; 16],
-        secret: Zeroizing<[u8; 32]>,
+        secret: Box<Zeroizing<[u8; 32]>>,
         public_key: [u8; 32],
         seconds: u16,
         address: SocketAddrV4,
     },
 }
 
-impl Record {
-    fn valid(&self) -> bool {
-        match self {
-            Self::Ask { address, .. } => address.is_private(),
-            Self::Offer {
-                address, seconds, ..
-            } => {
-                address.ip().is_private()
-                    && address.port() >= 1024
-                    && (1..=MAX_SECONDS).contains(seconds)
-            }
-        }
-    }
+fn valid_offer(address: SocketAddrV4, seconds: u16) -> bool {
+    address.ip().is_private() && address.port() >= 1024 && (1..=MAX_SECONDS).contains(&seconds)
+}
 
+impl Record {
     /// The whole record for the packer, including its type and length.
     pub fn encode(&self) -> Option<Zeroizing<Vec<u8>>> {
-        if !self.valid() {
-            return None;
-        }
         let mut body = Zeroizing::new(Vec::with_capacity(MAX_BODY));
         body.push(VERSION);
         let address = match self {
             Self::Ask { ask_id, address } => {
+                if !address.is_private() {
+                    return None;
+                }
                 body.push(ASK);
                 body.extend_from_slice(ask_id);
                 SocketAddrV4::new(*address, 0)
@@ -68,10 +59,13 @@ impl Record {
                 seconds,
                 address,
             } => {
+                if !valid_offer(*address, *seconds) {
+                    return None;
+                }
                 body.push(OFFER);
                 body.extend_from_slice(ask_id);
                 body.extend_from_slice(link_id);
-                body.extend_from_slice(secret.as_ref());
+                body.extend_from_slice(secret.as_slice());
                 body.extend_from_slice(public_key);
                 body.extend_from_slice(&seconds.to_be_bytes());
                 *address
@@ -86,7 +80,7 @@ impl Record {
         Some(out)
     }
 
-    /// Reads a bounded body without allocating. The caller still checks the
+    /// Only a validated offer allocates storage for its secret. The caller checks the
     /// peer against the current local network and the outstanding attempt.
     pub fn decode(record: DataRecord<'_>) -> Option<Self> {
         let mut bytes = record.bytes;
@@ -98,28 +92,40 @@ impl Record {
             return None;
         }
         let ask_id = take(&mut bytes)?;
-        let result = match kind {
+        match kind {
             ASK => {
                 let address = read_address(bytes)?;
-                if address.port() != 0 {
+                if address.port() != 0 || !address.ip().is_private() {
                     return None;
                 }
-                Self::Ask {
+                Some(Self::Ask {
                     ask_id,
                     address: *address.ip(),
-                }
+                })
             }
-            OFFER => Self::Offer {
-                ask_id,
-                link_id: take(&mut bytes)?,
-                secret: Zeroizing::new(take(&mut bytes)?),
-                public_key: take(&mut bytes)?,
-                seconds: u16::from_be_bytes(take(&mut bytes)?),
-                address: read_address(bytes)?,
-            },
-            _ => return None,
-        };
-        result.valid().then_some(result)
+            OFFER => {
+                let link_id = take(&mut bytes)?;
+                let (source, mut bytes) = bytes.split_first_chunk::<32>()?;
+                let public_key = take(&mut bytes)?;
+                let seconds = u16::from_be_bytes(take(&mut bytes)?);
+                let address = read_address(bytes)?;
+                if !valid_offer(address, seconds) {
+                    return None;
+                }
+                // Moving the record moves only the pointer to the secret.
+                let mut secret = Box::new(Zeroizing::new([0; 32]));
+                secret.copy_from_slice(source);
+                Some(Self::Offer {
+                    ask_id,
+                    link_id,
+                    secret,
+                    public_key,
+                    seconds,
+                    address,
+                })
+            }
+            _ => None,
+        }
     }
 }
 
