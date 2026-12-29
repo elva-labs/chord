@@ -21,7 +21,7 @@ use tauri::AppHandle;
 pub fn install(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     if mac::bundled() {
-        mac::install(app);
+        mac::callback(|| mac::install(app));
     }
     #[cfg(not(target_os = "macos"))]
     let _ = app;
@@ -34,7 +34,7 @@ pub fn notice_show(app: AppHandle, id: String, title: String, body: String) -> R
     if mac::bundled() {
         let handle = app.clone();
         return app
-            .run_on_main_thread(move || mac::show(&handle, &id, &title, &body))
+            .run_on_main_thread(move || mac::callback(|| mac::show(&handle, &id, &title, &body)))
             .map_err(|error| error.to_string());
     }
     let _ = id;
@@ -54,7 +54,7 @@ pub fn notice_clear(app: AppHandle, id: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     if mac::bundled() {
         return app
-            .run_on_main_thread(move || mac::clear(&id))
+            .run_on_main_thread(move || mac::callback(|| mac::clear(&id)))
             .map_err(|error| error.to_string());
     }
     let _ = (app, id);
@@ -68,20 +68,29 @@ pub fn notice_clear(app: AppHandle, id: String) -> Result<(), String> {
 #[allow(deprecated)]
 mod mac {
     use std::cell::OnceCell;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
     use std::sync::OnceLock;
 
     use objc2::rc::Retained;
     use objc2::runtime::ProtocolObject;
-    use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+    use objc2::{
+        define_class, msg_send, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
+    };
     use objc2_app_kit::NSWindow;
     use objc2_foundation::{
-        NSBundle, NSObject, NSObjectProtocol, NSString, NSUserDefaults, NSUserNotification,
-        NSUserNotificationCenter, NSUserNotificationCenterDelegate,
+        NSArray, NSBundle, NSObject, NSObjectProtocol, NSString, NSUserDefaults,
+        NSUserNotification, NSUserNotificationCenter, NSUserNotificationCenterDelegate,
     };
     use tauri::{AppHandle, Emitter};
 
     /// The event that tells the window which notification was clicked.
     const CLICKED: &str = "notice_clicked";
+
+    /// Neither the main loop nor an Objective-C delegate can unwind through
+    /// its caller. A failed presentation decision leaves the banner hidden.
+    pub(super) fn callback<T: Default>(action: impl FnOnce() -> T) -> T {
+        catch_unwind(AssertUnwindSafe(action)).unwrap_or_default()
+    }
 
     define_class!(
         /// Hears a click on one of the app's notifications, and says
@@ -98,22 +107,29 @@ mod mac {
             #[unsafe(method(userNotificationCenter:didActivateNotification:))]
             fn did_activate(
                 &self,
-                centre: &NSUserNotificationCenter,
-                notification: &NSUserNotification,
+                centre: Option<&NSUserNotificationCenter>,
+                notification: Option<&NSUserNotification>,
             ) {
-                centre.removeDeliveredNotification(notification);
-                let app = self.ivars();
-                if crate::ending::under_way(app) {
-                    return;
-                }
-                if let Some(window) = crate::welcome::main_window(app) {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-                if let Some(id) = notification.identifier() {
-                    let _ = app.emit_to("main", CLICKED, id.to_string());
-                }
+                callback(|| {
+                    let Some(notification) = notification else {
+                        return;
+                    };
+                    if let Some(centre) = centre {
+                        centre.removeDeliveredNotification(notification);
+                    }
+                    let app = self.ivars();
+                    if crate::ending::under_way(app) {
+                        return;
+                    }
+                    if let Some(window) = crate::welcome::main_window(app) {
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                    if let Some(id) = notification.identifier() {
+                        let _ = app.emit_to("main", CLICKED, id.to_string());
+                    }
+                });
             }
 
             /// A banner only while the window is not the one in front: not
@@ -122,10 +138,10 @@ mod mac {
             #[unsafe(method(userNotificationCenter:shouldPresentNotification:))]
             fn should_present(
                 &self,
-                _centre: &NSUserNotificationCenter,
-                _notification: &NSUserNotification,
+                _centre: Option<&NSUserNotificationCenter>,
+                _notification: Option<&NSUserNotification>,
             ) -> bool {
-                !in_front(self.ivars())
+                callback(|| !in_front(self.ivars()))
             }
         }
     );
@@ -153,7 +169,10 @@ mod mac {
         let Ok(ptr) = window.ns_window() else {
             return false;
         };
-        let ns_window: &NSWindow = unsafe { &*(ptr as *const NSWindow) };
+        // Tauri lends the window to this main-thread callback.
+        let Some(ns_window) = (unsafe { ptr.cast::<NSWindow>().as_ref() }) else {
+            return false;
+        };
         ns_window.isKeyWindow() && ns_window.isVisible() && !ns_window.isMiniaturized()
     }
 
@@ -185,52 +204,140 @@ mod mac {
         if !delivered() {
             return;
         }
-        centre(app, mtm).removeAllDeliveredNotifications();
-        mark_delivered(false);
+        if let Some(centre) = centre(app, mtm) {
+            centre.removeAllDeliveredNotifications();
+            mark_delivered(false);
+        }
     }
 
-    fn centre(app: &AppHandle, mtm: MainThreadMarker) -> Retained<NSUserNotificationCenter> {
-        let centre = NSUserNotificationCenter::defaultUserNotificationCenter();
-        DELEGATE.with(|kept| {
-            kept.get_or_init(|| {
-                let delegate: Retained<Delegate> =
-                    unsafe { msg_send![super(Delegate::alloc(mtm).set_ivars(app.clone())), init] };
-                unsafe { centre.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
-                delegate
-            });
-        });
-        centre
+    /// Both the centre and its list can be nil. The generated bindings
+    /// require non-null objects for both selectors.
+    fn default_centre() -> Option<Retained<NSUserNotificationCenter>> {
+        unsafe {
+            msg_send![
+                NSUserNotificationCenter::class(),
+                defaultUserNotificationCenter
+            ]
+        }
+    }
+
+    fn centre(
+        app: &AppHandle,
+        mtm: MainThreadMarker,
+    ) -> Option<Retained<NSUserNotificationCenter>> {
+        let centre = default_centre()?;
+        DELEGATE
+            .try_with(|kept| {
+                if kept.get().is_none() {
+                    let delegate: Option<Retained<Delegate>> = unsafe {
+                        msg_send![super(Delegate::alloc(mtm).set_ivars(app.clone())), init]
+                    };
+                    kept.set(delegate?).ok()?;
+                    // The centre borrows the delegate for the life of the app.
+                    let delegate: &Delegate = kept.get()?;
+                    unsafe { centre.setDelegate(Some(ProtocolObject::from_ref(delegate))) };
+                }
+                Some(centre)
+            })
+            .ok()?
     }
 
     fn remove(centre: &NSUserNotificationCenter, id: &str) {
-        for delivered in centre.deliveredNotifications().to_vec() {
+        let list: Option<Retained<NSArray<NSUserNotification>>> =
+            unsafe { msg_send![centre, deliveredNotifications] };
+        remove_matching(list, id, |item| centre.removeDeliveredNotification(item));
+    }
+
+    fn remove_matching(
+        list: Option<Retained<NSArray<NSUserNotification>>>,
+        id: &str,
+        mut remove: impl FnMut(&NSUserNotification),
+    ) {
+        let Some(list) = list else { return };
+        let id = NSString::from_str(id);
+        // Take a snapshot before removals can change the centre's list.
+        for delivered in list.to_vec() {
             if delivered
                 .identifier()
-                .is_some_and(|named| named.to_string() == id)
+                .is_some_and(|named| named.isEqualToString(&id))
             {
-                centre.removeDeliveredNotification(&delivered);
+                remove(&delivered);
             }
         }
+    }
+
+    fn notification(id: &str, title: &str, body: &str) -> Option<Retained<NSUserNotification>> {
+        let notification: Option<Retained<NSUserNotification>> =
+            unsafe { msg_send![NSUserNotification::class(), new] };
+        let notification = notification?;
+        notification.setIdentifier(Some(&NSString::from_str(id)));
+        notification.setTitle(Some(&NSString::from_str(title)));
+        notification.setInformativeText(Some(&NSString::from_str(body)));
+        Some(notification)
     }
 
     pub fn show(app: &AppHandle, id: &str, title: &str, body: &str) {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
-        let centre = centre(app, mtm);
+        let Some(centre) = centre(app, mtm) else {
+            return;
+        };
+        let Some(notification) = notification(id, title, body) else {
+            return;
+        };
         remove(&centre, id);
-        let notification = NSUserNotification::new();
-        notification.setIdentifier(Some(&NSString::from_str(id)));
-        notification.setTitle(Some(&NSString::from_str(title)));
-        notification.setInformativeText(Some(&NSString::from_str(body)));
         centre.deliverNotification(&notification);
         mark_delivered(true);
     }
 
     pub fn clear(id: &str) {
-        remove(
-            &NSUserNotificationCenter::defaultUserNotificationCenter(),
-            id,
-        );
+        if let Some(centre) = default_centre() {
+            remove(&centre, id);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_missing_or_empty_list_has_nothing_to_remove() {
+            for list in [None, Some(NSArray::new())] {
+                remove_matching(list, "session", |_| panic!("unexpected removal"));
+            }
+        }
+
+        #[test]
+        fn a_notification_keeps_its_identifier_title_and_body_before_delivery() {
+            let item = notification("session", "Project", "Ready").unwrap();
+            assert_eq!(item.identifier().unwrap().to_string(), "session");
+            assert_eq!(item.title().unwrap().to_string(), "Project");
+            assert_eq!(item.informativeText().unwrap().to_string(), "Ready");
+        }
+
+        #[test]
+        fn only_notifications_with_the_requested_identifier_are_removed() {
+            let first = notification("session", "Project", "First").unwrap();
+            let second = notification("session", "Project", "Second").unwrap();
+            let other = notification("session-2", "Project", "Other").unwrap();
+            let unnamed = NSUserNotification::new();
+            let list = NSArray::from_slice(&[&*first, &*unnamed, &*other, &*second]);
+            let mut removed = Vec::new();
+            remove_matching(Some(list), "session", |item| {
+                removed.push(std::ptr::from_ref(item));
+            });
+            assert_eq!(
+                removed,
+                [Retained::as_ptr(&first), Retained::as_ptr(&second)]
+            );
+        }
+
+        #[test]
+        fn a_panicking_callback_does_not_unwind_into_the_main_loop() {
+            assert!(callback(|| true));
+            assert!(!callback(|| -> bool { panic!("presentation failed") }));
+            callback::<()>(|| panic!("activation failed"));
+        }
     }
 }

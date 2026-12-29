@@ -5,8 +5,8 @@
 //! The folder holds `sync.json`: the mirror, which is the last synced
 //! body and version of each record, the settings values last seen beside
 //! it, and which fields wait to be sent; this machine's position in the
-//! change feed; its clock; and its sync switches. Nothing in it is secret:
-//! the account key and the tokens stay in the keychain.
+//! change feed; its clock; and its sync switches. The mirror can contain
+//! queued messages and command output. Keys and tokens stay in the keychain.
 //!
 //! The file is written whole to a file beside it and moved into place, so a
 //! reader finds the state before a change or after it. Every change is made
@@ -24,7 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -766,30 +766,8 @@ fn read_aside(folder: &Path) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-/// Writes `text` to a file beside `path`, on to disk, and moves it into
-/// place. Under test it is not waited on to reach the disk, since a test's
-/// folder is thrown away with it.
 fn write_whole(path: &Path, text: &str) -> Result<(), Error> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(io)?;
-    }
-    let staged = path.with_extension("json.tmp");
-    let written = File::create(&staged).and_then(|mut file| {
-        file.write_all(text.as_bytes())?;
-        if cfg!(test) {
-            Ok(())
-        } else {
-            file.sync_all()
-        }
-    });
-    if let Err(error) = written {
-        let _ = std::fs::remove_file(&staged);
-        return Err(io(error));
-    }
-    std::fs::rename(&staged, path).map_err(|error| {
-        let _ = std::fs::remove_file(&staged);
-        io(error)
-    })
+    crate::kept_asks::write_own(path, text).map_err(Error::Io)
 }
 
 fn io(error: std::io::Error) -> Error {

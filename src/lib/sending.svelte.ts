@@ -592,7 +592,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
         // session whose history has no time for its last turn.
         if (ran) row.activeAt ??= lastActive(row);
         holding = true;
-        const claim = await holdOn(token, row.project, first.device, () => cancelled(token), first.takesMessages, first.takesNotes ? first.notesOn : undefined);
+        const claim = await holdOn(token, row.project, first.device, () => cancelled(token), first.takesMessages, first.takesNotes ? first.notesOn : undefined, first.takesCommandResults);
         held = claim !== undefined;
         offered = { claim: claim ?? "", target: first.device };
         if (claim !== undefined && !cancelled(token)) {

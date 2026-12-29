@@ -4027,8 +4027,9 @@ Cancelling during the wait creates no session record.
 
 The source records the session, the destination, the claim and queued
 messages on disk, those of an earlier move that were not sent yet
-included. Messages from a phone that wait for the session's next run [go
-along](../integrated.md#when-the-session-moves) among them. A held session takes no messages and cannot start again,
+included. [Messages from a phone and saved ACP command results](../integrated.md#when-the-session-moves)
+go along when the destination can take them. A held session takes no
+messages and cannot start again,
 including after a restart or from a phone. A record of a hold that cannot
 be read holds back its own session and no other.
 
