@@ -27,15 +27,9 @@ pub fn path(home: &Path) -> PathBuf {
     crate::home::dir(home).join("chats")
 }
 
-/// The files an agent reads its instructions from, at the top of the
-/// folder it runs in, that no installer names: Antigravity CLI's.
-const INSTRUCTIONS: [&str; 1] = ["GEMINI.md"];
-
-/// The files an agent reads its instructions or its servers from, at the
-/// top of the folder it runs in, each once: the ones no installer names
-/// and each installer's.
+/// Keep the shared instructions in the check even with a partial registry.
 fn instruction_files(registry: &crate::adapter::Registry) -> Vec<&'static str> {
-    let mut files = INSTRUCTIONS.to_vec();
+    let mut files = crate::antigravity_install::INSTRUCTIONS.to_vec();
     for file in installers(registry).flat_map(|installer| installer.instruction_files()) {
         if !files.contains(file) {
             files.push(file);

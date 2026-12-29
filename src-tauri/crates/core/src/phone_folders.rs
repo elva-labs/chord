@@ -390,9 +390,6 @@ fn found(folder: &Path, agent: &dyn Harness) -> Result<Vec<String>, Value> {
         names.extend_from_slice(installer.own_folders());
         names.extend_from_slice(installer.instruction_files());
     }
-    if agent.id() == "antigravity" {
-        names.push("GEMINI.md");
-    }
     names.sort_unstable();
     names.dedup();
     let mut has = Vec::new();
@@ -736,6 +733,22 @@ mod tests {
         core.phone_host_closed();
         assert_eq!(list(&core, root)["kind"], "refused");
         assert_eq!(pick(&core, "other")["kind"], "refused");
+    }
+
+    #[test]
+    fn settings_are_top_level_names_for_the_selected_harness() {
+        let home = Scratch::new("phone-settings");
+        for name in [".claude", ".mcp.json", "CLAUDE.md", "GEMINI.md"] {
+            fs::write(home.join(name), "private").unwrap();
+        }
+        assert_eq!(
+            found(&home, &adapter::ClaudeCode).unwrap(),
+            [".claude", ".mcp.json", "CLAUDE.md"]
+        );
+        assert_eq!(
+            found(&home, &crate::antigravity::Antigravity).unwrap(),
+            ["GEMINI.md"]
+        );
     }
 
     #[test]
