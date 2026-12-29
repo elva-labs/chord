@@ -5766,8 +5766,7 @@
     }
 
     .project,
-    .session,
-    .chev {
+    .session {
       transition: none;
     }
   }
@@ -5955,6 +5954,12 @@
 
   .chev.open {
     transform: rotate(90deg);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .chev {
+      transition: none;
+    }
   }
 
   /* The earlier sessions open a dialog: a clock turning back, drawn a

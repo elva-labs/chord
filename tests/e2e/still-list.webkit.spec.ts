@@ -163,3 +163,10 @@ test("the list scrolls to a session picked elsewhere", async ({ page }) => {
   await expect(row(page, "Cache the forecast")).toHaveClass(/\bon\b/);
   await expect(row(page, "Cache the forecast")).toBeInViewport({ ratio: 1 });
 });
+
+test("the arrows open at once under reduced motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await open(page);
+  const arrow = section(page, TIDE).getByTestId("earlier-fold").locator(".chev");
+  await expect(arrow).toHaveCSS("transition-property", "none");
+});
