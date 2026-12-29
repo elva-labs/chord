@@ -311,7 +311,7 @@ impl Inner {
         let home = engine.homed_here().unwrap_or_default();
         let mut went = Vec::new();
         let mut seen = false;
-        let (todo, rows) = {
+        let (todo, rows, changed) = {
             let mut slot = self.moves();
             let rows = slot.held.rows.clone();
             let before = slot.moves.entries.clone();
@@ -378,15 +378,18 @@ impl Inner {
                 }
                 todo.push(one.clone());
             }
-            if *entries != before {
-                let entries = entries.clone();
-                self.write_moves(&entries);
+            let changed = *entries != before;
+            if changed {
+                self.write_moves(entries);
             }
             if !todo.is_empty() {
                 slot.moves.working = true;
             }
-            (todo, rows)
+            (todo, rows, changed)
         };
+        if changed {
+            self.poke();
+        }
         if let Some(told) = self.went_elsewhere.get() {
             for conversation in went {
                 told(&conversation);

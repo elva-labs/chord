@@ -6211,6 +6211,24 @@ mod departures {
     }
 
     #[test]
+    fn a_return_wakes_the_account_watch_without_another_departure() {
+        let (two, source) = gone("return-wakes-watch");
+        pass(&source);
+        // A fresh watch has no departure worker left to wake it.
+        let source = two.source();
+        assert!(source.moved_away(TOKEN).is_some());
+        two.a.write_test_home(TOKEN, &two.project, T0 + 70_000);
+        source.inner().slot().poked = false;
+        source.settle_departures();
+        assert!(source.moved_away(TOKEN).is_none());
+        assert!(source.inner().slot().poked);
+
+        source.inner().slot().poked = false;
+        source.settle_departures();
+        assert!(!source.inner().slot().poked);
+    }
+
+    #[test]
     fn laying_recovers_the_kept_branch_and_is_removed_on_return() {
         let (two, source) = gone("old-laying");
         let away = two.a.moved_away().unwrap();
