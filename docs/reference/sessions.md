@@ -115,7 +115,8 @@ starter is told nothing, and a line the starter sends brings it back.
 
 A row has no × while its session, or a session it started, asks for
 something. Neither has a started session at work, which its starter waits
-on, a row already behind the fold, nor a past session. On the keyboard,
+on, one under the line of its stopped starter, a row already behind the
+fold, nor a past session. On the keyboard,
 Delete does what × does for the row under the cursor, and nothing on a row
 without one.
 
@@ -135,7 +136,9 @@ device started, and is off while that machine cannot be reached. The line
 in the row's place says Stopped, with Resume, which goes on with the same
 conversation in the same way of running. The step the agent was in the
 middle of is not finished. The sessions it started go on: they stay under
-the line while it stands, and become rows of their own once it goes.
+the line while it stands, and become rows of their own once it goes. When
+the starter is resumed they stand under it again, with the line of any that
+was stopped meanwhile.
 
 Until its machine answers the stop, the row says Stopping and has no ×, and
 its composer keeps what you write rather than sending it. In a conversation
@@ -146,7 +149,9 @@ Where nothing was said to it yet there is no past row to resume: once its
 line goes, those words go into the composer of the next new session in Chord
 you start in that project. What was typed in a
 terminal agent's own prompt goes with its terminal. When a stop fails, the
-row stays, the session goes on, and the pane says so.
+row stays, the session goes on, and the pane says so. All of this holds as
+well for a session stopped from the board in the changes pane or by the
+session that started it, except that no line takes its place.
 
 Closing a project stops its local sessions, also one a phone resumed, and
 leaves running those another window or device started on a remote machine.
