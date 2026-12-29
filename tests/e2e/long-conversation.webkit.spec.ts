@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PROJECT, SETTINGS_FILE, installFakeCore } from "./fake";
+import { PROJECT, SETTINGS_FILE, installFakeCore, openEarlier } from "./fake";
 
 // A conversation of hundreds of turns, in WebKit as well as Chromium:
 // WebKit, the app's webview on macOS, scrolls and clamps its own way, and
@@ -137,6 +137,7 @@ test.describe("a long conversation", () => {
     );
     await page.goto("/");
     await agent(page, `f.transcript("${PAST}", ${JSON.stringify(long(now - TURNS * 60_000 - 3_600_000))});`);
+    await openEarlier(page);
     await page.getByTestId("past-session").click();
     await expect(page.getByTestId("agent-text").last()).toContainText(`Reply ${TURNS},`);
   }

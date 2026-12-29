@@ -599,7 +599,7 @@ describe("SessionsPane", () => {
     expect(Date.now() - projects.used["/starter"]).toBeLessThan(1000);
     expect(Date.now() - projects.used["/kid"]).toBeGreaterThan(24 * 3600 * 1000);
     await tick();
-    expect(names()).toEqual(["starter", "other"]);
+    expect(names()).toEqual(["other", "starter"]);
     expect(screen.getByTestId("inactive-fold")).toHaveTextContent("Inactive 1 project");
     expect(document.querySelector(`[data-row="session:${kid.key}"]`)).toHaveClass("on");
   });
@@ -635,6 +635,8 @@ describe("SessionsPane", () => {
     await tick();
     expect(head()).toHaveClass("on");
     expect(document.querySelector('[data-row="project:/starter"]')).not.toHaveClass("on");
+    expect(head()).toHaveClass("marked");
+    await fireEvent.click(await within(head().closest("section")!).findByTestId("earlier-fold"));
     await waitFor(() => expect(within(head().closest("section")!).getByTestId("past-session")).toHaveTextContent("earlier work"));
   });
 
@@ -1016,7 +1018,7 @@ describe("SessionsPane", () => {
 
   // What the user is pointing at, or walking with the keyboard, stays
   // where it is: the order the user asked for settles once both leave.
-  it("holds the order still while the pointer or the keyboard is in the pane", async () => {
+  it("keeps the projects in their places whatever is picked or used, until the sort is picked again", async () => {
     workspace.open.push(repo("/a", "a"), repo("/b", "b"));
     workspace.active = "/a";
     touch("/a", Date.now() - 1000);
@@ -1032,48 +1034,46 @@ describe("SessionsPane", () => {
     expect(workspace.active).toBe("/b");
     expect(names()).toEqual(["a", "b"]);
     await fireEvent.pointerLeave(pane);
-    expect(names()).toEqual(["b", "a"]);
-
-    // The keyboard in the pane holds it the same way.
-    screen.getByTestId("sessions-nav").focus();
-    touch("/a");
-    await tick();
-    expect(names()).toEqual(["b", "a"]);
-    screen.getByTestId("sessions-nav").blur();
-    await tick();
     expect(names()).toEqual(["a", "b"]);
+
+    // A project opened now goes on top.
+    workspace.open.push(repo("/c", "c"));
+    touch("/c", Date.now() + 1000);
+    await tick();
+    expect(names()).toEqual(["c", "a", "b"]);
+
+    // Picking the sort in use orders them, with the pointer in the pane too.
+    await fireEvent.pointerEnter(pane);
+    await fireEvent.click(screen.getByTestId("project-sort"));
+    await fireEvent.click(screen.getByTestId("project-sort-used"));
+    expect(names()).toEqual(["c", "b", "a"]);
   });
 
   // A click leaves the keyboard in the pane, but it is the pointer that
   // is there: the order settles as the pointer leaves. Walking the rows
   // with the keyboard holds it again.
-  it("settles the order as the pointer leaves after a click", async () => {
-    workspace.open.push(repo("/a", "a"), repo("/b", "b"));
+  it("keeps a project under Inactive while the pointer that picked it is in the pane, then puts it last of the active ones", async () => {
+    workspace.open.push(repo("/a", "a"), repo("/b", "b"), repo("/c", "c"));
     workspace.active = "/a";
-    touch("/a", Date.now() - 1000);
-    touch("/b", Date.now() - 5000);
+    touch("/a", Date.now() - 5000);
+    touch("/b", Date.now() - 1000);
+    touch("/c", Date.now() - 60 * 24 * 3600 * 1000);
     render(SessionsPane);
     const names = () =>
       [...document.querySelectorAll<HTMLElement>("[data-row^='project:'] .name")].map((name) => name.textContent);
     const pane = document.querySelector<HTMLElement>('[data-pane="sessions"]')!;
-    const nav = screen.getByTestId("sessions-nav");
-    const header = document.querySelector<HTMLElement>('[data-row="project:/b"] .project-row')!;
+    expect(names()).toEqual(["b", "a"]);
+    await fireEvent.click(await screen.findByTestId("inactive-fold"));
 
     await fireEvent.pointerEnter(pane);
-    await fireEvent.pointerDown(header);
-    header.focus();
-    await fireEvent.pointerUp(header);
-    await fireEvent.click(header);
-    await new Promise((resolve) => setTimeout(resolve));
-    expect(nav.contains(document.activeElement)).toBe(true);
-    expect(names()).toEqual(["a", "b"]);
-    await fireEvent.pointerLeave(pane);
-    expect(names()).toEqual(["b", "a"]);
-
-    await fireEvent.keyDown(nav, { key: "ArrowDown" });
-    touch("/a");
+    await fireEvent.click(screen.getByTestId("inactive-project"), { detail: 1 });
+    expect(workspace.active).toBe("/c");
     await tick();
     expect(names()).toEqual(["b", "a"]);
+    expect(document.querySelector('[data-row="idle:/c"]')).toHaveClass("marked");
+    await fireEvent.pointerLeave(pane);
+    await waitFor(() => expect(names()).toEqual(["b", "a", "c"]));
+    expect(document.querySelector('[data-row="project:/c"]')).toHaveClass("marked");
   });
 
   // An agent at work moves no project: only the user's own use does.
@@ -1148,9 +1148,9 @@ describe("SessionsPane", () => {
     startReady();
     expect(workspace.active).toBe("/old");
     expect(sessions.all.map((session) => session.project)).toEqual(["/old"]);
-    // The project left behind was never used, and takes the other's place
-    // under the fold, which stays open.
-    await waitFor(() => expect(screen.getByTestId("inactive-project")).toHaveTextContent("here"));
+    // The project left behind was on screen, so it stays where it is.
+    await waitFor(() => expect(screen.queryByTestId("inactive")).toBeNull());
+    expect([...document.querySelectorAll("[data-row^='project:'] .name")].map((name) => name.textContent)).toEqual(["here", "old"]);
   });
 
   // A row left from the last quit starts once it is on screen, so asking
@@ -1454,8 +1454,8 @@ describe("SessionsPane", () => {
     conductor.startedBy[child.key] = "lead-token";
     child.unread = false;
     render(SessionsPane);
+    await fireEvent.click(await screen.findByTestId("earlier-fold"));
     await fireEvent.click(await screen.findByTestId("finished-fold"));
-    expect(screen.queryByTestId("earlier-fold")).toBeNull();
     await fireEvent.click(screen.getByTestId("finished-session"));
     expect(sessions.active).toBe(child.key);
     expect(sessions.all).toHaveLength(1);
@@ -1464,7 +1464,7 @@ describe("SessionsPane", () => {
   // A past session is over, so it stands after every row left open at
   // the last quit, however lately it changed, and the fold takes it
   // before any of those.
-  it("puts the past sessions after the rows left open", async () => {
+  it("puts the past sessions among the older rows left open, latest first", async () => {
     workspace.open.push(repo("/repo", "repo"));
     workspace.active = "/repo";
     const hour = 3600;
@@ -1476,18 +1476,19 @@ describe("SessionsPane", () => {
       transcript("left-2", 3),
       transcript("past-2", 4),
       transcript("left-3", 5),
+      transcript("left-4", 3.5),
     ];
-    for (const id of ["left-1", "left-2", "left-3"]) reopened("/repo", id, "claude-code", null, null, null);
-    localStorage.setItem("chord.mine", JSON.stringify({ "/repo": ["left-1", "left-2", "left-3", "past-1", "past-2"] }));
+    for (const id of ["left-1", "left-2", "left-3", "left-4"]) reopened("/repo", id, "claude-code", null, null, null);
+    localStorage.setItem("chord.mine", JSON.stringify({ "/repo": ["left-1", "left-2", "left-3", "left-4", "past-1", "past-2"] }));
     loadRemembered();
 
     render(SessionsPane);
-    await waitFor(() => expect(screen.getByTestId("earlier-fold")).toHaveTextContent("Earlier · 3"));
+    await waitFor(() => expect(screen.getByTestId("earlier-fold")).toHaveTextContent("Earlier · 4"));
     await fireEvent.click(screen.getByTestId("earlier-fold"));
     const names = [...document.querySelectorAll("[data-row]")]
       .filter((row) => /^(session|past|more):/.test(row.getAttribute("data-row")!))
       .map((row) => row.querySelector(".label, .fold-text")!.textContent);
-    expect(names).toEqual(["left-1", "left-2", "Earlier · 3", "left-3", "past-1", "past-2"]);
+    expect(names).toEqual(["left-1", "left-2", "Earlier · 4", "past-1", "left-4", "past-2", "left-3"]);
   });
 
   // A live row's × moves it into Earlier and stops nothing. It stays there
@@ -1514,17 +1515,20 @@ describe("SessionsPane", () => {
     expect(sessions.all.map((session) => session.key)).toContain(one.key);
     expect(byKey(one.key)!.ptyId).toBe("pty-1");
 
-    // Opened from Earlier, it stands in its own place again.
+    // Opened from Earlier, it stays there.
     await fireEvent.click(screen.getByTestId("earlier-fold"));
     const tucked = row() as HTMLElement;
     expect(within(tucked).queryByTestId("close-session")).toBeNull();
     await fireEvent.click(within(tucked).getByTestId("session-row"));
-    await waitFor(() => expect(screen.queryByTestId("earlier-fold")).toBeNull());
+    expect(sessions.active).toBe(one.key);
+    await tick();
+    expect(row()).toHaveClass("on");
+    expect(screen.getByTestId("earlier-fold")).toHaveTextContent("Earlier · 1");
+    await fireEvent.focusOut(screen.getByTestId("sessions-nav"));
 
     // Active again after the move, it comes back by itself.
     byKey(one.key)!.activeAt = Date.now() - 2000;
     moveToEarlier(one, Date.now() - 1000);
-    await waitFor(() => expect(screen.getByTestId("earlier-fold")).toBeInTheDocument());
     byKey(one.key)!.activeAt = Date.now();
     await waitFor(() => expect(screen.queryByTestId("earlier-fold")).toBeNull());
 
@@ -1721,10 +1725,12 @@ describe("SessionsPane", () => {
     await waitFor(() => expect(sessions.all).toHaveLength(0));
     expect(fake.killed).toEqual(["pty-1"]);
     await fireEvent.focusOut(screen.getByTestId("sessions-nav"));
+    await fireEvent.click(await screen.findByTestId("earlier-fold"));
     const past = await screen.findByTestId("past-session");
     expect(within(past.closest<HTMLElement>(".session")!).queryByRole("button", { name: /Archive|Move to/ })).toBeNull();
     const nav = screen.getByTestId("sessions-nav");
-    await fireEvent.keyDown(nav, { key: "ArrowDown" });
+    for (let step = 0; step < 12 && !nav.querySelector(".cursor")?.getAttribute("data-row")?.startsWith("past:"); step += 1)
+      await fireEvent.keyDown(nav, { key: "ArrowDown" });
     await fireEvent.keyDown(nav, { key: "Delete" });
     await tick();
     expect(screen.getByTestId("past-session")).toBeInTheDocument();
@@ -1911,7 +1917,7 @@ describe("SessionsPane", () => {
   });
 
   // Phase 3: what Claude Code has already done here, read off disk.
-  it("lists past sessions of its own under the project you are looking at", async () => {
+  it("lists past sessions of its own behind Earlier", async () => {
     workspace.open.push(repo("/repo", "repo"));
     workspace.active = "/repo";
     fake.transcripts = [
@@ -1929,6 +1935,7 @@ describe("SessionsPane", () => {
     loadRemembered();
 
     render(SessionsPane);
+    await fireEvent.click(await screen.findByTestId("earlier-fold"));
     await waitFor(() =>
       expect(screen.getByText("rename the token cache")).toBeInTheDocument(),
     );
@@ -1978,7 +1985,7 @@ describe("SessionsPane", () => {
     expect(sessions.all[0].resumedFrom).toBe("abc-123");
   });
 
-  it("stops offering a past session once it is open", async () => {
+  it("keeps a past session behind Earlier once it is open", async () => {
     workspace.open.push(repo("/repo", "repo"));
     workspace.active = "/repo";
     fake.transcripts = [
@@ -1992,9 +1999,11 @@ describe("SessionsPane", () => {
     await fireEvent.click(screen.getByTestId("earlier-fold"));
     pickResume(offered()[0]);
 
-    await waitFor(() =>
-      expect(screen.queryByTestId("earlier-fold")).not.toBeInTheDocument(),
-    );
+    await waitFor(() => expect(screen.getByTestId("earlier-fold")).toHaveAttribute("aria-expanded", "false"));
+    await fireEvent.click(screen.getByTestId("earlier-fold"));
+    expect(screen.getByTestId("session-row")).toBeInTheDocument();
+    expect(screen.queryByTestId("past-session")).toBeNull();
+    expect(screen.getByTestId("earlier-fold")).toHaveTextContent("Earlier · 1");
   });
 
   it("adds another session on request", async () => {

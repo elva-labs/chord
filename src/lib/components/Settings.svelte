@@ -90,7 +90,6 @@
     suggest,
   } from "$lib/accounts.svelte";
   import { hookedProjects, workspace, projectLabel } from "$lib/workspace.svelte";
-  import { PAST_SESSIONS, sessions, setPastSessions } from "$lib/sessions.svelte";
   import { canIntegrate, kindFor, setKind } from "$lib/sessionKind.svelte";
   import { HARNESSES, capsOf, harnessLabel, harnessTag, listedInSettings } from "$lib/harness.svelte";
   import { INACTIVE_AFTER, projects, setInactiveAfter } from "$lib/projects.svelte";
@@ -1237,27 +1236,9 @@
               {/if}
 
               <div class="s-grp">
-                <div class="s-head"><h3 class="s-title">Past sessions</h3></div>
-                <UnreadEntries field={["pastSessions", "inactiveAfter"]} />
+                <div class="s-head"><h3 class="s-title">Projects</h3></div>
+                <UnreadEntries field="inactiveAfter" />
                 <div class="s-card">
-                  <div class="s-row">
-                    <label class="s-name" for="past-sessions"
-                      >Keep listed<small>Older ones move to Earlier. Nothing is deleted.</small></label
-                    >
-                    <div class="s-ctl">
-                      <select
-                        id="past-sessions"
-                        class="s-sel"
-                        value={sessions.pastSessions}
-                        onchange={(e) => setPastSessions(e.currentTarget.value as typeof sessions.pastSessions)}
-                        data-testid="past-sessions"
-                      >
-                        {#each PAST_SESSIONS as span (span.choice)}
-                          <option value={span.choice}>{span.label}</option>
-                        {/each}
-                      </select>
-                    </div>
-                  </div>
                   <div class="s-row">
                     <label class="s-name" for="inactive-after">Fold inactive projects after</label>
                     <div class="s-ctl">

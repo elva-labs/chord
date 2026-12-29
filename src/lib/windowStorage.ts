@@ -77,7 +77,7 @@ const SMALL = new Set(
     "recordsInUse", "recordsUnread",
     // One entry for each project, machine, account or plugin.
     "account.offered", "agents", "filed", "foldedProjects", "harnesses", "lastAgents",
-    "machines.awayCardsClosed", "machines.desktops", "machines.seen", "pickedAccounts",
+    "machines.awayCardsClosed", "machines.desktops", "machines.seen", "openedEarlier", "pickedAccounts",
     "pickedAgents", "pickedProfiles", "pickedWays", "plugins.trusted", "sessionStoreHandedOver", "used",
     "workspace",
     // At most 500 ids, and followed through storage events.

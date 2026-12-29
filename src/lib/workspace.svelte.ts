@@ -27,7 +27,7 @@ import {
   type Session,
 } from "$lib/sessions.svelte";
 import { closeProject as closeShells } from "$lib/terminals.svelte";
-import { drawnIn, file, foldProjects, forgetProject, isActive, revealSession, sortProjects, touch } from "$lib/projects.svelte";
+import { drawnIn, file, foldProjects, forgetProject, isActive, sortProjects, touch } from "$lib/projects.svelte";
 import {
   closeFolder,
   folderShown,
@@ -50,8 +50,10 @@ const KEY = "chord.workspace";
 
 export const workspace = $state({
   open: [] as ProjectInfo[],
-  /** Explicit navigation may reveal the same session twice. */
-  reveal: null as { path: string } | null,
+  /** What was picked, for the sessions pane to scroll to. The same session
+      may be picked twice. The machine picked in the pane follows, but for a
+      project brought forward or a session started. */
+  reveal: null as { path: string; keepsMachine?: true } | null,
   offline: [] as string[],
   /** Projects whose machine was found away during this start. */
   away: [] as string[],
@@ -367,6 +369,7 @@ export function bringForward(path: string) {
   const current = sessions.active === null ? null : byKey(sessions.active);
   if (current === null || drawnIn(current) !== path) activate(path);
   touch(path);
+  workspace.reveal = { path, keepsMachine: true };
 }
 
 /** The project on screen, as the sessions pane and the palette both mean
@@ -412,16 +415,28 @@ export function goTo(key: string): boolean {
   return true;
 }
 
+/** What notes how a row stands before its session is opened, given by
+    the module that knows, which stands above this one. */
+let opening: (session: Session) => void = () => {};
+
+export function openedWith(note: typeof opening) {
+  opening = note;
+}
+
+/** Puts a project in front before a past session of it is resumed there. */
+export function putInFront(path: string) {
+  closeElsewhere();
+  if (workspace.active !== path) activate(path);
+}
+
 /** A hosted session keeps its card under the project showing it. Cycling
-    reveals the same row as a direct pick without changing project order. */
+    shows the same row as a direct pick without counting as use. Nothing in
+    the sessions pane moves or unfolds for it. */
 export function revealPickedSession(session: Session, markUsed = true) {
+  opening(session);
   workspace.reveal = { path: drawnIn(session) };
   const host = isHosted(session.project) ? projectShowing(session.token) : null;
-  if (host === null) revealSession(session, markUsed);
-  else {
-    if (markUsed) touch(host);
-    else foldProjects([host], false);
-  }
+  if (markUsed) touch(host ?? drawnIn(session));
 }
 
 /** Restores what was behind a chat before it opened in the middle. */
@@ -465,6 +480,7 @@ export function startSession(
   if (!startsIn(path)) return null;
   if (workspace.active !== path) activate(path);
   touch(path);
+  foldProjects([path], false);
   const live = create(
     path,
     null,
@@ -481,6 +497,7 @@ export function startSession(
     live.model = null;
   }
   userStarted(live);
+  workspace.reveal = { path, keepsMachine: true };
   focusPane("agent");
   return live;
 }

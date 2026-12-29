@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { FRAME_ROOT, PROJECT, SETTINGS_FILE, asLinux, columnsAtRest, foldedWidth, forgetFrameDocuments, installFakeCore, startNew, sessionBox, sessionRowOf } from "./fake";
+import { FRAME_ROOT, PROJECT, SETTINGS_FILE, asLinux, columnsAtRest, foldedWidth, forgetFrameDocuments, installFakeCore, startNew, sessionBox, sessionRowOf, openEarlier } from "./fake";
 
 const SESSIONS = "section[data-pane='sessions']";
 const AGENT = "section[data-pane='agent']";
@@ -2573,6 +2573,7 @@ test("lists the media of the conversations a row went on from", async ({ page })
     { project: PROJECT },
   );
   await page.goto("/");
+  await openEarlier(page);
   await page.getByTestId("past-session").filter({ hasText: "Pick this up from the notes" }).click();
   await expect(page.getByTestId("media-fold")).toContainText("Media (2)");
   await page.getByTestId("media-fold").click();

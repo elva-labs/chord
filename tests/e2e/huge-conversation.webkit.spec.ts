@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PROJECT, installFakeCore, startNew } from "./fake";
+import { PROJECT, installFakeCore, startNew, openEarlier } from "./fake";
 import { longHistory } from "./longHistory";
 
 // A conversation resumed with the history of one a session kept for days,
@@ -42,6 +42,7 @@ async function openHuge(page: Page) {
   );
   await page.goto("/");
   await page.evaluate(`window.__integrated.transcript("${PAST}", (${longHistory})({ start: ${now - 4 * 24 * 3_600_000} }))`);
+  await openEarlier(page);
   await page.getByTestId("past-session").click();
   await expect(page.locator(`${HUGE} [data-testid='run-began']`)).toBeVisible();
   await expect(page.locator(`${HUGE} [data-testid='earlier-reading']`)).toHaveCount(0);

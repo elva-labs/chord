@@ -5436,3 +5436,12 @@ export async function beginTurn(page: Page, sessionId = "session-1") {
   );
   await expect(page.locator(".session .dot.working")).toHaveCount(1);
 }
+
+/** Opens the Earlier fold of the first project that has one, where its past
+    sessions stand. */
+export async function openEarlier(page: Page) {
+  const fold = page.getByTestId("earlier-fold").first();
+  await expect(fold).toHaveAttribute("aria-expanded", /true|false/);
+  if ((await fold.getAttribute("aria-expanded")) === "false") await fold.click();
+  await expect(fold).toHaveAttribute("aria-expanded", "true");
+}

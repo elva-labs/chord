@@ -22,15 +22,23 @@ import { isChatsFolder } from "$lib/chats.svelte";
  * or had a session started or picked in it, and for a project the window
  * has no such record of, when one of its own transcripts was last written.
  * What the agents do keeps a project out of Inactive and never moves it.
+ * The projects are put in that order as the window starts and when the user
+ * picks the sort. Between those each keeps its place, whatever is used.
  */
 
 const USED_KEY = "chord.used";
 const FOLDS_KEY = "chord.foldedProjects";
 const FILED_KEY = "chord.filed";
+const EARLIER_KEY = "chord.openedEarlier";
 
 export const projects = $state({
   /** Paths of folded headers, independent of the Inactive list. */
   folded: [] as string[],
+  /** Paths of the projects whose Earlier fold is open. Kept between runs. */
+  earlierOpen: [] as string[],
+  /** When each project was last on screen in this run, by path. Leaving one
+      does not fold it under Inactive before the span is over. */
+  shown: {} as Record<string, number>,
   /** When each project was last brought forward, in milliseconds, by
       path. Kept between runs. */
   used: {} as Record<string, number>,
@@ -73,6 +81,7 @@ export function adoptInactiveAfter(value: unknown) {
 export function setInactiveAfter(value: InactiveAfter) {
   if (projects.inactiveAfter === value) return;
   projects.inactiveAfter = value;
+  projects.shown = {};
   persist({ inactiveAfter: value });
 }
 
@@ -88,20 +97,42 @@ export function foldProjects(paths: string[], folded: boolean) {
   }
   if (next.size === projects.folded.length) return;
   projects.folded = [...next];
+  saveFolds(FOLDS_KEY, projects.folded);
+}
+
+function saveFolds(key: string, paths: string[]) {
   try {
-    windowStorage.setItem(FOLDS_KEY, JSON.stringify(projects.folded));
+    windowStorage.setItem(key, JSON.stringify(paths));
   } catch {
     // The folds still hold for this run.
   }
 }
 
-/** Reveal the row where it hangs, including a starter in another project. */
-export function revealSession(session: Session, markUsed = true) {
+export function earlierOpen(path: string): boolean {
+  return projects.earlierOpen.includes(path);
+}
+
+export function openEarlier(path: string, open: boolean) {
+  if (open === earlierOpen(path)) return;
+  projects.earlierOpen = open
+    ? [...projects.earlierOpen, path]
+    : projects.earlierOpen.filter((other) => other !== path);
+  saveFolds(EARLIER_KEY, projects.earlierOpen);
+}
+
+/** The project is on screen. */
+export function wasShown(path: string, now = Date.now()) {
+  projects.shown[path] = now;
+}
+
+/** Opens what a row the user just made stands under: its project, and its
+    starter where it hangs under one. */
+export function showNewRow(session: Session) {
   const parent = drawing.parentOf(session);
   if (parent && isStartedFolded(parent)) setStartedFolded(parent, false);
   const path = parent?.project ?? session.project;
-  if (markUsed) touch(path);
-  else foldProjects([path], false);
+  touch(path);
+  foldProjects([path], false);
 }
 
 /** The user brought the project forward, or started or picked a session
@@ -111,7 +142,6 @@ export function revealSession(session: Session, markUsed = true) {
 export function touch(path: string, now = Date.now()) {
   // The chats folder is never a project, so it is never used as one.
   if (isChatsFolder(path)) return;
-  foldProjects([path], false);
   projects.used[path] = now;
   save(USED_KEY, projects.used);
 }
@@ -129,6 +159,9 @@ export function file(path: string, now = Date.now()) {
 export function forgetProject(path: string) {
   editStarts({ forget: path });
   foldProjects([path], false);
+  openEarlier(path, false);
+  delete projects.shown[path];
+  closing.add(path);
   if (path in projects.used) {
     delete projects.used[path];
     save(USED_KEY, projects.used);
@@ -150,15 +183,20 @@ function save(key: string, times: Record<string, number>) {
 /** What is remembered between runs. A corrupt entry reads as nothing
     remembered. */
 export function loadUsed() {
-  projects.folded = [];
-  try {
-    const paths: unknown = JSON.parse(windowStorage.getItem(FOLDS_KEY) ?? "[]");
-    if (Array.isArray(paths)) projects.folded = [...new Set(paths.filter(path => typeof path === "string"))];
-  } catch {
-    // An unreadable list leaves the projects open.
-  }
+  projects.folded = loadFolds(FOLDS_KEY);
+  projects.earlierOpen = loadFolds(EARLIER_KEY);
   projects.used = load(USED_KEY) ?? projects.used;
   projects.filed = load(FILED_KEY) ?? projects.filed;
+}
+
+/** An unreadable list reads as none. */
+function loadFolds(key: string): string[] {
+  try {
+    const paths: unknown = JSON.parse(windowStorage.getItem(key) ?? "[]");
+    return Array.isArray(paths) ? [...new Set(paths.filter((path) => typeof path === "string"))] : [];
+  } catch {
+    return [];
+  }
 }
 
 function load(key: string): Record<string, number> | null {
@@ -336,8 +374,8 @@ export function holdsFiled(path: string): boolean {
 }
 
 /** Whether a project is active: a session drawn under it is live or
-    waiting for the user, it is the one on screen, or something happened
-    in it within the span, and since it was filed if it was. Once filed, a
+    waiting for the user, it is on screen, or it was there or something
+    happened in it within the span, and since it was filed if it was. Once filed, a
     session keeps it active only while it is not at rest. With the span
     set to never, every project not filed since its last activity is. */
 export function isActive(
@@ -359,7 +397,8 @@ export function isActive(
     (choice) => choice.choice === projects.inactiveAfter,
   )?.ms;
   if (span === null || span === undefined) return true;
-  return at !== null && now - at <= span;
+  const latest = Math.max(at ?? -Infinity, projects.shown[path] ?? -Infinity);
+  return now - latest <= span;
 }
 
 /** The projects in the order chosen: the latest used first, the ones
@@ -378,6 +417,41 @@ export function sortProjects(paths: string[], sort: ProjectSort, started?: Map<s
     const byName = name(a).localeCompare(name(b));
     return byName !== 0 ? byName : a.localeCompare(b);
   });
+}
+
+/** What each project is ordered by in the list by last use: when it was
+    last used as it was first drawn. Not kept, so a start orders afresh. */
+const places = new Map<string, number>();
+/** Projects closed since the places were last worked out. */
+const closing = new Set<string>();
+const sorting = $state({ asked: 0 });
+
+/** The user picked the sort: the projects are put in order again. */
+export function orderAgain() {
+  places.clear();
+  sorting.asked += 1;
+}
+
+/** The place of each project drawn, the higher the earlier in the list.
+    `used` says when each was last used, 0 while nothing does, and `read`
+    whether all that could say so has been read. The projects in `last` go
+    after every one in `active`, in their order. */
+export function placesOf(
+  used: Map<string, number>,
+  read: (path: string) => boolean,
+  active: string[],
+  last: string[],
+): Map<string, number> {
+  void sorting.asked;
+  for (const path of closing) if (!used.has(path)) places.delete(path);
+  closing.clear();
+  for (const [path, at] of used) if (!places.has(path) && (at > 0 || read(path))) places.set(path, at);
+  if (last.length > 0) {
+    const others = active.filter((path) => !last.includes(path)).map((path) => places.get(path) ?? 0);
+    const foot = Math.min(...others, 0);
+    last.forEach((path, at) => places.set(path, foot - 1 - at));
+  }
+  return new Map([...used.keys()].map((path) => [path, places.get(path) ?? -Infinity]));
 }
 
 /** How often an inactive project's history is read again while the
@@ -455,6 +529,10 @@ export function steady(shown: string[], next: string[]): string[] {
 /** Test seam. */
 export function resetProjects() {
   projects.folded = [];
+  projects.earlierOpen = [];
+  projects.shown = {};
+  places.clear();
+  closing.clear();
   projects.used = {};
   projects.filed = {};
   projects.inactiveAfter = "week";

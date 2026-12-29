@@ -242,6 +242,7 @@ test("a remote project can be filed and woken before starting a session here", a
   await page.getByTestId("inactive-fold").click();
   await expect(page.getByTestId("inactive-project")).toContainText("harbor-map");
   await page.getByTestId("inactive-project").click();
+  await page.mouse.move(1000, 400);
   await expect(rows(page)).toContainText("Nightly import");
   await page.getByTestId("project-head").click({ button: "right" });
   await expect(page.getByTestId("project-menu-disconnect")).toBeVisible();

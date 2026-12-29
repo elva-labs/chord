@@ -270,15 +270,19 @@ export function finishedBy(starter: Session | HistoryEntry): FinishedChild[] {
   return token ? finished.get(token) ?? [] : [];
 }
 
+/** Whether nothing was said or done in a session since it was resumed. */
+const onlyResumed = (session: Session) =>
+  session.resumedFrom !== null && session.turns === 0 && session.prompt === null && !session.working && !isAsking(session);
+
 /** Whether a started session was put away under its starter's Done: it is
-    moved away, has nothing to do, and neither it nor a session it started
+    moved away, has nothing to do or was only opened from there, and neither it nor a session it started
     asks or is unread. */
 export function isPutAway(session: Session): boolean {
   const asks = (row: Session) => row.unread || row.needs !== null || isAsking(row);
   return (
     inEarlier(session, knownActive(session) ?? 0) &&
     parentOf(session) !== null &&
-    isDone(session) &&
+    (isDone(session) || onlyResumed(session)) &&
     !asks(session) &&
     !childrenOf(session).some(asks)
   );

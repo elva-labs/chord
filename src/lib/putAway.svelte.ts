@@ -16,8 +16,9 @@ import { activeAt, needs, running, type Listed } from "$lib/machineGroups";
 import { movedAwayOf, movedHost } from "$lib/movedAway.svelte";
 import { childrenOf, isAsking, isDone, isPutAway, parentOf } from "$lib/orchestrator.svelte";
 import { hostOf } from "$lib/remotePath";
-import { seenPlace } from "$lib/seen.svelte";
-import { isLive, isStopping, knownActive, readForNow, removedHere, rowStarter, sessions, type Session } from "$lib/sessions.svelte";
+import { seenPlace, usedOnScreen } from "$lib/seen.svelte";
+import { isLive, isStopping, knownActive, lastActive, readForNow, removedHere, rowStarter, sessions, type Session } from "$lib/sessions.svelte";
+import { openedWith } from "$lib/workspace.svelte";
 
 /** Whether a session is unread or waits on the user. */
 export function asksForUser(session: Session): boolean {
@@ -42,6 +43,7 @@ export function goesToDone(session: Session): boolean {
     back what brings it back just as it was. Doing so counts as having read
     it, and the sessions it started with it. Nothing stops. */
 export function setAside(session: Session): () => void {
+  delete cameOut[session.token];
   const seen = seenPlace(session.token);
   const unread = [session, ...childrenOf(session)].filter((row) => row.unread).map((row) => ({ row, back: readForNow(row.key) }));
   moveToEarlier(session);
@@ -54,6 +56,43 @@ export function setAside(session: Session): () => void {
       if (hostOf(row.project)) void core().sessionsHeldUnread(row.project, row.token).catch(() => {});
     }
   };
+}
+
+/** Rows opened while nothing ran behind them, with when each was last
+    active then, and whether it stood because it called for the user. By row
+    key, or by token for one its machine lists. */
+const opened = $state<Record<string, { at: number; stands: boolean }>>({});
+
+/** The user opens a session, which leaves its row where it is drawn. It
+    stays in Earlier. One that came out because it or one it started called
+    for the user stays out, though it is read now. To be called before the
+    session is read and before its agent starts. */
+export function opening(session: Session) {
+  for (const row of [session, parentOf(session)]) {
+    if (row === null || !inEarlier(row, knownActive(row) ?? 0)) continue;
+    if (!isPutAway(row) && !standsInEarlier(row, childrenOf(row))) takeFromEarlier(row);
+  }
+  if (session.status === "dormant") opened[session.key] = { at: lastActive(session), stands: asksForUser(session) };
+  usedOnScreen(session.token);
+}
+
+openedWith(opening);
+
+/** Sessions a machine lists in Earlier that called for the user and were
+    then opened, by token. Each stands out of it until it is put away. */
+const cameOut = $state<Record<string, true>>({});
+
+/** The same of a session on another machine. */
+export function openingListed(item: Listed) {
+  if (item.row.earlier && (needs(item.row) || item.children.some(({ row }) => needs(row)))) cameOut[item.row.token] = true;
+  if (!running(item.row)) opened[item.row.token] = { at: activeAt(item.row), stands: needs(item.row) };
+}
+
+/** Whether a row that was at rest was opened and nothing was said or done
+    in it since, and then whether it stood for calling the user. */
+export function onlyOpened(session: Pick<Session, "key" | "token"> | { key?: undefined; token: string }, at: number) {
+  const then = (session.key === undefined ? undefined : opened[session.key]) ?? opened[session.token];
+  return then !== undefined && at <= then.at ? then : null;
 }
 
 /** A read failure stays listed but lets its row and starter fold. */
@@ -116,7 +155,7 @@ export function standsInEarlier(session: Session, kids: Session[]): boolean {
     it where it `held` one. What a live one asks counts before the
     machine's list says it. */
 export function listedInEarlier(item: Listed, held: Session | undefined): boolean {
-  const moved = item.row.earlier === true || (held !== undefined && inEarlier(held, activeAt(item.row)));
+  const moved = (item.row.earlier === true && !cameOut[item.row.token]) || (held !== undefined && inEarlier(held, activeAt(item.row)));
   const asks = held !== undefined && isLive(held) && [held, ...childrenOf(held)].some(asksForUser);
   return moved && !asks && !needs(item.row) && !item.children.some(({ row }) => needs(row));
 }

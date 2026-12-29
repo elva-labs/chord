@@ -17,22 +17,26 @@ vi.mock("$lib/core", () => ({
 }));
 
 import {
+  QUIET_EVERY,
   adoptInactiveAfter,
+  earlierOpen,
   file,
   foldProjects,
   forgetProject,
-  projectFolded,
+  historyDue,
   holdings,
   holdsActive,
   holdsFiled,
   inactiveAfterSettings,
-  historyDue,
   isActive,
   lastActive,
   lastUsed,
   loadUsed,
+  openEarlier,
+  orderAgain,
+  placesOf,
+  projectFolded,
   projects,
-  QUIET_EVERY,
   readQuietNext,
   resetProjects,
   setInactiveAfter,
@@ -40,6 +44,7 @@ import {
   splitProjects,
   steady,
   touch,
+  wasShown,
 } from "$lib/projects.svelte";
 import { isStartedFolded, setStartedFolded } from "$lib/startedFolds.svelte";
 import { adoptStartAsk, resetStartAsk, startAsk } from "$lib/startAsk.svelte";
@@ -104,7 +109,7 @@ it("remembers folds by full path independently of use and forgets closed project
   expect(projectFolded("/a")).toBe(false);
   expect(projectFolded(remote)).toBe(true);
   touch(remote);
-  expect(projectFolded(remote)).toBe(false);
+  expect(projectFolded(remote)).toBe(true);
 });
 
 describe("last used", () => {
@@ -610,8 +615,8 @@ describe("a session hanging under its starter", () => {
     foldProjects(["/here", "/there"], true);
     setStartedFolded(starter, true);
     goTo(kid.key);
-    expect(isStartedFolded(starter)).toBe(false);
-    expect(projectFolded("/here")).toBe(false);
+    expect(isStartedFolded(starter)).toBe(true);
+    expect(projectFolded("/here")).toBe(true);
     expect(projectFolded("/there")).toBe(true);
     expect(workspace.active).toBe("/there");
     expect(sessions.active).toBe(kid.key);
@@ -821,4 +826,59 @@ describe("what a row says", () => {
   it("counts the folded tail on one quiet line", () => {
     expect(earlierLabel(26)).toBe("Earlier · 26");
   });
+});
+
+describe("places", () => {
+  const read = () => true;
+  const order = (places: Map<string, number>) => [...places.keys()].sort((a, b) => places.get(b)! - places.get(a)!);
+
+  it("keeps the place each project was given first, until the sort is picked again", () => {
+    orderAgain();
+    expect(order(placesOf(new Map([["/a", 2], ["/b", 1]]), read, ["/a", "/b"], []))).toEqual(["/a", "/b"]);
+    const later = new Map([["/a", 2], ["/b", 9], ["/new", 10]]);
+    expect(order(placesOf(later, read, [...later.keys()], []))).toEqual(["/new", "/a", "/b"]);
+    orderAgain();
+    expect(order(placesOf(later, read, [...later.keys()], []))).toEqual(["/new", "/b", "/a"]);
+  });
+
+  it("gives no place to a project before what dates it is read", () => {
+    orderAgain();
+    placesOf(new Map([["/a", 0], ["/b", 5]]), () => false, ["/b"], []);
+    expect(order(placesOf(new Map([["/a", 9], ["/b", 5]]), read, ["/a", "/b"], []))).toEqual(["/a", "/b"]);
+  });
+
+  it("puts one back from Inactive after the others, and one closed and opened again on top", () => {
+    orderAgain();
+    const used = new Map([["/a", 3], ["/b", 2], ["/c", 1]]);
+    placesOf(used, read, ["/b", "/c"], []);
+    used.set("/a", 8);
+    expect(order(placesOf(used, read, ["/a", "/b", "/c"], ["/a"]))).toEqual(["/b", "/c", "/a"]);
+    expect(order(placesOf(used, read, ["/a", "/b", "/c"], []))).toEqual(["/b", "/c", "/a"]);
+    forgetProject("/a");
+    placesOf(new Map([["/b", 2], ["/c", 1]]), read, ["/b", "/c"], []);
+    expect(order(placesOf(used, read, ["/a", "/b", "/c"], []))).toEqual(["/a", "/b", "/c"]);
+  });
+});
+
+it("remembers which Earlier folds are open, and forgets a closed project's", () => {
+  openEarlier("/a", true);
+  openEarlier("/b", true);
+  openEarlier("/b", false);
+  resetProjects();
+  loadUsed();
+  expect(earlierOpen("/a")).toBe(true);
+  expect(earlierOpen("/b")).toBe(false);
+  forgetProject("/a");
+  loadUsed();
+  expect(earlierOpen("/a")).toBe(false);
+});
+
+it("keeps a project that was on screen active for the span, or until that changes", () => {
+  sessions.history["/old"] = [];
+  expect(isActive("/old", null)).toBe(false);
+  wasShown("/old");
+  expect(isActive("/old", null)).toBe(true);
+  expect(isActive("/old", null, Date.now() + 8 * DAY)).toBe(false);
+  setInactiveAfter("day");
+  expect(isActive("/old", null)).toBe(false);
 });

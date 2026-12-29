@@ -1,0 +1,165 @@
+import { expect, test, type Page } from "@playwright/test";
+import { NO_WORKFLOW, PROJECT, installFakeCore } from "./fake";
+
+/**
+ * Looking moves nothing in the sessions list: opening a session, a past one
+ * or a project leaves every row and every fold where it is. Work moves a
+ * session up inside its project, once the pointer has left the list.
+ */
+
+const TIDE = "/home/ada/dev/tide-api";
+const FIELD = "/home/ada/dev/field-notes";
+const HOUR = 3600;
+const DAY = 24 * HOUR;
+
+const pane = (page: Page) => page.locator("section[data-pane='sessions']");
+const head = (page: Page, path: string) => page.locator(`[data-row="project:${path}"]`);
+const section = (page: Page, path: string) => page.getByTestId("project-section").filter({ has: head(page, path) });
+const row = (page: Page, name: string) => pane(page).locator("[data-row^='session:'], [data-row^='past:']").filter({ hasText: name });
+const leaveList = (page: Page) => page.mouse.move(1000, 400);
+
+/** Two rows left open in each of the first two projects, two past sessions
+    under each, and a third project with only past ones. */
+async function open(page: Page, settings: Record<string, unknown> = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  const one = (id: string, title: string, age: number) => ({ id, title, modified: now - age, size: 100 });
+  const here = [
+    one("map-1", "Split the settings page", 60), one("map-2", "Trim the test run", 2 * HOUR),
+    one("map-3", "Draw the harbor chart", 3 * DAY), one("map-4", "Read the tide tables", 5 * DAY),
+  ];
+  const past = {
+    [TIDE]: [
+      one("tide-1", "Change the port of the API", HOUR), one("tide-2", "Cache the forecast", 5 * HOUR),
+      one("tide-3", "Name the stations", 2 * DAY), one("tide-4", "Drop the old endpoint", 6 * DAY),
+    ],
+    [FIELD]: [one("field-1", "Sort the notes by day", DAY), one("field-2", "Import the photographs", 4 * DAY)],
+  };
+  await installFakeCore(page, {
+    open: [PROJECT, TIDE, FIELD],
+    settings: { ...NO_WORKFLOW, ...settings },
+    transcripts: here,
+    used: { [PROJECT]: 60_000, [TIDE]: HOUR * 1000, [FIELD]: DAY * 1000 },
+  });
+  await page.addInitScript(
+    ({ PROJECT, TIDE, FIELD, past }) => {
+      localStorage.setItem("fake.past", JSON.stringify(past));
+      if (localStorage.getItem("chord.open") !== null) return;
+      const ids = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => `${prefix}-${i + 1}`);
+      localStorage.setItem("chord.mine", JSON.stringify({ [PROJECT]: ids("map", 4), [TIDE]: ids("tide", 4), [FIELD]: ids("field", 2) }));
+      localStorage.setItem("chord.open", JSON.stringify({
+        open: [[PROJECT, "map-1"], [PROJECT, "map-2"], [TIDE, "tide-1"], [TIDE, "tide-2"]]
+          .map(([project, id]) => ({ project, id, agent: "claude-code", startIn: null, model: null })),
+        active: "map-1",
+      }));
+    },
+    { PROJECT, TIDE, FIELD, past },
+  );
+  await page.goto("/");
+  await expect(page.getByTestId("status-bar")).toHaveAttribute("data-state", "running");
+  await expect(section(page, PROJECT).getByTestId("earlier-fold")).toHaveText("Earlier · 2");
+  await expect(section(page, TIDE).getByTestId("earlier-fold")).toHaveText("Earlier · 2");
+  await expect(section(page, FIELD).getByTestId("earlier-fold")).toHaveText("Earlier · 2");
+}
+
+/** Where every name in the list stands, once nothing in it is moving. */
+async function places(page: Page) {
+  await expect.poll(() => pane(page).evaluate(el => el.getAnimations({ subtree: true })
+    .filter(motion => motion.playState === "running" && motion.effect?.getTiming().iterations !== Infinity).length)).toBe(0);
+  return pane(page).locator(".tree [data-row]").evaluateAll(rows => rows.map(row => [
+    row.querySelector(".label, .name, .fold-text")?.textContent?.trim(),
+    Math.round(row.getBoundingClientRect().y * 2) / 2,
+  ]));
+}
+
+test("opening sessions, past sessions and projects moves nothing", async ({ page }) => {
+  await open(page);
+  for (const path of [PROJECT, TIDE, FIELD]) await section(page, path).getByTestId("earlier-fold").click();
+  await leaveList(page);
+  const before = await places(page);
+  const picks = [
+    ["Change the port", TIDE], ["Cache the forecast", TIDE], ["Drop the old endpoint", TIDE],
+    ["Import the photographs", FIELD], ["Read the tide", PROJECT], ["Split the settings", PROJECT],
+  ];
+  for (const [name, project] of picks) {
+    await row(page, name).locator(".label").click();
+    await expect(row(page, name)).toHaveClass(/\bon\b/);
+    await expect(pane(page).locator(".session.on")).toHaveCount(1);
+    await expect(page.getByTestId("status-bar")).toHaveAttribute("data-state", "running");
+    expect(await places(page), `after ${name}`).toEqual(before);
+    // Its project is in front, with no mark while the row is in sight.
+    await expect(section(page, project).locator(".project")).toHaveClass(/\bon\b/);
+    await expect(pane(page).locator(".marked")).toHaveCount(0);
+    await leaveList(page);
+    expect(await places(page), `away from ${name}`).toEqual(before);
+  }
+  await head(page, TIDE).locator(".name").click();
+  await expect(head(page, TIDE)).toHaveClass(/\bmarked\b/);
+  await leaveList(page);
+  expect(await places(page)).toEqual(before);
+});
+
+test("the keyboard opens rows without moving them", async ({ page }) => {
+  await open(page);
+  const before = await places(page);
+  await pane(page).getByTestId("sessions-nav").focus();
+  const cursor = pane(page).locator(".cursor");
+  for (let step = 0; step < 20 && !(await cursor.textContent())?.includes("Cache the forecast"); step += 1)
+    await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(row(page, "Cache the forecast")).toHaveClass(/\bon\b/);
+  expect(await places(page)).toEqual(before);
+});
+
+test("work moves a session up inside its project once the pointer has left", async ({ page }) => {
+  await open(page);
+  await section(page, TIDE).getByTestId("earlier-fold").click();
+  await row(page, "Name the stations").locator(".label").click();
+  await expect(page.getByTestId("status-bar")).toHaveAttribute("data-state", "running");
+  const before = await places(page);
+  const heads = () => pane(page).locator("[data-row^='project:'] .name").allTextContents();
+  const order = await heads();
+  await page.evaluate(() => (window as unknown as { __sessionEvent: (event: unknown) => void })
+    .__sessionEvent({ sessionId: "tide-3", kind: "prompt" }));
+  await expect(row(page, "Name the stations").locator(".dot.working")).toHaveCount(1);
+  expect((await places(page)).map(([name]) => name)).toEqual(before.map(([name]) => name));
+  await leaveList(page);
+  await expect(section(page, TIDE).locator("[data-row^='session:'] .label").first()).toHaveText("Name the stations");
+  await expect(section(page, TIDE).getByTestId("earlier-fold")).toHaveText("Earlier · 1");
+  expect(await heads()).toEqual(order);
+});
+
+test("a session picked behind a fold marks its project, and Earlier stays as it was left", async ({ page }) => {
+  await open(page);
+  const before = await places(page);
+  await page.keyboard.press("ControlOrMeta+p");
+  await page.getByTestId("palette-field").fill("Drop the old");
+  await expect(page.getByTestId("palette-row")).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  await expect(head(page, TIDE)).toHaveClass(/\bmarked\b/);
+  await expect(head(page, TIDE).locator(".project-row")).toHaveAttribute("aria-current", "true");
+  await expect(pane(page).locator(".marked")).toHaveCount(1);
+  await expect(pane(page).locator(".session.on")).toHaveCount(0);
+  expect(await places(page)).toEqual(before);
+
+  await section(page, TIDE).getByTestId("earlier-fold").click();
+  await expect(row(page, "Drop the old")).toHaveClass(/\bon\b/);
+  await expect(pane(page).locator(".marked")).toHaveCount(0);
+  await page.reload();
+  await expect(section(page, TIDE).getByTestId("earlier-fold")).toHaveAttribute("aria-expanded", "true");
+  await expect(section(page, PROJECT).getByTestId("earlier-fold")).toHaveAttribute("aria-expanded", "false");
+  // The project used last is on top from the next start.
+  await expect(pane(page).locator("[data-row^='project:']").first()).toContainText("tide-api");
+});
+
+test("the list scrolls to a session picked elsewhere", async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 320 });
+  await open(page);
+  await section(page, TIDE).getByTestId("earlier-fold").click();
+  await pane(page).locator(".tree").evaluate(el => (el.scrollTop = 0));
+  await leaveList(page);
+  await page.keyboard.press("ControlOrMeta+p");
+  await page.getByTestId("palette-field").fill("Cache the forecast");
+  await page.keyboard.press("Enter");
+  await expect(row(page, "Cache the forecast")).toHaveClass(/\bon\b/);
+  await expect(row(page, "Cache the forecast")).toBeInViewport({ ratio: 1 });
+});

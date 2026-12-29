@@ -306,7 +306,7 @@ describe("go to", () => {
     const found = goToItems("two").find((item) => item.kind === "session")!;
     const picked = pickItem(found);
     if (picked.type === "close") picked.then?.();
-    expect(inEarlier(two, two.activeAt!)).toBe(false);
+    expect(inEarlier(two, two.activeAt!)).toBe(true);
     select(one.key);
     cameOnScreen(one.token);
     expect(goToItems("")[0]).toMatchObject({ group: "Last seen", session: { key: two.key } });
