@@ -387,7 +387,7 @@
       return {
         text: quiet > 0 && running?.id === id ? `Running, nothing new for ${quiet} min` : "Running", dot: true,
         ...(quiet > 0 && running?.id === id ? { more: `If it waits for somebody, that is on ${place}.` } : {}),
-        acts: talk?.run ? [{ label: "Stop", name: `Stop ${text}`, testid: "stop-command", run: () => void talk?.endCommand(id, true) }] : [],
+        acts: talk?.run && reachable ? [{ label: "Stop", name: `Stop ${text}`, testid: "stop-command", run: () => void talk?.endCommand(id, true) }] : [],
       };
     }
     if (state === "queued") {
@@ -395,7 +395,7 @@
       if (ending) return { text: "Taking back" };
       return {
         text: "Waiting for the agent to finish what it is doing",
-        acts: [{ label: "Take back", name: `Take back ${text}`, testid: "take-back-command", run: () => void talk?.endCommand(id, false) }],
+        acts: !reachable ? [] : [{ label: "Take back", name: `Take back ${text}`, testid: "take-back-command", run: () => void talk?.endCommand(id, false) }],
       };
     }
     return null;
