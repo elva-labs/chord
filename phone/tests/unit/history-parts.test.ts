@@ -252,3 +252,98 @@ test("a fresh run with no transcript yet marks where the previous history ends",
   expect(talk.conversation.wentOn).toBe(true);
   expect(talk.conversation.began?.after).toBe(talk.conversation.entries.at(-1)?.key);
 });
+
+function turns(start: number, end: number, scope: string): ReadHistory {
+  const pages = Array.from({ length: end - start }, (_, i) => part(start + i));
+  const items = pages.flatMap(page => page.items.map(item => ({ ...item, scope })));
+  const ids = pages.flatMap(page => page.part!.ids);
+  return { items, cut: start > 0, part: { head: "d", ids, keys: ids, edges: ids.map(id => id.endsWith(":0")),
+    before: start > 0, after: false, missing: false, shortened: false } };
+}
+
+function repaired(deleted = false) {
+  const { fake, talk } = setup();
+  let saved = joinHistory(turns(48, 64, "d"), turns(0, 16, "a"), "before");
+  fake.phone.historyCache = async (_, __, history) => {
+    if (history) saved = structuredClone(history);
+    return saved;
+  };
+  const requests: string[] = [];
+  fake.answerCall("integrated_history", ({ part }) => {
+    const { before, after } = part as { before?: string; after?: string };
+    requests.push((before ?? after)!);
+    if (!before) {
+      const delta = turns(64, 65, "d");
+      delta.part!.chain = ["d", "c", "b", "a"];
+      return delta;
+    }
+    if (deleted) return turns(0, 16, "a");
+    const end = Number(before.split(":")[0]);
+    const page = turns(end - 8, end, end > 32 ? "c" : end > 16 ? "b" : "a");
+    // The first page of C starts inside the oldest turn on that page.
+    if (end === 48 || end === 40) {
+      const source = turns(32, 48, "c");
+      const range = end === 48 ? [34] : [0, 34];
+      page.items = source.items.slice(...range);
+      for (const key of ["ids", "edges", "keys"] as const) {
+        Object.assign(page.part!, { [key]: source.part![key]!.slice(...range) });
+      }
+    }
+    return page;
+  });
+  return { fake, talk, requests, saved: () => saved };
+}
+
+test("a repaired A to D gap keeps the tail and pages C, B and A through a split reply", async () => {
+  const { talk, requests, saved } = repaired();
+  await talk.open();
+  expect(requests).toEqual(["63:3"]);
+  expect(talk.hasEarlier).toBe(true);
+  expect(questions(talk)[0]).toBe("Question 48");
+  for (let i = 0; i < 6; i++) await talk.earlier();
+  expect(requests).toEqual(["63:3", "48:0", "40:2", "32:0", "24:0", "16:0", "8:0"]);
+  expect(talk.hasEarlier).toBe(false);
+  const words = talk.conversation.entries.flatMap(entry => {
+    if (entry.kind === "user") return [talk.conversation.messages[entry.message].text];
+    if (entry.kind === "agent") return entry.parts.flatMap(part => part.kind === "text" ? [part.text] : []);
+    return [];
+  });
+  expect(words).toEqual(Array.from({ length: 65 }, (_, i) => ["Question " + i, "Answer " + i]).flat());
+  await talk.close();
+  expect(saved().part!.ids).toEqual(turns(0, 65, "d").part!.ids);
+});
+
+test("hiding saves just the newer side and ordinary paging works on return", async () => {
+  const { talk, saved, requests } = repaired();
+  const visibility = vi.spyOn(document, "visibilityState", "get");
+  try {
+    await talk.open();
+    const paging = talk.earlier();
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await paging;
+    await talk.earlier();
+    expect(requests).toEqual(["63:3", "48:0"]);
+    expect(saved().part).toMatchObject(turns(48, 65, "d").part!);
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await talk.retry();
+    await talk.earlier();
+    expect(requests.at(-1)).toBe("40:2");
+    expect(questions(talk)[0]).toBe("Question 32");
+  } finally { visibility.mockRestore(); }
+});
+
+test("paging across deleted transcripts remembers the crossing after reopening", async () => {
+  const { fake, talk, requests } = repaired(true);
+  await talk.open();
+  expect(talk.hasEarlier).toBe(true);
+  await talk.earlier();
+  await talk.close();
+  const again = new Talk(fake.phone, "m", "s");
+  talks.push(again);
+  await again.open();
+  expect(questions(again)[0]).toBe("Question 0");
+  expect(again.hasEarlier).toBe(false);
+  expect(requests).toEqual(["63:3", "48:0", "64:3"]);
+});

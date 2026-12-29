@@ -33,6 +33,7 @@ harness_models
 harness_profiles
 hello
 history_images
+history_lineage
 home
 hook_install
 hook_status

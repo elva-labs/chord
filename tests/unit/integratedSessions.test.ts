@@ -478,6 +478,35 @@ describe("a row at rest whose conversation went cold and large", () => {
     expect(sentTexts()).toEqual(["BRIEFING\n\nFirst", "Next"]);
   });
 
+  it.each(["known", "early", "late", "stale", "reattach"])("links a phone start C to B while the window holds B from A (%s ready)", async (order) => {
+    fake.keepsBriefings = true;
+    const { key, handle, from: a, session } = await wentCold();
+    const b = session.id!;
+    fake.send(handle, "11111111-1111-4111-8111-111111111111", "Second");
+    fake.turn(handle, "Done");
+    fake.end(handle, true);
+    await settled();
+    fake.holdReady = order === "late";
+    const next = fake.start({ project: PROJECT, agent: session.agent, token: session.token,
+      briefing: { from: b, context: null, briefing: "From B", spoken: false } });
+    const c = next.sessionId!;
+    const sendPhone = () => fake.send(next.id, "22222222-2222-4222-8222-222222222222", "From phone");
+    if (order !== "late") sendPhone();
+    await settled();
+    const reported = order === "known" ? c : order === "stale" ? b : null;
+    const attached = order === "reattach" ? reattach(key, next.id) : followHeldRun(session, next.id, reported);
+    expect(await attached).toBe("up");
+    if (order === "late") {
+      fake.ready(next.id);
+      sendPhone();
+      await settled();
+    }
+    expect(byKey(key)?.id).toBe(c);
+    expect(wentOn(key)).toMatchObject({ from: b, id: c });
+    expect(lineage()).toMatchObject({ [b]: a, [c]: b });
+    expect(going.took[c]).toBe(b);
+  });
+
   it("a reload takes the core's receipt over the window copy left before a phone send", async () => {
     fake.keepsBriefings = true;
     const { key, handle } = await wentCold();

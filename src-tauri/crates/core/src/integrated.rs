@@ -3483,6 +3483,7 @@ struct Machine {
     taken: Option<Arc<Taken>>,
     /// The conversation it was launched in, where that has its id already.
     launched: Option<String>,
+    origin: Option<(Arc<crate::session_store::SessionStore>, String)>,
 }
 
 /// A message of the user's on its way to the agent.
@@ -3497,6 +3498,17 @@ struct Wrote {
 }
 
 impl Machine {
+    fn link_briefing(&mut self, id: &str) {
+        if let (Some((store, project)), Some((_, token)), Some(state)) =
+            (self.origin.take(), &self.run, &self.briefing)
+        {
+            if let Err(error) = store.link_briefing(id, &state.from, None, Some((token, &project)))
+            {
+                eprintln!("chord: {error}");
+            }
+        }
+    }
+
     fn keep_briefing(&self) {
         if let (Some((home, token)), Some(state), Some(id)) = (
             &self.run,
@@ -3690,6 +3702,7 @@ impl Machine {
             sent: HashMap::new(),
             taken: None,
             launched: None,
+            origin: None,
         }
     }
 
@@ -4001,6 +4014,7 @@ impl Live {
             if let Event::Ready { session_id, .. } = &event {
                 if let (Some((home, token)), Some(state)) = (&machine.run, &machine.briefing) {
                     crate::briefings::keep(home, token, session_id, state);
+                    machine.link_briefing(session_id);
                 }
                 if let Some(ready) = machine.ready.take() {
                     let _ = ready.send(());
@@ -5139,7 +5153,7 @@ pub fn start(
     on_end: Box<dyn FnOnce(&str) + Send>,
 ) -> Result<Started, String> {
     start_for_account(
-        sink, sessions, protocol, launch, None, false, None, on_start, on_end,
+        sink, sessions, protocol, launch, None, false, None, None, on_start, on_end,
     )
 }
 
@@ -5152,6 +5166,7 @@ pub(crate) fn start_for_account(
     review_account: Option<String>,
     slash_commands: bool,
     briefing: Option<crate::briefings::Briefing>,
+    origin: Option<(Arc<crate::session_store::SessionStore>, String)>,
     on_start: Box<dyn FnOnce(&Started) + Send>,
     on_end: Box<dyn FnOnce(&str) + Send>,
 ) -> Result<Started, String> {
@@ -5241,6 +5256,10 @@ pub(crate) fn start_for_account(
         .map(str::to_string);
     machine.slash_commands = slash_commands;
     machine.briefing = briefing;
+    machine.origin = origin;
+    if let Some(id) = launch.session {
+        machine.link_briefing(id);
+    }
     machine.keep_briefing();
     machine.shell = (!machine.driver.runs_commands()).then_some(shell);
     let live = Live::new(id.clone(), machine, Arc::clone(&outbox), lines, kill);

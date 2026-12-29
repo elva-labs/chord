@@ -4777,6 +4777,7 @@ export interface Core {
   /** What a conversation said and did before; null for an agent whose
       history the core does not read. Rejects where the agent could not
       read it, as for a thread Codex does not know. */
+  historyLineage(options: HistoryOf): Promise<string[]>;
   integratedHistory(options: IntegratedHistoryOptions): Promise<IntegratedHistory | null>;
   /** The images of a history read with its images apart, by their refs,
       in the order asked, each with its data; null for one the history no

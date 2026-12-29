@@ -115,6 +115,7 @@ mod held_moves;
 mod history_chain;
 pub mod history_part;
 mod history_picture;
+mod history_repair;
 pub mod home;
 pub mod hook;
 pub mod hub;

@@ -336,6 +336,7 @@ const tauriCore: Core = {
       ...(settings.agent === undefined ? {} : { agent: settings.agent }),
     }),
   integratedSnapshot: (id) => invoke<IntegratedSnapshot>("integrated_snapshot", { id }),
+  historyLineage: (options) => invoke<string[]>("history_lineage", { ...options }),
   integratedHistory: (options) =>
     invoke<IntegratedHistory | null>("integrated_history", { ...options }),
   historyImages: (of, refs) => invoke<(IntegratedImage | null)[]>("history_images", { ...of, refs }),
@@ -1276,6 +1277,7 @@ const detachedCore: Core = {
   },
   async usageTokens() { return {}; },
   async usageLog() {},
+  async historyLineage() { return []; },
   async goingOn() {
     return { context: null, idle: null, goesOn: false, briefing: null, missing: false };
   },

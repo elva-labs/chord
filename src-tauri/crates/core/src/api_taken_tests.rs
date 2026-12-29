@@ -28,6 +28,7 @@ static KEEPER: adapter::Description = adapter::Description {
     product: Cow::Borrowed("Keeper"),
     caps: adapter::Caps {
         integrated: true,
+        mints_own_id: true,
         commands: true,
         ..adapter::Caps::NONE
     },
@@ -162,9 +163,16 @@ impl Records for Keeper {
         _: &RecordsCtx,
         _: &Path,
         _: Option<&Path>,
-        _: &str,
+        session: &str,
         _: &crate::records::TakeUp,
     ) -> crate::going_on::GoingOn {
+        if session == "cold-b" {
+            return crate::going_on::GoingOn {
+                goes_on: true,
+                briefing: Some(crate::going_on::briefing(None, None, &[], None)),
+                ..crate::going_on::whole()
+            };
+        }
         crate::going_on::whole()
     }
 }
@@ -1332,6 +1340,66 @@ fn briefed(place: &Place, core: &Core) -> String {
         .integrated_snapshot(id)
         .is_ok_and(|s| s.ready.is_some())));
     id.into()
+}
+
+#[test]
+fn opening_a_cold_large_session_from_another_computer_resumes_the_requested_id() {
+    let place = Place::new("remote-cold");
+    let core = place.core_on("cold-b");
+    let started = core.sessions_held_resume("t-1").unwrap();
+    assert_eq!(started.session_id.as_deref(), Some("cold-b"));
+    crate::integrated::stop(&core.integrated, &started.id).unwrap();
+}
+
+#[test]
+fn phone_starts_c_from_a_briefing_without_a_window_identifying_it() {
+    let place = Place::new("phone-cold");
+    let core = place.core_on("cold-b");
+    let store = core.session_store().unwrap();
+    let identify = |id: &str, from: &str| {
+        store
+            .update(
+                &crate::session_store::Change::Continuation {
+                    id: id.into(),
+                    from: Some(from.into()),
+                    took: Some(from.into()),
+                    back: None,
+                    legacy: false,
+                    also: Default::default(),
+                },
+                None,
+            )
+            .unwrap();
+    };
+    identify("cold-b", "a");
+    let started = acting(phone(), || {
+        crate::protocol::dispatch(
+            &core,
+            "integrated_start",
+            serde_json::json!({"project":place.project,"agent":"keeper","token":"t-1",
+            "briefing":{"from":"cold-b","briefing":"The notes","spoken":false}}),
+            |_| unreachable!(),
+        )
+    })
+    .unwrap();
+    let id = started["id"].as_str().unwrap().to_owned();
+    assert!(until(|| core
+        .integrated_snapshot(&id)
+        .is_ok_and(|s| s.ready.is_some())));
+    sends(&core, &id, M1, None).unwrap();
+    assert!(until(|| state(&core, M1) == Some(State::Given)));
+    let given = place.project.join("given");
+    assert!(until(|| {
+        std::fs::read_to_string(&given).is_ok_and(|text| text.contains("The notes"))
+    }));
+    stop(&core, &id);
+    identify("c-1", "a");
+    let data = store.get().unwrap().data;
+    assert_eq!(data.continuations["cold-b"].from.as_deref(), Some("a"));
+    let c = &data.continuations["c-1"];
+    assert_eq!(c.from.as_deref(), Some("cold-b"));
+    assert_eq!(c.took, c.from);
+    assert_eq!(data.tokens["c-1"].token, "t-1");
 }
 
 #[test]

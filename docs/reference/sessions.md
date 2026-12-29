@@ -2628,7 +2628,10 @@ to start, the row fails, and a wait of its starter's says why and that
 the line sent meanwhile did not reach it.
 
 Which conversation went on from which is kept by the core with the session
-record. A past conversation is hidden only when a readable successor on
+record. When the core starts a fresh conversation from a briefing, it
+records the source as soon as the conversation has an id, even without
+a window. A window following the run takes its briefing before applying
+the id. A past conversation is hidden only when a readable successor on
 the same machine leads back to it. Missing successors and real cycles stay
 visible. Back replacements fold under the conversation that replaced them. Clean saved rows fold too; a run,
 cut turn, live handle or pty, draft, question, unread mark or later activity
@@ -2645,11 +2648,14 @@ of the newest 500 dated conversations for older versions. An older daemon
 uses the window record. When a daemon gains support, missing entries are
 handed over. Stored removals are kept and cannot be undone by this import.
 
-Transcript text is not used to recover missing links. A user can paste a
-whole briefing, including its markers and source id, into a first message.
-Such text cannot prove ancestry. Older missing links stay absent; those
-conversations can be closed by hand. Listing conversations and reopening
-rows perform no recovery reads or writes.
+When several conversations name the same predecessor, a history read
+checks up to eight links at splits along its chain. It checks the row’s own
+links before siblings, starting with the oldest split. The run’s saved briefing can
+correct a link. Where that record is absent, Chord checks the start of
+the first message in the first MiB of the Claude Code transcript or Codex
+rollout. Only a complete Chord briefing naming a conversation already on
+a branch from that predecessor can correct the link. A missing or cleared
+link stays absent. Listing sessions does no recovery work.
 
 Going on, the row starts a fresh conversation of the harness's, with the
 same row, name and token, on the same model and effort, so the notes and everything Chord

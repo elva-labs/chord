@@ -1,5 +1,5 @@
 import { cards, Files, type Presentation } from "./presentations";
-import { forThread, joinHistory, type ReadHistory } from "./historyParts";
+import { cutAtGap, forThread, joinHistory, type ReadHistory } from "./historyParts";
 import { accountPhone, connected } from "./phone";
 import { following } from "./sessions.svelte";
 /**
@@ -88,6 +88,7 @@ export class Talk {
   readonly machine: string;
   readonly token: string;
   conversation = $state(new Conversation());
+  canCutHistory?: () => boolean;
   /** A snapshot from the machine has settled the initial request list. */
   requestsLoaded = $state(false);
   cacheRead = $state(false);
@@ -856,6 +857,7 @@ export class Talk {
       if (this.#closed || this.#again) return;
     }
     if (earlier.why !== null && earlier.why !== NO_CONVERSATION) throw { message: earlier.why };
+    if (earlier.read) earlier.read = cutAtGap(earlier.read, this.canCutHistory);
     const reset = earlier.read?.part?.missing === true;
     const incomplete = earlier.read === null || (!reset && earlier.read.items.length === 0 && (this.conversation.entries.length > 0 || this.conversation.below.length > 0));
     // An empty read cannot erase messages already shown.

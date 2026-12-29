@@ -246,6 +246,15 @@
   });
 
   let thread = $state<Thread>();
+  $effect(() => {
+    const current = talk;
+    const view = thread;
+    if (!current || !view) return;
+    // Rows are keyed by their number from the top, which a cut changes. Only
+    // a reader at the foot keeps their place through one.
+    current.canCutHistory = () => !view.spot();
+    return () => { current.canCutHistory = undefined; };
+  });
   let sought = false;
   // A tapped notice opens the conversation at its message, once.
   $effect(() => {

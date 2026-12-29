@@ -87,6 +87,7 @@ pub(crate) fn with_presentations(
 /// a boundary starts at the beginning of the next conversation.
 pub(crate) struct Segment<'a> {
     pub scope: &'a str,
+    pub chain: &'a [&'a str],
     pub head: &'a str,
     pub older: bool,
     pub first: bool,
@@ -272,6 +273,9 @@ pub(crate) fn page(
         if let Some(s) = &segment {
             let part = &mut answer["part"];
             part["head"] = json!(s.head);
+            if s.chain.len() > 1 {
+                part["chain"] = json!(s.chain);
+            }
             if s.unlinked {
                 part["unlinked"] = json!(true);
             }
@@ -603,6 +607,7 @@ mod tests {
         history.cut = true;
         let segment = || {
             Some(Segment {
+                chain: &[],
                 scope: "new",
                 head: "new",
                 older: true,
@@ -637,6 +642,7 @@ mod tests {
         let head = "b".repeat(64);
         let segment = |first| {
             Some(Segment {
+                chain: &[],
                 scope: &scope,
                 head: &head,
                 older: true,

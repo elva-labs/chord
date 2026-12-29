@@ -3671,6 +3671,16 @@ impl Core {
                 config_dir,
             )
         });
+        let origin = self
+            .session_store
+            .clone()
+            .filter(|_| {
+                !restarting
+                    && !resume
+                    && run.fork.is_none()
+                    && briefing.as_ref().is_some_and(|state| !state.alone)
+            })
+            .map(|store| (store, opened.clone()));
         crate::integrated::start_for_account(
             sink,
             Arc::clone(&self.integrated),
@@ -3679,6 +3689,7 @@ impl Core {
             review_account,
             adapter.describe().caps.commands,
             briefing,
+            origin,
             Box::new(move |started| {
                 if let (Some(host), Some(token)) = (&notifications, &named) {
                     host.start(
@@ -4976,7 +4987,7 @@ impl Core {
     /// whose configuration directory is given, or the harness's own. None
     /// without a home, for an id no adapter has, and for a harness whose
     /// records are not read here.
-    fn records<'a>(
+    pub(crate) fn records<'a>(
         &'a self,
         registry: &'a adapter::Registry,
         agent: &str,
