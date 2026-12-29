@@ -1,3 +1,5 @@
+import { conversationBegan } from "$lib/firstConversations";
+import { hintSettled } from "$lib/hints.svelte";
 import { sessionDir, savedLogin } from "$lib/logins.svelte";
 import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 import { heldHere } from "$lib/movedAway.svelte";
@@ -265,7 +267,12 @@ export class Link {
   set draft(text: string) {
     this.#draft = text;
     if (!text) this.mixedDraft = false;
+    if (text.trim() === "") this.teamWaiting = null;
   }
+  /** The team the session takes up as the message being written is sent,
+      by its name. It belongs to the message: with the field empty there is
+      none. */
+  teamWaiting = $state<string | null>(null);
   /** The images going with it. */
   images = $state<IntegratedImage[]>([]);
   /** The paths of the files mentioned in it, as picked from the menu. */
@@ -1611,6 +1618,7 @@ export function follow(key: string, name: string | null) {
 export function lead(key: string, name: string | null) {
   const session = byKey(key);
   if (session === null || !unspoken(session) || session.team === name) return;
+  if (name !== null) hintSettled("team");
   const link = linkFor(key);
   link.startedOn ??= session.agent;
   if (session.workflow !== null) {
@@ -1680,6 +1688,7 @@ export async function leadFromHere(key: string, name: string | null, held: numbe
   const link = links.get(key);
   if (link === undefined || !teamTakesNow(key)) return false;
   const left = session.team;
+  if (name !== null) hintSettled("team");
   if (name !== null && agentOfRow(key, session.id) !== null) {
     // Dropped without a word to the run, which is stopped next.
     pickAgent(key, session.id, null);
@@ -2766,6 +2775,7 @@ export function send(
   // It went on on another machine: no message of anyone's runs a turn here.
   if (heldHere(session) !== null) return null;
   if (words.trim() === "" && images.length === 0) return null;
+  if (unspoken(session)) conversationBegan();
   spokeTo(session.token);
   // A message the harness runs as a command goes alone, as typed: nothing
   // joined ahead of it would leave it a command. What waits to go ahead of

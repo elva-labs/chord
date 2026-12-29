@@ -947,7 +947,7 @@ About is a small window of its own over the main window, with the mark, which dr
 
 ## Chord account
 
-The Chord account is optional and signed in with GitHub through the browser. It keeps the look (the theme, palette, fonts, background and custom styles) and the agents and preferences (agents, teams, workflows, settings, hooks, key chords, which plugins are on and the harness manifest files, each arriving off) the same on every machine signed in to it. What syncs is encrypted on the machine before it is sent.
+The Chord account is optional and signed in with GitHub through the browser. It keeps the look (the theme, palette, fonts, background and custom styles) and the agents and preferences (agents, teams, workflows, settings, hooks, key chords, which plugins are on, the hints shown and the harness manifest files, each arriving off) the same on every machine signed in to it. What syncs is encrypted on the machine before it is sent.
 
 The account shows only in a development build, a beta build and a build made with `VITE_CHORD_ACCOUNT=1`. In any other build there is no mark, no tab and no way to sign in, and the app does not follow the account. The welcome asks you to sign in once; see [the account's ask](#the-accounts-ask). A machine that went through the welcome before opens it again for the ask only in a build made with `VITE_CHORD_ACCOUNT=1`, as beta builds are.
 
@@ -1326,6 +1326,13 @@ asks. The chime is off to begin with: a short,
 quiet tone, played once as it is turned on. Each is kept with the rest of
 the settings.
 
+A third switch, Hints, is for the lines Chord shows now and then about
+something it can do, as [hints](sessions.md#hints) describes. It is on to
+begin with, and it is one switch for all your devices: the account keeps it,
+with which hints were shown. Without an account the machine keeps both. When
+you sign in the two are joined and nothing is asked: a hint shown on either
+side stays shown, and hints turned off on either side stay off.
+
 ## An agent changing them
 
 An agent can read the settings and ask to change them, with tools Chord offers it alongside the others in [hooks](../hooks.md). They are for
@@ -1342,7 +1349,7 @@ agent is told why without the user being troubled. The agent hooks, the
 plugins, the accounts, which workflow a project follows, how long past
 sessions stay listed, how long a project stays active, whether every
 start of a session is asked about, whether notes are kept, whether list tools are offered, whether agents
-and teams are offered, the notifications and the chime are refused
+and teams are offered, the notifications, the chime and hints are refused
 outright, as the user's to change. Compact mode is a matter of how the
 window looks, as the look is, and the agent may ask for it.
 
@@ -1443,7 +1450,7 @@ on, whichever machine the agent runs on.
 The appearance, the look, compact mode, word wrap, the palette, the fonts, the shortcuts, the answer
 on hooks, the accounts, your own agents, the workflows and the projects' choices among them, the teams,
 how long past sessions stay listed, how long a project stays active, what
-new sessions start on, the notes, list tools and agents switches, the notifications, your own themes, the backgrounds and the cards' shares are kept for the machine, in `settings.json` under `~/.chord`, and every
+new sessions start on, the notes, list tools and agents switches, the notifications, the hints shown and their switch, your own themes, the backgrounds and the cards' shares are kept for the machine, in `settings.json` under `~/.chord`, and every
 window on the machine follows the same file.
 The window reads it at start and hears of every change to it, whether made
 in the settings, by another window, or by an edit to the file itself, which

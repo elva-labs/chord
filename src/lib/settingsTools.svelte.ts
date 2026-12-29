@@ -208,6 +208,8 @@ const USERS_OWN = new Set([
   "inactiveAfter",
   "notifications",
   "chime",
+  "hints",
+  "hintsShown",
   "askEveryStart",
   "startAnswers",
   "startEdit",

@@ -207,6 +207,11 @@ export function keepTeamLine(token: string, line: TeamLine) {
   }
 }
 
+/** Whether any session of the window is known to have taken up a team
+    partway through. */
+export const anyTeamLines = (): boolean =>
+  Object.keys(teamLines).length > 0 || Object.keys(takenUp.of).length > 0;
+
 const OWED_KEY = "chord.teamLineOwed";
 
 function readOwed(): Record<string, TeamLine> {

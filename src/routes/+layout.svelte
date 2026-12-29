@@ -38,7 +38,8 @@
   import { loadStarted, watchStops } from "$lib/conductor.svelte";
   import { tellPluginsOfSessions } from "$lib/sessionsTold.svelte";
   import { followSetting } from "$lib/sessionMoves.svelte";
-  import { followSessionStore, followWaiting, loadRemembered } from "$lib/sessions.svelte";
+  import { countConversations } from "$lib/firstConversations";
+  import { followSessionStore, followWaiting, loadRemembered, sessions } from "$lib/sessions.svelte";
   import { followGoals } from "$lib/goals.svelte";
   import { loadUsed } from "$lib/projects.svelte";
   import { beginWatch } from "$lib/pageWatch.svelte";
@@ -156,6 +157,9 @@
         return restoreDesktop().catch(() => console.warn("Could not restore open sessions"));
       }
     });
+    void sessionStoreReady.then(() => {
+      if (!closed) countConversations(sessions.all.length > 0 || Object.values(sessions.mine).some((ids) => ids.length > 0));
+    }, () => {});
     // The projects the window opened with are asked about together: those
     // on this machine when they are in, and each other machine's when its
     // projects have arrived or been given up.
