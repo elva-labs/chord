@@ -54,7 +54,7 @@ pub(crate) fn lock_state() -> MutexGuard<'static, ()> {
 /// A trust edit checks the folder without holding the shared state lock.
 /// Only proceed if the lock is immediately available after the check.
 /// Waiting behind another writer invalidates the check.
-pub(crate) fn checked_state(
+fn checked_state(
     check: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<MutexGuard<'static, ()>, String> {
     use std::sync::TryLockError;
@@ -338,15 +338,22 @@ pub(crate) fn read_settings(path: &Path) -> Map<String, Value> {
 /// object is left alone, since writing it back would keep only our entry
 /// and lose everything the agent kept in it.
 pub(crate) fn read_for_writing(path: &Path) -> Result<Map<String, Value>, String> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
-        Err(error) => return Err(format!("could not read {}: {error}", path.display())),
-    };
+    settings_object(path, &read_text(path)?)
+}
+
+fn read_text(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(format!("could not read {}: {error}", path.display())),
+    }
+}
+
+pub(crate) fn settings_object(path: &Path, text: &str) -> Result<Map<String, Value>, String> {
     if text.trim().is_empty() {
         return Ok(Map::new());
     }
-    match serde_json::from_str::<Value>(&text) {
+    match serde_json::from_str::<Value>(text) {
         Ok(Value::Object(map)) => Ok(map),
         Ok(_) => Err(format!(
             "{} is not a JSON object; leaving it alone",
@@ -1090,32 +1097,20 @@ fn remove_hooks(
     Ok(())
 }
 
-/// Changes an account's agent state, a JSON file that the agents' running
-/// processes read and rewrite too: the file is read, changed by `change`,
-/// which says whether it changed anything, and written back at once. The
-/// state lock is held from the read to the write, so no other writer in
-/// this process comes between them, and the read comes right before the
-/// write so as little as possible of an agent's own work can be lost.
+/// Each attempt applies the change to the agent's latest state.
 pub(crate) fn update_settings(
     path: &Path,
-    change: impl FnOnce(&mut Map<String, Value>) -> Result<bool, String>,
+    mut change: impl FnMut(&mut Map<String, Value>) -> Result<bool, String>,
 ) -> Result<(), String> {
-    update_checked(path, &mut || Ok(()), change)
-}
-
-pub(crate) fn update_checked(
-    path: &Path,
-    check: &mut dyn FnMut() -> Result<(), String>,
-    change: impl FnOnce(&mut Map<String, Value>) -> Result<bool, String>,
-) -> Result<(), String> {
-    let _state = checked_state(check)?;
-    #[cfg(test)]
-    tests::STATE_CHANGES.with(|changes| changes.set(changes.get() + 1));
-    let mut settings = read_for_writing(path)?;
-    if change(&mut settings)? {
-        write_settings(path, &settings)?;
-    }
-    Ok(())
+    edit_checked_text(path, &mut || Ok(()), |text| {
+        #[cfg(test)]
+        tests::STATE_CHANGES.with(|changes| changes.set(changes.get() + 1));
+        let mut settings = settings_object(path, text)?;
+        if !change(&mut settings)? {
+            return Ok(None);
+        }
+        settings_text(&settings).map(Some)
+    })
 }
 
 /// How old a file of a write's own, beside the file it writes, must be to
@@ -1164,10 +1159,14 @@ fn remove_stale_writes(parent: &Path, name: &str) {
 /// and the file it names is replaced, and the file keeps its permissions.
 /// What an earlier write cut off by a crash left beside it goes.
 pub(crate) fn write_settings(path: &Path, settings: &Map<String, Value>) -> Result<(), String> {
-    let mut text = serde_json::to_string_pretty(&Value::Object(settings.clone()))
+    write_whole(path, &settings_text(settings)?)
+}
+
+pub(crate) fn settings_text(settings: &Map<String, Value>) -> Result<String, String> {
+    let mut text = serde_json::to_string_pretty(settings)
         .map_err(|e| format!("could not write settings: {e}"))?;
     text.push('\n');
-    write_whole(path, &text)
+    Ok(text)
 }
 
 /// Writes a file whole, as [`write_settings`] describes.
@@ -1216,6 +1215,8 @@ pub(crate) fn write_whole_at(path: &Path, text: &str, read: Option<&str>) -> Res
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
         if let Some(read) = read {
+            #[cfg(test)]
+            tests::agent_write(path);
             let now = match std::fs::read_to_string(path) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
                 now => now?,
@@ -1225,6 +1226,8 @@ pub(crate) fn write_whole_at(path: &Path, text: &str, read: Option<&str>) -> Res
                 return Ok(false);
             }
         }
+        // Comparison and rename are separate. A write by another process
+        // after the last read and before the rename can still be lost.
         std::fs::rename(&temporary, path)?;
         Ok(true)
     })();
@@ -1240,8 +1243,7 @@ pub(crate) fn write_whole_at(path: &Path, text: &str, read: Option<&str>) -> Res
 /// text that was read. A file another writer changed in between is read
 /// and changed again, once; one that changes under that as well is an
 /// error. A file that is not there reads as empty, and one that is not
-/// TOML is left alone. The state lock is held throughout, so no writer in
-/// this process comes between.
+/// TOML is left alone. Each attempt holds the state lock.
 pub(crate) fn edit_toml(
     path: &Path,
     change: impl Fn(&mut toml_edit::DocumentMut) -> Result<bool, String>,
@@ -1254,20 +1256,28 @@ pub(crate) fn edit_checked_toml(
     check: &mut dyn FnMut() -> Result<(), String>,
     change: impl Fn(&mut toml_edit::DocumentMut) -> Result<bool, String>,
 ) -> Result<(), String> {
-    for _ in 0..2 {
-        let _state = checked_state(check)?;
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(format!("could not read {}: {error}", path.display())),
-        };
+    edit_checked_text(path, check, |text| {
         let mut document = text
             .parse::<toml_edit::DocumentMut>()
             .map_err(|e| format!("{} is not TOML ({e}); leaving it alone", path.display()))?;
-        if !change(&mut document)? {
+        Ok(change(&mut document)?.then(|| document.to_string()))
+    })
+}
+
+/// The state lock serializes Chord's writers for one attempt. On a
+/// conflict release it, recheck consent and rebuild from the new text.
+pub(crate) fn edit_checked_text(
+    path: &Path,
+    check: &mut dyn FnMut() -> Result<(), String>,
+    mut change: impl FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<(), String> {
+    for _ in 0..2 {
+        let _state = checked_state(check)?;
+        let text = read_text(path)?;
+        let Some(changed) = change(&text)? else {
             return Ok(());
-        }
-        if write_whole_over(path, &document.to_string(), Some(&text))? {
+        };
+        if write_whole_over(path, &changed, Some(&text))? {
             return Ok(());
         }
     }
@@ -1296,6 +1306,74 @@ pub(crate) mod tests {
         /// How many reads, changes and writes of a state file this thread
         /// has made.
         pub(super) static STATE_CHANGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static AGENT_WRITES: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn agent_write(path: &Path) {
+        if let Some(text) = AGENT_WRITES.with(|writes| writes.borrow_mut().pop()) {
+            std::fs::write(path, text).unwrap();
+        }
+    }
+
+    #[test]
+    fn new_claude_trust_files_use_the_settings_indentation() {
+        let (home, project) = fixture("trust-indent");
+        let state = claude_json_path(&home);
+        claude_trust(&state, &project).unwrap();
+        let text = std::fs::read_to_string(&state).unwrap();
+        assert!(text.starts_with("{\n  \"projects\": {\n"));
+        assert!(text.ends_with("}\n"));
+    }
+
+    #[test]
+    fn both_json_grants_recheck_and_keep_the_agents_edit_or_give_up() {
+        const FIRST: &str = "{\n\t\"other\" : [ 1, 2 ]\n}\n";
+        const LAST: &str = r#"{"other":3}"#;
+        for claude in [true, false] {
+            for twice in [false, true] {
+                let (home, project) = fixture("trust-race");
+                let path = if claude {
+                    claude_json_path(&home)
+                } else {
+                    home.join(".gemini/antigravity-cli/settings.json")
+                };
+                AGENT_WRITES.with(|writes| {
+                    *writes.borrow_mut() = if twice {
+                        vec![LAST, FIRST]
+                    } else {
+                        vec![FIRST]
+                    };
+                });
+                let mut checks = 0;
+                let mut check = || {
+                    checks += 1;
+                    Ok(())
+                };
+                let result = if claude {
+                    crate::claude_install::record_exact(&path, &project, &mut check)
+                } else {
+                    crate::antigravity::record_checked(&home, &project, &mut check)
+                };
+                assert!(checks >= 2);
+                let text = std::fs::read_to_string(&path).unwrap();
+                if twice {
+                    let why = result.unwrap_err();
+                    assert!(why.contains("kept changing"), "{why}");
+                    assert_eq!(text, LAST);
+                } else {
+                    result.unwrap();
+                    assert!(text.starts_with("{\n\t\"other\" : [ 1, 2 ],"), "{text}");
+                    if claude {
+                        assert!(claude_trusts(&path, &project));
+                    } else {
+                        assert_eq!(
+                            read_settings(&path)["trustedWorkspaces"],
+                            json!([&*project])
+                        );
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn claude_json_path(home: &Path) -> PathBuf {

@@ -608,6 +608,36 @@ impl Kept {
         }
     }
 
+    /// Place ordering uses the latest available activity. Looking up
+    /// transcripts can resolve every project path, even on a dead drive.
+    pub fn recent_projects(&self) -> Vec<(String, u64)> {
+        if let Some(rows) = self.told_by_window() {
+            return rows
+                .into_iter()
+                .map(|row| {
+                    (
+                        row.project,
+                        row.last_turn.or(row.started).unwrap_or_default(),
+                    )
+                })
+                .collect();
+        }
+        let Ok(stored) = self.stored.try_lock() else {
+            return vec![];
+        };
+        let Some((_, (store, found))) = stored.as_ref() else {
+            return vec![];
+        };
+        store
+            .mine
+            .iter()
+            .filter_map(|(project, ids)| {
+                let time = ids.iter().filter_map(|id| found.get(id)?.last_turn).max()?;
+                Some((project.clone(), time))
+            })
+            .collect()
+    }
+
     /// Takes the rows the window holds.
     pub fn window(&self, rows: Vec<HeldRow>) {
         let mut marks = self.marks.lock().expect("marks lock");
