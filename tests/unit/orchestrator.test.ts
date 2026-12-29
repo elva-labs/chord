@@ -22,7 +22,7 @@ import {
   quotedStarted,
   sendLine,
   startedDetail,
-  startedDot,
+  startedCounts,
   sessionState,
   stateWord,
   startedName,
@@ -387,7 +387,6 @@ describe("what an orchestrator has out", () => {
     other.working = true;
     expect(stateWord(one)).toBe("2 sessions working");
     other.working = false;
-    expect(startedDot(child)).toBe("busy");
 
     // Its own call for attention is the row's state over the child's work.
     one.needs = "permission";
@@ -714,19 +713,28 @@ describe("the board for any session", () => {
     review.activeAt = review.changedAt;
     conductor.places[review.key] = { step: "Review", kind: "review", piece: "sid-2", round: 2, work: "sid-2" };
     expect(startedDetail(starter, review, now)).toBe("Review, round 2 of 4 · asking, 1m");
-    expect(startedDot(review)).toBe("waiting");
 
     // One for no step, in another project, at work.
     const other = startedIn(B, starter, "pty-4", "sid-4");
     other.working = true;
     other.changedAt = now;
     other.activeAt = other.changedAt;
-    expect(startedDetail(starter, other, now)).toBe("two · working, now");
-    expect(startedDot(other)).toBe("busy");
+    expect(startedDetail(starter, other, now)).toBe("two · running, now");
+    expect(startedCounts([work, review, other])).toEqual({ running: 2, asking: 1, done: 0 });
+
+    // Its turn over, a row is idle and counts as done. With work left in
+    // the background it still runs, in both.
+    other.working = false;
+    other.turnEnd = "done";
+    expect(startedDetail(starter, other, now)).toBe("two · idle, now");
+    expect(startedCounts([work, review, other])).toEqual({ running: 1, asking: 1, done: 1 });
+    other.background = ["npm test"];
+    expect(startedDetail(starter, other, now)).toBe("two · running, now");
+    expect(startedCounts([work, review, other])).toEqual({ running: 2, asking: 1, done: 0 });
 
     other.status = "exited";
-    expect(startedDot(other)).toBe("none");
-    expect(startedDot(work)).toBe("ok");
+    expect(startedDetail(starter, other, now)).toBe("two · ended, now");
+    expect(startedCounts([work, review, other])).toEqual({ running: 1, asking: 1, done: 1 });
   });
 
   it("cuts a long name to what a row holds, and quotes it with what is unseen written out", () => {

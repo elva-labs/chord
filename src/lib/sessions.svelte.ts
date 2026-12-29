@@ -54,6 +54,7 @@ import { backstopFor, backstopsOn, compactFigure } from "$lib/compactAt.svelte";
 import { switches } from "$lib/switches.svelte";
 import { identifiedZoom } from "$lib/zoom.svelte";
 import { earlierIdChanged, earlierRowGone } from "$lib/earlier.svelte";
+import { cameBack, forgetSeen, usedOnScreen } from "$lib/seen.svelte";
 import {
   HARNESSES,
   capsOf,
@@ -3188,6 +3189,7 @@ export function reopened(
   );
   live.ownWay = ownWay;
   if (resolve && id !== null) pending.add(live.key);
+  cameBack(live.token);
   return live;
 }
 
@@ -4405,6 +4407,9 @@ export function close(key: string, keepShells = false, pruned = false) {
   // The browser tabs opened for the session go with the row.
   void closeOwner({ kind: "session", key });
   earlierRowGone(key);
+  // A row closed for one that takes its place hands its place in the order
+  // on, by the token.
+  if (!keepShells && !heldElsewhere) forgetSeen(session.token);
 
   const at = sessions.all.indexOf(session);
   sessions.all.splice(at, 1);
@@ -4663,6 +4668,11 @@ const EMPTIES = "\x03";
 /** The keys that stop the turn an agent in a terminal is taking, sent
     alone: Escape and Ctrl+C. */
 const INTERRUPTS = new Set(["\x1b", "\x03"]);
+/** What answers a prompt in a terminal: anything with an Enter, a key of
+    its own such as the number of a choice, or Escape, its No. The arrows
+    and Tab only move in it. */
+// eslint-disable-next-line no-control-regex
+const ANSWERS = /[\r\n]|^(?:\x1b|[^\x00-\x20\x7f])$/u;
 
 /** The user typed into a pty. A line sent is the agent spoken to: from
     then on what it writes back can be work. A key while the agent asks
@@ -4686,8 +4696,12 @@ export function typed(ptyId: string, data: string) {
     stirred(session);
     // A line sent is the user's activity, which a slash command is too
     // though the agent fires no prompt hook for it.
-    if (session.needs === null && (worded.has(session.key) || /\S/u.test(data))) touched(session);
+    if (session.needs === null && (worded.has(session.key) || /\S/u.test(data))) {
+      touched(session);
+      usedOnScreen(session.token);
+    }
   }
+  if (session.needs !== null && ANSWERS.test(data)) usedOnScreen(session.token);
   pressed.set(session.key, Date.now());
   const hooked = session.exact && capsOf(session.agent).turnSource === "hooks";
   if (hooked && session.needs === "permission") {

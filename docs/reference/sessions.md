@@ -39,8 +39,10 @@ Open project and New project.
 Under it sits a field, `Go to a session or project` with the shortcut of go to (in the
 terminal look the words take the shortcut's room), which opens
 [go to](../focus-model.md#the-palettes), and beside it a button in the accent
-that opens the palette's New session. With one computer and several
-projects open, it asks for the project first. With no project open, the list is empty and the
+that opens the palette's New session, as <kbd>Cmd</kbd><kbd>N</kbd> does in
+agent mode, with the project on screen filled in. It asks for the project
+first where none is on screen, or where the one on screen is not on the
+computer the list shows. With no project open, the list is empty and the
 agent pane also offers Open project.
 
 Each project starts with a header: its name, the account it runs under as a
