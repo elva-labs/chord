@@ -56,9 +56,16 @@ type Assets = { ask(url: string, sheet: string): void };
 
 /** No page message is a command. The only possible file reads go through
     the current presentation's resource budget. Layout stays in the page. */
-export function pageMessages(assets: Assets, swipe: Swipe, miss: () => void, link: () => void = () => {}) {
+export function pageMessages(assets: Assets, swipe: Swipe, miss: () => void, link: () => void = () => {}, moved?: (place: { x: number; y: number; scale: number }) => void) {
   let at = performance.now(), available = 240, requests = 0;
   return ({data}: MessageEvent) => {
+    // A place is no request, so scrolling takes nothing from the allowance.
+    if (moved && data?.position) {
+      const { x, y, scale } = data.position;
+      if (Number.isFinite(x) && Number.isFinite(y) && Math.abs(x) <= 1e8 && Math.abs(y) <= 1e8 &&
+          Number.isFinite(scale) && scale >= 1 && scale <= 8) moved({ x: Math.round(x), y: Math.round(y), scale });
+      return;
+    }
     const now = performance.now();
     available = Math.min(240, available + (now-at)*0.12);
     at = now;

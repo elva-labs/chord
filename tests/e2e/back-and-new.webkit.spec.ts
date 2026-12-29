@@ -258,19 +258,20 @@ test.describe("something new", () => {
       await start(page, OTHER, 1);
       await page.keyboard.press("Meta+n");
       const field = page.getByTestId("palette-field");
-      await expect(field).toHaveAttribute("placeholder", "Enter starts it, or type to change");
+      if (look === "modern") await expect(field).toHaveAttribute("placeholder", "Enter starts it, or type to change");
       await page.setViewportSize({ width: 480, height: 640 });
-      await expect(field).toHaveAttribute(
-        "placeholder",
-        look === "modern" ? "Enter starts it, or type to change" : "Enter starts it",
-      );
-      const [words, room] = await field.evaluate((field: HTMLInputElement) => {
-        const style = getComputedStyle(field);
-        const pen = document.createElement("canvas").getContext("2d")!;
-        pen.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-        return [pen.measureText(field.placeholder).width, field.clientWidth];
-      });
-      expect(words).toBeLessThanOrEqual(room);
+      // How much fits depends on the machine's fonts: the longest words that do.
+      const fits = () =>
+        field.evaluate((field: HTMLInputElement) => {
+          const style = getComputedStyle(field);
+          const pen = document.createElement("canvas").getContext("2d")!;
+          pen.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+          const wide = (words: string) => pen.measureText(words).width;
+          const shorter = ["Enter starts it, or type to change", "Enter starts it"];
+          const longest = shorter.find((words) => wide(words) <= field.clientWidth);
+          return field.placeholder === longest || (!shorter.includes(field.placeholder) && wide(field.placeholder) <= field.clientWidth);
+        });
+      await expect.poll(fits).toBe(true);
     });
 
   test("lets Backspace take the project out, to pick another", async ({ page }) => {

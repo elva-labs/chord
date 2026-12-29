@@ -116,7 +116,7 @@ test.describe("a started session's request in the starter's dock", () => {
       "Allows this call in Fix the cache and remembers Bash(cargo test:*) for the rest of that session.",
     );
     await dock.getByTestId("choice-more").click();
-    await expect(dock.getByTestId("choice-cancel")).toHaveText("4Don't allow, and stop");
+    await expect(dock.getByTestId("choice-cancel")).toHaveText("5Don't allow, and stop");
     await dock.getByTestId("choice-cancel").hover();
     await expect(means).toHaveText("Refuses this call and stops Fix the cache's turn.");
     // Over the composer, under the thread, and the composer says Up reaches it.
@@ -154,6 +154,7 @@ test.describe("a started session's request in the starter's dock", () => {
     await input(page).fill("");
     await page.keyboard.press("ArrowUp");
     await expect(shown(page).getByTestId("choice-allow")).toBeFocused();
+    await expect(shown(page).getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled", "true");
     await page.keyboard.press("Enter");
     await expect(shown(page).getByTestId("permission-dock")).toHaveCount(0);
     await expect(input(page)).toBeFocused();
@@ -272,14 +273,16 @@ test.describe("a started session's request in the starter's dock", () => {
     await page.keyboard.press("ArrowUp");
     const dock = shown(page).getByTestId("permission-dock");
     await expect(dock.getByTestId("choice-allow")).toBeFocused();
+    await expect(dock.getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled", "true");
     await page.keyboard.press("Enter");
-    // The agent has not said yet: the keyboard stays on the request.
+    // The agent has not said yet: the keyboard stays on the request, on its
+    // card.
     await expect(dock.getByTestId("choice-allow")).toHaveAttribute("aria-disabled", "true");
-    await expect(dock.getByTestId("choice-allow")).toBeFocused();
+    await expect(dock).toBeFocused();
     await agent(page, "f.releaseAnswers();");
     await expect(dock).toContainText("Fix the cache wants to run");
     await expect(dock.getByTestId("permission-object")).toContainText("ls");
-    await expect(dock.getByTestId("choice-allow")).toBeFocused();
+    await expect(dock).toBeFocused();
     // Once it settles in, its choices are whole at once, never faint while
     // they answer.
     const whole = await dock.getByTestId("choice-allow").evaluate(
@@ -302,9 +305,11 @@ test.describe("a started session's request in the starter's dock", () => {
     // the composer.
     await expect(dock.getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled");
     await agent(page, "f.holdAnswers();");
+    await page.keyboard.press("ArrowDown");
+    await expect(dock.getByTestId("choice-allow")).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(dock.getByTestId("choice-allow")).toHaveAttribute("aria-disabled", "true");
-    await expect(dock.getByTestId("choice-allow")).toBeFocused();
+    await expect(dock).toBeFocused();
     await agent(page, "f.releaseAnswers();");
     await expect(dock).toHaveCount(0);
     await expect(input(page)).toBeFocused();

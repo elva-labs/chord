@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { dirsOf } from "$lib/accounts.svelte";
 import { core, type HookStatus, type Settings } from "$lib/core";
 import { persist } from "$lib/persist";
@@ -59,8 +60,8 @@ export function loadHooks() {
   let raw: string | null = null;
   let fresh = true;
   try {
-    raw = localStorage.getItem(KEY);
-    fresh = localStorage.getItem(WORKSPACE_KEY) === null;
+    raw = windowStorage.getItem(KEY);
+    fresh = windowStorage.getItem(WORKSPACE_KEY) === null;
   } catch {
     // No storage: the defaults stand for this run.
   }
@@ -93,7 +94,7 @@ export function loadHooks() {
 
 function remember() {
   try {
-    localStorage.setItem(
+    windowStorage.setItem(
       KEY,
       JSON.stringify({
         everywhere: hook.everywhere,

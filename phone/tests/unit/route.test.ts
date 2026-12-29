@@ -1,4 +1,4 @@
-import { back, covered, current, followHistory, home, push, replace, resetRoute, route } from "../../src/route.svelte";
+import { back, covered, current, followHistory, home, push, replace, resetRoute, route, startAtRoot, startup, whenHome } from "../../src/route.svelte";
 
 let stop: () => void = () => {};
 
@@ -193,5 +193,37 @@ describe("the back stack", () => {
     popTo(0);
     expect(route.stack).toHaveLength(1);
     went.mockRestore();
+  });
+
+  it("starts at the root over what a reload left, however the entries stand", () => {
+    const went = vi.spyOn(history, "go").mockImplementation(() => {});
+    const opened = vi.fn();
+    history.replaceState({ depth: 1, covers: 2 }, "");
+    const stop = startAtRoot();
+    expect(went.mock.calls).toEqual([[-3]]);
+    whenHome(opened);
+    history.replaceState({ depth: 0, covers: 1 }, "");
+    window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+    expect(went.mock.calls).toEqual([[-3], [-1]]);
+    expect(opened).not.toHaveBeenCalled();
+    history.replaceState({ depth: 0 }, "");
+    popTo(0);
+    expect(startup.rewinding).toBe(false);
+    expect(opened).toHaveBeenCalledOnce();
+    stop();
+    went.mockRestore();
+  });
+
+  it("goes on where the root is no longer in the history", () => {
+    vi.useFakeTimers();
+    const went = vi.spyOn(history, "go").mockImplementation(() => {});
+    history.replaceState({ depth: 2 }, "");
+    const stop = startAtRoot();
+    vi.runAllTimers();
+    expect(startup.rewinding).toBe(false);
+    expect(history.state).toEqual({ depth: 0 });
+    stop();
+    went.mockRestore();
+    vi.useRealTimers();
   });
 });

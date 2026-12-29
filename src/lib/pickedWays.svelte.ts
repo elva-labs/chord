@@ -12,6 +12,7 @@
 
 import type { HarnessId } from "$lib/core";
 import { canIntegrate, kindFor, onKindSwitched, type SessionKind } from "$lib/sessionKind.svelte";
+import { windowStorage } from "$lib/windowStorage";
 
 const KEY = "chord.pickedWays";
 
@@ -25,7 +26,7 @@ const picks = $state({ byProject: {} as Record<string, Record<HarnessId, Pick>> 
 
 function keep() {
   try {
-    localStorage.setItem(KEY, JSON.stringify(picks.byProject));
+    windowStorage.setItem(KEY, JSON.stringify(picks.byProject));
   } catch {
     // Non-fatal: the picks do not survive a restart.
   }
@@ -66,7 +67,7 @@ const isWay = (value: unknown): value is SessionKind => value === "terminal" || 
 /** The picks kept from the last run. One that does not read is dropped. */
 export function loadPickedWays() {
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(KEY) ?? "null");
+    const stored: unknown = JSON.parse(windowStorage.getItem(KEY) ?? "null");
     if (typeof stored !== "object" || stored === null || Array.isArray(stored)) return;
     const kept: Record<string, Record<HarnessId, Pick>> = {};
     for (const [project, made] of Object.entries(stored)) {

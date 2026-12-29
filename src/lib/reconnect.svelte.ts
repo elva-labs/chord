@@ -25,6 +25,7 @@
  * so, or why it could not.
  */
 
+import { windowStorage } from "$lib/windowStorage";
 import { untrack } from "svelte";
 import { core, type IdleStopped, type RemoteState, type StopPreview } from "$lib/core";
 import { activeSession, byKey, ended as sessionEnded, retakeTerminals, sessions, type Session } from "$lib/sessions.svelte";
@@ -370,7 +371,7 @@ function readPutAway(): Record<string, number> {
 
 function storedPutAway(): Record<string, unknown> {
   try {
-    const kept = JSON.parse(localStorage.getItem(PUT_AWAY_KEY) ?? "{}") as unknown;
+    const kept = JSON.parse(windowStorage.getItem(PUT_AWAY_KEY) ?? "{}") as unknown;
     return kept !== null && typeof kept === "object" && !Array.isArray(kept) ? (kept as Record<string, unknown>) : {};
   } catch {
     return {};
@@ -385,7 +386,7 @@ function keepPutAway(host: string) {
   if (since === undefined) delete kept[host];
   else kept[host] = since;
   try {
-    localStorage.setItem(PUT_AWAY_KEY, JSON.stringify(kept));
+    windowStorage.setItem(PUT_AWAY_KEY, JSON.stringify(kept));
   } catch {
     // The card then stays away for this run only.
   }

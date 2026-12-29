@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { rememberScroll } from "../place.svelte";
   import {onMount} from "svelte";
   import BladeMark from "$lib/components/BladeMark.svelte";
   import PushedBar from "../pairing/PushedBar.svelte";
@@ -42,7 +43,7 @@
     <i class={{ on }}></i>
   </button>
 {/snippet}
-<main class="settings" data-testid="notifications">
+<main {@attach rememberScroll} class="settings" data-testid="notifications">
   <PushedBar title="Notifications"/>
   {#if state.error}
     <p role="alert">Could not load notifications. <button onclick={()=>store.load()}>Try again</button></p>

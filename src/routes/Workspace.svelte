@@ -1492,12 +1492,8 @@
 {#if pluginSections.pending !== null}
   <ActionInput />
 {/if}
-{#if conductor.asking !== null}
-  <ConductAsk />
-{/if}
-{#if secrets.asks.length > 0}
-  <SecretAsk />
-{/if}
+<ConductAsk />
+<SecretAsk />
 {#if joiningShown(chordAccount.overview)}
   <JoinAccount />
 {/if}

@@ -2,10 +2,16 @@ import type { SessionStoreData } from "$lib/core";
 
 type Row = { id: string | null; project: string };
 type Rows = { open: Row[]; run?: string; savedAt?: number; partial?: boolean };
-export type Snapshot = { rows: Rows; waiting: Record<string, unknown>; models?: unknown; starters?: Record<string, string> };
+export type Snapshot = { rows: Rows; waiting: Record<string, unknown>; models?: unknown; starters?: Record<string, string>; links?: Record<string, boolean> };
 
 export function installedWindow(dev: boolean, fake: boolean) {
   return !dev || fake;
+}
+
+/** Whether a page is the welcome or About, small windows of their own that
+    can be open while the main window loads. */
+export function smallWindow(pathname: string) {
+  return /^\/(welcome|about)\b/.test(pathname);
 }
 
 /** An older release rewrites the open record without a timestamp. A run
@@ -35,6 +41,7 @@ function retain(previous: Snapshot, next: Snapshot, loaded: Set<string | null>):
     waiting: { ...Object.fromEntries(waiting), ...next.waiting },
     models: [...models.values()],
     starters: next.starters,
+    links: next.links,
   };
 }
 
