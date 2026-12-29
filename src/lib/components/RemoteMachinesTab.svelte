@@ -23,7 +23,7 @@
     resetRename,
     startRename,
   } from "$lib/machineRename.svelte";
-  import { ADD_SERVER, SIGN_IN, isDesktop, machines, restartingOn, stateOf, updateCommands, type UpdateLine } from "$lib/machines.svelte";
+  import { SIGN_IN, addServer, isDesktop, machines, restartingOn, stateOf, updateCommands, type UpdateLine } from "$lib/machines.svelte";
   import { askRestart, blockedOn, machineName, reconnect, tryNow, updateMachine, whatRuns } from "$lib/reconnect.svelte";
   import { hostOf } from "$lib/remote.svelte";
   import { CHORD } from "$lib/remotePath";
@@ -904,7 +904,7 @@
             <div class="s-inset" {@attach fromAction(revealInstructions)} data-testid="add-instructions">
               <p><b>Computer</b> Sign in to the same Chord account on the other computer.</p>
               <p><b>Server</b> Run this on the server. It installs Chord there and signs in:</p>
-              <UpdateCommand commands={ADD_SERVER} testid="add-server-command" />
+              <UpdateCommand commands={addServer()} testid="add-server-command" />
             </div>
             {#if overview.keys === "held"}
               <AccountAddPhone />

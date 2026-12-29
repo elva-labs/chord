@@ -24,13 +24,14 @@
   import { shorten } from "$lib/paths";
   import { thisKind } from "$lib/hosting.svelte";
   import { updateMachine } from "$lib/reconnect.svelte";
-  import { ADD_SERVER, isDesktop, machines, updateCommands } from "$lib/machines.svelte";
+  import { addServer, isDesktop, machines, updateCommands } from "$lib/machines.svelte";
   import { apart, platformWord, relay, standingWords, stateWords } from "$lib/relay.svelte";
   import { chordAccount, openSetUp } from "$lib/chordAccount.svelte";
   import { openChordAccount } from "$lib/settings.svelte";
   import CloneRepository from "$lib/components/CloneRepository.svelte";
   import SheetClose from "$lib/components/SheetClose.svelte";
   import UpdateCommand from "$lib/components/UpdateCommand.svelte";
+  import { windowDialog } from "$lib/windowDialogs.svelte";
 
   /**
    * On this computer the dialog starts on the name. On another it starts
@@ -204,7 +205,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="s-scrim" onclick={closeRemote} {@attach fromAction(coversBrowser)} data-testid="remote-scrim">
+<div class="s-scrim" onclick={closeRemote} {@attach windowDialog(closeRemote)} {@attach fromAction(coversBrowser)} data-testid="remote-scrim">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
@@ -286,7 +287,7 @@
             No other machine is signed in to your Chord account. On a computer with Chord, sign in, then turn on Use this
             machine from my others in Settings › Your machines. On a server, run this, which installs Chord there and signs in:
           </p>
-          <UpdateCommand commands={ADD_SERVER} testid="add-server-command" />
+          <UpdateCommand commands={addServer()} testid="add-server-command" />
         {:else}
           <p class="s-say" data-testid="remote-none">{standingWords(chordAccount.overview.login).line}</p>
           {#if relay.standing.state === "signed_out"}

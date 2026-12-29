@@ -133,14 +133,23 @@ export interface UpdateLine {
 }
 
 const BREW_UPGRADE = "brew upgrade chord-remote";
-const INSTALL_SCRIPT = "curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | sh";
+const SCRIPT = "curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh";
+
+/** Runs the install script. By itself it takes the latest stable release,
+    so an app that is a pre-release names its own. */
+function installScript(): string {
+  const version = machines.app;
+  return version?.includes("-") ? `${SCRIPT} | CHORD_VERSION=v${version} sh` : `${SCRIPT} | sh`;
+}
 
 /** Signs a server in to the account. The install script puts the program
     here and leaves the PATH as it is. */
 export const SIGN_IN = "~/.chord/bin/chord-remote sign-in";
 
 /** Puts Chord on a server and signs it in, in one line to run there. */
-export const ADD_SERVER: UpdateLine[] = [{ label: null, command: `${INSTALL_SCRIPT} && ${SIGN_IN}` }];
+export function addServer(): UpdateLine[] {
+  return [{ label: null, command: `${installScript()} && ${SIGN_IN}` }];
+}
 
 /** The commands that update Chord on a machine: the one its daemon said
     it was put there with, or both, each labelled, where it did not say,
@@ -148,10 +157,10 @@ export const ADD_SERVER: UpdateLine[] = [{ label: null, command: `${INSTALL_SCRI
 export function updateCommands(host: string): UpdateLine[] {
   const installed = machines.heard[host]?.installed ?? null;
   if (installed === "brew") return [{ label: null, command: BREW_UPGRADE }];
-  if (installed === "script") return [{ label: null, command: INSTALL_SCRIPT }];
+  if (installed === "script") return [{ label: null, command: installScript() }];
   return [
     { label: "With Homebrew", command: BREW_UPGRADE },
-    { label: "Otherwise", command: INSTALL_SCRIPT },
+    { label: "Otherwise", command: installScript() },
   ];
 }
 
