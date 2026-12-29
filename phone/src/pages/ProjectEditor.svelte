@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { ownSheet, placeOf } from "../place.svelte";
+  const page = placeOf();
+  ownSheet(page, "places", () => choices ? true : null);
   import { onMount, untrack } from "svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import ChoiceSheet from "../components/ChoiceSheet.svelte";
@@ -20,7 +23,6 @@
   let loadError = $state("");
   let reload = $state(0);
   let refresh = $state(0);
-  let places = $state(false);
   let target = $state<Target>();
   let check = $state<Check>();
   let refusal = $state.raw<ProjectError>();
@@ -220,14 +222,14 @@
             <input data-testid="project-name" bind:value={edit.name} readonly={busy || !!edit.pending}
               autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck={false} />
           </label>
-          <button class="field" data-testid="project-place" disabled={busy || !!edit.pending || !choices} onclick={() => places = true}>
+          <button class="field" data-testid="project-place" disabled={busy || !!edit.pending || !choices} onclick={() => page.places = true}>
             <span>In</span><b>{place?.label ?? "Choose"}</b><Icon name="chev" size={16} />
           </button>
         </div>
         {#if makeError || error}<p class="bad" role="alert">{makeError || error}</p>
         {:else if edit.pending}<p>Check whether the computer received this request.</p>
         {:else if existing}<p>{edit.name} is already a project on {computer}.</p>
-        {:else if !reason && !edit.clone && !places}<p>Makes an empty folder on {computer}.</p>{/if}
+        {:else if !reason && !edit.clone && !page.places}<p>Makes an empty folder on {computer}.</p>{/if}
       {/if}
     {/if}
     {#if edit.error}<p class="bad" role="alert">{edit.error}</p>{/if}
@@ -254,8 +256,8 @@
     {/if}
   </section>
 </main>
-{#if places && choices}
-  <ChoiceSheet title="In" testid="project-places" onClose={() => places = false} onPick={path => edit.path = path}
+{#if page.places && choices}
+  <ChoiceSheet title="In" testid="project-places" onClose={() => page.places = false} onPick={path => edit.path = path}
     choices={placeChoices(choices.places, edit.path)} />
 {/if}
 

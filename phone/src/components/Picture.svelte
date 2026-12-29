@@ -5,7 +5,8 @@
   import ImageOf from "$lib/components/conversation/ImageOf.svelte";
   import { HISTORY_IMAGE_POLICY, MissingHistoryImage, type HistoryImagePolicy } from "$lib/historyImages";
   import { pictureOf, UNSHOWABLE } from "../pictures";
-  import PictureViewer from "./PictureViewer.svelte";
+  import { openPicture, type OpenPicture } from "../pictures";
+  const show = getContext<OpenPicture>(openPicture);
 
   let { image, name }: { image: IntegratedImage; name: string } = $props();
   const policy = getContext<HistoryImagePolicy>(HISTORY_IMAGE_POLICY);
@@ -17,8 +18,6 @@
   let tile: HTMLButtonElement;
   let visible = $state(false);
   let thumbnail = $state<string | null>(null);
-  let full = $state<string | null>(null);
-  let opened = $state(false);
   /** Why the picture never comes, where that is known. */
   let lost = $state<string | null>(null);
   let retrying = $state(false);
@@ -33,12 +32,11 @@
 
   $effect(() => {
     if (!size || lost) return;
-    if (!visible && !opened) {
+    if (!visible) {
       thumbnail = null;
       return;
     }
-    if (opened ? full : thumbnail) return;
-    const wantFull = opened;
+    if (thumbnail) return;
     const online = away === null;
     const scope = accountPhone(phone());
     const controller = new AbortController();
@@ -47,11 +45,10 @@
     let delay = 1000;
     async function read() {
       try {
-        const part = await pictureOf(scope, image, wantFull, online, signal);
+        const part = await pictureOf(scope, image, false, online, signal);
         if (!part || signal.aborted) return;
         const src = `data:${part.mediaType};base64,${part.data}`;
-        if (wantFull) full = src;
-        else thumbnail = src;
+        thumbnail = src;
         retrying = false;
       } catch (error) {
         if (signal.aborted) return;
@@ -68,16 +65,11 @@
     return () => { controller.abort(); clearTimeout(timer); };
   });
 
-  function close() {
-    opened = false;
-    full = null;
-    retrying = false;
-  }
 </script>
 
 <button bind:this={tile} class="picture" aria-label={lost || !thumbnail ? notice ?? name : name} data-testid="sent-image"
   style:width={size ? `${width}px` : undefined} style:height={size ? `${height}px` : undefined}
-  disabled={!thumbnail || lost !== null} onclick={() => opened = true}>
+  disabled={!thumbnail || lost !== null} onclick={() => thumbnail && show(image, thumbnail)}>
   {#if !size}
     <ImageOf {image} alt={name} bind:src={thumbnail} />
   {:else if thumbnail && !lost}
@@ -86,10 +78,6 @@
     <span data-testid={lost || retrying ? "image-unread" : away ? "image-away" : "image-reading"}>{notice ?? ""}</span>
   {/if}
 </button>
-{#if opened && thumbnail}
-  <PictureViewer {close} src={full ?? thumbnail} status={size && !full ? notice ?? "Loading image…" : null} />
-{/if}
-
 <style>
   .picture {
     display: grid;

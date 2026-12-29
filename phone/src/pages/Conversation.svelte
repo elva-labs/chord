@@ -33,6 +33,8 @@
   import Markdown from "$lib/components/conversation/Markdown.svelte";
   import { renderSaid } from "$lib/markdown";
   import { closingFor, questionFor, unpaired, type Presentation } from "../presentations";
+  import { openPicture, type OpenPicture } from "../pictures";
+  import PictureViewer from "../components/PictureViewer.svelte";
   import Picture from "../components/Picture.svelte";
   import Composer from "../components/Composer.svelte";
   import AnswerCard from "../components/AnswerCard.svelte";
@@ -42,7 +44,9 @@
   import { MADE_ROOM } from "../attachments.svelte";
   import { core } from "../core";
   import { phone } from "../phone";
-  import { back, current } from "../route.svelte";
+  import { beforeLock, ownSheet, placeOf } from "../place.svelte";
+  import { restTaps } from "../rest";
+  import { back, current, home } from "../route.svelte";
   import { delayedNotice } from "../recovery.svelte";
   import { awayOf, display, following, machineName } from "../sessions.svelte";
   import { onlyOnTheMachine, shownTalk, talkFor, type Talk } from "../talk.svelte";
@@ -62,6 +66,7 @@
   import {message,type Destination} from "../notifications.svelte";
   let { machine, token, notice, unsent, first }: { first?: { id: string; text: string }; notice?:Destination; machine: string; token: string; unsent?: string } = $props();
 
+  const page = placeOf();
   const listed = $derived(display.retained(machine, token) ?? following.list?.sessions.find((s) => s.machine === machine && s.token === token));
   // Once the machine confirms this session, normal conversation recovery
   // owns subsequent disconnects and partial lists.
@@ -76,19 +81,28 @@
   const kept = $derived(remembered?.machine === machine && remembered?.token === token ? remembered : undefined);
   $effect(() => {
     if (listed !== undefined) { remembered = listed; expired = false; return; }
-    if (!followed || (kept === undefined && !notice?.presentation)) return;
+    if (!followed || (kept === undefined && !notice?.presentation && !page.viewer && !page.picture && !page.media)) return;
     const timer = setTimeout(() => { expired = true; }, 5000);
     return () => clearTimeout(timer);
   });
   const session = $derived(listed ?? (expired ? undefined : kept));
-  const place = $derived(machineName(where ?? display.previous(machine)));
+  const computer = $derived(where ?? display.previous(machine));
+  let named = $state<string>();
+  $effect(() => { if (computer) named = machineName(computer); });
+  const place = $derived(computer ? machineName(computer) : named ?? machineName(undefined));
+  // A connected list holds every computer of the account.
+  const removed = $derived(following.list?.inAccount === true && following.list.relay.state === "connected" && !where && !display.pending(machine));
   /** The machine tells this session over its connection. */
   const reachable = $derived(followed && session?.held === true);
   const shown = $derived(notice?.presentation);
+  const reply = $derived(page.reply);
   const opening = $derived(!!notice && !opened && !shown);
   const relay = $derived(following.list?.relay.state);
   const reason = $derived(relay === "waiting" || relay === "unavailable" ? "This phone is offline."
     : relay !== "connected" ? "Connecting…" : where ? awayOf(where, Date.now())?.text ?? `Connecting to ${place}…` : `Looking for ${place}…`);
+  /** Why neither the session nor what it presented can come back. */
+  const lost = $derived(removed ? `${named ?? notice?.name ?? "This computer"} was removed from your account.`
+    : expired && !listed ? `This session is no longer on ${place}.` : undefined);
   const failed = $derived(relay === "unavailable" || relay === "waiting" || relay === "blocked" ||
     (relay === "connected" && (where?.state === "offline" || where?.follows === "update")));
   $effect(() => {
@@ -115,52 +129,60 @@
   const agent = $derived(harness?.agent ?? "the agent");
 
   let talk = $state<Talk | null>(null);
-  let menu = $state(false);
-  let media = $state(false);
-  let selected = $state.raw<Presentation | null>(null);
-  let tapped = $state(untrack(() => {
+  const media = $derived(page.media);
+  const menu = $derived(page.menu);
+  const tapped = $derived(!!shown && page.viewer === shown.id && !media);
+  const viewing = $derived(page.row);
+  const unavailable = $derived(terminal || expired);
+  untrack(() => {
     const route = current();
-    return !!notice?.presentation && route.screen === "session" && !route.viewerClosed;
-  }));
-  const viewing = $derived(tapped && shown
-    ? shown.row ?? selected ?? talk?.presentations.find(row => row.id === shown.id) ?? talk?.media?.find(row => row.id === shown.id)
-    : selected);
+    if (shown && !terminal && route.screen === "session" && !route.viewerClosed && !page.viewer) {
+      if (shown.row) page.select(shown.row);
+      else page.viewer = shown.id;
+      page.reply = { request: notice?.request ?? null, finishedAt: shown.finishedAt };
+    }
+  });
   function closeViewer() {
     const route = current();
-    if (tapped && route.screen === "session" && route.notice === notice) route.viewerClosed = true;
-    tapped = false;
-    selected = null;
+    if (route.screen === "session" && route.notice === notice) route.viewerClosed = true;
+    page.select();
   }
   let replied = $state(false);
   let readFailed = $state(false);
-  let missing = $state(false);
   let attempt = $state(0);
   function sent() {
     replied = true;
+    restTaps("answer");
     closeViewer();
     void tick().then(() => thread?.toFoot());
   }
 
   $effect(() => {
-    if (!shown || !talk?.cacheRead) return;
-    if (notice?.request && !reachable && !talk.requestsLoaded) {
+    if (!talk?.cacheRead) return;
+    if (shown && notice?.request && !reachable && !talk.requestsLoaded) {
       const current = talk;
       const request = notice.request;
       untrack(() => current.fromNotice(request, shown));
     }
-    if (tapped && !viewing && reachable && talk.caughtUp) {
-      const session = talk;
-      let active = true;
-      void attempt;
-      readFailed = false;
-      void session.presentation(shown.id).then(row => {
-        if (!active) return;
-        if (row) { selected = row; return; }
-        missing = true;
-        closeViewer();
-      }, () => { if (active) readFailed = true; });
-      return () => { active = false; };
-    }
+  });
+
+  // Pin the chosen row for the visit. A refreshed journal or Media list
+  // may omit it while the conversation is catching up.
+  $effect(() => {
+    const id = page.viewer;
+    readFailed = false;
+    if (!id || viewing || !talk?.cacheRead) return;
+    const known = talk.presentations.find(row => row.id === id) ?? talk.media?.find(row => row.id === id);
+    if (known) { page.row = known; return; }
+    if (!reachable || !talk.caughtUp) return;
+    void attempt;
+    let active = true;
+    void talk.presentation(id).then(row => {
+      if (!active) return;
+      if (row) page.row = row;
+      else readFailed = true;
+    }, () => { if (active) readFailed = true; });
+    return () => { active = false; };
   });
   const supported = $derived(followed ? !!where?.phonePresentations : !!(where?.phonePresentations || talk?.presentations.length || talk?.media));
   const subtitle = $derived([session?.title, session?.projectName, place].filter(Boolean).join(" · "));
@@ -177,7 +199,10 @@
   // through a drop of the connection.
   $effect(() => {
     if (talk === null || talk.machine !== machine || talk.token !== token) talk = shownTalk(machine, token);
-    if ((talk === null || (talk.closed && listed !== undefined) || talk.machine !== machine || talk.token !== token) && !terminal && (shown || session !== undefined || kept !== undefined || outbox.pending || first)) talk = talkFor(phone(), machine, token, first);
+    if (talk && (!talk.closed || listed === undefined)) return;
+    if (page.viewer || page.picture || page.media || (!terminal && (shown || session || kept || outbox.pending || first))) {
+      talk = talkFor(phone(), machine, token, first);
+    }
   });
 
   $effect(() => {
@@ -211,6 +236,15 @@
   /** What is written to this session and not sent, kept apart from the
       screen so a lock or a way back to the list loses none of it. */
   const outbox = $derived(outboxOf(machine, token));
+
+  $effect(() => { page.writing = !!outbox.text || outbox.attachments.images.length > 0; });
+
+  // The thread can recycle the tile that opened the full-size image.
+  setContext<OpenPicture>(openPicture, (image, thumbnail) => {
+    const message = Object.values(conversation?.messages ?? {}).find(item => item.images.includes(image));
+    page.choose(0);
+    page.picture = { image, thumbnail, message: message?.id, index: message?.images.indexOf(image) ?? 0 };
+  });
 
   const failures = $derived.by(() => {
     const actions = new Map<string, { reason: string; again?: string; retry: () => void; remove?: () => void }>();
@@ -252,8 +286,22 @@
     if (!current || !view) return;
     // Rows are keyed by their number from the top, which a cut changes. Only
     // a reader at the foot keeps their place through one.
-    current.canCutHistory = () => !view.spot();
-    return () => { current.canCutHistory = undefined; };
+    const spot = page.spot;
+    current.canCutHistory = () => !page.spot && !view.spot();
+    const stop = beforeLock(locking => {
+      if (locking) page.spot ??= view.spot();
+    });
+    let active = true;
+    if (spot) void tick().then(async () => {
+      if (!active) return;
+      await view.goToSpot(spot);
+      if (active) page.spot = null;
+    });
+    return () => {
+      active = false;
+      stop();
+      current.canCutHistory = undefined;
+    };
   });
   let sought = false;
   // A tapped notice opens the conversation at its message, once.
@@ -431,9 +479,12 @@
   const asked = $derived(target ? toAnswer.find(ask => ask.request === target) ?? null : toAnswer.find((ask) => ask.request === chosen) ?? toAnswer.find((ask) => !onlyOnTheMachine(conversation!, ask)) ?? toAnswer[0] ?? null);
   $effect(() => { chosen = asked?.request ?? null; });
 
-  const linked = $derived(tapped || (!!viewing && shown?.id === viewing.id));
-  const closing = $derived(linked && shown && talk && conversation && !notice?.request && !asked && !media && !replied
-    ? closingFor(conversation, talk.presented, shown) : null);
+  ownSheet(page, "menu", () => session ? true : null);
+  // Restored before the requests were read, or asked during the lock.
+  ownSheet(page, "sheet", () => asked || answered.length > 0 || terminal ? false : null);
+
+  const closing = $derived((tapped || reply) && page.viewer && talk && conversation && !(notice?.request ?? reply?.request) && !asked && !media && !replied
+    ? closingFor(conversation, talk.presented, shown ?? { id: page.viewer, row: viewing, finishedAt: reply?.finishedAt }) : null);
   const plain = $derived(closing !== null);
   const foldedLine = $derived.by(() => {
     if (!closing) return `Answer ${agent}`;
@@ -443,7 +494,7 @@
   });
   const docked = $derived.by(() => {
     if (media || onlyThere || asked?.asked.type !== "questionAsked") return false;
-    if (linked) return notice?.request === asked.request && (!shown?.mark || shown.mark === asked.asked.mark);
+    if (tapped || reply) return (notice?.request ?? reply?.request) === asked.request && (!shown?.mark || shown.mark === asked.asked.mark);
     return !!viewing && !!conversation && !!talk && questionFor(conversation, talk.presented, asked.request) === viewing.id;
   });
 
@@ -474,13 +525,23 @@
     return `${reason} Your answer waits for the connection.`;
   });
   const onlyThere = $derived(conversation !== null && asked !== null && onlyOnTheMachine(conversation, asked));
+
+  /** The request on screen, and whether something covers it. */
+  let before: { request: string; covered: boolean } | null = null;
+  $effect.pre(() => {
+    const request = asked?.request ?? null;
+    const covered = menu || media || !!page.picture || (!!page.viewer && !docked);
+    if (before && before.request !== request && !before.covered) restTaps("answer");
+    before = request === null ? null : { request, covered };
+  });
+
   $effect(() => followPresence(phone(), machine, token, () => {
     if (!conversation || terminal) return null;
     if (!reachable || failed || !talk?.followed || where?.notifications === false) return "front";
     // The page can retain an old row while the host is reconnecting.
     const live = following.list?.sessions.find(row => row.machine === machine && row.token === token);
     if (!live?.held) return "front";
-    const current = talk.caughtUp && !menu && !media && ((!viewing && !tapped) || docked || plain);
+    const current = talk.caughtUp && !menu && !media && !page.picture && (!page.viewer || docked || plain);
     return {
       finished: current && !conversation.working && !live.running && !asked,
       request: current && !onlyThere ? asked?.request ?? null : null,
@@ -515,9 +576,13 @@
   /** Why nothing can be sent now, where nothing can. */
   const off = $derived(talk?.starting ? "Starting the session again" : null);
   $effect(() => {
-    if (shown && (terminal || (expired && !listed))) {
-      if (tapped || selected) untrack(closeViewer);
-    } else if (opening && notice && followed && !listed?.held) {
+    // What a notification opened asks for an answer the session can no longer take.
+    if (shown && page.viewer === shown.id && (terminal || (expired && !listed))) {
+      untrack(closeViewer);
+      return;
+    }
+    if (page.viewer || page.picture || media) return;
+    if (opening && notice && followed && !listed?.held) {
       message(`This session is no longer on ${notice.name ?? place}.`);
       untrack(leave);
     } else if (target && reachable && talk?.requestsLoaded && asked === null) {
@@ -550,11 +615,15 @@
       <b dir="auto" data-testid="conversation-title">{session?.title ?? notice?.title ?? harness?.product ?? "Session"}</b>
       <small>{[session?.projectName ?? notice?.project, where ? place : notice?.name ?? place, harness?.product].filter(Boolean).join(" · ")}</small>
     </span>
-    <button class="ib more" aria-label="Session menu" data-testid="top-menu" onclick={() => (menu = true)}>···</button>
+    <button class="ib more" aria-label="Session menu" data-testid="top-menu" onclick={() => (page.menu = true)}>···</button>
   </header>
 
-  {#if missing}<p class="note" role="status">This presentation is no longer available.</p>{/if}
-  {#if opening && notice && !reachable}
+  {#if removed && session === undefined && (talk === null || opening)}
+    <div class="card plain">
+      <p class="line" data-testid="conversation-gone">{lost}</p>
+      {@render toSessions()}
+    </div>
+  {:else if opening && notice && !reachable}
     <div class="card plain">
       {#if failed || timedOut}
         <p class="line" data-testid="conversation-away">Opens when {notice.name ?? place} is back.</p>
@@ -572,10 +641,9 @@
   {:else if talk === null}
     <div class="card plain"><p class="line" data-testid="conversation-away">Opens when {place} is back.</p></div>
   {:else if conversation !== null}
-    <div class={["card", {
-      unread: conversation.entries.length === 0 && conversation.below.length === 0 && (talk.phase === "failed" || away),
-    }]} data-card bind:this={card} tabindex="-1" data-testid="conversation-card" data-phase={talk.phase}>
-      {#if expired && listed === undefined}<p class="note" data-testid="conversation-gone">This session is no longer on {place}.</p>{/if}
+    {const unread = $derived(conversation.entries.length === 0 && conversation.below.length === 0)}
+    <div class={["card", { unread: unread && (talk.phase === "failed" || away) }]} data-card bind:this={card} tabindex="-1" data-testid="conversation-card" data-phase={talk.phase}>
+      {#if lost && !(removed && unread && talk.phase === "reading")}<div class="gone"><p data-testid="conversation-gone">{lost}</p>{@render toSessions()}</div>{/if}
       {#if talk.phase === "failed"}
         <div class="status">
         <p class="line" data-testid="conversation-failed">{talk.why}</p>
@@ -583,7 +651,11 @@
         </div>
       {/if}
       {#if talk.phase === "reading" && conversation.entries.length === 0 && conversation.below.length === 0}
+        {#if removed}
+          <div class="status"><p class="line" data-testid="conversation-gone">{lost}</p>{@render toSessions()}</div>
+        {:else}
         <div class="status"><p class={["line", { quiet: !away }]} data-testid="conversation-reading">{!away ? "Reading the conversation…" : `Opens when ${place} is back.`}</p></div>
+        {/if}
       {/if}
       {#if talk.phase === "open" || conversation.entries.length > 0 || conversation.below.length > 0}
         <Thread
@@ -603,10 +675,10 @@
       {/if}
       {#if shown?.row && !reachable && !talk.presentations.some(row => row.id === shown?.id) && !talk.media?.some(row => row.id === shown?.id)}
         <div class="saved-card">
-          <PresentationCard row={shown.row} files={talk.files} online={false} open={() => selected = shown?.row ?? null} />
+          <PresentationCard row={shown.row} files={talk.files} online={false} open={() => page.select(shown?.row)} />
         </div>
       {/if}
-      {#if away && talk.phase === "open" && !(expired && listed === undefined)}
+      {#if away && talk.phase === "open" && !lost}
         <p class="note" data-testid="conversation-stalled">{place} is away. The conversation goes on when it is back.</p>
       {:else if showCatchUp()}
         <p class="note" data-testid="conversation-catching-up">Catching up…</p>
@@ -651,6 +723,10 @@
   {/if}
 </main>
 
+{#snippet toSessions()}
+  <button class="again" data-testid="to-sessions" onclick={home}>Go to sessions</button>
+{/snippet}
+
 {#snippet question(inside: boolean)}
   {#if talk && conversation && asked}
     {#if secretAway}<p class="note" data-testid="secret-away">A secret answer is never left in your account. Answer when {place} is back.</p>{/if}
@@ -671,7 +747,7 @@
 
 {#snippet composer(inside: boolean)}
   {#if talk && conversation}
-    <Composer answer={inside}
+    <Composer {page} answer={inside}
       {conversation}
       {agent}
       running={talk.running === true}
@@ -703,25 +779,33 @@
 
 {#snippet presentationCard(row: Presentation | undefined)}
   {#if talk && row}
-    <PresentationCard {row} files={talk.files} online={reachable} open={() => selected = row} />
+    <PresentationCard {row} files={talk.files} online={reachable} open={() => page.select(row)} />
   {/if}
 {/snippet}
-{#if talk && media}
-  <Media {reason} {talk} {subtitle} online={reachable} close={() => media = false} open={row => selected = row} />
+{#if page.picture}
+  {const picture = $derived(page.picture)}
+  <PictureViewer image={picture.image ?? (picture.message ? conversation?.messages[picture.message]?.images[picture.index] : undefined)}
+    thumbnail={picture.thumbnail} gone={lost ? toSessions : undefined} reason={lost} point={page.point} online={reachable} reached={state => page.reached(state)} close={() => page.picture = undefined} />
 {/if}
-{#if talk && (viewing || tapped)}
-  <Viewer retry={readFailed && reachable ? () => attempt++ : undefined} {reason} row={viewing} files={talk.files} online={reachable && talk.followed}
-    loading={reachable && (!viewing || (!talk.followed && talk.phase === "reading"))}
+{#if talk && media}
+  <Media reason={lost ?? reason} gone={lost ? toSessions : undefined} {talk} {subtitle} online={reachable && talk.followed} close={() => page.media = false} open={row => page.select(row)} />
+{/if}
+{#if talk && page.viewer}
+  <Viewer {page} retry={!viewing && reachable && (readFailed || talk.phase === "failed") ? () => {
+    if (talk?.phase === "failed") void talk.retry();
+    else attempt++;
+  } : undefined} gone={lost ? toSessions : undefined} reason={removed ? lost! : unavailable ? "This presentation is no longer available." : reason} row={viewing} files={talk.files} online={reachable && talk.followed}
+    loading={reachable && !viewing && !unavailable}
     {place} {subtitle} close={closeViewer}>
     {#snippet dock()}
       {#if docked && asked?.asked.type === "questionAsked"}
         {#key asked.asked.mark ?? asked.request}
-          <PresentationSheet line={asked.asked.questions[0]?.question ?? "Answer"}>
+          <PresentationSheet bind:folded={page.folded} line={asked.asked.questions[0]?.question ?? "Answer"}>
             {@render question(true)}
           </PresentationSheet>
         {/key}
       {:else if plain}
-        <PresentationSheet line={foldedLine}>
+        <PresentationSheet bind:folded={page.folded} line={foldedLine}>
           {#if closing}<div class="closing" dir="auto"><Markdown text={closing} /></div>{/if}
           {#if !reachable}<p class="sleep">{reason}</p>{/if}
           <div class="reply">{@render composer(true)}</div>
@@ -732,7 +816,7 @@
     {/snippet}
   </Viewer>
 {/if}
-{#if menu && session}<SessionMenu onMedia={supported && talk ? () => media = true : undefined} session={{ ...session, run: talk?.run, instance: talk?.instance, running: conversation?.turn != null }} top onClose={() => (menu = false)} onUnread={leave} />{/if}
+{#if menu && session}<SessionMenu onMedia={supported && talk ? () => page.media = true : undefined} session={{ ...session, run: talk?.run, instance: talk?.instance, running: conversation?.turn != null }} top onClose={() => (page.menu = false)} onUnread={leave} />{/if}
 
 <style>
   .saved-card { margin: 6px 12px; max-height: 28%; overflow-y: auto; }
@@ -937,6 +1021,22 @@
     margin: 0 10px 10px;
     font-size: 13.5px;
     color: var(--ink-2);
+  }
+
+  .gone {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 24px;
+    text-align: center;
+    font-size: 15px;
+    color: var(--ink-2);
+  }
+
+  .gone p {
+    margin: 0;
   }
 
   .note.error {

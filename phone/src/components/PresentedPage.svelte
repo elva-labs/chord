@@ -4,7 +4,11 @@
   import { pageAssets } from "../pageAssets";
   import type { Files, Presented, Swipe } from "../presentations";
 
-  let { html, files, id, file, online, swipe }: {
+  import { beforeLock, type Position } from "../place.svelte";
+  let { shown, point, html, files, id, file, online, swipe }: {
+    /** The page is up. */
+    shown: () => void;
+    point: Position;
     html: string; files: Files; id: string; file: Presented; online: boolean; swipe: Swipe;
   } = $props();
   let frame: HTMLIFrameElement;
@@ -27,8 +31,10 @@
     const clear = supported && markPage(JSON.stringify([id,file.index]), retry);
     link = unavailable = missed = false;
     stopped = !clear;
+    frame.onload = null;
     if (!clear) {
       frame.setAttribute("sandbox", "");
+      frame.onload = shown;
       frame.srcdoc = staticPage(source);
       return;
     }
@@ -36,14 +42,31 @@
     const assets = pageAssets(files, id, untrack(() => file), false,
       data => port?.postMessage(data), any => unavailable = any);
     $effect(() => assets.connect(online));
-    const receive = pageMessages(assets, swipe, () => missed = true, () => link = true);
+    const location = untrack(() => point);
+    // Only the latest place of a frame is kept.
+    let latest: { x: number; y: number; scale: number } | undefined;
+    const settle = () => {
+      if (latest) Object.assign(location, latest);
+      latest = undefined;
+    };
+    const receive = pageMessages(assets, swipe, () => missed = true, () => link = true, place => {
+      if (!latest) requestAnimationFrame(settle);
+      latest = place;
+      if (document.hidden) settle();
+    });
+    const stopReading = beforeLock(settle);
     const stop = startPage(frame, source, channel => {
       port = channel;
       port.onmessage = receive;
+      const { scale, x, y } = location;
+      if (scale !== 1 || x || y) port.postMessage({ restore: { scale, x, y } });
+      // A page that ends the app from here on opens with its scripts off.
+      shown();
     });
     frame.removeAttribute("srcdoc");
     return () => {
       stop();
+      stopReading();
       port?.close();
       assets.stop();
       clear();

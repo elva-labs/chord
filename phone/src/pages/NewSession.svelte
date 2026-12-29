@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { ownSheet, placeOf } from "../place.svelte";
+  const page = placeOf();
+  ownSheet(page, "choice", () => !(form.creation.active && form.creation.editing));
   import { untrack } from "svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import type { Choice } from "$lib/runChoices";
@@ -40,12 +43,14 @@
     Agent: form.agents.map(a => ({ ...a, about: a.unverified ? "Sign-in unknown" : null, on: a.value === form.agent })),
   });
   type Field = keyof typeof options;
-  let sheet = $state<Field | null>(null);
+  // ChoiceSheet closes before calling the pick handler.
+  const sheet = $derived(page.choice);
   let pick = $state<(value: string) => void>(() => {});
   function show(field: Field) {
     pick = value => choose(field, value);
-    sheet = field;
+    page.choice = field;
   }
+  if (page.choice) show(page.choice);
 
   function choose(field: Field, value: string) {
     if (field === "On") form.pickMachine(value);
@@ -136,7 +141,7 @@
   </section>
 </main>
 {#if sheet}
-  <ChoiceSheet title={sheet} choices={options[sheet]} testid="new-choices" onClose={() => sheet = null} onPick={pick} />
+  <ChoiceSheet title={sheet} choices={options[sheet]} testid="new-choices" onClose={() => page.choice = null} onPick={pick} />
 {/if}
 {#if form.opens && trusting === form.opens.value && form.chosen}
   <TrustProject project={form.opens.name} agent={form.chosen.name} computer={machineName(host)}
