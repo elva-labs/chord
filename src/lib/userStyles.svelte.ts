@@ -15,6 +15,7 @@
  * user is asked about it.
  */
 
+import { windowStorage } from "$lib/windowStorage";
 import { core, type UserStyles } from "$lib/core";
 import { persist } from "$lib/persist";
 
@@ -35,7 +36,7 @@ const KEY = "chord.userStyles";
 
 function remember() {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ on: userStyles.on, css: userStyles.css }));
+    windowStorage.setItem(KEY, JSON.stringify({ on: userStyles.on, css: userStyles.css }));
   } catch {
     // Non-fatal: the next start shows the sheet once the core answers.
   }
@@ -44,7 +45,7 @@ function remember() {
 /** Reads the window's copy. The core's word replaces it when it comes. */
 export function loadUserStyles() {
   try {
-    const kept: unknown = JSON.parse(localStorage.getItem(KEY) ?? "null");
+    const kept: unknown = JSON.parse(windowStorage.getItem(KEY) ?? "null");
     if (kept === null || typeof kept !== "object") return;
     const { on, css } = kept as { on?: unknown; css?: unknown };
     if (typeof css === "string" && styleProblem(css) === null) userStyles.css = css;

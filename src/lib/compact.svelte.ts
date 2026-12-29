@@ -11,6 +11,7 @@
  * pane's width are left as they are, and stand again once it is off.
  */
 
+import { windowStorage } from "$lib/windowStorage";
 import type { Settings } from "$lib/core";
 import { persist } from "$lib/persist";
 
@@ -43,7 +44,7 @@ export function compactSettings(): Pick<Settings, "compact"> {
 
 function remember() {
   try {
-    localStorage.setItem(KEY, compact.on ? "on" : "off");
+    windowStorage.setItem(KEY, compact.on ? "on" : "off");
   } catch {
     // Non-fatal: the next start lays out the default until the core answers.
   }
@@ -52,7 +53,7 @@ function remember() {
 /** Reads the window's own copy, for the first frame. */
 export function loadCompact() {
   try {
-    compact.on = localStorage.getItem(KEY) === "on";
+    compact.on = windowStorage.getItem(KEY) === "on";
   } catch {
     compact.on = false;
   }

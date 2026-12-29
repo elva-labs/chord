@@ -57,12 +57,10 @@ async function start(page: Page, settings: Record<string, unknown> = {}, open?: 
 
 /** Brings the pane in by the bound chord and starts a session from it, so
     there is a row to pick; the pane goes as the session starts. */
-async function startSession(page: Page, several = false) {
+async function startSession(page: Page) {
   await page.keyboard.press(PRESS_BOUND);
   await slidIn(page);
   await page.getByTestId("new-session").click();
-  // With several projects open it asks which: Enter takes the one in front.
-  if (several) await page.keyboard.press("Enter");
   await startNew(page);
   await slidOut(page);
 }
@@ -200,7 +198,7 @@ test("picking a session sends the pane back, the keyboard in its agent", async (
 
 test("picking a project leaves the pane in, to pick one of its sessions from", async ({ page }) => {
   await start(page, {}, [PROJECT, OTHER]);
-  await startSession(page, true);
+  await startSession(page);
   await page.keyboard.press(PRESS_BOUND);
   await slidIn(page);
   await page.locator(`${SESSIONS} [data-row="project:${OTHER}"]`).click();
@@ -220,7 +218,7 @@ test("picking a project leaves the pane in, to pick one of its sessions from", a
 
 test("goes to a project from the palette with the pane slid in", async ({ page }) => {
   await start(page, {}, [PROJECT, OTHER]);
-  await startSession(page, true);
+  await startSession(page);
   await page.keyboard.press(`${MOD}+p`);
   await page.keyboard.type("other");
   await page.keyboard.press("Enter");
@@ -732,7 +730,7 @@ test.describe("a quick move to the edge", () => {
 
 test("an arrow click keeps the keyboard on that project while another session stays on screen", async ({ page }) => {
   await start(page, NO_WORKFLOW, [PROJECT, OTHER]);
-  await startSession(page, true);
+  await startSession(page);
   await page.keyboard.press(PRESS_BOUND);
   await slidIn(page);
   const other = page.locator('[data-testid="project-head"]:not(.on)');

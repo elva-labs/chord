@@ -38,6 +38,7 @@ import {
   type AccountMachine,
   type AccountMachineRemoved,
   type AccountNewKeyMade,
+  type WindowRecordsRead,
   type AccountOverview,
   type AccountPlanMachine,
   type AccountSignOut,
@@ -641,6 +642,8 @@ const tauriCore: Core = {
   },
   sessionLogin: (project, request) => invoke("session_login", { project, request }),
   sessionLoginsCapture: (project, accounts) => invoke("session_logins_capture", { project, accounts }),
+  windowRecordsRead: () => invoke<WindowRecordsRead>("window_records_read"),
+  windowRecordsWrite: (write) => invoke<void>("window_records_write", { write }),
   sessionStoreGet: (project) =>
     invoke<StoredSessionStore>("session_store_get", { project }),
   sessionStoreHandOver: (project, held) =>

@@ -73,6 +73,7 @@ mod runs_0011_taken_answers;
 mod runs_0012_taken_parts;
 mod runs_0013_untold_messages;
 mod runs_0014_approval_rounds;
+mod window_0001_records;
 
 /// The table in a store that says which migrations it has had.
 const RECORD: &str = "migrations";
@@ -217,6 +218,18 @@ pub static NOTES: Store = Store::new(
             run: notes_0002_brief_history::run,
         },
     ],
+);
+
+/// What the app's window remembers. See the window records module.
+pub static WINDOW: Store = Store::new(
+    "the window's records",
+    "the window's records could not be read or written",
+    &[Migration {
+        number: 1,
+        name: "records",
+        breaking: false,
+        run: window_0001_records::run,
+    }],
 );
 
 impl Store {

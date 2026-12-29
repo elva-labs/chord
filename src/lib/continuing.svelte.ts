@@ -26,6 +26,7 @@
  * machine. Where the account cannot be asked, the user can start it here all
  * the same, once they confirmed it.
  */
+import { windowStorage } from "$lib/windowStorage";
 import { SvelteMap } from "svelte/reactivity";
 import { untrack } from "svelte";
 import { accounts, known, OWN_LABEL } from "$lib/accounts.svelte";
@@ -634,7 +635,7 @@ const TAKEN = "chord.arrivals";
     the next start. It is kept for as long as the core keeps the arrival. */
 function readTaken(): Record<string, string> {
   try {
-    const read: unknown = JSON.parse(localStorage.getItem(TAKEN) ?? "{}");
+    const read: unknown = JSON.parse(windowStorage.getItem(TAKEN) ?? "{}");
     return read !== null && typeof read === "object" ? (read as Record<string, string>) : {};
   } catch {
     return {};
@@ -683,7 +684,7 @@ function dropTaken(before: Record<string, string>, list: MovedHere[]) {
 function saveTaken(now: Record<string, string>) {
   taken = now;
   try {
-    localStorage.setItem(TAKEN, JSON.stringify(taken));
+    windowStorage.setItem(TAKEN, JSON.stringify(taken));
   } catch {
     // Known while the window lasts.
   }
@@ -1049,7 +1050,7 @@ export function resetContinuing() {
 export function followContinuing(): () => void {
   const key = "chord.moveLines";
   try {
-    const saved: [string, Move, { device: string; name: string } | null][] = JSON.parse(localStorage.getItem(key) ?? "[]");
+    const saved: [string, Move, { device: string; name: string } | null][] = JSON.parse(windowStorage.getItem(key) ?? "[]");
     for (const [token, move, to] of saved) {
       if (move.phase !== "asking" && move.phase !== "failed") continue;
       continuing.moves[token] = move.phase === "asking"
@@ -1076,7 +1077,7 @@ export function followContinuing(): () => void {
         .filter(([, move]) => move.phase === "asking" || move.phase === "failed")
         .map(([token, move]) => [token, move, continuing.to[token]]);
       try {
-        localStorage.setItem(key, JSON.stringify(lines));
+        windowStorage.setItem(key, JSON.stringify(lines));
       } catch {
         // The lines last while the window does.
       }
