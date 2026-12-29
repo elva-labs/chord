@@ -31,6 +31,7 @@ use crate::sessions::watch::{Followed, Watch};
 /// The methods on the session's run, and what of the page's they take.
 const ON_THE_RUN: &[(&str, &[&str])] = &[
     ("integrated_snapshot", &[]),
+    ("integrated_stop_command", &["command"]),
     (
         "integrated_send",
         &[
@@ -65,6 +66,7 @@ const OF_THE_RUN_SHOWN: &[&str] = &[
     "integrated_answer",
     "integrated_reply",
     "integrated_interrupt",
+    "integrated_stop_command",
 ];
 
 /// What the page is told when it names a run the session left.
@@ -147,6 +149,11 @@ pub fn shape(
     }
     let row = row.ok_or_else(|| Failure::new("That session is no longer on the machine."))?;
     match method {
+        "phone_offers" => Ok(json!({"token": row.token})),
+        "phone_run" => Ok(json!({
+            "token": row.token, "id": given["id"].as_str(),
+            "offer": given["offer"].as_str(), "folder": given["folder"].as_str()
+        })),
         "phone_presentations" | "phone_presented_file" => {
             let mut params = if method == "phone_presentations" {
                 taken(&["history"])
@@ -255,6 +262,21 @@ pub fn call(
     given: &Value,
 ) -> Result<Value, Failure> {
     let told = machine.and_then(Machine::told);
+    if matches!(
+        method,
+        "phone_offers" | "phone_run" | "phone_ran" | "integrated_stop_command"
+    ) {
+        let (Some(host), Some((opening, _))) = (machine, &told) else {
+            return Err(Failure::new(AWAY));
+        };
+        if !host.phone_run() {
+            return Err(Failure::new("Update Chord on this computer first."));
+        }
+        // A receipt stays with its machine even after the session moves.
+        if method == "phone_ran" {
+            return host.call_for_phone(*opening, method, json!({"id":given["id"].as_str()}));
+        }
+    }
     let rows = told.as_ref().map_or(&[][..], |(_, rows)| rows);
     let row = rows.iter().find(|row| row.token == of.token);
     let followed = if WRITES.contains(&method) {
@@ -439,6 +461,37 @@ mod tests {
         assert_eq!(
             shape("integrated_snapshot", &json!({}), &followed(None), None),
             Err(Failure::new(NOT_RUNNING))
+        );
+    }
+
+    #[test]
+    fn a_phone_names_only_the_offer_and_stops_only_the_run_shown() {
+        let given = json!({"token":"wrong","id":"request","offer":"o","folder":"/p",
+            "command":"wrong", "offered":true, "text":"wrong"});
+        let here = followed(Some("int-1"));
+        let row = row(Some("int-1"));
+        assert_eq!(
+            shape("phone_run", &given, &here, Some(&row)).unwrap(),
+            json!({"token":"t-1","id":"request","offer":"o","folder":"/p"})
+        );
+        assert_eq!(
+            shape("phone_offers", &given, &here, Some(&row)).unwrap(),
+            json!({"token":"t-1"})
+        );
+        assert!(shape("integrated_run", &given, &here, Some(&row)).is_err());
+        assert_eq!(
+            shape("integrated_stop_command", &given, &here, None),
+            Err(Failure::new(ANOTHER_RUN))
+        );
+        assert_eq!(
+            shape(
+                "integrated_stop_command",
+                &json!({"run":"int-1","command":"c"}),
+                &here,
+                None
+            )
+            .unwrap(),
+            json!({"id":"int-1","command":"c"})
         );
     }
 

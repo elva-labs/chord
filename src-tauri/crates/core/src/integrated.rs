@@ -306,6 +306,10 @@ pub enum Event {
     /// `text` is the piece that just came; once the block is complete
     /// `done` is true and `text` is the whole of it.
     Text {
+        /// Some harness replies are drawn as text from a thinking block.
+        /// They are never authority for a shell command.
+        #[serde(skip)]
+        from_thinking: bool,
         block: String,
         parent: Option<String>,
         text: String,
@@ -1452,6 +1456,11 @@ pub trait Protocol: Send + Sync {
     /// binary and the like.
     fn name(&self) -> &'static str;
 
+    /// The harness takes the result of a command the user ran from an offer.
+    fn takes_command_results(&self) -> bool {
+        false
+    }
+
     /// The process to start, with its arguments, environment and directory.
     fn command(&self, launch: &Launch) -> Result<Prepared, String>;
 
@@ -2280,6 +2289,8 @@ pub struct WentBack {
 /// all of them when the session does.
 #[derive(Debug, Default)]
 struct Tracker {
+    offers: crate::api::phone_offers::Blocks,
+    phone_runs: HashMap<String, crate::api::phone_run::Command>,
     /// Sent and not yet taken, in the order sent.
     pending: Vec<String>,
     /// Reserved from handoff until the agent confirms receipt. Only the
@@ -2555,6 +2566,7 @@ impl Tracker {
     /// Takes an event from the driver, fills in what the tracker knows, and
     /// hands back what goes out.
     fn observe(&mut self, mut event: Event, out: &mut Vec<Event>) {
+        self.offers.observe(&event);
         let late: Vec<String> = match &event {
             Event::TurnStarted { messages } => messages
                 .iter()
@@ -2620,6 +2632,7 @@ impl Tracker {
                 if let Event::Ready { session_id, .. } = &event {
                     // Another conversation has none of this one's steps.
                     if self.keeps_for().is_some_and(|known| known != session_id) {
+                        self.offers = Default::default();
                         self.plan = None;
                     }
                     self.ready = Some(event.clone());
@@ -2994,6 +3007,12 @@ impl Tracker {
                 mut truncated,
                 error,
             } => {
+                if let Some(phone) = self.phone_runs.get(&command) {
+                    phone.changed(state);
+                    if state.over() {
+                        self.phone_runs.remove(&command);
+                    }
+                }
                 let at = self
                     .commands
                     .iter()
@@ -3175,6 +3194,13 @@ impl Tracker {
             } = known
             {
                 let ran = state == CommandState::Running;
+                if let Some(phone) = self.phone_runs.remove(&command) {
+                    phone.changed(if ran {
+                        CommandState::Stopped
+                    } else {
+                        CommandState::Dropped
+                    });
+                }
                 out.push(Event::Command {
                     command,
                     state: if ran {
@@ -4452,6 +4478,24 @@ impl Live {
             offered,
             ..
         } = held;
+        if let Some(phone) = machine.tracker.phone_runs.get(&command) {
+            if self.stopping.load(Ordering::SeqCst)
+                || machine.frozen
+                || machine.going_back
+                || phone
+                    .check(
+                        machine.tracker.conversation(),
+                        &machine.tracker.offers,
+                        false,
+                    )
+                    .is_err()
+            {
+                machine
+                    .tracker
+                    .observe(Event::command(&command, CommandState::Dropped, &text), out);
+                return;
+            }
+        }
         let started = if machine.driver.runs_commands() {
             machine
                 .driver
@@ -6566,6 +6610,43 @@ pub fn run(
     text: &str,
     offered: bool,
 ) -> Result<(), String> {
+    run_command(sessions, id, command, text, offered, None)
+}
+
+pub(crate) fn phone_blocks(
+    sessions: &Sessions,
+    id: &str,
+    conversation: &str,
+) -> Result<crate::api::phone_offers::Blocks, String> {
+    let live = sessions.get(id)?;
+    let machine = live.machine.lock().expect("machine lock");
+    if machine.tracker.conversation().as_deref() != Some(conversation)
+        || machine.going_back
+        || machine.ended
+    {
+        return Err("The conversation changed.".into());
+    }
+    Ok(machine.tracker.offers.clone())
+}
+
+pub(crate) fn phone_run(
+    sessions: &Sessions,
+    id: &str,
+    phone: crate::api::phone_run::Command,
+) -> Result<(), String> {
+    let command = phone.id.clone();
+    let text = phone.text().to_owned();
+    run_command(sessions, id, &command, &text, true, Some(phone))
+}
+
+fn run_command(
+    sessions: &Sessions,
+    id: &str,
+    command: &str,
+    text: &str,
+    offered: bool,
+    phone: Option<crate::api::phone_run::Command>,
+) -> Result<(), String> {
     let live = sessions.get(id)?;
     if text.trim().is_empty() {
         return Err("there is no command to run".into());
@@ -6583,7 +6664,18 @@ pub fn run(
     if machine.going_back {
         return Err(GOING_BACK.into());
     }
+    if phone.is_some() && (machine.frozen || live.stopping.load(Ordering::SeqCst)) {
+        return Err("the session is stopping".into());
+    }
     machine.tracker.claim(command, "command")?;
+    if let Some(phone) = phone {
+        phone.check(
+            machine.tracker.conversation(),
+            &machine.tracker.offers,
+            true,
+        )?;
+        machine.tracker.phone_runs.insert(command.into(), phone);
+    }
     machine.tracker.activity += 1;
     machine.hold(command, text, &[], true);
     if let Some(held) = machine.held.back_mut() {
@@ -8418,6 +8510,7 @@ pub(crate) mod tests {
     #[test]
     fn text_with_no_turn_running_starts_one() {
         let (_, out) = tracked(vec![Event::Text {
+            from_thinking: false,
             block: "b".into(),
             parent: None,
             text: "hi".into(),
@@ -8426,6 +8519,7 @@ pub(crate) mod tests {
         assert_eq!(out[0], turn(&[]));
         // A subagent's text does not: the main conversation may be idle.
         let (tracker, _) = tracked(vec![Event::Text {
+            from_thinking: false,
             block: "b".into(),
             parent: Some("c".into()),
             text: "hi".into(),
@@ -8951,6 +9045,7 @@ pub(crate) mod tests {
                     };
                 }
                 (Some("says"), Some(text)) => vec![Event::Text {
+                    from_thinking: false,
                     block: "b".into(),
                     parent: None,
                     text: text.to_string(),
@@ -11268,6 +11363,21 @@ pub(crate) mod tests {
         sessions.get(id).unwrap().take(&format!("ready {session}"));
     }
 
+    #[cfg(unix)]
+    pub(crate) fn offer(sessions: &Sessions, id: &str, text: &str) {
+        tell(
+            sessions,
+            id,
+            Event::Text {
+                from_thinking: false,
+                block: "b".into(),
+                parent: None,
+                text: text.into(),
+                done: true,
+            },
+        );
+    }
+
     /// Has a session started on [`Minting`] read `line` from its agent.
     #[cfg(unix)]
     pub(crate) fn says(sessions: &Sessions, id: &str, line: &str) {
@@ -11414,6 +11524,7 @@ pub(crate) mod tests {
 
     fn piece_of(n: usize) -> Event {
         Event::Text {
+            from_thinking: false,
             block: "b".into(),
             parent: None,
             text: format!("{n} "),
@@ -11435,6 +11546,7 @@ pub(crate) mod tests {
             outbox.put(Out::Event(piece_of(n)));
         }
         outbox.put(Out::Event(Event::Text {
+            from_thinking: false,
             block: "b".into(),
             parent: None,
             text: "whole".into(),

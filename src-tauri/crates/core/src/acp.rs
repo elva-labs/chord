@@ -2475,6 +2475,7 @@ impl AcpDriver {
             }
         } else {
             Event::Text {
+                from_thinking: false,
                 block: id,
                 parent: None,
                 text: piece.to_string(),
@@ -2499,6 +2500,7 @@ impl AcpDriver {
             }
         } else {
             Event::Text {
+                from_thinking: false,
                 block: id,
                 parent: None,
                 text,

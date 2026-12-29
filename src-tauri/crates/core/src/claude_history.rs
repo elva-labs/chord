@@ -1616,6 +1616,7 @@ impl Reader {
                         continue;
                     }
                     self.push(Event::Text {
+                        from_thinking: false,
                         block: block_id,
                         parent: owner.clone(),
                         text: text.to_string(),
@@ -1629,6 +1630,7 @@ impl Reader {
                     }
                     if reply {
                         self.push(Event::Text {
+                            from_thinking: true,
                             block: block_id,
                             parent: owner.clone(),
                             text: thinking.to_string(),

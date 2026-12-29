@@ -462,6 +462,7 @@ impl Reader {
         }
         if !content.trim().is_empty() {
             self.push_content(Event::Text {
+                from_thinking: false,
                 block: format!("step-{index}#text"),
                 parent: None,
                 text: content.to_string(),

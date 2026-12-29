@@ -88,12 +88,12 @@ fn child(path: &str, name: &str) -> Option<PathBuf> {
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
-struct Identity {
+pub(in crate::api) struct Identity {
     created: Option<std::time::SystemTime>,
     file: (u64, u64),
 }
 
-fn identity(path: &Path) -> Option<Identity> {
+pub(in crate::api) fn identity(path: &Path) -> Option<Identity> {
     let meta = path.symlink_metadata().ok()?;
     if !meta.is_dir() || dunce::canonicalize(path).ok()?.as_os_str() != path.as_os_str() {
         return None;

@@ -30,6 +30,10 @@ mod goal_seat;
 mod moving;
 #[path = "api_phone.rs"]
 mod phone;
+#[path = "phone_offers.rs"]
+pub(crate) mod phone_offers;
+#[path = "phone_run.rs"]
+pub(crate) mod phone_run;
 #[path = "api_projects.rs"]
 mod projects;
 #[path = "api_review.rs"]
@@ -12425,7 +12429,7 @@ pub(crate) mod tests {
     /// A core whose window holds the ended session `t-held` of a project,
     /// on a harness that runs `cat`: the core, its events and the project.
     #[cfg(unix)]
-    fn held_by_a_window(name: &str) -> (Core, Arc<Recorder>, Scratch, PathBuf) {
+    pub(super) fn held_by_a_window(name: &str) -> (Core, Arc<Recorder>, Scratch, PathBuf) {
         let mut registry = crate::adapter::Registry::default();
         let home = Scratch::new(name);
         registry
@@ -12654,7 +12658,7 @@ pub(crate) mod tests {
 
     /// The window's row of `t-held`, with the run it follows.
     #[cfg(unix)]
-    fn held_row(project: &Path, run: Option<&str>) -> crate::sessions_held::HeldRow {
+    pub(super) fn held_row(project: &Path, run: Option<&str>) -> crate::sessions_held::HeldRow {
         serde_json::from_value(serde_json::json!({
             "token": "t-held", "project": project, "title": "Fix the relay",
             "harness": "reforking", "conversation": "c-1",
@@ -13729,11 +13733,26 @@ pub(crate) mod tests {
         fn history(
             &self,
             _ctx: &crate::records::RecordsCtx,
-            _project: &Path,
+            project: &Path,
             _cwd: Option<&Path>,
-            _session: &str,
+            session: &str,
         ) -> Result<crate::integrated::History, String> {
-            Err("not read here".into())
+            let text =
+                std::fs::read_to_string(project.join("reply")).map_err(|_| "not read here")?;
+            Ok(crate::integrated::History {
+                items: vec![crate::integrated::Said {
+                    at: 1,
+                    model: None,
+                    event: crate::integrated::Event::Text {
+                        block: session.into(),
+                        text,
+                        parent: None,
+                        done: true,
+                        from_thinking: false,
+                    },
+                }],
+                cut: false,
+            })
         }
         fn going_on(
             &self,
@@ -13780,6 +13799,9 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     impl crate::integrated::Protocol for Launching {
+        fn takes_command_results(&self) -> bool {
+            true
+        }
         fn name(&self) -> &'static str {
             "launching"
         }

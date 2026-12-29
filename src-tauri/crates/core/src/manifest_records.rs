@@ -500,6 +500,7 @@ impl Told {
             }
         } else {
             Event::Text {
+                from_thinking: false,
                 block,
                 parent: None,
                 text,

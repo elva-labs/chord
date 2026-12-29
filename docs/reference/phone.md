@@ -10,7 +10,8 @@ using a PIN, password or pattern. There is no Play Store or iOS download.
 Pair the phone from the desktop's Add a phone code, using the camera or
 by typing the code. It starts, lists and follows sessions on connected machines
 and sends messages and images, answers questions and permissions, and
-stops a turn. Agents run on those machines.
+stops a turn. A paired phone can also [run a command the agent
+offered](#commands-offered-by-the-agent). Agents run on those machines.
 
 ## Start a session
 
@@ -190,11 +191,20 @@ through a lock. Signing out, removal or a different account clears it.
 
 ## Privacy
 
+Every paired phone can [run commands the agent offers](#commands-offered-by-the-agent)
+on a computer open to it. Treat an unlocked, paired phone as access to
+your shell. Someone holding it can ask the agent to write a command and
+then run it as you. They can already direct the agent and change its
+permission mode. Checking the conversation stops a faulty or altered app
+from submitting its own line directly. It cannot stop someone asking the
+agent to offer that line. Reads only and Plan restrict the agent. A command
+you run can still change files or use your credentials.
+
 A paired phone can [make projects](#making-projects-from-a-phone) on a
 computer with **Use this machine from my others** on. It receives project
 repository addresses and the names of the folders where it can make a
-project. The computer uses its own Git access. The phone cannot browse
-the disk, open arbitrary folders, send a login or make or read SSH keys.
+project. The computer uses its own Git access. Project requests cannot
+browse the disk, open arbitrary folders, send a login or make or read SSH keys.
 The computer keeps the first message you send while a clone is running.
 The phone keeps project drafts with its other sealed drafts.
 
@@ -1629,6 +1639,55 @@ presentation across connections and starts over on each read of the
 document or page at offset zero, including a cache hit.
 The computer counts each resource name once at its current size,
 including on a cache check. Removing a resource frees its space and slot.
+
+## Commands offered by the agent
+
+A computer that advertises `phoneRun` in its greeting lets every paired
+phone run a command from the current conversation. Review the whole
+command, computer and folder before running it. The command runs as you
+and the agent gets the result [as on the desktop](../integrated.md#commands-the-user-runs).
+The phone can stop a running command or take back one still waiting,
+including one started on the desktop. Stopping cannot undo work already done.
+
+Only a finished reply by the main agent counts. An offer is a code span
+or one line of a code block beginning with `! `. Earlier conversations,
+text removed by going back, plans, thinking, tools and subagents do not
+supply offers. A harness must accept command results. Without saved
+history, only offers in the live run are available. An older computer
+without the capability and an older phone without these calls can still
+exchange messages.
+
+The phone and computer must agree on the exact text. The computer leaves
+out multiline spans, controls including tabs, invisible formatting and
+direction marks, and commands over 8,192 UTF-8 bytes. It discards a block
+that could have been cut by the history limit. The phone must display the
+whole line as plain text in left-to-right character order, preserving spaces.
+It cannot send a command line or mark a message as offered.
+
+### Checking a run
+
+The phone asks `phone_offers` for the session it follows. The computer
+supplies the folder and a separate id for each offer. The phone saves a
+fresh request UUID before sending `phone_run` with that id and the folder
+shown. The computer checks the paired device, held session, conversation,
+folder and offer. It can resume an idle session from its records before
+checking again. A sheet for a run that ended cannot start a new one.
+The computer checks again when a queued command reaches the front.
+Removal of the phone prevents a waiting command from starting.
+
+One offer id authorizes one run across all devices. A deliberate repeat
+needs a fresh offer and a new request id. The computer reserves the
+request on disk before running anything. Its local record includes the
+device, session, conversation, time, exact user command and state. It keeps
+up to 4,096 receipts for 30 days. An unreadable or full record blocks new runs.
+
+A command never waits in the account or on the phone for a connection.
+After losing the reply, ask the original computer with `phone_ran` and
+the saved request id. Only that device can read the receipt. An unseen
+request or one still being checked is closed as `notRun`, so a late delivery
+cannot run. Other answers are `queued`, `running`, `ended` and `unknown`.
+An interrupted computer may know only that it reserved the run. Check
+what happened before deciding to run the command again.
 
 ## Composer controls
 

@@ -62,6 +62,7 @@ export type Follows = "held" | "connecting" | "update" | "away";
 /** One of the account's machines that hold sessions. */
 export interface FollowedMachine {
   phonePresentations?: boolean;
+  phoneRun?: boolean;
   phoneStart?: boolean;
   phoneMakeProjects?: boolean;
   projectJobs?: import("./projects.svelte").Job[];
@@ -152,6 +153,34 @@ export interface ConversationItem {
 /** The event the conversation's items come in. */
 export const CONVERSATION_CHANGED = "chord-conversation";
 
+/** Only a mark with exactly this command in this main-agent block can open
+    a sheet. Display command and folder verbatim. Refresh after a run. */
+export interface PhoneOffer {
+  offer: string;
+  block: string;
+  index: number;
+  command: string;
+}
+
+export interface PhoneOffers {
+  conversation: string;
+  run: string | null;
+  folder: string;
+  offers: PhoneOffer[];
+}
+
+/** Save a fresh UUID before sending. Only query that id after a lost reply. */
+export type PhoneRun = {
+  id: string;
+  offer: string;
+  folder: string;
+};
+
+export interface PhoneReceipt {
+  state: "queued" | "running" | "ended" | "notRun" | "unknown";
+  reason: "offer" | "session" | "folder" | null;
+}
+
 /** Project and start calls address the machine with an empty token.
     What the page may ask of a session, with what is the page's own to
     give; the app fills in the run and where its history is kept. The
@@ -162,6 +191,10 @@ export type ConversationMethod =
   | "phone_project"
   | "phone_projects"
   | "phone_start"
+  | "phone_offers"
+  | "phone_run"
+  | "phone_ran"
+  | "integrated_stop_command"
   | "integrated_snapshot"
   | "integrated_history"
   | "phone_presentation_follow"

@@ -829,6 +829,7 @@ fn text_and_reasoning_stream_by_block_and_end_whole() {
         done,
     };
     let said = |text: &str, done| Event::Text {
+        from_thinking: false,
         block: "msg_1".into(),
         parent: None,
         text: text.into(),

@@ -207,6 +207,10 @@ fn checked<'a>(what: &str, value: &'a str) -> Result<&'a str, String> {
 }
 
 impl Protocol for ClaudeStream {
+    fn takes_command_results(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &'static str {
         "claude"
     }
@@ -2075,6 +2079,7 @@ impl Stream {
                     Some("text_delta") => {
                         if let Some(text) = delta["text"].as_str().filter(|t| !t.is_empty()) {
                             out.events.push(Event::Text {
+                                from_thinking: false,
                                 block: id,
                                 parent,
                                 text: text.to_string(),
@@ -2086,6 +2091,7 @@ impl Stream {
                         if let Some(text) = delta["thinking"].as_str().filter(|t| !t.is_empty()) {
                             if paired {
                                 out.events.push(Event::Text {
+                                    from_thinking: true,
                                     block: id,
                                     parent,
                                     text: text.to_string(),
@@ -2194,6 +2200,7 @@ impl Stream {
                 Some("text") => {
                     let block_id = self.block_id(&id, Kind::Text);
                     out.events.push(Event::Text {
+                        from_thinking: false,
                         block: block_id,
                         parent: parent.clone(),
                         text: block["text"].as_str().unwrap_or_default().to_string(),
@@ -2208,6 +2215,7 @@ impl Stream {
                     }
                     if reply {
                         out.events.push(Event::Text {
+                            from_thinking: true,
                             block: block_id,
                             parent: parent.clone(),
                             text: thinking.to_string(),

@@ -92,6 +92,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
         HISTORY_BY_ACCOUNT,
         HISTORY_PARTS,
         chord_link::protocol::PHONE_COMPOSER,
+        chord_link::protocol::PHONE_RUN,
         chord_link::protocol::PHONE_START,
         chord_link::protocol::PHONE_MAKE_PROJECTS,
         chord_link::protocol::PHONE_PRESENTATIONS,
@@ -1596,11 +1597,15 @@ fn run(
             Ok(Value::Null)
         }
         "integrated_run" => {
+            crate::caller::computer_only(method)?;
             let p: IntegratedRunParams = parse(params)?;
             core.integrated_run(&p.id, &p.command, &p.text, p.offered)?;
             Ok(Value::Null)
         }
         "integrated_stop_command" => {
+            if crate::caller::computer_only(method).is_err() {
+                core.run_device()?;
+            }
             let p: IntegratedCommandParams = parse(params)?;
             core.integrated_stop_command(&p.id, &p.command)?;
             Ok(Value::Null)
@@ -1661,9 +1666,16 @@ fn run(
                 p.policy,
             )?)
         }
+        "phone_offers" => core.phone_offers(parse(params)?),
+        "phone_run" => core.phone_run(parse(params)?),
+        "phone_ran" => core.phone_ran(parse(params)?),
         "integrated_snapshot" => {
             let p: IdParams = parse(params)?;
-            value(core.integrated_snapshot(&p.id)?)
+            let mut answer = value(core.integrated_snapshot(&p.id)?)?;
+            if crate::caller::phone() {
+                core.phone_snapshot(&p.id, &mut answer);
+            }
+            Ok(answer)
         }
         "switches" => {
             let p: SwitchesParams = parse(params)?;

@@ -82,11 +82,14 @@ notification_choices_changed
 page_anyhow
 path_delete
 path_rename
+phone_offers
 phone_presentation_follow
 phone_presentations
 phone_presented_file
 phone_project
 phone_projects
+phone_ran
+phone_run
 phone_start
 ping
 plugin_action

@@ -1,0 +1,8 @@
+[
+  ["Run `! git push origin :refs/tags/v1` now.", ["git push origin :refs/tags/v1"]],
+  ["~~~sh\n! npm ci\nnot this\n! echo 'a & b' > file\n~~~", ["npm ci", "echo 'a & b' > file"]],
+  ["`!  echo   'אב'  ` and `! echo &amp;`", ["echo   'אב'", "echo &amp;"]],
+  ["! no\n\n`!no` `!   ` **! no**", []],
+  ["```\n! echo $HOME\n! echo $HOME\n```", ["echo $HOME", "echo $HOME"]],
+  ["`! echo a\u202eb` `! x\u2066y` `! x\u200by` `! x\u0007y`", []]
+]
