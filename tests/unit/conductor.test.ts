@@ -2139,7 +2139,7 @@ describe("the account a started session runs under", () => {
       await question({ project: B, account: "Team" });
     });
 
-    it("keeps the pending id through settings news and never moves refusal onto key 2", async () => {
+    it("keeps the pending id through settings news and keeps allowing on 4 and refusing on 3", async () => {
       caller(A, "Work");
       const request = handle(call("start", { project: B, prompt: "More" }, { session: "caller-1" }));
       await settle();
@@ -2148,7 +2148,7 @@ describe("the account a started session runs under", () => {
       adoptAccounts(accountsSettings());
       flushSync();
       expect(standingChoice(conductor.asking!)!.answer.account).toBe(id);
-      expect(card.getByTestId("conduct-allow")).toHaveAttribute("aria-keyshortcuts", "2");
+      expect(card.getByTestId("conduct-allow")).toHaveAttribute("aria-keyshortcuts", "4");
       startAsk.every = true;
       flushSync();
       expect(card.queryByTestId("conduct-allow")).toBeNull();

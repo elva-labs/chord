@@ -1106,6 +1106,17 @@ export function choiceLabel(offer: PermissionOffer): string {
   }
 }
 
+/** The digit of each kind of answer, the same in every request, whatever
+    else the request offers. One it does not offer leaves a gap, so no
+    digit means yes in one request and no in another. */
+export const ANSWER_KEY: Record<PermissionChoice, number> = {
+  allow: 1,
+  allowSession: 2,
+  deny: 3,
+  allowAlways: 4,
+  cancel: 5,
+};
+
 /** What a choice does and keeps, in a sentence. */
 export function choiceMeans(offer: PermissionOffer): string {
   switch (offer.choice) {

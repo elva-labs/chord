@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installFakeCore, startNew } from "./fake";
+import { dropped, installFakeCore, startNew, tellRemote } from "./fake";
 import type { CloneJob } from "../../src/lib/core";
 import type { FakeIntegrated } from "../fakeIntegrated";
 
@@ -46,6 +46,37 @@ const stops = (page: Page) => page.evaluate(() =>
 test("one computer needs no machine tag", async ({page}) => {
   await setup(page, "modern", []);
   await expect(tag(page)).toHaveCount(0);
+});
+
+test("a missing active checkout falls through to an inactive checkout before cloning", async ({page}) => {
+  await setup(page, "modern");
+  await page.evaluate(project => {
+    Object.assign(window, {
+      __heldProjects: { "chord://Attic": [{ ...project, path: "/gone" }, { ...project, inactive: true }] },
+      __projectInfoFails: { "chord://Attic/gone": "No such folder: /gone" },
+    });
+  }, project);
+  await tag(page).click();
+  await page.getByTestId("start-on-Attic").click();
+  await expect(tag(page)).toHaveText("Attic");
+  await expect(field(page)).toHaveValue(draft);
+  expect(await page.evaluate(() => sessionStorage.getItem("fake.jobs"))).toBeNull();
+});
+
+test("a new connection receives the projects still open there", async ({page}) => {
+  await setup(page, "modern");
+  await tag(page).click();
+  await page.getByTestId("start-on-Juniper").click();
+  await expect(tag(page)).toHaveText("Juniper");
+  const host = "chord://Juniper";
+  const reports = () => page.evaluate(path =>
+    (window as unknown as { __pluginProjects: string[][] }).__pluginProjects.filter(paths => paths.includes(path)).length,
+    host + path);
+  await expect.poll(reports).toBeGreaterThan(0);
+  await tellRemote(page, dropped(host));
+  const before = await reports();
+  await tellRemote(page, { host, state: "connected", resumed: true, ended: [] });
+  await expect.poll(reports).toBeGreaterThan(before);
 });
 
 for (const look of ["modern", "terminal"]) {

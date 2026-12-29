@@ -13,9 +13,9 @@ use std::sync::Mutex;
 pub(super) struct Starts {
     #[cfg(all(test, unix))]
     before_send: std::sync::OnceLock<fn(&Core)>,
-    daemon: bool,
     removed: Mutex<std::collections::HashSet<String>>,
     peers: Mutex<Option<crate::relay_host::Peers>>,
+    listings: project_jobs::Listings,
     host: std::sync::OnceLock<std::sync::Weak<Core>>,
     picks: Mutex<Picks>,
     awaiting_window: Mutex<std::collections::HashSet<String>>,
@@ -80,15 +80,6 @@ fn availability(
         signed_in => Availability::Offered {
             unverified: signed_in.is_none(),
         },
-    }
-}
-
-impl Starts {
-    pub(super) fn new(daemon: bool) -> Self {
-        Self {
-            daemon,
-            ..Default::default()
-        }
     }
 }
 
@@ -209,21 +200,19 @@ impl Core {
         *self.phone_starts.picks.lock().expect("project picks") = Picks { accounts, profiles };
     }
 
-    fn phone_folders(&self) -> Result<Vec<PathBuf>, String> {
-        let home = self.home().ok_or("No home directory.")?;
-        let chats = dunce::canonicalize(crate::chats::path(home)).ok();
-        let mut folders = self.plugins()?.open_projects();
-        for path in self
-            .phone_opened_projects()
-            .unwrap_or_default()
-            .into_iter()
-            .map(PathBuf::from)
-        {
-            if !folders.contains(&path) {
-                folders.push(path);
-            }
-        }
-        if self.phone_starts.daemon {
+    // Keep reports separate from disk checks. Listing one place must not
+    // probe projects inside another place that needs permission.
+    fn reported_folders(&self) -> Result<Vec<PathBuf>, String> {
+        // A window can report sessions even when its plugin report failed.
+        let mut folders = if !self.daemon && self.sessions_held.window_tells() {
+            self.projects_held()
+                .into_iter()
+                .map(|project| PathBuf::from(project.path))
+                .collect()
+        } else {
+            self.open_projects()
+        };
+        if self.daemon {
             let data = self.session_store_get()?.data;
             folders.extend(data.mine.into_keys().map(PathBuf::from));
             folders.extend(data.tokens.into_values().map(|t| PathBuf::from(t.project)));
@@ -235,17 +224,24 @@ impl Core {
             folders.sort();
             folders.dedup();
         }
-        Ok(folders
-            .into_iter()
-            .filter(|folder| folder.is_absolute())
-            .filter(|folder| {
-                !folder.starts_with(crate::chats::path(home))
-                    && folder.is_dir()
-                    && dunce::canonicalize(folder).is_ok_and(|path| {
-                        !chats.as_ref().is_some_and(|root| path.starts_with(root))
-                    })
-            })
-            .collect())
+        folders.retain(|p| p.is_absolute());
+        Ok(folders)
+    }
+
+    fn phone_folders(&self) -> Result<Vec<PathBuf>, String> {
+        let home = self.home().ok_or("No home directory.")?;
+        let private = project_jobs::Private::new(home);
+        let pending = self.phone_opened_projects().unwrap_or_default();
+        let mut folders = self.reported_folders()?;
+        for path in pending.into_iter().map(PathBuf::from) {
+            if !folders.contains(&path) {
+                folders.push(path);
+            }
+        }
+        folders.retain(|folder| {
+            folder.is_dir() && dunce::canonicalize(folder).is_ok_and(|p| !private.contains(&p))
+        });
+        Ok(folders)
     }
 
     fn phone_defaults(&self) -> Result<Settings, String> {
@@ -330,7 +326,7 @@ impl Core {
         &self,
         device: String,
         request: Request,
-        created: Option<&project_jobs::Job>,
+        mut created: Option<&mut project_jobs::Job>,
     ) -> Result<Value, String> {
         let Request {
             id,
@@ -344,8 +340,7 @@ impl Core {
         }
         let now = super::now_secs();
         let home = self.home().ok_or("No home directory.")?;
-        let mut receipts = Receipts::open(home, now)?;
-        if let Some(answer) = receipts.lookup(&device, &id)? {
+        if let Some(answer) = Receipts::snapshot(home, now)?.lookup(&device, &id)? {
             return Ok(answer);
         }
         let folder = if created.is_some() {
@@ -428,6 +423,11 @@ impl Core {
                     .map_or(mode, |m| m.id.as_ref())
             });
         let token = super::new_session_id();
+        // Another start may have reserved this id during the folder checks.
+        let mut receipts = Receipts::open(home, now)?;
+        if let Some(answer) = receipts.lookup(&device, &id)? {
+            return Ok(answer);
+        }
         receipts.reserve(Receipt {
             device: device.clone(),
             id: id.clone(),
@@ -450,20 +450,43 @@ impl Core {
                 Err("Phone access ended".to_string())
             }
         };
-        if let Some(job) = created {
+        let mut publish = false;
+        if let Some(job) = created.as_deref_mut() {
             if !job.matches_folder(&folder) {
                 release();
-                return Err("The project folder changed.".into());
+                return Err("gone".into());
             }
             if needs_trust {
-                if !job.confirmed && job.made_with_settings(self) {
+                if !job.existing() && !job.confirmed && job.made_with_settings(self) {
                     release();
                     return Err("Review folder trust on this computer first.".into());
                 }
                 access()?;
-                self.integrated_trust(&agent, &folder, config.as_deref(), Some(&folder))
-                    .inspect_err(|_| release())?;
+                if job.existing() {
+                    let expanded = description
+                        .account_dir(config.as_deref())
+                        .map(|dir| account::expand(home, dir));
+                    harness
+                        .integrated()
+                        .ok_or_else(|| {
+                            release();
+                            missing
+                        })?
+                        .trust_exact(
+                            home,
+                            expanded.as_deref(),
+                            &crate::env::environment().vars,
+                            &folder,
+                            &mut || job.review(self, harness, true).map(|_| ()),
+                        )
+                } else {
+                    self.integrated_trust(&agent, &folder, config.as_deref(), Some(&folder))
+                }
+                .inspect_err(|_| release())?;
             }
+            publish = job
+                .review(self, harness, false)
+                .inspect_err(|_| release())?;
         }
         access()?;
         let started = self
@@ -508,7 +531,11 @@ impl Core {
             hook(self);
         }
         let sent = if self.phone_allowed(&device) {
-            self.integrated_send(&started.id, &id, &text, &[], &[])
+            created
+                .as_deref()
+                .filter(|_| publish)
+                .map_or(Ok(()), |job| job.publish(self))
+                .and_then(|()| self.integrated_send(&started.id, &id, &text, &[], &[]))
         } else {
             Err("Phone access ended".into())
         };
@@ -534,7 +561,7 @@ impl Core {
                 }),
             )
         });
-        if created.is_some() && !self.phone_starts.daemon {
+        if created.is_some() && !self.daemon {
             self.phone_starts
                 .awaiting_window
                 .lock()
@@ -587,6 +614,78 @@ mod tests {
             Some(json!({"token":"session"}))
         );
         assert!(open(10 + LIFETIME).entries.is_empty());
+    }
+
+    #[test]
+    fn phone_projects_follow_the_window_even_after_a_remote_plugin_report() {
+        use crate::account_crypto::wire::Platform;
+        use crate::caller::{from_device, RelayDevice};
+        use crate::sessions_held::HeldProject;
+
+        let home = crate::scratch::Scratch::new("phone-window");
+        let core = Core::at_home_with_registry(
+            crate::hub::Hub::new(Default::default()),
+            Some(home.to_path_buf()),
+            crate::adapter::Registry::for_test(vec![]),
+        );
+        let [one, two, idle, gone, other] =
+            ["one", "two", "idle", "gone", "other"].map(|name| home.join(name));
+        for path in [&one, &two, &idle, &other] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let projects = [&one, &two, &idle, &gone].map(|path| HeldProject {
+            path: path.to_string_lossy().into_owned(),
+            name: path.file_name().unwrap().to_string_lossy().into_owned(),
+            identity: None,
+            inactive: path == &idle,
+        });
+        core.plugin_projects(projects.iter().map(|p| p.path.clone()).collect())
+            .unwrap();
+        core.sessions_held_here(vec![]);
+        core.projects_held_here(projects.to_vec());
+        let call = |platform, method: &str, params| {
+            from_device(
+                Some(RelayDevice {
+                    id: [4; 16].into(),
+                    platform: Some(platform),
+                }),
+                || {
+                    crate::caller::connected(1, || {
+                        crate::protocol::dispatch(&core, method, params, |_| Box::new(|_| true))
+                    })
+                },
+            )
+        };
+        call(
+            Platform::Macos,
+            "plugin_projects",
+            json!({"paths":[one,two]}),
+        )
+        .unwrap();
+        let listed = call(Platform::Ios, "phone_projects", json!({})).unwrap();
+        let paths: Vec<_> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| &p["value"])
+            .collect();
+        assert_eq!(json!(paths), json!([one, two, idle]));
+
+        call(Platform::Macos, "plugin_projects", json!({"paths":[other]})).unwrap();
+        let refusal = |path| {
+            call(
+                Platform::Ios,
+                "phone_start",
+                json!({"id":uuid::Uuid::new_v4().to_string(),"project":path,"agent":"missing","text":"Hello"}),
+            )
+            .unwrap_err()
+        };
+        assert!(refusal(&idle).contains("Install"));
+        assert!(refusal(&other).contains("Open this project"));
+        assert!(refusal(&gone).contains("Open this project"));
+
+        core.projects_held_here(vec![]);
+        assert!(core.phone_folders().unwrap().is_empty());
     }
 
     #[test]

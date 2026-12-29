@@ -2,6 +2,9 @@ import type { IntegratedImage } from "./core";
 import { apart, MissingHistoryImage } from "$lib/historyImages";
 import type { Phone } from "./phone";
 
+export const openPicture = Symbol("openPicture");
+export type OpenPicture = (image: IntegratedImage, thumbnail: string) => void;
+
 /** What the computer answers for a picture over its limits or that it
     cannot decode. Asking again ends the same way. */
 export const UNSHOWABLE = "This image can't be shown.";

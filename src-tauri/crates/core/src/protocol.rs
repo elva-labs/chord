@@ -94,6 +94,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
         chord_link::protocol::PHONE_COMPOSER,
         chord_link::protocol::PHONE_START,
         chord_link::protocol::PHONE_MAKE_PROJECTS,
+        chord_link::protocol::PHONE_OPEN_FOLDERS,
         chord_link::protocol::PHONE_PRESENTATIONS,
         chord_link::protocol::PRESENTATION_EVENTS,
         chord_link::protocol::PHONE_PRESENTED_LARGE_PARTS,
@@ -2243,7 +2244,11 @@ fn run(
         "plugin_projects" => {
             crate::caller::computer_only(method)?;
             let p: PluginProjectsParams = parse(params)?;
-            core.plugin_projects(p.paths)?;
+            let client = crate::caller::connection();
+            if client.is_none() && crate::caller::device().is_some() {
+                return Err("Missing project connection.".into());
+            }
+            core.report_projects(client, p.paths)?;
             Ok(Value::Null)
         }
         "plugin_action" => {

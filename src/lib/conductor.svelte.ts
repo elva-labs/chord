@@ -735,8 +735,8 @@ export function conductOffers(ask: Ask): ConductQuestion["choices"] {
   if (ask.round) return [offer("allow", "Allow one more"), offer("deny", "Stop here")];
   return [
     offer("allow", "Allow once"),
-    ...(standing ? [offer("allowAlways", standing.label, standing.hint)] : []),
     offer("deny", "Don't allow"),
+    ...(standing ? [offer("allowAlways", standing.label, standing.hint)] : []),
   ];
 }
 

@@ -9,15 +9,17 @@ if [ -n "${DEVELOPER_DIR:-}" ]; then
   export PATH="$DEVELOPER_DIR/usr/bin:$PATH"
 fi
 apple=phone/src-tauri/gen/apple
-(
-  cd "$apple"
-  mkdir -p Externals assets
-  xcodegen generate
-)
-# Xcode signs a simulator build ad hoc, with no identity. The keychain refuses
-# an app that is not signed at all.
-npm run phone:tauri -- ios build --ci --debug --target aarch64-sim \
-  --config "$PWD/phone/src-tauri/tauri.ios.dev.conf.json"
+if [ -z "${CHORD_SECOND_IPHONE:-}" ]; then
+  (
+    cd "$apple"
+    mkdir -p Externals assets
+    xcodegen generate
+  )
+  # Xcode signs a simulator build ad hoc, with no identity. The keychain refuses
+  # an app that is not signed at all.
+  npm run phone:tauri -- ios build --ci --debug --target aarch64-sim \
+    --config "$PWD/phone/src-tauri/tauri.ios.dev.conf.json"
+fi
 
 app="$apple/build/arm64-sim/Chord.app"
 bundle=com.elvalabs.chord.dev
@@ -37,6 +39,7 @@ done
 
 . scripts/iphone-boot.sh
 name="Chord $$"
+picture=${1:-}
 screen=
 answering=
 stop_answering() {
@@ -48,8 +51,13 @@ stop_answering() {
 }
 cleanup() {
   status=$?
+  local gone=
   stop_answering
-  if [ "$status" -ne 0 ] && [ -n "${screen:-}" ]; then
+  if [ "$status" -ne 0 ] && [ -n "$screen" ] && iphone_gone; then
+    gone=1
+    echo "The simulator is gone from the Mac." >&2
+  fi
+  if [ "$status" -ne 0 ] && [ -z "$gone" ] && [ -n "${screen:-}" ]; then
     echo "What the system said of the prompt:"
     simctl 60 spawn "$device" log show --last 15m --style compact \
       --predicate 'subsystem == "com.apple.LocalAuthentication" AND (process == "Chord" OR process == "coreauthd")' |
@@ -59,6 +67,11 @@ cleanup() {
   if [ -n "${screen:-}" ]; then
     rm -f "$screen/page.png" "$screen/read"
     rmdir "$screen"
+  fi
+  # A fresh iPhone gets the same check, once, with the app already built.
+  if [ -n "$gone" ] && [ -z "${CHORD_SECOND_IPHONE:-}" ]; then
+    echo "Starting over with a fresh one." >&2
+    CHORD_SECOND_IPHONE=1 exec "$PWD/scripts/iphone-simulator.sh" ${picture:+"$picture"}
   fi
 }
 trap cleanup EXIT
@@ -156,8 +169,8 @@ leave
 return_to_app
 prompted
 answer match "$open"
-if [ -n "${1:-}" ]; then
-  cp "$screen/page.png" "$1"
+if [ -n "$picture" ]; then
+  cp "$screen/page.png" "$picture"
 fi
 
 echo "A pairing code reaches the app, which refuses it as it talks to no account."

@@ -2742,6 +2742,7 @@ fn moving_recovers_on_the_source_after_a_crash_at_each_boundary() {
             reports_failure: true,
             takes_notes: Some(true),
             takes_messages: true,
+            takes_command_results: true,
         };
         let answer = source.hold(&req, &row, |save| {
             save(
@@ -2897,6 +2898,7 @@ impl Two {
             reports_failure: true,
             takes_notes: Some(true),
             takes_messages: true,
+            takes_command_results: true,
         }
     }
 
@@ -3468,6 +3470,10 @@ fn a_session_another_machine_deleted_late_starts_here_on_the_users_word() {
     let there = two._a_home.path();
     let row = two.moving_row();
     source.inner().slot().held.rows = vec![crate::account_here::SessionRow::from(&row)];
+    use crate::acp::results;
+    let file = results::file(there, HARNESS, "c0ffee");
+    let result = saved_result("c", "built");
+    results::import(&file, std::slice::from_ref(&result)).unwrap();
     assert!(source.start_here_anyway(TOKEN).is_err(), "nothing held");
     crate::held_moves::save_queue(there, TOKEN, &[message("first")]).unwrap();
     two.held(&source, &two.request(id(9)), vec![message("second")]);
@@ -3494,6 +3500,7 @@ fn a_session_another_machine_deleted_late_starts_here_on_the_users_word() {
         "c0ffee"
     ));
     assert_eq!(queued_in(there), ["first", "second"]);
+    assert_eq!(results::load(&file).unwrap(), [result]);
     two.a
         .prepare_move(TOKEN, Some(&two.project), T0 + 72_000)
         .unwrap();
@@ -4913,6 +4920,47 @@ impl Two {
 
 fn continued(answer: &TakenIn) -> bool {
     matches!(answer, TakenIn::Ended { outcome } if matches!(**outcome, ContinueOutcome::Continued(_)))
+}
+
+#[test]
+fn a_move_uses_the_open_checkout_after_another_computer_reports_its_projects() {
+    let two = Two::new("move-open");
+    two.publish(true);
+    let home = Scratch::new("move-host");
+    let hub = crate::hub::Hub::new(Default::default());
+    let mut core = crate::Core::at_home_with_registry(
+        hub.clone(),
+        Some(home.to_path_buf()),
+        crate::adapter::Registry::for_test(vec![]),
+    );
+    core.set_test_account(two.here.clone());
+    core.plugin_projects(two.folders()).unwrap();
+    let (client, _) = hub.connect(Box::new(std::io::sink()), None, None);
+    hub.serve(
+        &core,
+        client,
+        crate::protocol::Request {
+            id: 1,
+            method: "plugin_projects".into(),
+            params: json!({"paths":[home.path()]}),
+        },
+    );
+    let answer = core
+        .session_take_in(&TakeIn {
+            token: TOKEN.into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let TakenIn::Checks {
+        checks: Some(checks),
+        ..
+    } = answer
+    else {
+        panic!("missing move checks");
+    };
+    assert_eq!(checks.project.as_deref(), two.repo.to_str());
+    assert!(!kinds(&checks).iter().any(|(kind, _)| *kind == "noProject"));
+    hub.leave(client);
 }
 
 #[test]
@@ -6413,4 +6461,140 @@ fn an_archived_session_that_cannot_be_reclaimed_does_not_stop_the_list() {
         .unwrap()
         .archived_here
         .is_empty());
+}
+
+#[test]
+fn command_results_move_only_to_a_machine_that_takes_them() {
+    use crate::acp::results;
+    for takes in [true, false] {
+        let two = Two::new("move-command-results");
+        two.local_conversation();
+        let source = two.source();
+        let mut req = two.request(two.engine().this_device().unwrap());
+        req.takes_command_results = takes;
+        let here = results::file(two._a_home.path(), HARNESS, "c0ffee");
+        let entry =
+            json!({"message":"command:c", "commandResult":{"text":"result"}, "offered":true});
+        results::import(&here, std::slice::from_ref(&entry)).unwrap();
+        two.held(&source, &two.request(id(9)), vec![]);
+        assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Released));
+        assert_eq!(results::load(&here).unwrap(), std::slice::from_ref(&entry));
+        assert!(queued_in(two._a_home.path()).is_empty());
+        two.held(&source, &req, vec![message("typed")]);
+        let ContinueOutcome::Continued(continued) = two.take_here(Some(&req.claim)) else {
+            panic!("the session was not carried");
+        };
+        let there = two._home._home.path();
+        assert_eq!(queued_in(there), ["typed"]);
+        let received =
+            results::load(&results::file(there, HARNESS, &continued.placed.session)).unwrap();
+        assert!(matches!(source.take_back(TOKEN).unwrap(), Status::Moved));
+        let left = results::load(&here).unwrap();
+        if takes {
+            assert_eq!(received, [entry]);
+            assert!(left.is_empty());
+        } else {
+            assert!(received.is_empty());
+            assert_eq!(left[0]["warning"], results::LEFT);
+        }
+    }
+}
+
+fn saved_result(id: &str, stdout: &str) -> serde_json::Value {
+    let ran = crate::integrated::Ran {
+        text: "make",
+        stdout,
+        stderr: "",
+        exit_code: Some(0),
+        offered: false,
+    };
+    json!({"message": format!("command:{id}"), "offered":false, "at":T0, "commandResult":crate::acp::commands::block(id, &ran)})
+}
+
+#[test]
+fn a_large_command_queue_moves_with_the_newest_output_and_a_notice() {
+    use crate::acp::results;
+    let two = Two::new("move-large-commands");
+    two.local_conversation();
+    let source = two.source();
+    let file = results::file(two._a_home.path(), HARNESS, "c0ffee");
+    let colour = "\u{1b}[32mok\u{1b}[0m \"a\"\n".repeat(1_500);
+    let all: Vec<_> = (0..8)
+        .map(|i| saved_result(&format!("c{i}"), &colour))
+        .collect();
+    results::import(&file, &all).unwrap();
+    let req = two.request(two.engine().this_device().unwrap());
+    let here = two._a_home.path();
+    crate::held_moves::save_queue(here, TOKEN, &[message("typed")]).unwrap();
+    two.held(&source, &req, vec![]);
+    #[cfg(unix)]
+    fn private(file: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(file).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "{}",
+            file.display()
+        );
+    }
+    #[cfg(unix)]
+    {
+        let mark = crate::held_moves::file(here, TOKEN);
+        private(&mark);
+        private(&mark.with_extension("queue"));
+        private(&file);
+        private(&crate::home::account_folder(here, &two.a.account_id()).join("sync.json"));
+    }
+    let ContinueOutcome::Continued(got) = two.take_here(Some(&req.claim)) else {
+        panic!("move failed")
+    };
+    let there = two._home._home.path();
+    assert_eq!(queued_in(there), ["typed"]);
+    let received = results::load(&results::file(there, HARNESS, &got.placed.session)).unwrap();
+    assert!(received[0].to_string().contains("output was not kept"));
+    assert_eq!(received.last(), all.last());
+    #[cfg(unix)]
+    {
+        private(&kept_in(&two, crate::held_moves::STAYS_HERE));
+        private(&crate::held_moves::file(there, TOKEN).with_extension("queue"));
+        private(&results::file(there, HARNESS, &got.placed.session));
+        private(&crate::home::account_folder(there, &two.a.account_id()).join("sync.json"));
+    }
+}
+
+#[test]
+fn a_full_session_record_carries_the_omission_instead_of_the_output() {
+    let mut ticket = offer_with_notes();
+    ticket.queue = vec![message("typed"), saved_result("c", &"word".repeat(5000))];
+    crate::account_here::holding::offer_session(&mut ticket, |offer| {
+        if offer.queue[1].to_string().len() > 512 {
+            return Err(crate::account_sync::Error::TooLarge("session"));
+        }
+        assert_eq!(offer.queue[0], message("typed"));
+        assert!(offer.queue[1].to_string().contains("output was not kept"));
+        Ok(Claim::Claimed)
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_move_with_unreadable_results_carries_one_notice() {
+    use crate::acp::results;
+    let two = Two::new("move-unreadable");
+    two.local_conversation();
+    let source = two.source();
+    let file = results::file(two._a_home.path(), HARNESS, "c0ffee");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "[{").unwrap();
+    let req = two.request(two.engine().this_device().unwrap());
+    two.held(&source, &req, vec![]);
+    let ContinueOutcome::Continued(got) = two.take_here(Some(&req.claim)) else {
+        panic!("move failed")
+    };
+    let saved = results::file(two._home._home.path(), HARNESS, &got.placed.session);
+    let history = || results::with_history(&saved, Ok(Default::default())).unwrap();
+    assert!(
+        matches!(&history().items[0].event, crate::integrated::Event::Notice {message,..} if message.contains("unreadable-"))
+    );
+    assert!(history().items.is_empty());
 }

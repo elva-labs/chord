@@ -235,9 +235,9 @@ pub(crate) fn write_own(file: &Path, text: &str) -> Result<(), String> {
         .ok_or_else(|| format!("{} has no folder", file.display()))?;
     std::fs::create_dir_all(parent)
         .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
-    let beside = file.with_extension(format!("{}.tmp", std::process::id()));
+    let beside = file.with_added_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -245,7 +245,12 @@ pub(crate) fn write_own(file: &Path, text: &str) -> Result<(), String> {
     }
     let written = options.open(&beside).and_then(|mut out| {
         out.write_all(text.as_bytes())?;
-        out.sync_all()
+        // Test homes are discarded after the test.
+        if cfg!(test) {
+            Ok(())
+        } else {
+            out.sync_all()
+        }
     });
     written
         .and_then(|()| std::fs::rename(&beside, file))

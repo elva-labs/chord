@@ -15,6 +15,7 @@ import {
 import { forgetHeardOf } from "$lib/pluginHeard.svelte";
 import { pickedProfiles } from "$lib/codexProfiles.svelte";
 import { accounts } from "$lib/accounts.svelte";
+import { hostOf } from "$lib/remotePath";
 import { workspace } from "$lib/workspace.svelte";
 
 export const plugins = $state({
@@ -311,11 +312,19 @@ export function projectsToSend(open: ProjectInfo[]): string[] {
     root: call once, from the page. */
 export function watchPluginProjects() {
   let sent: string | null = null;
+  let generation = $state(0);
+  $effect(() => {
+    const off = core().onRemoteState(news => {
+      if (news.state === "connected" && workspace.open.some(p => hostOf(p.path) === news.host))
+        generation++;
+    });
+    return () => void off.then(stop => stop());
+  });
   $effect(() => {
     const paths = projectsToSend(workspace.open);
     const picked = Object.fromEntries(paths.filter(path => Object.hasOwn(accounts.picked, path)).map(path => [path, accounts.picked[path]]));
     const profiles = Object.fromEntries(paths.map(path => [path, pickedProfiles(path)]));
-    const now = JSON.stringify([paths, picked, profiles]);
+    const now = JSON.stringify([generation, paths, picked, profiles]);
     if (now === sent) return;
     sent = now;
     // A machine that could not be told hears the next change.
