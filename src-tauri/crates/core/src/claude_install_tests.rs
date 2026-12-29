@@ -418,3 +418,19 @@ fn resolved_identity_still_lists_the_transcript_migration_directory() {
         vec![(home.join(".claude/projects"), name.clone(), name)]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_backslash_in_a_place_does_not_grant_trust_across_directories() {
+    let home = crate::scratch::Scratch::new("claude-backslash");
+    let root = dunce::canonicalize(&home).unwrap();
+    let folder = root.join(r"a\b").join("notes");
+    let other = root.join("a").join("b").join("notes");
+    for path in [&folder, &other] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let state = root.join("state.json");
+    record_exact(&state, &folder, &mut || Ok(())).unwrap();
+    assert!(claude_trusts(&state, &folder));
+    assert!(!claude_trusts(&state, &other));
+}

@@ -139,43 +139,38 @@
         {/each}
       </div>
     </div>
-    {#each visible as item (item.id)}
-      <button class={["chip", {
-        short: item === visible.at(-1),
-        dim: item.status,
-        on: picked === item,
-        cursor: cursor && key === item.id,
-      }]}
-        title={item.status ? item.name + " · " + item.status : item.name}
-        aria-label={[item.name, item.count || "", item.status].filter(Boolean).join(", ")} aria-pressed={picked === item} tabindex="-1" data-testid="machine-chip"
-        onclick={() => select(item.id)}><span class="name">{item.name}</span>{@render badge(item.count)}</button>
-    {/each}
-    {#if hidden.length}
-      <button class={["chip", { on: single, cursor: cursor && key === "more" }]} tabindex={folded ? 0 : -1}
-        onkeydown={e => {
-          if (folded && keyboard(e)) {
-            e.preventDefault();
-            e.stopPropagation();
-          }
-        }}
-        aria-haspopup="menu" aria-expanded={open} title={buttonTitle}
-        aria-label={single ? buttonTitle + (total ? ", " + total + " elsewhere" : "") : undefined}
-        data-testid="machine-more" onclick={event => {
-          if (folded) event.currentTarget.focus();
-          toggle();
-        }}>
-        {#if single}<span class="name">{picked.name}</span>⌄{:else}+{hidden.length}{/if}{@render badge(total)}
-      </button>
-      {#if open}
-        <div class="choices" bind:this={menu} role="menu" {@attach fromAction(hangMenu)} {@attach fromAction(coversBrowser)} data-testid="machine-overflow-menu">
-          {#each hidden as item, i (item.id)}
-            <button role="menuitemradio" aria-checked={item === picked} tabindex="-1" class={{ at: i === index, dim: item.status }}
-              onpointermove={() => index = i} onclick={() => select(item.id)} title={item.name}>
-              <span class="name">{item.name}</span>{@render badge(item.count)}
-              {#if item.status}<small>{item.status}</small>{/if}
-            </button>
-          {/each}
-        </div>
+    {#if folded}
+      <span class="chip on" data-testid="folded-machine"><span class="name">{picked.name}</span>{@render badge(total)}</span>
+    {:else}
+      {#each visible as item (item.id)}
+        <button class={["chip", {
+          short: item === visible.at(-1),
+          dim: item.status,
+          on: picked === item,
+          cursor: cursor && key === item.id,
+        }]}
+          title={item.status ? item.name + " · " + item.status : item.name}
+          aria-label={[item.name, item.count || "", item.status].filter(Boolean).join(", ")} aria-pressed={picked === item} tabindex="-1" data-testid="machine-chip"
+          onclick={() => select(item.id)}><span class="name">{item.name}</span>{@render badge(item.count)}</button>
+      {/each}
+      {#if hidden.length}
+        <button class={["chip", { on: single, cursor: cursor && key === "more" }]} tabindex="-1"
+          aria-haspopup="menu" aria-expanded={open} title={buttonTitle}
+          aria-label={single ? buttonTitle + (total ? ", " + total + " elsewhere" : "") : undefined}
+          data-testid="machine-more" onclick={toggle}>
+          {#if single}<span class="name">{picked.name}</span><svg class="chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.25 8 10l4-3.75" /></svg>{:else}+{hidden.length}{/if}{@render badge(total)}
+        </button>
+        {#if open}
+          <div class="choices" bind:this={menu} role="menu" {@attach fromAction(hangMenu)} {@attach fromAction(coversBrowser)} data-testid="machine-overflow-menu">
+            {#each hidden as item, i (item.id)}
+              <button role="menuitemradio" aria-checked={item === picked} tabindex="-1" class={{ at: i === index, dim: item.status }}
+                onpointermove={() => index = i} onclick={() => select(item.id)} title={item.name}>
+                <span class="name">{item.name}</span>{@render badge(item.count)}
+                {#if item.status}<small>{item.status}</small>{/if}
+              </button>
+            {/each}
+          </div>
+        {/if}
       {/if}
     {/if}
   </div>
@@ -189,8 +184,9 @@
   .measure > div { width: max-content; }
   button { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
   .chip { position: relative; display: inline-flex; align-items: center; flex: none; gap: 2px; height: 23px; padding: 0 7px; border-radius: var(--radius-tag); white-space: nowrap; }
-  .chip.short, .chip[aria-haspopup].on { min-width: 0; flex-shrink: 1; }
+  .chip.short, .chip[aria-haspopup].on, .folded .chip.on { min-width: 0; flex-shrink: 1; }
   .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chevron { flex: none; width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
   .dim, small { color: var(--ink-3); }
   .chip:not(.on):hover, .at { background: var(--surface-2); color: var(--ink); }
   .on.dim { color: var(--ink-3); }

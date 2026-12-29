@@ -4145,7 +4145,8 @@
      that asks for a new session. */
   .nav:has(.machine-space, :global(.machines)) .head { padding-bottom: 4px; }
   .machine-space { height: 35px; flex: none; }
-  .folded-machine { position: relative; z-index: 4; height: 0; top: 44px; flex: none; }
+  /* It says which machine is in view. A click goes to the column under it. */
+  .folded-machine { position: relative; z-index: 4; height: 0; top: 44px; flex: none; pointer-events: none; }
   .machine-status { margin: 8px 12px; padding: 10px 11px; border-radius: var(--radius); background: var(--surface-2); color: var(--ink-2); font: 12px/1.45 var(--chrome); overflow-wrap: anywhere; }
   .machine-status strong { color: var(--ink); font-weight: 600; }
   .folded .machine-status { display: none; }
