@@ -12,6 +12,7 @@
   import { draft, unavailable } from "../newSession.svelte";
   import { following, machineName } from "../sessions.svelte";
   import { phone } from "../phone";
+  import { settle } from "../settle";
   import { back, current, replace } from "../route.svelte";
 
   const form = draft.current;
@@ -96,7 +97,7 @@
 {:else if creation.active && creation.editing}
   <ProjectEditor {form} bind:edit={creation.editing} {machines} reason={blocked} computer={machineName(host)} />
 {:else}
-<main data-testid="new-session">
+<main {@attach settle} data-testid="new-session">
   <PushedBar title="New session" />
   <section>
     <div class="picks">

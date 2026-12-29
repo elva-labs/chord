@@ -10,9 +10,9 @@ to explore five sample sessions offline.
 In **New session**, tap **Project** to [make a folder or clone a
 repository](reference/phone.md#making-projects-from-a-phone). Send the
 first message while the clone runs. The computer starts the session
-when the clone finishes. A computer that offers
-[existing folders](reference/phone.md#opening-an-existing-folder)
-can open one as a project when the session starts.
+when the clone finishes. **Open a folder** finds one that is
+[already on the computer](reference/phone.md#opening-an-existing-folder)
+and makes it a project when the session starts.
 
 [The phone reference](reference/phone.md) covers installation, updates and
 the preview's capabilities. [Privacy](reference/phone.md#privacy) explains

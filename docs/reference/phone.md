@@ -1982,7 +1982,8 @@ passcode and Settings where the Android app names Android's own.
 
 In **New session**, choose the computer under **On**, then tap **Project**.
 On an older computer you can still choose an existing project. Update
-Chord there to make or clone one.
+Chord there to make or clone one, or to open a folder. A line that needs
+the update says so.
 
 **New project** makes an empty folder. Enter a name and tap **In** to
 change where it goes. The computer offers the folders that hold its
@@ -2034,6 +2035,30 @@ draft alone. Back leaves a name or address available when you choose
 the same action again.
 
 ### Opening an existing folder
+
+Tap **Project**, then **Open a folder**. The list opens at the place that
+holds your latest project, with Git repositories first. **In** changes the
+place. **Find a folder** searches every place at once and puts names that
+begin with your words first. Tapping an existing project chooses that
+project. Tapping another folder takes it to **New session**, where a line
+says that it becomes a project when you start.
+
+When you start, the phone asks whether you trust the folder for the
+selected agent and names the settings and instructions it found there.
+If those change before the session starts, it shows them and asks again.
+**Not now** starts nothing and keeps your message.
+
+If a folder has gone, the phone says so and reads the list again. If it has
+gone when you start, your message stays and you choose another project.
+While the computer is away or closed to other devices, the names stay
+dimmed. When it does not answer or denies access to a place, the phone says
+what to do there, and the other places still work. After a lock the list
+comes back at the same place, search and position.
+
+A start that stops after the computer accepted it stays in the sessions
+list with its message. **Try again** looks at the folder afresh and takes
+the message back to **New session**. A folder that has gone offers only
+**Remove**.
 
 The computer offers the folders directly in each place. A folder that
 holds projects leads to its own list. It cannot itself be opened this

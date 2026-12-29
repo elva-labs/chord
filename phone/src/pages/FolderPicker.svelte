@@ -15,6 +15,7 @@
   import { searchTyping } from "../platform";
   import { placeChoices, type Place } from "../projects.svelte";
   import { covered } from "../route.svelte";
+  import { settle } from "../settle";
   import { following } from "../sessions.svelte";
 
   let { form, finding, reason, computer, mac }: {
@@ -99,7 +100,7 @@
   <div class="picks"><div class="line" role="status"><i class="spin"></i><span>Looking in {label} on {computer}</span></div></div>
 {/snippet}
 
-<main data-testid="folder-picker">
+<main {@attach settle} data-testid="folder-picker">
   <PushedBar title="Open a folder" />
   <div class="find">
     <div class="picks">

@@ -8,10 +8,10 @@
    * where it was.
    */
   import { onMount } from "svelte";
-  import { SETTLE } from "$lib/components/AskChoices.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import type { Choice } from "$lib/runChoices";
   import { covered } from "../route.svelte";
+  import { settle } from "../settle";
 
   interface Props {
     title: string;
@@ -25,15 +25,6 @@
   let { title, choices, onPick, onClose, testid, confirm }: Props = $props();
 
   let sheet = $state<HTMLElement | null>(null);
-
-  /** The answers rise to where the finger just was, so the second tap of a
-      double tap must not give one. */
-  let settling = $state(true);
-
-  onMount(() => {
-    const timer = setTimeout(() => { settling = false; }, SETTLE);
-    return () => clearTimeout(timer);
-  });
 
   const options = () => [...(sheet?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
 
@@ -76,9 +67,9 @@
         {#if confirm.after}<p>{confirm.after}</p>{/if}
         {#if confirm.scope}<p data-testid="{testid}-scope">{confirm.scope}</p>{/if}
       </section>
-      <div>
-        <button disabled={settling} onclick={onClose}>{confirm.cancel}</button>
-        <button class="accept" disabled={settling} data-testid="{testid}-accept" onclick={() => { onClose(); onPick("accept"); }}>{confirm.accept}</button>
+      <div {@attach settle}>
+        <button onclick={onClose}>{confirm.cancel}</button>
+        <button class="accept" data-testid="{testid}-accept" onclick={() => { onClose(); onPick("accept"); }}>{confirm.accept}</button>
       </div>
     </div>
   {:else}
