@@ -240,7 +240,9 @@ Change asks the rest a step at a time. Typing on the line lists everything
 Change would ask, narrowed by what is typed: the harnesses, each in the ways
 it runs, with the workflows while agents and teams are off, then the
 accounts, each under its heading. With a harness's name typed the cursor is
-on the way it would start. <kbd>Enter</kbd> on one starts the
+on the way it would start, and with a way typed, such as `term`, on the
+harness in use; it leaves that harness only for one whose name begins with
+what is typed. <kbd>Enter</kbd> on one starts the
 session with that one answer changed, so `cod` and <kbd>Enter</kbd> start
 Codex under the account the line named. With nothing to choose, the line
 takes no text.
@@ -286,7 +288,9 @@ the way in use, so <kbd>Enter</kbd> straight away keeps it, whether the list
 is opened by key or by mouse, after the account or by stepping back to it.
 Its row says why it is the one, `your setting` or `last picked`, and goes on
 saying so once the cursor moves. A pointer at rest where the list comes up
-moves no cursor, and the second click of a double click picks nothing. A way
+moves no cursor, and the second click of a double click picks nothing. Until
+the cursor is moved it follows the way in use, as when the setting is switched
+while the list is open. Typing narrows the rows as it does on the line. A way
 picked is kept for that harness in the project, until the harness's setting is
 switched. Change does not ask the agent: a session it starts in Chord works as
 the agent the line named.
