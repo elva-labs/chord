@@ -107,8 +107,7 @@ test("goes back to one put away on screen once written in, and past one left wit
   await start(page, OTHER, 1);
   const earlier = page.getByTestId("earlier-fold");
   const putAway = async () => {
-    await sessionBox(page, 1, OTHER).hover();
-    await sessionBox(page, 1, OTHER).getByTestId("close-session").click();
+    await pressAway(page, 1, OTHER);
     await expect(earlier).toHaveCount(1);
   };
   await putAway();
@@ -149,10 +148,13 @@ const agent = (page: Page, does: "asks" | "wonders" | "starts" | "ends", id: str
       fake.question(id, [{ header: null, question: "Which?", options: [{ label: "One", description: null }, { label: "Two", description: null }], multiple: false }]);
   }, { does, id });
 
-/** Presses the × of a session's row. */
+/** Presses the × of a session's row, and leaves the list so the line in its
+    place goes. */
 async function pressAway(page: Page, number: number, project: string) {
   await sessionBox(page, number, project).hover();
   await sessionBox(page, number, project).getByTestId("close-session").click();
+  await page.locator("section[data-pane='agent']").hover();
+  await expect(page.getByTestId("left-line")).toHaveCount(0);
 }
 
 /** Two sessions in one project and then one in the other, on screen. */
@@ -183,10 +185,11 @@ for (const [does, choice] of [["asks", "choice-allow"], ["wonders", "question-op
 for (const why of ["asks", "is unread"])
   test(`lists one put away that the sessions list still shows, as it ${why}`, async ({ page }) => {
     await three(page);
+    await pressAway(page, 1, PROJECT);
+    await expect(page.getByTestId("earlier-fold")).toHaveCount(1);
     await agent(page, why === "asks" ? "asks" : "starts", "int-1");
     if (why === "is unread") await agent(page, "ends", "int-1");
     await expect(sessionBox(page, 1, PROJECT)).toContainText(why === "asks" ? "needs permission" : "waiting for you");
-    await pressAway(page, 1, PROJECT);
     await expect(page.getByTestId("earlier-fold")).toHaveCount(0);
     await page.keyboard.press("Meta+p");
     await expect(sessionRows(page)).toHaveCount(2);
