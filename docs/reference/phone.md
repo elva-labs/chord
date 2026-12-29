@@ -650,8 +650,13 @@ reads the missing conversations and then the older messages in order.
 While the reader is scrolled up, the phone keeps both sides until a later
 catch-up with the reader at the foot, or the next opening.
 
-Paging up past an unreadable conversation shows the next earlier
-messages the computer can read. The reply omits `chain`. At the next
+Paging up starts in the conversation that holds the `before` cursor.
+When the computer cannot read that conversation, the phone shows the
+error and keeps the cursor for another try. The computer can skip that
+conversation only when it confirms the conversation is gone.
+
+Farther back, paging past an unreadable conversation shows the next
+earlier messages the computer can read. The reply omits `chain`. At the next
 catch-up with the reader at the foot, or on reopening, the phone keeps
 the newer side of the gap and offers earlier messages again. Paging up
 then retries the unreadable conversation. When no earlier messages can
