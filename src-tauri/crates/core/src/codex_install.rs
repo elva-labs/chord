@@ -275,10 +275,11 @@ pub(crate) fn codex_status(ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part> 
 /// Gives the folder `to` Codex's trust where `from` has it, in each
 /// account's config.
 pub(crate) fn codex_trust_like(ctx: &InstallCtx, from: &str, to: &str) -> Result<(), String> {
-    for codex in account::harness_dirs(&CODEX_HARNESS, ctx.home, ctx.accounts, ctx.env) {
-        trust_codex(&codex.join("config.toml"), from, to)?;
-    }
-    Ok(())
+    let dirs = account::harness_dirs(&CODEX_HARNESS, ctx.home, ctx.accounts, ctx.env);
+    crate::hook::copy_trust(
+        dirs.iter()
+            .map(|dir| trust_codex(&dir.join("config.toml"), from, to)),
+    )
 }
 
 /// The keys Codex may file a folder's trust under in its configuration,

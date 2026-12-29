@@ -579,8 +579,7 @@ pub fn status_many(
 /// worktree is the project's own files under another path: what the user
 /// said of the project holds for it. Each harness's installer copies the
 /// answer in its own records, under every account, in the order the
-/// harnesses are offered, and only where the project's says yes. The
-/// first that fails stops the rest.
+/// harnesses are offered, and only where the project's says yes.
 #[cfg(test)]
 pub(crate) fn test_trust_like(
     home: &Path,
@@ -614,10 +613,18 @@ pub fn trust_like(
         accounts,
         env,
     };
-    for installer in installers(registry) {
-        installer.trust_like(&ctx, &from, &to)?;
+    copy_trust(installers(registry).map(|installer| installer.trust_like(&ctx, &from, &to)))
+}
+
+/// Each account and harness is independent. Return every failure for the
+/// worktree log after trying them all.
+pub(crate) fn copy_trust(copies: impl Iterator<Item = Result<(), String>>) -> Result<(), String> {
+    let errors: Vec<_> = copies.filter_map(Result::err).collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
     }
-    Ok(())
 }
 
 /// Adds the hooks, leaving every other setting and every other hook alone.
@@ -1284,6 +1291,10 @@ pub(crate) fn edit_prepared_text<T>(
     for _ in 0..2 {
         let (_state, text, prepared) = loop {
             let (guard, (preview, prepared)) = checked_state(&mut prepare)?;
+            #[cfg(test)]
+            if let Some(update) = tests::WRITE_BEFORE_LOCKED_READ.take() {
+                std::fs::write(path, update).unwrap();
+            }
             let text = read_text(path)?;
             if preview.is_none_or(|before| before == text) {
                 break (guard, text, prepared);
@@ -1321,6 +1332,7 @@ pub(crate) mod tests {
         /// How many reads, changes and writes of a state file this thread
         /// has made.
         pub(super) static STATE_CHANGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(crate) static WRITE_BEFORE_LOCKED_READ: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
         static AGENT_WRITES: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
@@ -1650,6 +1662,38 @@ pub(crate) mod tests {
             .unwrap();
         drop(tree);
         repo
+    }
+
+    #[test]
+    fn copying_trust_reports_each_bad_account_and_continues_for_both_agents() {
+        let (home, project) = fixture("trust-copy-errors");
+        let tree = Scratch::new("trust-copy-tree");
+        let env = HashMap::new();
+        let accounts = [Dirs::each(&[
+            ("claude-code", "~/work"),
+            ("codex", "~/codex-work"),
+        ])];
+        let broken_claude = claude_json_path(&home);
+        let broken_codex = home.join(".codex/config.toml");
+        let claude = crate::claude_install::claude_json(&home, Some("~/work"), &env);
+        let codex = home.join("codex-work/config.toml");
+        for file in [&broken_codex, &claude, &codex] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        }
+        std::fs::write(&broken_claude, "{").unwrap();
+        std::fs::write(&broken_codex, "[").unwrap();
+        let state = json!({"projects": {state_key(&project): {"hasTrustDialogAccepted": true}}});
+        std::fs::write(&claude, state.to_string()).unwrap();
+        crate::codex_install::record_trust(&codex, &project, None).unwrap();
+
+        let errors = test_trust_like(&home, &project, &tree, &accounts, &env).unwrap_err();
+        assert!(errors.contains(broken_claude.to_str().unwrap()));
+        assert!(errors.contains(broken_codex.to_str().unwrap()));
+        assert_eq!(
+            read_settings(&claude)["projects"][state_key(&tree)]["hasTrustDialogAccepted"],
+            true
+        );
+        assert!(crate::codex_install::codex_trusts(&codex, &tree));
     }
 
     #[test]

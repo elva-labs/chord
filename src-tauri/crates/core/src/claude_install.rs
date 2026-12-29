@@ -360,10 +360,8 @@ pub(crate) fn claude_status(ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part>
 /// Gives the folder `to` Claude Code's trust where `from` has it, in each
 /// account's state.
 pub(crate) fn claude_trust_like(ctx: &InstallCtx, from: &str, to: &str) -> Result<(), String> {
-    for claude in claude_jsons(ctx.home, ctx.accounts, ctx.env) {
-        trust_claude(&claude, from, to)?;
-    }
-    Ok(())
+    let files = claude_jsons(ctx.home, ctx.accounts, ctx.env);
+    crate::hook::copy_trust(files.iter().map(|file| trust_claude(file, from, to)))
 }
 
 fn trust_claude(claude: &Path, from: &str, to: &str) -> Result<(), String> {

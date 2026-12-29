@@ -6,7 +6,6 @@ use std::sync::{mpsc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const MAX_READS: usize = 64;
-const ALIAS_WAIT: Duration = Duration::from_millis(500);
 
 #[derive(Clone, PartialEq)]
 struct Pending {
@@ -45,7 +44,9 @@ impl Reads {
         loop {
             let now = Instant::now();
             if (alias && now >= deadline)
-                || pending.iter().any(|p| p.path == path && now >= p.deadline)
+                || pending
+                    .iter()
+                    .any(|p| (alias || !p.alias) && p.path == path && now >= p.deadline)
             {
                 return None;
             }
@@ -78,7 +79,11 @@ impl Reads {
 /// Each project name in the config may be on a different drive. Resolve
 /// them concurrently with one deadline for the entire list.
 pub(crate) fn has_alias<'a>(names: impl Iterator<Item = &'a Path>, targets: &[PathBuf]) -> bool {
-    let deadline = Instant::now() + ALIAS_WAIT;
+    #[cfg(not(test))]
+    let wait = Duration::from_millis(500);
+    #[cfg(test)]
+    let wait = tests::ALIAS_WAIT.get();
+    let deadline = Instant::now() + wait;
     let (send, receive) = mpsc::channel();
     for name in names
         .filter(|name| name.is_absolute())
@@ -143,8 +148,12 @@ impl Lookup {
             .reserve(folder, self.deadline, false)
             .ok_or_else(no_answer)?;
         let (send, receive) = mpsc::channel();
+        #[cfg(test)]
+        let alias_wait = tests::ALIAS_WAIT.get();
         std::thread::Builder::new()
             .spawn(move || {
+                #[cfg(test)]
+                tests::ALIAS_WAIT.set(alias_wait);
                 let path = &worker.request.path;
                 let before = resolved(path);
                 let result = read(path);
@@ -321,6 +330,7 @@ mod tests {
 
     thread_local! {
         pub(super) static EXPIRE_ON_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub(super) static ALIAS_WAIT: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(30)) };
     }
 
     type Pause = (PathBuf, mpsc::Sender<()>, mpsc::Receiver<()>);
@@ -397,7 +407,7 @@ mod tests {
     }
 
     #[test]
-    fn a_codex_record_added_during_lookup_invalidates_the_preview() {
+    fn a_codex_record_added_before_the_locked_read_invalidates_the_preview() {
         let (home, project) = crate::hook::tests::fixture("trust-preview");
         let root = resolved(&project);
         let tree = home.join("tree");
@@ -410,19 +420,13 @@ mod tests {
             "[projects.'{}']\ntrust_level = 'untrusted'\n",
             root.display()
         );
-        let (waiting, release) = pause(&tree);
-        std::thread::scope(|scope| {
-            let grant =
-                scope.spawn(|| codex_install::record_trust(&config, &tree, Some((&home, &root))));
-            waiting.recv_timeout(Duration::from_secs(30)).unwrap();
-            std::fs::write(&config, &changed).unwrap();
-            release.send(()).unwrap();
-            assert!(grant
-                .join()
-                .unwrap()
+        // A retry for a busy lock must not refresh the preview after this write.
+        crate::hook::tests::WRITE_BEFORE_LOCKED_READ.set(Some(changed.clone()));
+        assert!(
+            codex_install::record_trust(&config, &tree, Some((&home, &root)))
                 .unwrap_err()
-                .contains("folder to trust changed"));
-        });
+                .contains("folder to trust changed")
+        );
         assert_eq!(std::fs::read_to_string(config).unwrap(), changed);
     }
 
@@ -451,10 +455,14 @@ mod tests {
             Arc::new(crate::events::testing::Recorder::default()),
             home.to_path_buf(),
         );
+        let usual = ALIAS_WAIT.replace(Duration::from_millis(500));
         let status = core.integrated_trust_status("codex", &tree, None).unwrap();
+        ALIAS_WAIT.set(usual);
         waiting.recv_timeout(Duration::from_secs(30)).unwrap();
         assert_eq!(status["target"], serde_json::json!(root));
-        assert!(Lookup::new().read(&dead, |_| ()).is_err());
+        let mut direct = Lookup::new();
+        assert!(READS.reserve(&dead, direct.deadline, true).is_none());
+        direct.read(&dead, |_| ()).unwrap();
         core.integrated_trust("codex", &tree, None, Some(&root))
             .unwrap();
         core.integrated_trust("claude-code", &tree, None, Some(&root))
