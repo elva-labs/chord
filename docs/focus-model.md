@@ -553,8 +553,9 @@ answers it. Once an answer is sent its choices stay
 reachable, faded, until the agent takes it, so the keyboard stays in the
 dock until then and passes on to the next request or the composer when the
 request goes. <kbd>Esc</kbd> in the dock gives the keyboard back to the
-composer, as from the thread, and answers nothing. The model's menu
-opens from its button and is walked with the arrows, <kbd>Enter</kbd>
+composer, as from the thread, and answers nothing. In an ask that stands
+over the window it gives the keyboard back to where it was before. The
+model's menu opens from its button and is walked with the arrows, <kbd>Enter</kbd>
 picking and <kbd>Esc</kbd> closing it. The choice under the pointer takes
 the keyboard, so the pointer and the arrows move one mark, and the keyboard
 going anywhere else, by a shortcut or a press, puts the menu away and stays

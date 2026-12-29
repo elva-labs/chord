@@ -3,6 +3,7 @@
   import { onDestroy, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { aboveFoot } from "$lib/aboveFoot.svelte";
+  import { escapeGivesBack } from "$lib/escapeGivesBack";
   import { returnFocus } from "$lib/layout.svelte";
   import { secretDockedIn } from "$lib/docked.svelte";
   import { askerName, secrets } from "$lib/secrets.svelte";
@@ -46,7 +47,7 @@
 
 {#if shown !== null}
   {#key shown.request.id}
-    <div class="over" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)}>
+    <div class="over" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)} {@attach escapeGivesBack}>
       <SecretCard
         ask={shown}
         who={askerName(shown)}

@@ -165,6 +165,11 @@ test("changes nothing when the user declines, and tells the agent", async ({
   await expect(page.getByTestId("settings-allow")).not.toHaveAttribute("aria-disabled", "true");
   await ask.locator(".what").click();
   await expect(ask).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(ask).not.toBeFocused();
+  await expect(ask).toBeVisible();
+  await ask.locator(".what").click();
+  await expect(ask).toBeFocused();
   await page.keyboard.press("Enter");
   await page.keyboard.press("Space");
   await page.keyboard.press("2");

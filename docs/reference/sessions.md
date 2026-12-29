@@ -1518,7 +1518,8 @@ was for, as a question that settles itself does. When the dock goes by
 itself while it has the keyboard, the keyboard goes back to the composer;
 where another ask takes the place of the one answered or gone, the
 keyboard goes to its choices, or to its card where the card itself had the
-keyboard. A screen reader is told of each new ask
+keyboard. Esc in an ask put over the window gives the keyboard back to where
+it was and answers nothing. A screen reader is told of each new ask
 once, politely, by who asks and what for, whether it is docked or put
 over the window.
 

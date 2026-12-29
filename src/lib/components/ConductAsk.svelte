@@ -3,6 +3,7 @@
   import { onDestroy, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { aboveFoot } from "$lib/aboveFoot.svelte";
+  import { escapeGivesBack } from "$lib/escapeGivesBack";
   import { conductor } from "$lib/conductor.svelte";
   import { returnFocus } from "$lib/layout.svelte";
   import { askDockedIn } from "$lib/docked.svelte";
@@ -44,7 +45,7 @@
 
 {#if shown !== null}
   {#key shown}
-    <div class="over" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)}>
+    <div class="over" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)} {@attach escapeGivesBack}>
       <ConductCard
         ask={shown}
         who={shown.caller}

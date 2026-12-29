@@ -6,6 +6,7 @@
   import AskChoices, { SETTLE, type AskChoice, type AskNote } from "$lib/components/AskChoices.svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { aboveFoot } from "$lib/aboveFoot.svelte";
+  import { escapeGivesBack } from "$lib/escapeGivesBack";
   import { conductor } from "$lib/conductor.svelte";
   import { askDockedIn } from "$lib/docked.svelte";
   import { DEFAULTS, type CustomTheme } from "$lib/customThemes";
@@ -123,7 +124,7 @@
 
 {#if ask !== null}
   {#key ask}
-    <div class="over" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)}>
+    <div class="over" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)} {@attach escapeGivesBack}>
       <AskCard
         class="floating"
         role="alertdialog"
