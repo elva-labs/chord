@@ -902,7 +902,7 @@ pub struct Settings {
     /// How long a past session stays listed under its project.
     pub past_sessions: String,
     /// The harnesses whose sessions run integrated, drawn by the window; the
-    /// others run in a terminal.
+    /// others run in a terminal. Every one that can does on a new install.
     pub integrated: Vec<String>,
     /// How long a project goes unused before the sessions pane folds it.
     pub inactive_after: String,
@@ -2046,6 +2046,15 @@ fn integrated(registry: &crate::adapter::Registry, value: &Value) -> Result<Vec<
         .collect())
 }
 
+/// Every harness that can run integrated.
+fn every_integrated(registry: &crate::adapter::Registry) -> Vec<String> {
+    registry
+        .integrated_agents()
+        .iter()
+        .map(|agent| agent.to_string())
+        .collect()
+}
+
 /// The harnesses named that can run integrated; the rest are unread, each
 /// where it stands in the list.
 fn integrated_lenient(
@@ -2770,6 +2779,33 @@ impl Store {
         }
     }
 
+    /// The settings where there is no file: on an install nobody has used
+    /// yet, with every harness that can running in Chord, and the plain
+    /// defaults on any other. A file that was there and went missing is no
+    /// new install.
+    fn unwritten(&self, registry: &crate::adapter::Registry) -> Settings {
+        let mut settings = self.defaults(registry);
+        if self.new_install() {
+            settings.integrated = every_integrated(registry);
+        }
+        settings
+    }
+
+    /// Whether nobody has used Chord on this machine: its welcome was not
+    /// gone through and it keeps no session. One whose sessions cannot be
+    /// read has been used.
+    fn new_install(&self) -> bool {
+        if self.existed.load(Ordering::SeqCst)
+            || self.gone.load(Ordering::SeqCst)
+            || crate::setup::welcome_gone_through(&self.home)
+        {
+            return false;
+        }
+        crate::session_store::SessionStore::new(&self.home, Arc::clone(&self.sink))
+            .get()
+            .is_ok_and(|kept| !kept.unreadable && kept.data.is_empty())
+    }
+
     #[cfg(test)]
     pub fn new(home: &Path, sink: Arc<dyn Sink>) -> Self {
         Self::with_registry(home, sink, crate::adapter::Registry::default())
@@ -2972,7 +3008,7 @@ impl Store {
             Found::Missing => Stored {
                 stored: false,
                 unreadable: false,
-                settings: self.defaults(&registry),
+                settings: self.unwritten(&registry),
             },
             Found::Unreadable | Found::Denied(_) => {
                 self.forget_announced();
@@ -3086,7 +3122,7 @@ impl Store {
                     self.note_missing();
                     return Err(GONE.into());
                 }
-                Found::Missing => self.defaults(&registry),
+                Found::Missing => self.unwritten(&registry),
                 unreadable => {
                     self.forget_announced();
                     return Err(self.unreadable_reason(&unreadable));
@@ -3190,7 +3226,9 @@ impl Store {
     /// by moving the old file aside, by another window, or put back by hand,
     /// is what stands: it is announced and nothing is written. A file that
     /// is there and cannot be read is left alone too, and the window keeps
-    /// what it has. Answers with what is stored now.
+    /// what it has. On an install nobody has used yet, a window that names no
+    /// harness to run in Chord has made no choice: every one that can does,
+    /// and that is written. Answers with what is stored now.
     pub fn hand_over(&self, held: &Value) -> Result<Stored, String> {
         self.hand_over_between(held, &mut || std::thread::sleep(BETWEEN_LOOKS), &mut || {})
     }
@@ -3202,7 +3240,7 @@ impl Store {
         before_move: &mut dyn FnMut(),
     ) -> Result<Stored, String> {
         let registry = self.registry.snapshot();
-        let held = handed_over(&registry, held)?;
+        let mut held = handed_over(&registry, held)?;
         let _writing = self.writing.lock().map_err(|_| "the settings are stuck")?;
         for _ in 0..MOST_LOOKS {
             let (found, seen) = self.look_settled(&registry, between);
@@ -3224,6 +3262,9 @@ impl Store {
                     });
                 }
                 Found::Missing => {}
+            }
+            if held.integrated.is_empty() && self.new_install() {
+                held.integrated = every_integrated(&registry);
             }
             if self.put_in_place(&registry, &held, &seen, before_move)? {
                 return Ok(Stored {
@@ -3566,7 +3607,13 @@ mod tests {
         let store = Store::new(&home, Arc::new(Recorder::default()));
         let loaded = store.load();
         assert!(!loaded.stored);
-        assert_eq!(loaded.settings, Settings::default());
+        assert_eq!(
+            loaded.settings,
+            Settings {
+                integrated: every_integrated(&store.registry()),
+                ..Settings::default()
+            }
+        );
         assert!(loaded.settings.hooks.everywhere);
     }
 
@@ -5902,6 +5949,85 @@ mod tests {
     }
 
     #[test]
+    fn a_new_install_runs_every_harness_that_can_in_chord_and_writes_it_down() {
+        let home = home("integrated-new-install");
+        let held = serde_json::to_value(Settings::default()).unwrap();
+        let every = json!(["claude-code", "codex", "antigravity"]);
+        let store = Store::new(&home, Arc::new(Recorder::default()));
+        assert!(crate::setup::welcome_due(&home));
+        assert_eq!(json!(store.load().settings.integrated), every);
+        let stored = store.hand_over(&held).unwrap();
+        assert_eq!(json!(stored.settings.integrated), every);
+        assert_eq!(file_of(&home)["integrated"], every);
+        // The choice is the file's from then on.
+        crate::setup::welcome_seen(&home);
+        assert_eq!(
+            store
+                .set(&json!({ "integrated": [] }))
+                .unwrap()
+                .integrated
+                .len(),
+            0
+        );
+        let again = Store::new(&home, Arc::new(Recorder::default()));
+        assert!(again.load().settings.integrated.is_empty());
+    }
+
+    #[test]
+    fn a_first_change_on_a_new_install_keeps_the_harnesses_in_chord() {
+        let home = home("integrated-new-change");
+        let store = Store::new(&home, Arc::new(Recorder::default()));
+        assert!(!store
+            .set(&json!({ "chime": true }))
+            .unwrap()
+            .integrated
+            .is_empty());
+    }
+
+    #[test]
+    fn a_used_install_without_a_settings_file_keeps_its_harnesses_in_a_terminal() {
+        let held = serde_json::to_value(Settings::default()).unwrap();
+        let terminal = |home: &Path, why: &str| {
+            let store = Store::new(home, Arc::new(Recorder::default()));
+            assert!(store.load().settings.integrated.is_empty(), "{why}");
+            let stored = store.hand_over(&held).unwrap();
+            assert!(stored.settings.integrated.is_empty(), "{why}");
+        };
+
+        let welcomed = home("integrated-welcomed");
+        crate::setup::welcome_seen(&welcomed);
+        terminal(&welcomed, "the welcome was gone through");
+
+        let sessions = home("integrated-sessions");
+        crate::session_store::SessionStore::new(&sessions, Arc::new(Recorder::default()))
+            .hand_over(serde_json::from_value(json!({ "mine": { "/demo": ["one"] } })).unwrap())
+            .unwrap();
+        terminal(&sessions, "a session is kept");
+
+        let unreadable = home("integrated-unreadable");
+        std::fs::create_dir_all(crate::home::dir(&unreadable)).unwrap();
+        std::fs::write(crate::session_store::store_path(&unreadable), "[").unwrap();
+        terminal(&unreadable, "its sessions cannot be read");
+    }
+
+    #[test]
+    fn a_settings_file_that_goes_missing_is_no_new_install() {
+        let home = home("integrated-went-missing");
+        put(&home, &whole_text());
+        let store = Store::new(&home, Arc::new(Recorder::default()));
+        assert!(store.load().stored);
+        std::fs::remove_file(settings_path(&home)).unwrap();
+        store.reread_between(&mut || {});
+        let held = serde_json::to_value(Settings::default()).unwrap();
+        assert!(store
+            .hand_over(&held)
+            .unwrap()
+            .settings
+            .integrated
+            .is_empty());
+    }
+
+    #[test]
     fn a_hand_over_after_the_file_went_missing_leaves_a_new_file_standing() {
         let home = home("hand-over-after-editor");
         put(&home, &whole_text());
@@ -6423,6 +6549,7 @@ mod tests {
         let mut out = String::new();
         for (case, accounts) in pinned_accounts() {
             let home = home("accounts-pin");
+            crate::setup::welcome_seen(&home);
             let store = Store::new(&home, Arc::new(Recorder::default()));
             store.set(&json!({ "accounts": accounts })).unwrap();
             let text = std::fs::read_to_string(store.path()).unwrap();
