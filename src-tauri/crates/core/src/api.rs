@@ -6068,9 +6068,8 @@ impl Core {
         );
     }
 
-    /// The sessions held on a machine with no window: each agent that runs,
-    /// as its start and the session store say it.
-    fn sessions_held_headless(&self) -> Vec<crate::sessions_held::HeldRow> {
+    /// Running agents as their starts describe them, without looking up transcripts.
+    fn runs_here(&self) -> Vec<crate::sessions_held::RunHere> {
         use crate::sessions_held::RunHere;
         let said = |about: &serde_json::Value, key: &str| {
             about
@@ -6164,6 +6163,11 @@ impl Core {
                 reads_only: None,
             });
         }
+        runs
+    }
+
+    fn sessions_held_headless(&self) -> Vec<crate::sessions_held::HeldRow> {
+        let runs = self.runs_here();
         let key = (
             self.sessions_held_store_stamp(),
             runs.iter().map(|run| run.id.clone()).collect(),
@@ -12560,8 +12564,12 @@ pub(crate) mod tests {
         }
         let registry = phone_test_registry();
         let recorder = Arc::new(Recorder::default());
-        let core =
-            Core::at_home_with_registry(recorder.clone(), Some(home.to_path_buf()), registry);
+        let core = Arc::new(Core::at_home_with_registry(
+            recorder.clone(),
+            Some(home.to_path_buf()),
+            registry,
+        ));
+        core.serve_phone_projects();
         core.session_store_hand_over(Default::default()).unwrap();
         core.plugin_projects(vec![
             project.to_string_lossy().into_owned(),

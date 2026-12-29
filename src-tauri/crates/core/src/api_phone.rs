@@ -215,32 +215,25 @@ impl Core {
         if self.daemon {
             let data = self.session_store_get()?.data;
             folders.extend(data.mine.into_keys().map(PathBuf::from));
-            folders.extend(data.tokens.into_values().map(|t| PathBuf::from(t.project)));
+            folders.extend(data.tokens.values().map(|t| PathBuf::from(&t.project)));
+            // Reading transcripts to reconstruct held rows can resolve
+            // unrelated projects. The store already covers past sessions.
             folders.extend(
-                self.sessions_held()
+                self.runs_here()
                     .into_iter()
-                    .map(|r| PathBuf::from(r.project)),
+                    .filter(|run| {
+                        run.token.is_some()
+                            || run
+                                .conversation
+                                .as_ref()
+                                .is_some_and(|id| data.tokens.contains_key(id))
+                    })
+                    .filter_map(|run| run.project.map(PathBuf::from)),
             );
             folders.sort();
             folders.dedup();
         }
         folders.retain(|p| p.is_absolute());
-        Ok(folders)
-    }
-
-    fn phone_folders(&self) -> Result<Vec<PathBuf>, String> {
-        let home = self.home().ok_or("No home directory.")?;
-        let private = project_jobs::Private::new(home);
-        let pending = self.phone_opened_projects().unwrap_or_default();
-        let mut folders = self.reported_folders()?;
-        for path in pending.into_iter().map(PathBuf::from) {
-            if !folders.contains(&path) {
-                folders.push(path);
-            }
-        }
-        folders.retain(|folder| {
-            folder.is_dir() && dunce::canonicalize(folder).is_ok_and(|p| !private.contains(&p))
-        });
         Ok(folders)
     }
 
@@ -346,9 +339,10 @@ impl Core {
         let folder = if created.is_some() {
             PathBuf::from(&project)
         } else {
-            self.phone_folders()?
+            self.available_projects(Some(&project), false)?
                 .into_iter()
-                .find(|p| p.to_str() == Some(&project))
+                .map(|(path, _)| path)
+                .next()
                 .ok_or("Open this project on the computer first.")?
         };
         let settings = self.phone_defaults()?;

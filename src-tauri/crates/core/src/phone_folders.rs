@@ -10,11 +10,11 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, Weak},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 const MAX_FOLDERS: usize = 2000;
-const WAIT: Duration = Duration::from_secs(5);
+pub(super) const WAIT: Duration = Duration::from_secs(5);
 
 #[path = "phone_mounts.rs"]
 mod mounts;
@@ -457,7 +457,17 @@ impl Place {
 const READS_PER_PLACE: usize = 2;
 const READS_PER_EXTERNAL_DISK: usize = 4;
 const MAX_READS: usize = 64;
-type Key = (String, Option<String>);
+#[derive(Clone, Hash, Eq, PartialEq)]
+pub(super) enum Probe {
+    Folder(Option<String>),
+    Target(Option<String>, bool),
+    Project(PathBuf, Option<Identity>, bool),
+    Install(String),
+    Complete(String),
+    Start(String),
+}
+
+type Key = (String, Probe);
 type Answer = Result<(Value, Option<Identity>), Value>;
 
 #[derive(Default)]
@@ -467,8 +477,16 @@ struct Read {
     ready: Condvar,
 }
 
+#[cfg(test)]
+type BeforeRead = std::sync::OnceLock<Arc<dyn Fn(&Path) + Send + Sync>>;
+
 #[derive(Default)]
-pub(in crate::api::phone) struct Listings(Mutex<HashMap<Key, Weak<Read>>>);
+pub(in crate::api::phone) struct Listings {
+    active: Mutex<HashMap<Key, Weak<Read>>>,
+    progress: Arc<(Mutex<u64>, Condvar)>,
+    #[cfg(test)]
+    before: BeforeRead,
+}
 
 impl Listings {
     fn get(
@@ -478,7 +496,17 @@ impl Listings {
         wait: Duration,
         inspect: impl FnOnce() -> Answer + Send + 'static,
     ) -> Answer {
-        let mut active = self.0.lock().unwrap();
+        let read = self.begin(key, disk, inspect)?;
+        read.wait(wait)
+    }
+
+    fn begin(
+        &self,
+        key: Key,
+        disk: Option<PathBuf>,
+        inspect: impl FnOnce() -> Answer + Send + 'static,
+    ) -> Result<Arc<Read>, Value> {
+        let mut active = self.active.lock().unwrap();
         active.retain(|_, weak| {
             weak.upgrade()
                 .is_some_and(|r| r.result.lock().unwrap().is_none())
@@ -503,21 +531,36 @@ impl Listings {
                 disk,
                 ..Read::default()
             });
+            #[cfg(test)]
+            let before = self.before.get().map(|hook| (hook.clone(), key.0.clone()));
             active.insert(key, Arc::downgrade(&read));
             drop(active);
             let worker = read.clone();
+            let progress = self.progress.clone();
             std::thread::Builder::new()
                 .spawn(move || {
+                    #[cfg(test)]
+                    if let Some((hook, path)) = before {
+                        hook(Path::new(&path));
+                    }
                     let value = inspect();
                     *worker.result.lock().unwrap() = Some(value);
                     worker.ready.notify_all();
+                    *progress.0.lock().unwrap() += 1;
+                    progress.1.notify_all();
                 })
                 .map_err(|_| error("noAnswer"))?;
             read
         };
-        let (result, _) = read
+        Ok(read)
+    }
+}
+
+impl Read {
+    fn wait(&self, wait: Duration) -> Answer {
+        let (result, _) = self
             .ready
-            .wait_timeout_while(read.result.lock().unwrap(), wait, |r| r.is_none())
+            .wait_timeout_while(self.result.lock().unwrap(), wait, |r| r.is_none())
             .unwrap();
         result.clone().unwrap_or_else(|| Err(error("noAnswer")))
     }
@@ -647,38 +690,232 @@ impl Job {
 }
 
 impl Core {
-    // Workers only inspect. A timeout cannot leave a worker able to
-    // reserve a job, write trust or start a session.
-    fn read_place(&self, owner: &str, path: String, name: Option<String>) -> Answer {
+    /// Snapshot reports before touching a project. A pending adoption
+    /// counts only while the project still has the recorded identity.
+    pub(in crate::api::phone) fn available_projects(
+        &self,
+        only: Option<&str>,
+        choices: bool,
+    ) -> Result<Vec<(PathBuf, Value)>, String> {
+        let pending = self.opened(false).unwrap_or_default();
+        let mut paths: Vec<_> = self
+            .reported_folders()?
+            .into_iter()
+            .map(|p| (p, None))
+            .collect();
+        for (path, stamp) in pending {
+            let path = PathBuf::from(path);
+            if !paths.iter().any(|(p, _)| p == &path) {
+                paths.push((path, Some(stamp)));
+            }
+        }
+        if let Some(only) = only {
+            paths.retain(|(p, _)| p.to_str() == Some(only));
+        }
+        self.project_reads(paths, choices)
+    }
+
+    /// Start independent reads before waiting. A completion frees a
+    /// slot for another project on the same place or disk. All of them
+    /// share one deadline, including Git discovery.
+    pub(super) fn project_reads(
+        &self,
+        paths: Vec<(PathBuf, Option<Identity>)>,
+        choices: bool,
+    ) -> Result<Vec<(PathBuf, Value)>, String> {
+        if paths.is_empty() {
+            return Ok(vec![]);
+        }
+        let deadline = Instant::now() + WAIT;
+        let home =
+            dunce::canonicalize(self.home().ok_or("Missing home")?).map_err(|e| e.to_string())?;
+        let private = Arc::new(Private::new(&home));
+        let listings = &self.phone_starts.listings;
+        let mut queued: Vec<_> = (0..paths.len()).collect();
+        let mut reads = vec![None; paths.len()];
+        while !queued.is_empty() && Instant::now() < deadline {
+            let generation = *listings.progress.0.lock().unwrap();
+            queued.retain(|&i| {
+                if Instant::now() >= deadline {
+                    return true;
+                }
+                let (folder, pending) = &paths[i];
+                let pending = pending.clone();
+                let parent = folder.parent().unwrap_or(folder);
+                let key = (
+                    parent.to_string_lossy().into_owned(),
+                    Probe::Project(folder.clone(), pending.clone(), choices),
+                );
+                let disk = private.mounts.external(folder, &home).map(Path::to_owned);
+                let private = private.clone();
+                let home = home.clone();
+                let folder = folder.clone();
+                reads[i] = listings
+                    .begin(key, disk, move || {
+                        if !folder.is_dir()
+                            || !dunce::canonicalize(&folder).is_ok_and(|p| !private.contains(&p))
+                        {
+                            return Err(error("gone"));
+                        }
+                        let stamp = identity(&folder);
+                        if pending.is_some() && stamp != pending {
+                            return Err(error("gone"));
+                        }
+                        let details = if choices {
+                            let offered = stamp.is_some()
+                                && folder.parent().is_some_and(|p| private.place(p, &home));
+                            json!({"place":offered,"repository":super::repository(&folder)})
+                        } else {
+                            Value::Null
+                        };
+                        Ok((details, stamp))
+                    })
+                    .ok();
+                reads[i].is_none()
+            });
+            if !queued.is_empty() {
+                let (_guard, timeout) = listings
+                    .progress
+                    .1
+                    .wait_timeout_while(
+                        listings.progress.0.lock().unwrap(),
+                        deadline.saturating_duration_since(Instant::now()),
+                        |n| *n == generation,
+                    )
+                    .unwrap();
+                if timeout.timed_out() {
+                    break;
+                }
+            }
+        }
+        Ok(paths
+            .into_iter()
+            .zip(reads)
+            .filter_map(|((path, _), read)| {
+                let (details, _) = read?
+                    .wait(deadline.saturating_duration_since(Instant::now()))
+                    .ok()?;
+                Some((path, details))
+            })
+            .collect())
+    }
+
+    pub(super) fn probe(
+        &self,
+        path: &str,
+        probe: Probe,
+        wait: Duration,
+        inspect: impl FnOnce(&Core) -> Answer + Send + 'static,
+    ) -> Answer {
         let core = self
             .phone_starts
             .host
             .get()
             .and_then(Weak::upgrade)
             .ok_or_else(|| error("failed"))?;
-        let key = (path.clone(), name.clone());
-        let mounts = Mounts::current();
-        let disk = mounts
-            .external(
-                Path::new(&path),
-                core.home().ok_or_else(|| error("failed"))?,
-            )
+        let disk = Mounts::current()
+            .external(Path::new(path), core.home().ok_or_else(|| error("failed"))?)
             .map(Path::to_owned);
-        let answer = self
-            .phone_starts
+        self.phone_starts
             .listings
-            .get(key, disk, WAIT, move || match name {
-                None => Place::new(&core, &path)?
+            .get((path.to_owned(), probe), disk, wait, move || inspect(&core))
+    }
+
+    fn read_place(&self, owner: &str, path: String, name: Option<String>) -> Answer {
+        let answer = self.probe(
+            &path.clone(),
+            Probe::Folder(name.clone()),
+            WAIT,
+            move |core| match name {
+                None => Place::new(core, &path)?
                     .list(MAX_FOLDERS)
                     .map(|rows| (rows, None)),
                 Some(name) => core
                     .inspect(&path, &name)
                     .map(|(choice, id)| (choice, Some(id))),
-            });
+            },
+        );
         if !self.phone_allowed(owner) {
             return Err(error("refused"));
         }
         answer
+    }
+
+    /// Only the holder of a saved job's lease can request installation.
+    /// Check the place again after reservation and before creating anything.
+    pub(super) fn install(&self, job: &Job, parent: Identity, deadline: Instant) -> Answer {
+        let make = job.url.is_none();
+        let device = job.device.clone();
+        let folder = job.path.clone();
+        let child = job.name.clone();
+        let wait = deadline.saturating_duration_since(Instant::now());
+        self.probe(
+            &job.path,
+            Probe::Install(job.start.clone()),
+            wait,
+            move |core| {
+                if Place::new(core, &folder)?.check()? != parent {
+                    return Err(error("invalidPlace"));
+                }
+                if !core.phone_allowed(&device) {
+                    return Err(error("refused"));
+                }
+                if Instant::now() >= deadline {
+                    return Err(error("noAnswer"));
+                }
+                if !make {
+                    return match Path::new(&folder).join(&child).symlink_metadata() {
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Value::Null, None)),
+                        _ => Err(error("taken")),
+                    };
+                }
+                match core.create_project(&folder, &child) {
+                    Ok(result) if !result.taken => super::installed_folder(Path::new(&result.path)),
+                    Ok(_) => Err(error("taken")),
+                    Err(_) => Err(error("failed")),
+                }
+            },
+        )
+    }
+
+    pub(super) fn target(&self, path: &str, name: Option<&str>, prepare: bool) -> Answer {
+        let dest = name
+            .map(|n| child(path, n).ok_or_else(|| error("invalidName")))
+            .transpose()?;
+        let key = Probe::Target(name.map(str::to_owned), prepare);
+        let parent = path.to_owned();
+        self.probe(path, key, WAIT, move |core| {
+            let place = Place::new(core, &parent)?;
+            let stamp = place.check().map_err(|_| error("invalidPlace"))?;
+            let Some(dest) = dest else {
+                return Ok((Value::Null, Some(stamp)));
+            };
+            let answer = match dest.symlink_metadata() {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    if prepare {
+                        core.project_choices(vec![dest])
+                            .map_err(|_| error("failed"))?
+                            .remove(0)
+                    } else {
+                        json!({"state":"free"})
+                    }
+                }
+                Ok(m)
+                    if !prepare
+                        && m.is_dir()
+                        && place.project(&dest)
+                        && !place.private.contains(&dest)
+                        && identity(&dest).is_some() =>
+                {
+                    json!({"state":"project","project":dest})
+                }
+                _ => return Err(error("taken")),
+            };
+            if identity(&place.path).as_ref() != Some(&stamp) {
+                return Err(error("invalidPlace"));
+            }
+            Ok((answer, Some(stamp)))
+        })
     }
 
     pub(super) fn list_place(&self, owner: &str, path: String) -> Result<Value, String> {
@@ -953,7 +1190,7 @@ mod tests {
         let listings = Listings::default();
         let mut gates = Vec::new();
         for n in 0..READS_PER_PLACE {
-            let key = ("one".into(), Some(n.to_string()));
+            let key = ("one".into(), Probe::Folder(Some(n.to_string())));
             let (send, recv) = std::sync::mpsc::channel();
             let answer = listings.get(key.clone(), None, Duration::ZERO, move || {
                 recv.recv().unwrap();
@@ -968,16 +1205,21 @@ mod tests {
                 Some(error("noAnswer"))
             );
             if n == 0 {
-                let other =
-                    listings.get(("two".into(), None), None, Duration::from_secs(30), || {
-                        Ok((json!(2), None))
-                    });
+                let other = listings.get(
+                    ("two".into(), Probe::Folder(None)),
+                    None,
+                    Duration::from_secs(30),
+                    || Ok((json!(2), None)),
+                );
                 assert_eq!(other.unwrap().0, json!(2));
             }
         }
-        let full = listings.get(("one".into(), None), None, Duration::from_secs(30), || {
-            Ok((json!(3), None))
-        });
+        let full = listings.get(
+            ("one".into(), Probe::Folder(None)),
+            None,
+            Duration::from_secs(30),
+            || Ok((json!(3), None)),
+        );
         for gate in gates {
             gate.send(()).unwrap();
         }
@@ -996,7 +1238,7 @@ mod tests {
         for n in 0..READS_PER_EXTERNAL_DISK {
             let (send, recv) = std::sync::mpsc::channel();
             let answer = listings.get(
-                (n.to_string(), None),
+                (n.to_string(), Probe::Folder(None)),
                 disk.clone(),
                 Duration::ZERO,
                 move || {
@@ -1009,7 +1251,7 @@ mod tests {
         }
         let read = |disk| {
             listings.get(
-                ("another".into(), None),
+                ("another".into(), Probe::Folder(None)),
                 disk,
                 Duration::from_secs(30),
                 || Ok((json!(2), None)),
@@ -1224,12 +1466,13 @@ mod tests {
     fn unchanged_window_report_adopts_a_recreated_project() {
         let home = Scratch::new("phone-adopt");
         let root = dunce::canonicalize(&home).unwrap();
-        let core = Core::with_store(
+        let core = Arc::new(Core::with_store(
             crate::hub::Hub::new(Default::default()),
             Some(root.clone()),
             adapter::Registry::for_test(vec![]),
             false,
-        );
+        ));
+        core.serve_phone_projects();
         core.sessions_held_here(vec![]);
         let held = || {
             vec![crate::sessions_held::HeldProject {
@@ -1488,6 +1731,117 @@ mod tests {
     }
 
     #[test]
+    fn stalled_creation_and_choices_leave_other_places_and_retirement_available() {
+        let home = Scratch::new("phone-places-stall");
+        let core = host(&home);
+        let root = core.home().unwrap();
+        let dead = root.join("offline");
+        let good = root.join("work");
+        let mut projects = vec![dead.join("old")];
+        for i in 0..READS_PER_PLACE + 2 {
+            projects.push(good.join(i.to_string()));
+        }
+        for path in &projects {
+            fs::create_dir_all(path).unwrap();
+        }
+        crate::hook::tests::repository(&projects[1])
+            .remote("origin", "https://forge.test/team/repo.git")
+            .unwrap();
+        core.plugin_projects(
+            projects
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+        )
+        .unwrap();
+        let make = |path: &Path, name: &str| json!({"op":"make", "path":path, "name":name, "id":uuid::Uuid::new_v4().to_string()});
+        let ready = call(&core, 2, make(root, "first"));
+        assert_eq!(ready["state"], "ready");
+
+        let (entered, blocked) = std::sync::mpsc::channel();
+        let (resume, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let stalled = dead.clone();
+        let _ = core.phone_starts.listings.before.set(Arc::new(move |path| {
+            if path == stalled {
+                entered.send(()).unwrap();
+                let _ = wait.lock().unwrap().recv();
+            }
+        }));
+        let run = |request| {
+            let other = core.clone();
+            std::thread::spawn(move || call(&other, 1, request))
+        };
+        let making = run(make(&dead, "new"));
+        blocked.recv_timeout(Duration::from_secs(30)).unwrap();
+        let choices = run(json!({"op":"choices"}));
+        blocked.recv_timeout(Duration::from_secs(30)).unwrap();
+        let mut clone = make(&dead, "copy");
+        clone["op"] = json!("clone");
+        clone["url"] = json!("https://forge.test/team/repo");
+        assert_eq!(call(&core, 1, clone), error("noAnswer"));
+        core.retire_phone_project(Path::new(ready["project"].as_str().unwrap()));
+        assert_eq!(call(&core, 2, make(root, "fresh"))["state"], "ready");
+        let listed = choices.join().unwrap();
+        assert_eq!(making.join().unwrap(), error("noAnswer"));
+        let reads: Vec<_> = core
+            .phone_starts
+            .listings
+            .active
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(Weak::upgrade)
+            .collect();
+        drop(resume);
+        for read in reads {
+            assert!(read.wait(Duration::from_secs(30)).is_ok());
+        }
+        assert_eq!(listed["places"][0]["path"], json!(good), "{listed}");
+        assert_eq!(listed["places"][0]["count"], READS_PER_PLACE + 2);
+        assert!(listed["places"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["home"] == true));
+        assert_eq!(listed["repositories"].as_array().unwrap().len(), 1);
+        assert!(!dead.join("new").exists() && !dead.join("copy").exists());
+        let book = Book::open(&core).unwrap();
+        assert!(book.jobs[0].state == State::Removed);
+        assert_eq!(book.jobs.len(), 2);
+    }
+
+    #[test]
+    fn a_live_make_lease_survives_other_writers_and_rechecks_access() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let home = Scratch::new("phone-make-lease");
+        let core = host(&home);
+        let (entered, blocked) = std::sync::mpsc::channel();
+        let (resume, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let reads = AtomicUsize::new(0);
+        let _ = core.phone_starts.listings.before.set(Arc::new(move |_| {
+            if reads.fetch_add(1, Ordering::SeqCst) == 1 {
+                entered.send(()).unwrap();
+                let _ = wait.lock().unwrap().recv();
+            }
+        }));
+        let request = json!({"op":"make","id":uuid::Uuid::new_v4().to_string(),"path":core.home(),"name":"new"});
+        let other = core.clone();
+        let worker = std::thread::spawn(move || call(&other, 1, request));
+        blocked.recv_timeout(Duration::from_secs(30)).unwrap();
+        let owner = {
+            let book = Book::open(&core).unwrap();
+            assert!(book.jobs[0].state == State::Making);
+            book.jobs[0].device.clone()
+        };
+        core.phone_removed(&owner);
+        drop(resume);
+        assert_eq!(worker.join().unwrap()["kind"], "refused");
+        assert!(!home.join("new").exists());
+    }
+
+    #[test]
     fn blocked_inspection_times_out_without_saving_or_starting_on_release() {
         let home = Scratch::new("phone-timeout");
         let (core, agent, open) = local(&home);
@@ -1504,7 +1858,7 @@ mod tests {
         let read = core
             .phone_starts
             .listings
-            .0
+            .active
             .lock()
             .unwrap()
             .values()
@@ -1561,7 +1915,7 @@ mod tests {
         let reads: Vec<_> = core
             .phone_starts
             .listings
-            .0
+            .active
             .lock()
             .unwrap()
             .values()

@@ -2022,7 +2022,10 @@ folder holding projects can be a place. The computer leaves out
 `/Volumes` on macOS and folders on other disks that directly contain
 mount points. A project at `/Volumes/Work` does not make `/Volumes` a
 place. A project inside `/Volumes/Work` can make `Work` a place.
-When a project already has that name there, you can use it.
+The computer checks projects in different places independently. It waits
+up to five seconds and lists the places and repositories it could reach.
+Making or cloning a project checks only the chosen place. When a
+project already has that name there, you can use it.
 
 **Clone a repository** lists repositories on other connected computers
 that this one lacks. You can also type a GitHub owner and repository
@@ -2178,13 +2181,16 @@ A refusal returns `{state:"error", kind, message?, has?}`. Kinds are
 `gone`, `noAccess` and `noAnswer`. A missing or replaced folder gives
 `gone`. A read denied by the computer gives `noAccess`. After five
 seconds a pending listing or folder inspection gives `noAnswer`.
-This includes the inspection before `open` saves a job. Requests for
-the same list or the same folder share one pending read. A place
-allows two pending reads across its list and all its names. Places on
+This includes the inspection before `open` saves a job and the checks
+for `target`, `make` and `clone`. The Git transfer can take longer.
+The `choices` reply includes the places and repositories that answered
+within one five-second wait and the phone’s jobs. Requests for the same list or the same folder share one pending
+read. A place allows two pending reads across all operations. Places on
 the same identifiable disk outside the home disk share four reads.
 The computer allows 64 pending reads in total. Across connections it
-accepts four simultaneous `folders`, `folder` and `open` requests per
-place and 128 in total. A saved `open` releases its request slot
+accepts four simultaneous `folders`, `folder`, `open`, `target`, `make`
+and `clone` requests per place and four `choices` requests. The total
+limit is 128 requests. A saved `open` releases its request slot
 before launch. Requests over a limit give `noAnswer`.
 A rejected call can mean the connection was lost.
 
