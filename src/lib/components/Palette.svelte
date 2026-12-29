@@ -13,7 +13,7 @@
     askingChat,
     chipOf,
     closePalette,
-    defaultsAskAs,
+    ONCE,
     palette,
     paletteItems,
     pickable,
@@ -21,6 +21,7 @@
     projectOfSteps,
     setQuery,
     startingId,
+    startsNow,
     stepBack,
     stepsLeft,
     WORKFLOWS,
@@ -29,15 +30,16 @@
   import { dotAge, isLive } from "$lib/sessions.svelte";
   import { teamByName, teamsFor } from "$lib/teams.svelte";
   import TeamFlow from "$lib/components/TeamFlow.svelte";
-  import { conducting } from "$lib/orchestrator.svelte";
-  import { switches } from "$lib/switches.svelte";
+  import { conducting, isAsking } from "$lib/orchestrator.svelte";
 
   /**
    * The palette, over the workbench like the sessions to resume: a field
    * with the keyboard in it and a list under it. Enter or a click on an
    * entry does it, Escape puts the palette away. Asked who a new session
    * works as, with teams among the answers, it shows the entry under the
-   * cursor beside the list: a team as its flow, an agent by its line.
+   * cursor beside the list: a team as its flow, an agent by its line, and of
+   * either whether it starts in Chord where the project's sessions start in
+   * a terminal.
    */
 
   interface Props {
@@ -91,17 +93,54 @@
     palette.steps;
     palette.ready;
     palette.as;
+    rested = null;
+    moved = false;
     chosen = untrack(() => {
-      const starting = startingId();
+      const starting = startingId(items);
       return items.find((item) => item.id === starting)?.id ?? items.find(pickable)?.id ?? null;
     });
   });
+
+  /** Whether the user moved the cursor since the list came up. */
+  let moved = false;
+
+  // A cursor nobody moved follows the entry the step starts on, as when the
+  // setting it goes by is switched while the list is open.
+  const starting = $derived(startingId(items));
+  $effect(() => {
+    const id = starting;
+    if (id !== null && !moved && untrack(() => items.some((item) => item.id === id))) chosen = id;
+  });
+
+  /** Puts the cursor on an item for the user. */
+  function moveTo(item: PaletteItem) {
+    moved = true;
+    chosen = item.id;
+  }
+
+  /** Where the pointer was as the list came up under it, until it leaves
+      that place. */
+  let rested: { x: number; y: number } | "left" | null = null;
+  /** How far the pointer moves before it is taken as pointing, in pixels. */
+  const SLACK = 6;
+
+  /** Whether the pointer points at a row: it has moved from where it was
+      as the list came up. A hand resting on it, or letting go of the button
+      that opened the list, leaves the cursor where it starts. */
+  function points(e: PointerEvent): boolean {
+    if (e.movementX === 0 && e.movementY === 0) return false;
+    if (rested === "left") return true;
+    rested ??= { x: e.clientX - e.movementX, y: e.clientY - e.movementY };
+    if (Math.hypot(e.clientX - rested.x, e.clientY - rested.y) <= SLACK) return false;
+    rested = "left";
+    return true;
+  }
 
   /** The cursor moves to the next item in a direction that does something. */
   function step(direction: 1 | -1) {
     for (let at = cursor + direction; at >= 0 && at < items.length; at += direction) {
       if (pickable(items[at])) {
-        chosen = items[at].id;
+        moveTo(items[at]);
         return;
       }
     }
@@ -110,7 +149,7 @@
   /** The cursor moves to the first item that does something, or the last. */
   function edge(direction: 1 | -1) {
     const found = direction === 1 ? items.find(pickable) : items.findLast(pickable);
-    if (found !== undefined) chosen = found.id;
+    if (found !== undefined) moveTo(found);
   }
 
   /** The id an item's option carries, which follows the item and not its
@@ -188,6 +227,9 @@
         edge(e.key === "Home" ? 1 : -1);
         break;
       case "Enter":
+        // Each of a new session's lists takes a press of its own, never a
+        // key held down.
+        if (e.repeat && palette.mode === "new") break;
         void run(items[cursor], isMac() ? e.metaKey : e.ctrlKey);
         break;
       case "Backspace":
@@ -207,6 +249,7 @@
     if (e.key === "Escape" && !dialog.contains(e.target as Node)) closePalette();
   }
 
+  const STARTS = "Enter starts it";
   const asking = $derived(stepsLeft(palette.steps)[0] ?? null);
   const placeholder = $derived(
     palette.mode === "goto"
@@ -215,27 +258,30 @@
         ? "Run a command"
         : palette.mode === "move" ? "Which machine"
         : palette.ready && palette.as
-          ? AS_WHICH
+          ? items.some((item) => item.id.startsWith("as:team:"))
+            ? `${AS_WHICH} or team`
+            : AS_WHICH
           : palette.ready
             ? palette.query !== ""
               ? ""
               : stepsLeft(palette.steps).length === 0
-                ? "Enter starts it"
-                : defaultsAskAs()
-                  ? "Enter starts it, or type an agent, team, harness or account"
-                  : switches.agents
-                    ? "Enter starts it, or type a harness or account"
-                    : "Enter starts it"
+                ? STARTS
+                : `${STARTS}, or type to change`
             : asking === "project"
               ? "Which project"
               : asking === "account"
                 ? "Under which account"
                 : asking === "profile"
                   ? askedProfilesHeading()
-                  : asking === "as"
-                    ? AS_WHICH
-                    : "How should it run",
+                  : "How should it run",
   );
+  /** The placeholder, and on the line that starts a session its first words
+      alone, for a field too narrow for it. */
+  const hints = $derived(placeholder.startsWith(`${STARTS},`) ? [placeholder, STARTS] : [placeholder]);
+  let fieldWidth = $state(0);
+  let hintWidths = $state<number[]>([]);
+  /** The first the field holds whole, else the shortest. */
+  const hint = $derived(hints.find((_, at) => (hintWidths[at] ?? 0) <= fieldWidth) ?? hints[hints.length - 1]);
   /** The palette asks for a new chat, which is in no project. */
   const chat = $derived(askingChat());
   /** The answers drawn as chips: a chat's folder is never one. */
@@ -252,13 +298,18 @@
   );
   /** Who a new session works as, offered with a team among them: the
       list then has the one under the cursor beside it, a team as its
-      flow. */
+      flow. So has any list with one under the cursor that starts in Chord
+      this once, to say so. */
   const isAs = (item: PaletteItem) => item.kind === "choice" && item.step.kind === "as";
+  const isOnce = (item: PaletteItem | undefined) => item?.kind === "choice" && item.once === true;
   const split = $derived(
     palette.mode === "new" &&
       items.length > 0 &&
-      items.every(isAs) &&
-      items.some((item) => item.kind === "choice" && item.step.kind === "as" && item.step.team !== null),
+      (isOnce(items[cursor]) ||
+        (items.every(isAs) &&
+          items.some(
+            (item) => isOnce(item) || (item.kind === "choice" && item.step.kind === "as" && item.step.team !== null),
+          ))),
   );
   const under = $derived(split ? (items[cursor] ?? null) : null);
   const underTeam = $derived.by(() => {
@@ -320,8 +371,9 @@
       <input
         bind:this={field}
         value={palette.query}
+        bind:clientWidth={fieldWidth}
         oninput={onInput}
-        {placeholder}
+        placeholder={hint}
         autocomplete="off"
         spellcheck="false"
         role="combobox"
@@ -334,6 +386,9 @@
         aria-label={heading}
         data-testid="palette-field"
       />
+      {#each hints as words, at (at)}
+        <span class="measure" aria-hidden="true" bind:offsetWidth={hintWidths[at]}>{words}</span>
+      {/each}
     </div>
     <div class={["body", { split }]}>
     <div class="list" id="palette-list" role="listbox" aria-label={heading} bind:this={list}>
@@ -355,10 +410,15 @@
               aria-selected={index === cursor}
               aria-disabled={!pickable(item)}
               tabindex="-1"
-              onclick={() => run(item)}
+              onclick={(e) => {
+                // The second click of a double click falls on whatever list
+                // the first one opened.
+                if (e.detail > 1 && palette.mode === "new") return;
+                void run(item);
+              }}
               onpointerdown={(e) => e.preventDefault()}
               onpointermove={(e) => {
-                if ((e.movementX !== 0 || e.movementY !== 0) && pickable(item)) chosen = item.id;
+                if (points(e) && pickable(item)) moveTo(item);
               }}
               data-testid="palette-row"
               data-kind={item.kind === "listed" ? "session" : item.kind}
@@ -370,7 +430,7 @@
                     stale: dotAge(item.session, now) === "stale",
                     working: isLive(item.session) && conducting(item.session),
                     unread: item.session.unread,
-                    permission: item.session.needs === "permission",
+                    permission: isAsking(item.session),
                   }]}
                   data-testid="palette-dot"
                 ></span>
@@ -413,6 +473,7 @@
                 <span class="end" data-testid="palette-end">{item.target.why ?? item.target.hint ?? ""}</span>
               {:else if item.kind === "choice"}
                 <span class="detail" data-testid="palette-detail">{item.detail}</span>
+                {#if item.once}<span class="heard">{ONCE}</span>{/if}
                 <span class="end" data-testid="palette-end"
                   >{item.end}{#if item.lock}<span class="lock" role="img" aria-label="Reads only" data-testid="palette-lock" title="Reads only"
                       ><Icon name="lock" size={12} /></span
@@ -440,15 +501,17 @@
     {#if split && under !== null && under.kind === "choice"}
       <div class="side" aria-hidden="true" data-testid="palette-side">
         {#if underTeam !== null}
-          <TeamFlow team={underTeam} testid="palette-team" />
+          <TeamFlow team={underTeam} notes={under.once ? [ONCE] : []} testid="palette-team" />
         {:else}
           <p class="side-name">{under.label}</p>
           <p class="side-about">{under.detail !== "" ? under.detail : "The session works as no agent."}</p>
           {#if under.lock}<p class="side-lock"><Icon name="lock" size={11} />Reads only</p>{/if}
+          {#if under.once}<p class="side-about once" data-testid="palette-once">{ONCE}</p>{/if}
         {/if}
       </div>
     {/if}
     </div>
+    {#if isOnce(items[cursor])}<p class="note below" aria-hidden="true" data-testid="palette-once-below">{ONCE}</p>{/if}
     {#if items.length === 0}
       <p class="note">{nothingOpen ? "Nothing is open." : "Nothing matches."}</p>
     {/if}
@@ -466,16 +529,8 @@
         {#if items[cursor] && pickable(items[cursor])}<span><kbd>↵</kbd> move</span>{/if}
         {#if palette.query === ""}<span><kbd>⌫</kbd> back</span>{/if}
         <span><kbd>esc</kbd> close</span>
-      {:else if palette.mode === "new" && palette.ready}
-        {#if palette.query.trim() === "" || (palette.as && items.length > 0)}
-          <span><kbd>↵</kbd> start</span>
-        {:else if items.length > 0}
-          <span><kbd>↵</kbd> choose</span>
-        {/if}
-        <span><kbd>⌫</kbd> back</span>
-        <span><kbd>esc</kbd> close</span>
       {:else if palette.mode === "new"}
-        <span><kbd>↵</kbd> {stepsLeft(palette.steps).length === 1 ? "start" : "choose"}</span>
+        {#if items[cursor]}<span><kbd>↵</kbd> {startsNow(items[cursor]) ? "start" : "choose"}</span>{/if}
         <span><kbd>⌫</kbd> back</span>
         <span><kbd>esc</kbd> close</span>
       {:else}
@@ -530,6 +585,7 @@
   }
 
   .entry {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -581,6 +637,14 @@
     outline: none;
   }
 
+  /* As wide as the placeholder's words, to tell whether the field holds them. */
+  .measure {
+    position: absolute;
+    visibility: hidden;
+    pointer-events: none;
+    white-space: nowrap;
+  }
+
   input::placeholder {
     color: var(--ink-3);
   }
@@ -616,6 +680,10 @@
     line-height: 1.45;
   }
 
+  .side-about.once {
+    margin-top: 8px;
+  }
+
   .side-lock {
     display: flex;
     align-items: center;
@@ -627,10 +695,6 @@
   /* The flow takes the place of the line beside each entry, which is
      still read aloud. */
   @media (min-width: 592px) {
-    .split .row {
-      position: relative;
-    }
-
     .split .row .detail {
       position: absolute;
       width: 1px;
@@ -639,6 +703,20 @@
       clip-path: inset(50%);
       white-space: nowrap;
     }
+
+    .note.below {
+      display: none;
+    }
+  }
+
+  /* Read aloud with its row, and drawn beside the list or under it. */
+  .heard {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   /* Where there is no room beside the list, each entry keeps its line,
@@ -669,6 +747,7 @@
   }
 
   .row {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -841,6 +920,10 @@
     .dot.working {
       animation: none;
     }
+  }
+
+  .note.below {
+    border-top: 1px solid var(--rule);
   }
 
   .note {

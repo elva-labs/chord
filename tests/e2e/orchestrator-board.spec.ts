@@ -187,17 +187,43 @@ async function toStarter(page: Page) {
   await expect(section(page)).toBeVisible();
 }
 
+/** The same with the section opened, which stays open from then on. */
+async function toBoard(page: Page) {
+  await toStarter(page);
+  const fold = page.getByTestId("board-fold");
+  if ((await fold.getAttribute("aria-expanded")) === "false") await fold.click();
+  await expect(fold).toHaveAttribute("aria-expanded", "true");
+}
+
+/** Whether a count is on the one line of the folded header in sight: one
+    without room there wraps below it. */
+const countShown = (page: Page, text: string) =>
+  page.getByTestId("board-counts").evaluate((counts, text) => {
+    const box = counts.getBoundingClientRect();
+    const one = [...counts.children].find((child) => child.textContent?.trim() === text)?.getBoundingClientRect();
+    return one !== undefined && one.top >= box.top - 0.5 && one.bottom <= box.bottom + 0.5 && one.left >= box.left - 0.5;
+  }, text);
+
+/** Widens the count that says what runs until both counts no longer fit
+    beside the title, since how much fits depends on the machine's fonts. */
+async function widenRunning(page: Page) {
+  const running = page.locator('[data-testid="board-counts"] > span:not(.asking)');
+  for (let wider = 0; wider <= 160 && (await countShown(page, "1 running")); wider += 4)
+    await running.evaluate((node, wider) => (node.style.paddingLeft = `${wider}px`), wider);
+}
+
 const layoutKept = (page: Page) =>
   page.evaluate(() => JSON.parse(localStorage.getItem("chord.layout") ?? "{}") as Record<string, unknown>);
 
 /** The demo project's own session on screen, following the workflow when
     asked to, with nothing started yet. */
-async function begin(page: Page, workflow = false) {
+async function begin(page: Page, workflow = false, look = "modern") {
   calls = 0;
   await installFakeCore(page, {
     open: [PROJECT, OTHER],
     settings: {
       agentsOn: false,
+      look,
       workflows: { list: [PLAN_WORK_REVIEW], default: workflow ? PLAN_WORK_REVIEW.name : null, overrides: {} },
     },
   });
@@ -216,7 +242,7 @@ test.describe("the board for any session", () => {
     await expect(section(page)).toHaveCount(0);
 
     await startElsewhere(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
-    await toStarter(page);
+    await toBoard(page);
 
     // The changes stay where they are, the section under the tree, above
     // Processes and Browser, and the pane is headed Changes as ever.
@@ -249,11 +275,11 @@ test.describe("the board for any session", () => {
     await event(page, "session-2", "stop");
     await startOne(page, { prompt: "Review it", step: "Review", work: "session-2", name: "Review the cache fix" });
     await event(page, "session-3", "prompt");
-    await toStarter(page);
+    await toBoard(page);
 
     await expect(boardRow(page, "Fix the cache").getByTestId("board-detail")).toHaveText("Work · idle, now");
     await expect(boardRow(page, "Review the cache fix").getByTestId("board-detail")).toHaveText(
-      "Review, round 1 of 4 · working, now",
+      "Review, round 1 of 4 · running, now",
     );
     // The rail says the same round, short, and the chip names the step.
     await expect(
@@ -266,46 +292,210 @@ test.describe("the board for any session", () => {
     await expect(boardRow(page, "Review the cache fix").getByTestId("board-detail")).toHaveText(
       "Review, round 1 of 4 · asking, now",
     );
-    await expect(boardRow(page, "Review the cache fix").getByTestId("board-dot")).toHaveAttribute(
-      "data-state",
-      "waiting",
-    );
+    await expect(boardRow(page, "Review the cache fix").getByTestId("board-dot")).toHaveClass(/permission/);
   });
 
-  test("folds, keeps its fold, and opens by itself when one asks", async ({ page }) => {
+  test("is folded until it is opened, and never opens by itself", async ({ page }) => {
     await begin(page);
     await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
+    await startOne(page, { prompt: "Bump the client", name: "Bump the client" });
+    await startOne(page, { prompt: "Write the changelog", name: "Write the changelog" });
+    for (const id of ["session-2", "session-3", "session-4"]) await event(page, id, "prompt");
+    await event(page, "session-4", "stop");
     await toStarter(page);
-    await expect(boardRows(page)).toHaveCount(1);
-
-    await page.getByTestId("board-fold").click();
+    const fold = page.getByTestId("board-fold");
+    const counts = page.getByTestId("board-counts");
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
     await expect(boardRows(page)).toHaveCount(0);
-    await expect(page.getByTestId("board-fold")).toHaveAttribute("aria-expanded", "false");
-    await expect.poll(async () => (await layoutKept(page)).startedOpen).toBe(false);
+    // The header counts as the starter's own line does, and has no Stop
+    // all while what it stops is out of sight.
+    await expect(counts).toHaveText("2 running");
+    await expect(counts.locator(".ring")).toHaveCount(0);
+    await expect(page.getByTestId("orchestrator-summary")).toHaveText("2 running, 1 done");
+    await expect(page.getByTestId("board-stop-all")).toHaveCount(0);
 
-    // The session it started asks for a permission: the section opens so
-    // the row that asks is in sight, and the fold chosen is still the one
-    // kept.
-    await event(page, "session-2", "prompt");
+    // One asks: the header says so with the list's ring, and stays folded
+    // where it stood.
+    const before = (await section(page).boundingBox())!;
     await event(page, "session-2", "permission");
-    await expect(page.getByTestId("board-fold")).toHaveAttribute("aria-expanded", "true");
-    await expect(boardRows(page)).toHaveCount(1);
-    expect((await layoutKept(page)).startedOpen).toBe(false);
+    await expect(counts).toHaveText(/^1 running\s*1 asking$/);
+    await expect(counts.locator(".ring")).toBeVisible();
+    await expect(fold).toHaveAccessibleDescription(/1 running\s*1 asking/);
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await expect(boardRows(page)).toHaveCount(0);
+    expect(await section(page).boundingBox()).toEqual(before);
 
-    // Away and back while it still asks, the section is folded as chosen.
+    // Opened, the rows have the list's marks and words, and Stop all
+    // stands where the counts were.
+    await fold.click();
+    await expect(boardRows(page)).toHaveCount(3);
+    await expect(counts).toHaveCount(0);
+    await expect(page.getByTestId("board-stop-all")).toBeVisible();
+    for (const [name, said] of [["Fix the cache", "asking, now"], ["Bump the client", "running, now"], ["Write the changelog", "idle, now"]]) {
+      await expect(boardRow(page, name).getByTestId("board-detail")).toHaveText(said);
+      const look = (node: Element) => {
+        const style = getComputedStyle(node);
+        return [style.backgroundColor, style.borderTopColor, style.boxShadow, style.animationDuration];
+      };
+      const listed = page.locator(SESSIONS).getByTestId("started-session").filter({ hasText: name }).locator(".dot");
+      expect(await boardRow(page, name).getByTestId("board-dot").evaluate(look)).toEqual(await listed.evaluate(look));
+      // The row says it in words, so its dot says nothing on hover.
+      await expect(boardRow(page, name).getByTestId("board-dot")).not.toHaveAttribute("title");
+    }
+
+    // Left open, it is open after another session was on screen.
+    await expect.poll(async () => (await layoutKept(page)).startedOpened).toBe(true);
     await page.locator(SESSIONS).getByTestId("started-session").filter({ hasText: "Fix the cache" }).click();
     await expect(section(page)).toBeHidden();
     await toStarter(page);
-    await expect(page.getByTestId("board-fold")).toHaveAttribute("aria-expanded", "false");
+    await expect(boardRows(page)).toHaveCount(3);
+
+    // Folded again, it stays so when another asks.
+    await fold.click();
     await expect(boardRows(page)).toHaveCount(0);
-    expect((await layoutKept(page)).startedOpen).toBe(false);
+    await event(page, "session-3", "permission");
+    await expect(counts).toHaveText("2 asking");
+    await expect(boardRows(page)).toHaveCount(0);
   });
+
+  test("draws one that waits for a secret with the ring in the list too", async ({ page }) => {
+    await begin(page);
+    await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
+    await event(page, "session-2", "prompt");
+    await toBoard(page);
+    const listed = page.locator(SESSIONS).getByTestId("started-session").locator(".dot");
+    const drawn = boardRows(page).getByTestId("board-dot");
+    await expect(listed).not.toHaveClass(/permission/);
+    await page.evaluate(
+      (cwd) =>
+        (window as unknown as { __secretRequest: (r: unknown) => void }).__secretRequest({
+          id: "s-1",
+          name: "DB_PASSWORD",
+          why: "To read the database",
+          cwd,
+          session: "session-2",
+        }),
+      PROJECT,
+    );
+    await expect(boardRows(page).getByTestId("board-detail")).toHaveText("asking, now");
+    await expect(drawn).toHaveClass(/permission/);
+    await expect(listed).toHaveClass(/permission/);
+    const look = (node: Element) => {
+      const style = getComputedStyle(node);
+      return [style.backgroundColor, style.borderTopColor, style.boxShadow];
+    };
+    expect(await drawn.evaluate(look)).toEqual(await listed.evaluate(look));
+    // The starter's own row, folded, has it as a small dot.
+    await page.locator(SESSIONS).getByTestId("collapse-started").click();
+    await expect(page.getByTestId("started-dots").locator(".dot")).toHaveClass(/permission/);
+  });
+
+  test("gives the keyboard back when folded over a field or a question", async ({ page }) => {
+    await begin(page);
+    await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
+    await toBoard(page);
+    const tree = page.getByTestId("file-tree");
+    const fold = page.getByTestId("board-fold");
+    await boardRows(page).first().hover();
+    await boardRows(page).first().getByTestId("board-send").click();
+    await expect(page.getByTestId("board-send-field")).toBeFocused();
+    await fold.click();
+    await expect(boardRows(page)).toHaveCount(0);
+    await expect(tree).toBeFocused();
+    await expect(tree).toHaveAttribute("aria-activedescendant", "started-fold");
+    await page.keyboard.press("ArrowDown");
+    await expect(tree).toHaveAttribute("aria-activedescendant", "processes-fold");
+
+    await fold.click();
+    await page.getByTestId("board-stop-all").click();
+    await expect(page.getByTestId("board-stop-all-ask-cancel")).toBeFocused();
+    await fold.click();
+    await expect(boardRows(page)).toHaveCount(0);
+    await expect(tree).toBeFocused();
+  });
+
+  test("opens and folds from the keyboard, and Delete on the folded header asks nothing", async ({ page }) => {
+    await begin(page);
+    await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
+    await toStarter(page);
+    const tree = page.getByTestId("file-tree");
+    await tree.focus();
+    await cursorUpTo(page, "started-fold");
+    await page.keyboard.press("Delete");
+    await page.keyboard.press("Enter");
+    await expect(boardRows(page)).toHaveCount(1);
+    await expect(page.getByTestId("board-stop-all-ask")).toHaveCount(0);
+    await expect(tree).toBeFocused();
+    await page.keyboard.press("ArrowLeft");
+    await expect(boardRows(page)).toHaveCount(0);
+    await page.keyboard.press("ArrowRight");
+    await expect(boardRows(page)).toHaveCount(1);
+    await page.keyboard.press("Delete");
+    await expect(page.getByTestId("board-stop-all-ask-cancel")).toBeFocused();
+  });
+
+  test("keeps its title and what asks whole in the narrowest pane", async ({ page }) => {
+    // The narrowest the pane goes.
+    await page.addInitScript(() =>
+      localStorage.setItem("chord.layout", JSON.stringify({ changes: 260, changesDragged: true })),
+    );
+    await begin(page);
+    await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
+    await startOne(page, { prompt: "Bump the client", name: "Bump the client" });
+    await event(page, "session-2", "prompt");
+    await event(page, "session-2", "permission");
+    await event(page, "session-3", "prompt");
+    await toStarter(page);
+    const counts = page.getByTestId("board-counts");
+    await expect(counts.getByText("1 asking")).toBeVisible();
+    await widenRunning(page);
+    // The count that needs nothing of you gives way to the title.
+    await expect.poll(() => countShown(page, "1 asking")).toBe(true);
+    await expect.poll(() => countShown(page, "1 running")).toBe(false);
+    const box = (await counts.boundingBox())!;
+    const head = (await section(page).boundingBox())!;
+    // Where the app draws the window's own buttons, the pane keeps 60px for them.
+    expect(head.width).toBeLessThanOrEqual(320);
+    expect(box.x + box.width).toBeLessThanOrEqual(head.x + head.width + 0.5);
+    const title = page.getByTestId("board-fold").locator(".fold-title");
+    expect(await title.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+    // With none asking, there is room for what runs.
+    await counts.locator("span:not(.asking)").first().evaluate((node) => (node.style.paddingLeft = ""));
+    await event(page, "session-2", "prompt");
+    await expect.poll(() => countShown(page, "2 running")).toBe(true);
+  });
+
+  for (const { width, both } of [
+    { width: 320, both: false },
+    { width: 360, both: true },
+  ])
+    test(`keeps its title whole in the terminal look at ${width} pixels`, async ({ page }) => {
+      await page.addInitScript(
+        (width) => localStorage.setItem("chord.layout", JSON.stringify({ changes: width, changesDragged: true })),
+        width,
+      );
+      await begin(page, false, "terminal");
+      await expect(page.locator("html")).not.toHaveAttribute("data-look");
+      await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
+      await startOne(page, { prompt: "Bump the client", name: "Bump the client" });
+      await event(page, "session-2", "prompt");
+      await event(page, "session-2", "permission");
+      await event(page, "session-3", "prompt");
+      await toStarter(page);
+      const counts = page.getByTestId("board-counts");
+      await expect(counts.getByText("1 asking")).toBeVisible();
+      if (!both) await widenRunning(page);
+      await expect.poll(() => countShown(page, "1 asking")).toBe(true);
+      await expect.poll(() => countShown(page, "1 running")).toBe(both);
+      const title = page.getByTestId("board-fold").locator(".fold-title");
+      expect(await title.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+    });
 
   test("acts on the session each row shows", async ({ page }) => {
     await begin(page);
     await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
     await startOne(page, { prompt: "Bump the client", name: "Bump the client" });
-    await toStarter(page);
+    await toBoard(page);
     await expect(boardRows(page)).toHaveCount(2);
 
     // Send on the second row opens the field under that row, and the line
@@ -327,11 +517,192 @@ test.describe("the board for any session", () => {
     // The keyboard is back on the tree, whose cursor walks the section.
     await expect(page.getByTestId("file-tree")).toBeFocused();
 
-    // × on the first row stops that one, and the other stays.
+    // Stop on the first row asks, then stops that one, and the other stays.
     await boardRow(page, "Fix the cache").hover();
     await boardRow(page, "Fix the cache").getByTestId("board-stop").click();
+    await page.getByTestId("board-stop-ask-confirm").click();
     await expect(boardRows(page)).toHaveCount(1);
     await expect(boardRows(page).first()).toContainText("Bump the client");
+  });
+
+  test("has no × at work: Stop asks first, and × on one that ended moves it to Done", async ({ page }) => {
+    const killed = () => page.evaluate(() => (window as unknown as { __killed?: string[] }).__killed ?? []);
+    await begin(page);
+    await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
+    await startOne(page, { prompt: "Bump the client", name: "Bump the client" });
+    await event(page, "session-2", "prompt");
+    await toBoard(page);
+    const row = boardRow(page, "Fix the cache");
+    await row.hover();
+    await expect(row.getByRole("button", { name: /×/ })).toHaveCount(0);
+    await expect(row.getByTestId("board-done")).toHaveCount(0);
+    await expect(row.getByTestId("board-stop")).toHaveText("Stop");
+    await row.getByTestId("board-stop").click();
+    await expect(row.getByTestId("board-stop-ask")).toContainText("Stop “Fix the cache”?");
+    expect(await killed()).toEqual([]);
+    await page.getByTestId("board-stop-ask-cancel").click();
+    await expect(boardRows(page)).toHaveCount(2);
+    expect(await killed()).toEqual([]);
+
+    await page.evaluate(() => (window as unknown as { __endPty: (event: unknown) => void }).__endPty({ id: "pty-2", code: 0 }));
+    await expect(row.getByTestId("board-stop")).toHaveCount(0);
+    await row.hover();
+    await row.getByTestId("board-done").click();
+    await expect(boardRows(page)).toHaveCount(1);
+    await expect(page.getByTestId("finished-fold")).toHaveText("Done · 1");
+    expect(await killed()).toEqual([]);
+  });
+
+  /** A starter with an in-Chord session it started for each name, with half
+      a thought in its composer. */
+  async function halfThoughts(page: Page, names: string[]) {
+    calls = 0;
+    await installFakeCore(page, {
+      settings: { agentsOn: false, integrated: ["claude-code"] },
+      transcripts: names.map((title, at) => ({ id: `integrated-session-${at + 2}`, title, modified: Math.floor(Date.now() / 1000), size: 100 })),
+    });
+    await page.goto("/");
+    await page.getByTestId("start-agent").click();
+    await startNew(page);
+    await expect(activeComposer(page)).toBeEnabled();
+    for (const [at, name] of names.entries()) {
+      await page.evaluate(
+        ({ project, name, id }) =>
+          (window as unknown as { __conductRequest: (call: unknown) => void }).__conductRequest({
+            id, tool: "start", arguments: { project, prompt: name, name }, cwd: project, session: "integrated-session-1",
+          }),
+        { project: PROJECT, name, id: `h-${at}` },
+      );
+      await expect.poll(() => answerTo(page, `h-${at}`)).not.toBeNull();
+      await page.getByTestId("started-session").filter({ hasText: name }).click();
+      await activeComposer(page).fill(`half a thought for ${name}`);
+    }
+    await toBoard(page);
+    await expect(boardRows(page)).toHaveCount(names.length);
+  }
+
+  const activeComposer = (page: Page) => page.locator("[data-testid='conversation'].active").getByTestId("composer-input");
+
+  /** Has each stop fail, or wait for `__letStop`. */
+  const stops = (page: Page, how: "fail" | "wait") =>
+    page.evaluate((how) => {
+      type Stop = (id: string) => unknown;
+      const win = window as unknown as { __integrated: { stop: Stop }; __stop?: Stop; __letStop: () => void };
+      const stop = (win.__stop ??= win.__integrated.stop.bind(win.__integrated));
+      const held = new Promise<void>((done) => (win.__letStop = done));
+      win.__integrated.stop = async (id: string) => {
+        if (how === "fail") throw "the machine did not answer";
+        await held;
+        return stop(id);
+      };
+    }, how);
+
+  test("Stop, Stop all and the starter's own stop keep what was typed to a session", async ({ page }) => {
+    const names = ["Fix the cache", "Bump the client", "Write the docs"];
+    await halfThoughts(page, names);
+    await boardRow(page, names[0]).hover();
+    await boardRow(page, names[0]).getByTestId("board-stop").click();
+    await page.getByTestId("board-stop-ask-confirm").click();
+    await expect(boardRows(page)).toHaveCount(2);
+
+    await page.evaluate(
+      ({ project }) =>
+        (window as unknown as { __conductRequest: (call: unknown) => void }).__conductRequest({
+          id: "own-stop", tool: "stop", arguments: { session: "integrated-session-3" }, cwd: project, session: "integrated-session-1",
+        }),
+      { project: PROJECT },
+    );
+    await expect(boardRows(page)).toHaveCount(1);
+
+    await page.getByTestId("board-stop-all").click();
+    await page.getByTestId("board-stop-all-ask-confirm").click();
+    await expect(section(page)).toHaveCount(0);
+    // The section goes with its rows, and the keyboard stays in the pane.
+    await expect(page.getByTestId("file-tree")).toBeFocused();
+
+    for (const name of names) {
+      await page.getByTestId("project-more").first().click();
+      await page.getByTestId("project-menu-past").click();
+      await page.getByTestId("resume-filter").fill(name);
+      await page.getByTestId("resume-row").filter({ hasText: name }).click();
+      await expect(activeComposer(page)).toHaveValue(`half a thought for ${name}`);
+    }
+  });
+
+  test("a stop that fails leaves the row, which says so, and it says Stopping meanwhile", async ({ page }) => {
+    await halfThoughts(page, ["Fix the cache", "Bump the client"]);
+    await stops(page, "fail");
+    const row = boardRow(page, "Fix the cache");
+    await row.hover();
+    await row.getByTestId("board-stop").click();
+    await page.getByTestId("board-stop-ask-confirm").click();
+    await expect(row.getByRole("alert")).toHaveText("It did not stop. It goes on as it was.");
+    await expect(boardRows(page)).toHaveCount(2);
+    await expect(page.getByTestId("started-session")).toHaveCount(2);
+
+    await stops(page, "wait");
+    await row.hover();
+    await row.getByTestId("board-stop").click();
+    await page.getByTestId("board-stop-ask-confirm").click();
+    await expect(row.getByRole("alert")).toHaveCount(0);
+    await expect(row.getByTestId("board-detail")).toContainText("Stopping");
+    await expect(row.getByTestId("board-stop")).toHaveCount(0);
+    await expect(row.getByTestId("board-send")).toBeDisabled();
+    await expect(page.locator(SESSIONS).getByTestId("session-stopping")).toHaveText("Stopping");
+    await page.evaluate(() => (window as unknown as { __letStop: () => void }).__letStop());
+    await expect(boardRows(page)).toHaveCount(1);
+  });
+
+  test("keeps a line half written to a session until its stop is confirmed", async ({ page }) => {
+    await begin(page);
+    await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
+    await event(page, "session-2", "prompt");
+    await toBoard(page);
+    const row = boardRow(page, "Fix the cache");
+    const field = row.getByTestId("board-send-field");
+    await row.hover();
+    await row.getByTestId("board-send").click();
+    await field.fill("run the unit");
+    await row.getByTestId("board-stop").click();
+    await page.getByTestId("board-stop-ask-cancel").click();
+    await expect(field).toHaveValue("run the unit");
+    await expect(field).toBeFocused();
+    await page.getByTestId("board-stop-all").click();
+    await page.getByTestId("board-stop-all-ask-cancel").click();
+    await expect(field).toHaveValue("run the unit");
+    await row.getByTestId("board-stop").click();
+    await page.getByTestId("board-stop-ask-confirm").click();
+    await expect(field).toHaveCount(0);
+  });
+
+  test("a finished session still running has × beside Stop, and × alone where both do not fit", async ({ page }) => {
+    await begin(page);
+    await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
+    await event(page, "session-2", "prompt");
+    await toBoard(page);
+    const row = boardRow(page, "Fix the cache");
+    await row.hover();
+    await expect(row.getByTestId("board-done")).toHaveCount(0);
+    await event(page, "session-2", "stop");
+    await expect(row.getByTestId("board-done")).toBeVisible();
+    await expect(row.getByTestId("board-stop")).toBeVisible();
+    // Beside both there is still room for the name.
+    const name = (await row.getByTestId("board-name").boundingBox())!;
+    expect((await row.getByTestId("board-send").boundingBox())!.x - name.x).toBeGreaterThan(40);
+
+    // Beside an open file the column can be drawn as narrow as it goes.
+    await page.getByTestId("file-tree").getByText("lib.rs").click();
+    const splitter = page.getByRole("separator", { name: "Resize the file tree" });
+    const handle = (await splitter.boundingBox())!;
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + 200);
+    await page.mouse.down();
+    await page.mouse.move(handle.x - 300, handle.y + 200, { steps: 5 });
+    await page.mouse.up();
+    await row.hover();
+    await expect(row.getByTestId("board-stop")).toBeHidden();
+    await row.getByTestId("board-done").click();
+    await expect(page.getByTestId("finished-fold")).toHaveText("Done · 1");
+    expect(await page.evaluate(() => (window as unknown as { __killed?: string[] }).__killed ?? [])).toEqual([]);
   });
 
   test("sends an integrated session the line as your message", async ({ page }) => {
@@ -353,7 +724,7 @@ test.describe("the board for any session", () => {
       { project: PROJECT },
     );
     await expect.poll(() => answerTo(page, "i-1")).not.toBeNull();
-    await page.locator(SESSIONS).getByTestId("session-row").first().click();
+    await toBoard(page);
     await expect(boardRows(page)).toHaveCount(1);
 
     await boardRows(page).first().hover();
@@ -379,7 +750,7 @@ test.describe("the board for any session", () => {
     await begin(page);
     await startElsewhere(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
     await startElsewhere(page, { prompt: "Bump the client", name: "Bump the client" });
-    await toStarter(page);
+    await toBoard(page);
 
     await page.getByTestId("board-stop-all").click();
     const ask = page.getByTestId("board-stop-all-ask");
@@ -401,7 +772,7 @@ test.describe("the board for any session", () => {
   test("removes the project answer while the started session keeps the board open", async ({ page }) => {
     await begin(page);
     await startElsewhere(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
-    await toStarter(page);
+    await toBoard(page);
     await expect(page.getByTestId("board-allowed")).toContainText("Starts allowed from demo in");
     await page.getByTestId("board-revoke").click();
     await expect(page.getByTestId("board-allowed")).toHaveCount(0);
@@ -428,7 +799,7 @@ test.describe("the board for any session", () => {
       ],
       OTHER,
     );
-    await toStarter(page);
+    await toBoard(page);
     // Its sessions still run in theirs: nothing is left behind yet.
     await expect(page.getByTestId("board-trees")).toHaveCount(0);
 
@@ -464,9 +835,10 @@ test.describe("the board for any session", () => {
     await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache", worktree: true });
     await startOne(page, { prompt: "Help", name: "Helper" });
     await putTrees(page, [madeTree("fix-the-cache", { merged: true, dirty: false })]);
-    await toStarter(page);
+    await toBoard(page);
     await boardRow(page, "Fix the cache").hover();
     await boardRow(page, "Fix the cache").getByTestId("board-stop").click();
+    await page.getByTestId("board-stop-ask-confirm").click();
     await expect(page.getByTestId("board-trees")).toContainText("1 worktree left behind");
     await expect(page.getByTestId("board-clean")).toBeEnabled();
 
@@ -475,14 +847,14 @@ test.describe("the board for any session", () => {
     await boardRow(page, "Helper").click();
     await expect(section(page)).toHaveCount(0);
     await putTrees(page, [madeTree("fix-the-cache", { merged: true, dirty: true })]);
-    await toStarter(page);
+    await toBoard(page);
     await expect(page.getByTestId("board-clean")).toBeDisabled();
 
     // And the other way round, once the work is committed.
     await boardRow(page, "Helper").click();
     await expect(section(page)).toHaveCount(0);
     await putTrees(page, [madeTree("fix-the-cache", { merged: true, dirty: false })]);
-    await toStarter(page);
+    await toBoard(page);
     await expect(page.getByTestId("board-clean")).toBeEnabled();
   });
 
@@ -491,9 +863,10 @@ test.describe("the board for any session", () => {
     await startElsewhere(page, { prompt: "Old fix", name: "Old fix", worktree: true });
     await startElsewhere(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
     await putTrees(page, [madeTree("old-fix", { merged: true, dirty: false }, OTHER)], OTHER);
-    await toStarter(page);
+    await toBoard(page);
     await boardRow(page, "Old fix").hover();
     await boardRow(page, "Old fix").getByTestId("board-stop").click();
+    await page.getByTestId("board-stop-ask-confirm").click();
     await expect(page.getByTestId("board-trees")).toContainText("1 worktree left behind");
     const tree = page.getByTestId("file-tree");
     await tree.focus();
@@ -543,7 +916,7 @@ test.describe("the board for any session", () => {
     await startElsewhere(page, { prompt: "First", name: "First" });
     const second = await startElsewhere(page, { prompt: "Second", name: "Second" });
     await startElsewhere(page, { prompt: "Third", name: "Third" });
-    await toStarter(page);
+    await toBoard(page);
     const tree = page.getByTestId("file-tree");
     await tree.focus();
     const cursorOn = () => tree.getAttribute("aria-activedescendant");
@@ -587,7 +960,7 @@ test.describe("the board for any session", () => {
     await begin(page);
     await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
     await startOne(page, { prompt: "Bump the client", name: "Bump the client" });
-    await toStarter(page);
+    await toBoard(page);
     const tree = page.getByTestId("file-tree");
     await tree.focus();
     const cursorOn = () => tree.getAttribute("aria-activedescendant");
@@ -642,7 +1015,7 @@ test.describe("the board for any session", () => {
     await page.setViewportSize({ width: 1200, height: 560 });
     await begin(page);
     for (let i = 0; i < 6; i++) await startOne(page, { prompt: `Task ${i}`, name: `Task ${i}` });
-    await toStarter(page);
+    await toBoard(page);
     const list = section(page).locator("ul.rows");
     await expect.poll(() => list.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
     await page.getByTestId("file-tree").focus();
@@ -655,7 +1028,7 @@ test.describe("the board for any session", () => {
   test("draws a name the agent chose as it is, cut to what a row holds", async ({ page }) => {
     await begin(page);
     await startOne(page, { prompt: "Fix it", name: `Fix \u202eehcac the ${"long ".repeat(40)}` });
-    await toStarter(page);
+    await toBoard(page);
     // The override is written out, never obeyed, and the name keeps to one
     // line, cut at the row's end.
     const name = boardRows(page).first().getByTestId("board-name");

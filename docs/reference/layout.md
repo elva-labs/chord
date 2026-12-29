@@ -717,9 +717,9 @@ the computer can serve to a paired phone.
 of its own or worktrees they left behind. There is a row for each session,
 with the controls to stop
 them, send them a line and clean up after them; the
-[orchestrator](../orchestrator.md#in-the-panes) says what they are. It stands
-open until folded, and opens by itself when one of them asks for a
-permission. **Processes** is
+[orchestrator](../orchestrator.md#in-the-panes) says what they are. It is
+folded until you open it and never opens by itself; folded, its header says
+how many of them run and how many ask. **Processes** is
 what runs under the session on screen, its shells and the project's own
 shells listed beside them, named after the project, or with no session on
 screen under the project's own shells: the dev server the agent typed for
@@ -742,7 +742,8 @@ is in as they close and open a folder, and <kbd>End</kbd> is the last row of
 the column. Under the started sessions, <kbd>Enter</kbd> on a project they
 may be started in takes that back, and on the worktrees left behind asks to
 clean them up. On a started session <kbd>Shift</kbd>+<kbd>Enter</kbd> opens
-the line to send it and <kbd>Delete</kbd> asks before stopping it, and
+the line to send it and <kbd>Delete</kbd> asks before stopping it, or moves
+one that is finished to Done, and
 <kbd>Delete</kbd> on the section's header asks before stopping them all; a
 question or a line to send opened there takes the keyboard, and gives it
 back to the tree when it goes. The cursor stays on its row while rows come

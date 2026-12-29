@@ -68,6 +68,13 @@ const RELEASED: &[(&Store, &str, &str)] = &[
 /// [`digests`] gives.
 const WRITTEN: &[(&str, i64, &str, &str, &str)] = &[
     (
+        "window",
+        1,
+        "records",
+        "4c6bffedd2457818",
+        "797f03e0ce4a4dc3",
+    ),
+    (
         "notes",
         2,
         "brief history",
@@ -108,6 +115,13 @@ const WRITTEN: &[(&str, i64, &str, &str, &str)] = &[
         "taken parts",
         "fdb950ff7f8c6002",
         "54c045df332f5f15",
+    ),
+    (
+        "runs",
+        14,
+        "approval rounds",
+        "5523b3e3eeba94b4",
+        "c3cb08af5c035444",
     ),
     (
         "runs",
@@ -197,7 +211,8 @@ fn beta_22() -> &'static str {
         .2
 }
 
-const ALL: [(&str, &Store); 3] = [
+const ALL: [(&str, &Store); 4] = [
+    ("window", &WINDOW),
     ("notifications", &NOTIFICATIONS),
     ("runs", &RUNS),
     ("notes", &NOTES),
@@ -770,7 +785,12 @@ fn many_opening_a_store_at_once_change_it_once() {
 fn a_store_an_unfinished_build_recorded_is_given_what_it_lacks() {
     let (_dir, file) = kept("store-heals", beta_22());
     let conn = RUNS.open(&file).unwrap();
-    let whole = layout(&conn);
+    let mut whole = layout(&conn);
+    // SQLite appends a repaired column after the ones still present.
+    let runs = whole.0.get_mut("runs").unwrap();
+    let tips = runs.iter().position(|c| c.name == "branch_tips").unwrap();
+    let repaired = runs.remove(tips);
+    runs.push(repaired);
     conn.execute_batch(
         "ALTER TABLE verdicts DROP COLUMN tree_base;
          ALTER TABLE verdicts DROP COLUMN repository;

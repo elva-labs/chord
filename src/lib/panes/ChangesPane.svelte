@@ -8,6 +8,7 @@
   import RowMenu from "$lib/components/RowMenu.svelte";
   import Plain from "$lib/components/conversation/Plain.svelte";
   import Chevron from "$lib/components/Chevron.svelte";
+  import SessionDot from "$lib/components/SessionDot.svelte";
   import {
     cancelDelete,
     cancelName,
@@ -75,6 +76,7 @@
     startedBy,
     stopStarted,
   } from "$lib/conductor.svelte";
+  import { goesToDone, setAside } from "$lib/putAway.svelte";
   import { isInstalled } from "$lib/hook.svelte";
   import {
     listed as presentedFor,
@@ -85,17 +87,17 @@
   import {
     boardOf,
     canSend,
+    isPutAway,
     cleanQuestion,
     cleanWorktrees,
-    isAsking,
     madeTrees,
     quotedStarted,
     readWorktrees,
     removable,
     sendLine as sendStarted,
     shownStarted,
+    startedCounts,
     startedDetail,
-    startedDot,
     startedName,
     stopAllQuestion,
     stopOneQuestion,
@@ -128,6 +130,7 @@
     activeSession,
     close as closeSession,
     isLive,
+    isStopping,
     type Session,
   } from "$lib/sessions.svelte";
   import {
@@ -153,14 +156,11 @@
     editTreeVisible,
     enterReview,
     focusPane,
-    giveBackStarted,
     layout,
-    lendStarted,
     resetEditTree,
     resizeEditTree,
     saveLayout,
     setStartedOpen as chooseStartedOpen,
-    startedShown,
   } from "$lib/layout.svelte";
 
   let reviewing = $derived(layout.mode === "reviewing");
@@ -247,7 +247,7 @@
     }
     if (board !== null) {
       list.push({ id: STARTED_FOLD_ID, kind: "started-head" });
-      if (startedShown()) {
+      if (layout.startedOpen) {
         for (const session of started) list.push({ id: startedRowId(session.key), kind: "started", key: session.key });
         for (const project of allowedHere) list.push({ id: allowedId(project), kind: "started-allowed", project });
         if (boardTrees.length > 0) list.push({ id: STARTED_TREES_ID, kind: "started-trees" });
@@ -324,7 +324,8 @@
       if (entry === undefined || e.metaKey || e.ctrlKey || e.altKey) return false;
       const deleting = (e.key === "Delete" || e.key === "Backspace") && !e.shiftKey;
       if (entry.kind === "started-head") {
-        if (!deleting) return false;
+        // Folded, the header has no Stop all, and nowhere to ask it.
+        if (!deleting || !layout.startedOpen) return false;
         askStopAll();
         return true;
       }
@@ -336,7 +337,9 @@
         return true;
       }
       if (!deleting) return false;
-      askStop(session);
+      // On one that is finished it does what the row's × does.
+      if (goesToDone(session)) toDone(session);
+      else askStop(session);
       return true;
     },
     fold: (index, open) => {
@@ -396,7 +399,7 @@
         entry.kind === "started-allowed" ||
         entry.kind === "started-trees"
       ) {
-        if (open === startedShown()) return;
+        if (open === layout.startedOpen) return;
         setStartedOpen(open);
         if (!open) sectionCursor = sectionEntries.findIndex((candidate) => candidate.kind === "started-head");
         return;
@@ -438,7 +441,7 @@
   let anyOpen = $derived.by(
     () =>
       (presented.length > 0 && layout.mediaOpen) ||
-      (board !== null && startedShown()) ||
+      (board !== null && layout.startedOpen) ||
       layout.processesOpen ||
       layout.browserOpen ||
       pluginList.some((group) => sectionOpen(group.key)),
@@ -779,8 +782,8 @@
       them in a section at the foot of the tree's column, beside Processes
       and Browser, walked by the tree's cursor as they are. */
   let board = $derived(boardOf(activeSession()));
-  let started = $derived(board === null ? [] : startedBy(board.token));
-  let asking = $derived(started.filter(isAsking).length);
+  let started = $derived(board === null ? [] : startedBy(board.token).filter((row) => !isPutAway(row)));
+  let counts = $derived(startedCounts(started));
   let paneMeta = $derived(worktree === null ? undefined : `worktree ${worktree}`);
   /** While editing the pane is named for the project, heading the tree's
       column, and the editor's tabs head the column beside it. With no
@@ -820,9 +823,21 @@
     revoke(board.token, project);
   }
 
-  function stopRow(session: Session) {
-    if (sending === session.key) sending = null;
-    stopStarted(session.key);
+  /** The sessions whose stop failed, by row, until one is tried again or
+      the row is put away. */
+  let notStopped = $state<string[]>([]);
+
+  /** Stops a session. The line half written to it is kept until it has
+      stopped, and where the stop fails its row says so. */
+  async function stopRow({ key }: Session) {
+    notStopped = notStopped.filter((one) => one !== key);
+    if (!(await stopStarted(key))) notStopped.push(key);
+    else if (sending === key) closeSend();
+  }
+
+  function toDone(session: Session) {
+    notStopped = notStopped.filter((one) => one !== session.key);
+    setAside(session);
   }
 
   function openSend(session: Session) {
@@ -898,20 +913,24 @@
       each project it may start in and the worktrees left behind, as the
       tree's cursor walks them. */
   const STARTED_FOLD_ID = "started-fold";
+  const STARTED_COUNTS_ID = "started-counts";
   const STARTED_TREES_ID = "started-trees";
   const startedRowId = (key: string) => `started-row-${key}`;
   const allowedId = (project: string) => `started-allowed-${encodeURIComponent(project)}`;
 
   function toggleStarted() {
-    setStartedOpen(!startedShown());
+    setStartedOpen(!layout.startedOpen);
   }
 
-  /** Folded, the section puts away what was open in it. */
+  /** Folded, the section puts away what was open in it, and hands back the
+      keyboard if that held it. Focus anywhere else stays where it is. */
   function setStartedOpen(open: boolean) {
+    const held = document.activeElement?.closest("[data-testid='board-section']") != null;
     chooseStartedOpen(open);
     if (open) return;
     asked = null;
     closeSend();
+    if (held) keysBack();
   }
 
   /** A row opened by its click or Enter: the session it shows, with the
@@ -944,14 +963,12 @@
 
   function askStopAll() {
     if (board === null || !started.some(isLive)) return;
-    closeSend();
     asked = { kind: "stop-all", starter: board.key, keys: started.map((row) => row.key) };
   }
 
-  /** Stopping one from the keyboard asks first, under its row. */
+  /** Stopping one asks first, under its row. */
   function askStop(session: Session) {
-    if (board === null) return;
-    closeSend();
+    if (board === null || isStopping(session.key)) return;
     asked = { kind: "stop-one", starter: board.key, keys: [session.key] };
   }
 
@@ -969,13 +986,15 @@
     asked = null;
     if (was === null || board === null || was.starter !== board.key) return;
     if (was.kind === "clean") void cleanUp(board, trees);
-    else for (const row of rows) stopRow(row);
+    else for (const row of rows) void stopRow(row);
     keysBack();
   }
 
+  /** A line being written has the keyboard again, else the tree. */
   function cancelAsked() {
     asked = null;
-    keysBack();
+    if (sending === null) keysBack();
+    else sendField?.focus();
   }
 
   // A question or a send field is about the session it was opened for:
@@ -992,7 +1011,7 @@
   $effect(() => {
     if (
       (asked?.kind === "stop-all" && !askedRows.some(isLive)) ||
-      (asked?.kind === "stop-one" && askedRows.length === 0) ||
+      (asked?.kind === "stop-one" && !askedRows.some((row) => !isStopping(row.key))) ||
       (asked?.kind === "clean" && askedTrees.length === 0)
     )
       untrack(() => (asked = null));
@@ -1092,27 +1111,6 @@
     now = Date.now();
     const timer = setInterval(() => (now = Date.now()), 30_000);
     return () => clearInterval(timer);
-  });
-
-  // One of them starting to ask while its starter is on screen lends a
-  // folded section open, so the row that asks is in sight; the fold the
-  // user chose stands. The section folds again once none of them asks or
-  // another session shows. Coming on screen while one already asks, as a
-  // switch or a restart does, lends nothing.
-  let askingHere = $derived(board === null ? 0 : asking);
-  let askedBefore: { key: string | null; count: number } | null = null;
-  $effect(() => {
-    const key = board?.key ?? null;
-    const count = askingHere;
-    untrack(() => {
-      const before = askedBefore;
-      askedBefore = { key, count };
-      if (before === null || key !== before.key || count === 0) {
-        giveBackStarted();
-        return;
-      }
-      if (count > before.count) lendStarted();
-    });
   });
 
   /** Another machine's session on screen, whose work this pane does not
@@ -1313,7 +1311,7 @@
                session that row shows, and stopping them all or cleaning
                up asks first. -->
           {#if board !== null}
-            <section class={["section board-section", { open: startedShown() }]} data-testid="board-section">
+            <section class={["section board-section", { open: layout.startedOpen }]} data-testid="board-section">
               <div class="section-head">
                 <button
                   id={STARTED_FOLD_ID}
@@ -1324,13 +1322,23 @@
                     sectionCursor = sectionEntries.findIndex((entry) => entry.kind === "started-head");
                     toggleStarted();
                   }}
-                  aria-expanded={startedShown()}
+                  aria-expanded={layout.startedOpen}
+                  aria-describedby={layout.startedOpen ? undefined : STARTED_COUNTS_ID}
                   data-testid="board-fold"
                 >
-                  <Chevron open={startedShown()} />
-                  Sessions it started ({started.length})
+                  <Chevron open={layout.startedOpen} />
+                  <span class="fold-title">Sessions it started</span> <span class="fold-count">({started.length})</span>
                 </button>
-                {#if started.some(isLive)}
+                {#if !layout.startedOpen}
+                  <!-- What the sessions pane's line under the starter
+                       counts, with its ring by those that ask. -->
+                  <span class="counts" id={STARTED_COUNTS_ID} data-testid="board-counts">
+                    {#if counts.running > 0}<span>{counts.running} running</span>{/if}
+                    {#if counts.asking > 0}<span class="asking"
+                        ><span class="ring" aria-hidden="true"></span>{counts.asking} asking</span
+                      >{/if}
+                  </span>
+                {:else if started.some(isLive)}
                   <span class="head-actions">
                     <button
                       class="head-action accent"
@@ -1343,7 +1351,7 @@
                   </span>
                 {/if}
               </div>
-              {#if startedShown()}
+              {#if layout.startedOpen}
                 {#if asked?.kind === "stop-all"}
                   {const ask = $derived(stopAllQuestion(askedRows))}
                   <div class="board-ask">
@@ -1370,6 +1378,7 @@
                       data-row={session.key}
                       data-testid="board-row"
                     >
+                      {const done = $derived(goesToDone(session))}
                       <div class="row-box">
                         <button
                           class="media-row"
@@ -1383,7 +1392,7 @@
                           data-testid="board-open"
                         >
                           <span class="row-line">
-                            <span class="dot" data-state={startedDot(session)} data-testid="board-dot"></span>
+                            <SessionDot {session} {now} title={null} testid="board-dot" />
                             <span class="media-caption" data-testid="board-name"><Plain text={startedName(session)} /></span>
                           </span>
                           <span class="media-meta" data-testid="board-detail">{startedDetail(board, session, now)}</span>
@@ -1402,15 +1411,31 @@
                             title="Send this session a line (Shift+Enter)"
                             data-testid="board-send">Send</button
                           >
-                          <button
-                            class="icon"
-                            tabindex="-1"
-                            onpointerdown={(e) => e.preventDefault()}
-                            onclick={() => stopRow(session)}
-                            aria-label="Stop {quotedStarted(session)}"
-                            title="Stop (Delete asks first)"
-                            data-testid="board-stop">×</button
-                          >
+                          {#if isLive(session) && !isStopping(session.key)}
+                            <button
+                              class={["icon word", { spare: done }]}
+                              tabindex="-1"
+                              onpointerdown={(e) => e.preventDefault()}
+                              onclick={() => {
+                                sectionCursor = sectionEntries.findIndex((entry) => entry.id === startedRowId(session.key));
+                                askStop(session);
+                              }}
+                              aria-label="Stop {quotedStarted(session)}"
+                              title={done ? "Stop this session" : "Stop this session (Delete)"}
+                              data-testid="board-stop">Stop</button
+                            >
+                          {/if}
+                          {#if done}
+                            <button
+                              class="icon"
+                              tabindex="-1"
+                              onpointerdown={(e) => e.preventDefault()}
+                              onclick={() => toDone(session)}
+                              aria-label="Move {quotedStarted(session)} to Done"
+                              title="Move to Done (Delete)"
+                              data-testid="board-done">×</button
+                            >
+                          {/if}
                         </span>
                       </div>
                       {#if sending === session.key}
@@ -1418,6 +1443,7 @@
                           class="send"
                           bind:this={sendField}
                           bind:value={sendLine}
+                          disabled={isStopping(session.key)}
                           onkeydown={(e) => onSendKeydown(e, session)}
                           placeholder="a line to send…"
                           aria-label="Send a line to {quotedStarted(session)}"
@@ -1425,6 +1451,9 @@
                           autocomplete="off"
                           data-testid="board-send-field"
                         />
+                      {/if}
+                      {#if notStopped.includes(session.key)}
+                        <p class="section-notice" role="alert" data-testid="board-stop-failed">It did not stop. It goes on as it was.</p>
                       {/if}
                       {#if asked?.kind === "stop-one" && asked.keys[0] === session.key}
                         {const ask = $derived(stopOneQuestion(session))}
@@ -2433,6 +2462,18 @@
     text-transform: var(--label-case);
   }
 
+  /* A finished session has × and Stop. In a column too narrow for both
+     beside its name × stands alone. */
+  .board-section .row-box {
+    container-type: inline-size;
+  }
+
+  @container (max-width: 210px) {
+    .icon.spare {
+      display: none;
+    }
+  }
+
   .icon:hover:not(:disabled) {
     color: var(--accent);
   }
@@ -2508,6 +2549,70 @@
 
   .fold.strong:hover {
     color: var(--ink);
+  }
+
+  .fold-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .fold-count {
+    flex: none;
+  }
+
+  /* The header's room goes to the title before the counts, which stand off
+     it by their own padding and the little gap left here. */
+  .section-head:has(> .counts) {
+    gap: 2px;
+  }
+
+  .section-head .fold:has(+ .counts) {
+    flex: 1 1 auto;
+    width: auto;
+    padding-right: 0;
+  }
+
+  /* What the folded section holds, at the header's end where Stop all
+     stands once it is open. One line is in sight, filled from the end with
+     what asks first: where both counts do not fit beside the whole title,
+     what runs wraps out of sight. The padding leaves room for the ring's
+     glow. */
+  .counts {
+    flex: 0 1000000 auto;
+    min-width: min-content;
+    box-sizing: border-box;
+    display: flex;
+    flex-flow: row-reverse wrap;
+    align-content: flex-start;
+    gap: 4px 6px;
+    height: 16px;
+    overflow: hidden;
+    padding: 0 var(--pane-pad) 0 2px;
+    font-family: var(--chrome);
+    font-size: var(--label-size);
+    line-height: 16px;
+    white-space: nowrap;
+    color: var(--ink-3);
+  }
+
+  .counts .asking {
+    order: -1;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--accent);
+  }
+
+  .ring {
+    box-sizing: border-box;
+    width: var(--dot);
+    height: var(--dot);
+    flex: none;
+    border: 1px solid var(--accent);
+    border-radius: 50%;
+    background: var(--clear-surface);
+    box-shadow: 0 0 0 2px var(--accent-soft);
   }
 
   .head-action.accent {

@@ -6,8 +6,10 @@ import { describeMadeUp } from "../madeUpHarness";
 import { madeUp } from "../madeUpHarness";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { chordAccount } from "$lib/chordAccount.svelte";
+import { cameOnScreen, forgetSeen, resetSeen, seenAt } from "$lib/seen.svelte";
 import { keepLine, lineFor, rereadLines, takeLine } from "$lib/continuedLines";
 import {
+  keepForNext,
   answer,
   cancelSignIn,
   compact,
@@ -27,7 +29,10 @@ import {
   interrupt,
   lastWords,
   launch,
+  leftUnsent,
   linkFor,
+  openPage,
+  takeLeftUnsent,
   listenIntegrated,
   startMode,
   readAgain,
@@ -86,10 +91,15 @@ import { setAgentsOn, switches } from "$lib/switches.svelte";
 import { readsOnlyByHand, resetReadsOnly } from "$lib/readsOnly.svelte";
 import { forgetAgentRow, keepLastAgent, lastAgent, resetSessionAgents, startAs } from "$lib/sessionAgents.svelte";
 import {
+  userStarted,
+  isStopping,
   agentNamed,
   byKey,
   close,
   create,
+  openPast,
+  startLike,
+  stopSession,
   isMine,
   loadRemembered,
   markUnread,
@@ -280,6 +290,7 @@ function written(at: number, words: string, answer: string, message = `m-${at}`)
 }
 
 beforeEach(async () => {
+  resetSeen();
   resetSessions();
   resetIntegrated();
   resetAttention();
@@ -381,6 +392,37 @@ describe("a row at rest whose conversation went cold and large", () => {
     expect(handleOf(key)).not.toBe(handle);
     expect(await goOnIfCold(key, Date.now(), true)).toBe(false);
     expect(asked).toBe(1);
+  });
+
+  it.each(["composer", "command", "another device", "another session"])("counts one put away on screen as seen again once the user writes in it (%s)", async (by) => {
+    const { key, session } = await large();
+    const handle = handleOf(key)!;
+    cameOnScreen(session.token);
+    forgetSeen(session.token);
+    if (by === "composer") send(key, "Go on");
+    else if (by === "command") run(key, "ls");
+    else if (by === "another session") send(key, "Go on", [], "token-of-another");
+    else fake.send(handle, "11111111-1111-4111-8111-111111111111", "Go on");
+    expect(seenAt(session.token)).toBe(by === "another session" ? null : 0);
+  });
+
+  it.each(["permission", "question", "page", "another device", "a message that settled it"])("counts one put away on screen as seen again once the user answers it (%s)", async (what) => {
+    const { key, session } = await large();
+    const handle = handleOf(key)!;
+    fake.startTurn(handle);
+    const request = what === "question"
+      ? fake.question(handle, [{ header: null, question: "Which?", options: [{ label: "A", description: null }], multiple: false }])
+      : fake.ask(handle, "Bash", { command: "ls" });
+    cameOnScreen(session.token);
+    forgetSeen(session.token);
+    const by = { client: "c", label: "Attic" };
+    if (what === "permission") answer(key, request, "allow");
+    else if (what === "question") reply(key, request, [["A"]]);
+    else if (what === "page") {
+      Object.assign((window as unknown as { __CHORD_CORE__: object }).__CHORD_CORE__, { openUrl: async () => {} });
+      openPage(key, request, "https://one.example");
+    } else fake.emit(handle, { type: "answered", request, choice: "allow", answers: null, message: null, by, ...(what === "another device" ? {} : { inChat: "m" }) });
+    expect(seenAt(session.token)).toBe(what === "a message that settled it" ? null : 0);
   });
 
   it("sends a slash command alone to a run that went on, and briefs the next message that is not one", async () => {
@@ -4203,6 +4245,93 @@ describe("a session reopened the other way", () => {
     startedTerminal(row.key, "pty-7", id);
     return byKey(row.key)!;
   }
+
+  it("keeps what was not sent when it is stopped, for the row that resumes it", async () => {
+    const { session, key, handle } = await spoken();
+    const id = session.id!;
+    send(key, "Again");
+    fake.startTurn(handle);
+    send(key, "Then the docs");
+    await settled();
+    linkFor(key).draft = "And the tests";
+    expect(await stopSession(key)).toBe(true);
+    expect(byKey(key)).toBeNull();
+    expect(fake.calls.filter((call) => call.method === "stop")).toHaveLength(1);
+    const again = openPast(PROJECT, { id, title: "Go", modified: 1, size: 1, agent: "claude-code", account: null } as never, null, "integrated");
+    expect(linkFor(again.key).draft).toBe("Then the docs\n\nAnd the tests");
+    // Taken once: the next row that resumes it starts with an empty composer.
+    const later = openPast(PROJECT, { id, title: "Go", modified: 1, size: 1, agent: "claude-code", account: null } as never, null, "integrated");
+    expect(linkFor(later.key).draft).toBe("");
+  });
+
+  it("keeps the words written to a session nothing was said to, for the one started in its place", async () => {
+    const { key } = await started();
+    linkFor(key).draft = "Not sent yet";
+    const stopped = byKey(key)!;
+    expect(await stopSession(key)).toBe(true);
+    expect(leftUnsent(key)).toBe(true);
+    const again = startLike(stopped, 0, true);
+    takeLeftUnsent(key, again.key);
+    expect(linkFor(again.key).draft).toBe("Not sent yet");
+    expect(leftUnsent(key)).toBe(false);
+  });
+
+  it("keeps a message that comes in while the stop is on its way, and takes none itself", async () => {
+    const seam = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    const { session, key } = await spoken();
+    const id = session.id!;
+    let through = () => {};
+    const stop = seam.integratedStop as (handle: string) => Promise<void>;
+    seam.integratedStop = async (handle: string) => {
+      await new Promise<void>((done) => (through = done));
+      return stop(handle);
+    };
+    const stopping = stopSession(key);
+    expect(isStopping(key)).toBe(true);
+    expect(send(key, "Too late")).toBeNull();
+    linkFor(key).conversation.sending("late", "On its way already", [], undefined);
+    linkFor(key).draft = "Typed meanwhile";
+    through();
+    expect(await stopping).toBe(true);
+    expect(isStopping(key)).toBe(false);
+    const again = reopened(PROJECT, id, "claude-code", null, null, null, "integrated");
+    expect(linkFor(again.key).draft).toBe("On its way already\n\nTyped meanwhile");
+  });
+
+  it("puts words no line can bring back in the next new session of the project", async () => {
+    const { key } = await started();
+    linkFor(key).draft = "A long first message";
+    expect(await stopSession(key)).toBe(true);
+    keepForNext(key, PROJECT);
+    const next = create(PROJECT, null, "claude-code", null, null, null, null, null, "integrated");
+    expect(linkFor(next.key).draft).toBe("");
+    userStarted(next);
+    expect(linkFor(next.key).draft).toBe("A long first message");
+    const later = create(PROJECT, null, "claude-code", null, null, null, null, null, "integrated");
+    userStarted(later);
+    expect(linkFor(later.key).draft).toBe("");
+  });
+
+  it("stands as it was when its stop fails, still hearing the run, and closes when the run had gone", async () => {
+    const seam = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    const { key, handle } = await spoken();
+    linkFor(key).draft = "And the tests";
+    seam.integratedStop = async () => {
+      throw "the machine did not answer";
+    };
+    expect(await stopSession(key)).toBe(false);
+    expect(byKey(key)?.status).toBe("running");
+    expect(linkFor(key).draft).toBe("And the tests");
+    expect(linkFor(key).handle).toBe(handle);
+    send(key, "Again");
+    fake.turn(handle, "Still here.");
+    expect(JSON.stringify(conversationOf(key).entries)).toContain("Still here.");
+    seam.integratedStop = async () => {
+      throw "no such session";
+    };
+    expect(await stopSession(key)).toBe(true);
+    expect(byKey(key)).toBeNull();
+  });
 
   it("goes on with a terminal session as a conversation once its process has ended, in the same row", async () => {
     const row = terminalRow("conversation-1");

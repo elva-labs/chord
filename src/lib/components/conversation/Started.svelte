@@ -6,7 +6,7 @@
   import { hostOf } from "$lib/remote.svelte";
   import { placeTextOf } from "$lib/conductor.svelte";
   import { dotAge, sessions, shownName, type Session } from "$lib/sessions.svelte";
-  import { conducting, stateWord } from "$lib/orchestrator.svelte";
+  import { conducting, isAsking, stateWord } from "$lib/orchestrator.svelte";
   import { goTo } from "$lib/workspace.svelte";
 
   /** The sessions a run started with the workbench's start tool, one row
@@ -45,20 +45,21 @@
     {#each rows as session (session.key)}
       {const at = $derived(placeTextOf(session.key))}
       {const model = $derived(session.runsOn ?? session.model)}
+      {const word = $derived(isAsking(session) ? "asking" : stateWord(session))}
       <div class="row" data-testid="started-session">
         <span
           class={["dot", {
             recent: dotAge(session, now) === "recent",
             working: conducting(session),
-            asking: session.needs === "permission",
+            asking: isAsking(session),
             stale: dotAge(session, now) === "stale",
           }]}
-          title={stateWord(session)}
+          title={word}
         ></span>
         {#if stepped}<span class="step" data-testid="started-step">{at?.step ?? ""}</span>{/if}
         <span class="name"><Plain text={shownName(session)} /></span>
-        <span class={["state", { asking: session.needs === "permission" }]} data-testid="started-state">
-          {at?.round == null ? "" : `${at.round}, `}{session.needs === "permission" ? "asking" : stateWord(session)}
+        <span class={["state", { asking: isAsking(session) }]} data-testid="started-state">
+          {at?.round == null ? "" : `${at.round}, `}{word}
         </span>
         <span class="model"><Plain text={model !== null ? modelLabel(session.agent, model, session.account, hostOf(session.project)) : harnessLabel(session.agent)} /></span>
         <button class="open" tabindex="-1" data-thread-item onclick={() => open(session)} data-testid="open-started">Open</button>

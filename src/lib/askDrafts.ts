@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import type { IntegratedQuestion } from "$lib/core";
 
 /**
@@ -38,7 +39,7 @@ interface Stored extends KeptDraft {
 
 function read(): Record<string, Stored> {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = windowStorage.getItem(KEY);
     const parsed: unknown = raw === null ? {} : JSON.parse(raw);
     return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
       ? (parsed as Record<string, Stored>)
@@ -50,7 +51,7 @@ function read(): Record<string, Stored> {
 
 function write(drafts: Record<string, Stored>) {
   try {
-    localStorage.setItem(KEY, JSON.stringify(drafts));
+    windowStorage.setItem(KEY, JSON.stringify(drafts));
   } catch {
     // A draft that cannot be kept is lost only to a restart.
   }

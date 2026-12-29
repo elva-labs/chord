@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { core, type ElsewhereSession, type MachineList } from "$lib/core";
 import { machineLists } from "$lib/machineLists.svelte";
@@ -18,7 +19,7 @@ function storageKey() {
 }
 
 function restored() {
-  try { return localStorage.getItem(storageKey()) ?? HERE; }
+  try { return windowStorage.getItem(storageKey()) ?? HERE; }
   catch { return HERE; }
 }
 
@@ -84,7 +85,7 @@ export const machineView = {
 export function pickMachine(device: string) {
   cancelOpening();
   chosen = device;
-  try { localStorage.setItem(storageKey(), device); }
+  try { windowStorage.setItem(storageKey(), device); }
   catch { /* The choice lasts for this window. */ }
 }
 

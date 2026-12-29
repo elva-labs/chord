@@ -8,6 +8,8 @@ import {
   chordFor,
   chordFromEvent,
   chordText,
+  inMode,
+  newByMode,
   parseChord,
   setBindings,
   tableProblem,
@@ -42,16 +44,68 @@ describe("presets", () => {
     expect(chordFor("focus.sessions")).toEqual(chord("1"));
   });
 
-  it("has no two actions on one chord in any preset", () => {
+  it("has no two actions on one chord in any preset, but a new session and a new untitled file", () => {
     for (const table of Object.values(PRESETS)) {
-      const seen = new Set(ACTIONS.map(({ key }) => JSON.stringify(table[key])));
-      expect(seen.size).toBe(ACTIONS.length);
+      expect(table["session.new"]).toEqual(table["file.untitled"]);
+      const rest = ACTIONS.filter(({ key }) => key !== "file.untitled");
+      const seen = new Set(rest.map(({ key }) => JSON.stringify(table[key])));
+      expect(seen.size).toBe(rest.length);
+      expect(tableProblem(table)).toBeNull();
     }
   });
 
   it("recognises a table as the preset it matches", () => {
     expect(presetOf({ ...PRESETS.vim })).toBe("vim");
     expect(presetOf({ ...PRESETS.default, review: chord("g") })).toBe("custom");
+  });
+});
+
+describe("the chord a new session and a new untitled file share", () => {
+  const without = (table: typeof PRESETS.default, ...actions: string[]) =>
+    Object.fromEntries(Object.entries(table).filter(([key]) => !actions.includes(key))) as never;
+
+  it("is a new session in agent mode and a new file in the editor", () => {
+    expect(newByMode()).toBe(true);
+    expect(inMode("session.new", true)).toBe("file.untitled");
+    expect(inMode("file.untitled", false)).toBe("session.new");
+    expect(inMode("review", true)).toBe("review");
+  });
+
+  it("parts when one of them moves, each then the same in both modes, and may be shared again", () => {
+    expect(setBinding("session.new", chord("u"))).toBeNull();
+    expect(newByMode()).toBe(false);
+    expect(inMode("session.new", true)).toBe("session.new");
+    expect(inMode("file.untitled", false)).toBe("file.untitled");
+    expect(setBinding("session.new", chord("n"))).toBeNull();
+    expect(newByMode()).toBe(true);
+    expect(keys.preset).toBe("default");
+  });
+
+  it("is refused to any other action", () => {
+    expect(setBinding("review", chord("n"))).not.toBeNull();
+    expect(chordFor("review")).toEqual(chord("d"));
+    expect(tableProblem({ ...PRESETS.default, review: chord("n") })).not.toBeNull();
+  });
+
+  it("is what a table kept before there was a key for a new session is given", () => {
+    adoptKeys(without({ ...PRESETS.default, review: chord("g") }, "session.new"));
+    expect(chordFor("session.new")).toEqual(chord("n"));
+    expect(chordFor("file.untitled")).toEqual(chord("n"));
+    expect(chordFor("review")).toEqual(chord("g"));
+  });
+
+  it("leaves a key the user set for the new file alone", () => {
+    adoptKeys(without({ ...PRESETS.default, "file.untitled": chord("u") }, "session.new"));
+    expect(chordFor("file.untitled")).toEqual(chord("u"));
+    expect(chordFor("session.new")).toEqual(chord("n"));
+    expect(newByMode()).toBe(false);
+  });
+
+  it("gives way to another action the user put on it", () => {
+    adoptKeys(without({ ...PRESETS.default, "file.untitled": chord("u"), review: chord("n") }, "session.new"));
+    expect(chordFor("review")).toEqual(chord("n"));
+    expect(chordFor("session.new")).not.toEqual(chord("n"));
+    expect(tableProblem(keys.bindings)).toBeNull();
   });
 });
 

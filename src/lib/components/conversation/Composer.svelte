@@ -120,7 +120,7 @@
     resumesWords,
   } from "$lib/autoResume.svelte";
   import { movedAwayOf } from "$lib/movedAway.svelte";
-  import { byKey } from "$lib/sessions.svelte";
+  import { byKey, isStopping } from "$lib/sessions.svelte";
   import { heldBy, swapSecrets, type Swapped } from "$lib/secrets.svelte";
   import { cutLeft, hasPlaceholder, keptWhole, placeholderPieces, placeholderSpans, swappedWords } from "$lib/secretText";
   import { profileOf } from "$lib/codexProfiles.svelte";
@@ -460,6 +460,9 @@
   }
 
   let ready = $derived(agentReady || !!transfers[sessionKey]);
+  /** While its stop is on its way the words stay in the field, to come
+      back with the conversation. */
+  let stopping = $derived(isStopping(sessionKey));
   let link = $derived(linkFor(sessionKey));
   /** The command the message runs in the shell, when it begins with `!`;
       null for a message to the agent. */
@@ -1229,6 +1232,7 @@
   });
 
   function submit(again = false, after?: (went: boolean) => void): boolean {
+    if (stopping) return false;
     if (hasWords && holdSend(sessionKey)) return false;
     if (checking) return true;
     if (ready && hasWords && !unlisted && checked !== link.draft) {
@@ -3046,7 +3050,7 @@
           onclick={() => {
             if (submit()) field?.focus();
           }}
-          disabled={shell !== null ? !ready || shell === "" : !ready || !hasWords || reading > 0 || unlisted}
+          disabled={stopping || (shell !== null ? !ready || shell === "" : !ready || !hasWords || reading > 0 || unlisted)}
           aria-label={shell !== null ? "Run" : running ? "Send, to wait for the agent" : "Send"}
           title={shell !== null
             ? "Run in the shell (Enter)"

@@ -31,8 +31,10 @@ import {
 import { linkFor, send as sendIntegrated, takesMessage } from "$lib/integrated.svelte";
 import { lastSegment } from "$lib/paths";
 import { isChatsFolder } from "$lib/chats.svelte";
+import { inEarlier } from "$lib/earlier.svelte";
 import {
-  activeShown, everyPast, historyLabel, isLive, lastActive, mainOrActive, pastStarter,
+  restIsTold,
+  activeShown, everyPast, historyLabel, isLive, isStopping, knownActive, lastActive, mainOrActive, pastStarter,
   rowStarter, shownName, sessions, since, statusLabel, turnAt, type HistoryEntry, type Session,
 } from "$lib/sessions.svelte";
 import { shown } from "$lib/unseen";
@@ -40,9 +42,11 @@ import { projectLabel, workspace } from "$lib/workspace.svelte";
 import { drawnWith } from "$lib/projects.svelte";
 import { secretWaits } from "$lib/secrets.svelte";
 
-/** A started session that is waiting on the user: it needs a permission,
-    or a secret, which only the user can give. Everything else it waits on
-    is its orchestrator's to hear, so its row speaks up for nothing else. */
+/** A started session that is waiting on the user: it needs a permission, a
+    secret or trust in its folder, which only the user can give. Everything
+    else it waits on is its orchestrator's to hear, so its row speaks up for
+    nothing else. Its dot has the ring by this wherever one is drawn, and it
+    is what the counts call asking. */
 export function isAsking(session: Session): boolean {
   return trustPending(session.key) || isLive(session) && (session.needs === "permission" || secretWaits(session.token));
 }
@@ -138,18 +142,28 @@ export function conducting(session: Session): boolean {
 /** Whether a session has nothing more to do until it is told something: it
     is not running, or its last turn is over with nothing left in the
     background, no session of its own at work and no turn it goes on with
-    by itself. Where nothing says a turn ended, a running session is not
-    done. Whether it is unread has no say in it. */
+    by itself. One resumed that no turn has begun in since is at rest too.
+    Where nothing says a turn ended, a running session is not done. Whether it is unread has no say in it. */
 export function isDone(session: Session): boolean {
   if (isAsking(session)) return false;
   if (!isLive(session)) return true;
+  const untouched =
+    session.resumedFrom !== null && session.status === "running" && session.turns === 0 && session.prompt === null && restIsTold(session);
   return (
-    session.turnEnd !== null &&
+    (session.turnEnd !== null || untouched) &&
     session.background.length === 0 &&
     !session.working &&
     !summary(session).working &&
     resumesWords(session) === null
   );
+}
+
+/** How many of the sessions a session started run, ask and are done, each
+    counted once. */
+export function startedCounts(rows: Session[]): { running: number; asking: number; done: number } {
+  const asking = rows.filter(isAsking).length;
+  const done = rows.filter(isDone).length;
+  return { running: rows.length - asking - done, asking, done };
 }
 
 /** What a session is doing, in the words every place that says it uses:
@@ -230,9 +244,10 @@ const finished = $derived.by(() => {
     groups.set(owner, rows);
   }
   for (const row of sessions.all) {
-    if (mainOrActive(row) || isAsking(row)) continue;
+    const away = isPutAway(row);
+    if (!away && (mainOrActive(row) || isAsking(row))) continue;
     const parent = parentOf(row);
-    if (parent && !isChatsFolder(parent.project)) continue;
+    if (!away && parent && !isChatsFolder(parent.project)) continue;
     const owner = rowStarter(row);
     if (owner) add(owner, {
       id: row.key, at: lastActive(row), get label() { return shownName(row); }, session: row,
@@ -253,6 +268,20 @@ const finished = $derived.by(() => {
 export function finishedBy(starter: Session | HistoryEntry): FinishedChild[] {
   const token = "key" in starter ? starter.token : sessions.tokens[starter.id]?.token;
   return token ? finished.get(token) ?? [] : [];
+}
+
+/** Whether a started session was put away under its starter's Done: it is
+    moved away, has nothing to do, and neither it nor a session it started
+    asks or is unread. */
+export function isPutAway(session: Session): boolean {
+  const asks = (row: Session) => row.unread || row.needs !== null || isAsking(row);
+  return (
+    inEarlier(session, knownActive(session) ?? 0) &&
+    parentOf(session) !== null &&
+    isDone(session) &&
+    !asks(session) &&
+    !childrenOf(session).some(asks)
+  );
 }
 
 /** The chat that started a session drawn in its own project, while the
@@ -415,10 +444,11 @@ export function startedRows(session: Session): Session[] {
 }
 
 /** The session whose section stands at the changes pane's foot: the one
-    on screen, while it has sessions it started or worktrees they left behind. */
+    on screen, while it has sessions it started that are not put away, or
+    worktrees they left behind. */
 export function boardOf(session: Session | null): Session | null {
   if (session === null) return null;
-  return startedRows(session).length > 0 || treesFor(session).length > 0 ? session : null;
+  return startedRows(session).some((row) => !isPutAway(row)) || treesFor(session).length > 0 ? session : null;
 }
 
 /** Whether the worktrees left behind are worth reading for a session: one
@@ -427,20 +457,15 @@ export function madeTrees(session: Session | null): boolean {
   return session !== null && treesMadeBy(session.token).length > 0;
 }
 
-/** A started row's dot, as the pane draws a plugin row's: hollow once the
-    session no longer runs, the accent while it waits on you, breathing
-    while it works. */
-export function startedDot(session: Session): "none" | "waiting" | "busy" | "ok" {
-  if (trustPending(session.key)) return "waiting";
-  if (!isLive(session)) return "none";
-  if (isAsking(session)) return "waiting";
-  return conducting(session) ? "busy" : "ok";
-}
-
-/** What a started session is doing, in the words its rows elsewhere use. */
+/** What a started session is doing, in the words the counts use, so a row
+    never says otherwise than the count it is in: running until it is done,
+    then idle. */
 export function startedState(session: Session): string {
   if (trustPending(session.key)) return "waiting for you to trust a folder";
-  return isAsking(session) ? "asking" : stateWord(session);
+  if (isAsking(session)) return "asking";
+  const word = stateWord(session);
+  if (word === "working" || word === "running" || word === "idle") return isDone(session) ? "idle" : "running";
+  return word;
 }
 
 /** The line under a started session's name: its step and round where it
@@ -454,7 +479,7 @@ export function startedDetail(starter: Session, session: Session, now = Date.now
   if (session.project !== starter.project) parts.push(projectLabel(session.project));
   const folder = session.worktree ?? session.startIn;
   if (folder !== null && folder !== session.project) parts.push(`worktree ${lastSegment(folder)}`);
-  parts.push(`${startedState(session)}, ${since(activeShown(session, now), now)}`);
+  parts.push(isStopping(session.key) ? "Stopping" : `${startedState(session)}, ${since(activeShown(session, now), now)}`);
   return parts.join(" · ");
 }
 
@@ -483,6 +508,7 @@ export function quotedStarted(session: Session): string {
 /** Whether a line can be sent from the board: the session runs, with a
     terminal to type into or a conversation that takes a message. */
 export function canSend(session: Session): boolean {
+  if (isStopping(session.key)) return false;
   if (heldHere(session) !== null) return false;
   if (session.kind === "integrated") return takesMessage(session.key);
   return session.status === "running" && session.ptyId !== null;

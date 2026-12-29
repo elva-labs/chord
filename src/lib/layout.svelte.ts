@@ -38,6 +38,7 @@
  * forgetting that you like the sessions pane open.
  */
 
+import { windowStorage } from "$lib/windowStorage";
 import { Tween } from "svelte/motion";
 import { isDrawn } from "$lib/drawn";
 import { isMac } from "$lib/platform";
@@ -286,13 +287,13 @@ export const layout = $state({
   processesOpen: false,
   browserOpen: false,
   /** The sessions the session on screen started, open rather than folded
-      to its header: open until folded, since what they are doing is what
-      the section is for. */
-  startedOpen: true,
-  /** The same section opened for a while by one of them asking, over a
-      fold the user chose: shown open, never saved, and folded again when
-      the asking is over, another session shows, or the user folds it. */
-  startedLent: false,
+      to its header. The sessions pane lists them already, so only the user
+      opens it. */
+  startedOpen: false,
+  /** What the version before reads as that fold, which it has open until
+      folded: kept as it was read, or absent, until the user opens or folds
+      the section here. */
+  startedOpenBefore: undefined as boolean | undefined,
   /** A plugin's section, by source, plugin and section: open rather than
       folded. Absent is folded, which is how one first appears. */
   sectionsOpen: {} as Record<string, boolean>,
@@ -803,30 +804,12 @@ export function togglePane(pane: "sessions" | "changes") {
   saveLayout();
 }
 
-/** The section of the sessions the one on screen started stands open,
-    by the user's choice or lent open while one of them asks. */
-export function startedShown() {
-  return layout.startedOpen || layout.startedLent;
-}
-
-/** The user opens or folds that section, which is their choice from then
-    on and is kept. */
+/** The user opens or folds the section of the sessions the one on screen
+    started, which is their choice from then on and is kept. */
 export function setStartedOpen(open: boolean) {
-  layout.startedLent = false;
   layout.startedOpen = open;
+  layout.startedOpenBefore = open;
   saveLayout();
-}
-
-/** One of them asks: a folded section opens for a while, without
-    changing the choice kept. */
-export function lendStarted() {
-  if (!layout.startedOpen) layout.startedLent = true;
-}
-
-/** The asking is over or another session shows: the section folds again
-    if only the asking opened it. */
-export function giveBackStarted() {
-  layout.startedLent = false;
 }
 
 /** Orders the sessions pane's projects one way or the other, and
@@ -912,7 +895,7 @@ function dragged(said: unknown, width: unknown, base: number): boolean {
 export function loadLayout() {
   let raw: string | null = null;
   try {
-    raw = localStorage.getItem(KEY);
+    raw = windowStorage.getItem(KEY);
   } catch {
     raw = null;
   }
@@ -960,8 +943,12 @@ export function loadLayout() {
       layout.processesOpen = v.processesOpen;
     if (typeof v.browserOpen === "boolean")
       layout.browserOpen = v.browserOpen;
-    if (typeof v.startedOpen === "boolean")
-      layout.startedOpen = v.startedOpen;
+    // `startedOpen` is true in every layout kept by a version that had the
+    // section open until folded, so it does not say that anyone opened it.
+    if (typeof v.startedOpened === "boolean")
+      layout.startedOpen = v.startedOpened;
+    layout.startedOpenBefore =
+      typeof v.startedOpen === "boolean" ? v.startedOpen : undefined;
     if (v.sectionsOpen !== null && typeof v.sectionsOpen === "object") {
       const open: Record<string, boolean> = {};
       for (const [key, value] of Object.entries(v.sectionsOpen)) {
@@ -990,7 +977,7 @@ export function loadLayout() {
  */
 export function saveLayout() {
   try {
-    localStorage.setItem(
+    windowStorage.setItem(
       KEY,
       JSON.stringify({
         sessions: layout.sessions,
@@ -1010,7 +997,8 @@ export function saveLayout() {
         mediaOpen: layout.mediaOpen,
         processesOpen: layout.processesOpen,
         browserOpen: layout.browserOpen,
-        startedOpen: layout.startedOpen,
+        startedOpened: layout.startedOpen,
+        startedOpen: layout.startedOpenBefore,
         sectionsOpen: layout.sectionsOpen,
         projectSort: layout.projectSort,
         sessionsChosen: layout.sessionsChosen,

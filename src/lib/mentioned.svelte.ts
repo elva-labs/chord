@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import type { Sent } from "$lib/mention";
 
 /**
@@ -26,7 +27,7 @@ function load() {
   if (loaded) return;
   loaded = true;
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = windowStorage.getItem(KEY);
     if (raw === null) return;
     const stored: unknown = JSON.parse(raw);
     if (typeof stored !== "object" || stored === null || Array.isArray(stored)) return;
@@ -51,7 +52,7 @@ export function mentionedIn(message: string, mentions: readonly Sent[]) {
   const kept = Object.entries(mentioned.byMessage);
   if (kept.length > KEEP) mentioned.byMessage = Object.fromEntries(kept.slice(-KEEP));
   try {
-    localStorage.setItem(KEY, JSON.stringify(mentioned.byMessage));
+    windowStorage.setItem(KEY, JSON.stringify(mentioned.byMessage));
   } catch {
     // Non-fatal: they are known until the window closes.
   }
@@ -67,7 +68,7 @@ export function resetMentioned() {
   mentioned.byMessage = {};
   loaded = true;
   try {
-    localStorage.removeItem(KEY);
+    windowStorage.removeItem(KEY);
   } catch {
     // Nothing kept, then.
   }

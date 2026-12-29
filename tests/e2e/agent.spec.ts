@@ -1395,10 +1395,9 @@ test.describe("working, and waiting for you", () => {
     await expect(page.getByTestId("session-note")).toHaveText("Done.");
   });
 
-  // A row's × appears over its end on hover and stops the session; the
-  // past row it leaves has the archive button, which files it with the
-  // sessions to resume, behind the fold.
-  test("closes a session from its row, then archives it from its past row", async ({
+  // A row's × appears over its end on hover and puts the session away. Stop
+  // session in its menu ends it, and the past row it leaves has no ×.
+  test("stops a session from its menu, which leaves it among the past ones with no ×", async ({
     page,
   }) => {
     await page.evaluate(() => {
@@ -1411,20 +1410,17 @@ test.describe("working, and waiting for you", () => {
     await expect(row.locator(".actions")).toHaveCSS("opacity", "0");
     await named(page, "session 1").hover();
     await expect(row.locator(".actions")).toHaveCSS("opacity", "1");
-    await expect(row.getByTestId("archive-past")).toHaveCount(0);
     await named(page, "session 1").click({ button: "right" });
     await page.getByTestId("session-menu-stop").click();
     await expect(rows(page)).toHaveCount(before - 1);
+    // The line it leaves goes once the pointer is off the list.
+    await page.mouse.move(1000, 400);
     // Closed, it can be resumed from Earlier, so it stays on the account.
     const gone = () => page.evaluate(() => (window as unknown as { __sessionsGone?: string[] }).__sessionsGone ?? []);
     expect(await gone()).toEqual([]);
     await expect(page.getByTestId("past-session")).toHaveText(/the one/);
     await page.getByTestId("past-session").hover();
-    await page.getByTestId("archive-past").click();
-    await expect(page.getByTestId("past-session")).toHaveCount(0);
-    await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 1");
-    // Archived, it leaves the account.
-    await expect.poll(gone).toEqual([expect.stringMatching(/.+/)]);
+    await expect(page.locator(".past-row .actions")).toHaveCount(0);
   });
 
   test("does not mark the session you are looking at", async ({ page }) => {
@@ -1811,9 +1807,9 @@ test.describe("with codex installed too", () => {
     });
     await expect(rows(page).first()).toContainText("Refactor billing");
 
-    await page.evaluate(() => window.__fake.end("pty-1", 0, true));
     await rows(page).first().click({ button: "right" });
     await page.getByTestId("session-menu-stop").click();
+    await page.mouse.move(1000, 400);
     await expect(page.getByTestId("past-session")).toContainText(
       "Refactor billing",
     );
@@ -2199,6 +2195,14 @@ test.describe("the palettes", () => {
   });
 
   test.describe("go to", () => {
+    /** A third session in the project on screen, on screen once started, so
+        the list has two: session 2, seen last before it, then session 1. */
+    async function third(page: Page) {
+      await page.getByTestId("new-session").click();
+      await startNew(page);
+      await expect(onSession(page, 3)).toHaveCount(1);
+    }
+
     test("opens in the middle of the window with the keyboard in the field, and closes on the same chord", async ({
       page,
     }) => {
@@ -2216,10 +2220,11 @@ test.describe("the palettes", () => {
 
     test("lists the sessions with their project and time, then every open project", async ({ page }) => {
       await page.keyboard.press(GOTO);
-      await expect(kind(page, "session")).toHaveCount(2);
+      // The one on screen is not among them.
+      await expect(kind(page, "session")).toHaveCount(1);
       await expect(kind(page, "project")).toHaveCount(2);
       const heads = page.getByTestId("palette-group");
-      await expect(heads).toHaveText(["Sessions", "Projects"]);
+      await expect(heads).toHaveText(["Last seen", "Projects"]);
       const first = kind(page, "session").first();
       await expect(first.getByTestId("palette-dot")).toBeVisible();
       await expect(first.getByTestId("palette-detail")).toHaveText("one");
@@ -2235,25 +2240,19 @@ test.describe("the palettes", () => {
       expect(projectHead.y + projectHead.height).toBeLessThanOrEqual(firstProject.y + 1);
     });
 
-    test("lists the latest change first, with the cursor on the first session that is not on screen", async ({ page }) => {
-      await page.keyboard.press(GOTO);
-      // Neither session is named, so both rows read New session: the newest is
-      // first, and the cursor is on the older one, which is not on screen.
-      await expect(kind(page, "session").first().getByTestId("palette-label")).toHaveText("New session");
-      await expect(chosen(page)).toHaveAttribute("data-kind", "session");
-      await expect(kind(page, "session").nth(1)).toHaveAttribute("aria-selected", "true");
-      await page.keyboard.press("Escape");
-
-      // A session that changes moves above the rest.
+    test("lists the session seen last first, whatever changed since, and Enter goes to it", async ({ page }) => {
+      await third(page);
+      // A session that changes stays where it was.
       await page.evaluate(() => window.__fake.emit("pty-1", "\x07"));
       await expect(page.locator(`${SESSIONS} .label.unread`)).toHaveCount(1);
       await page.keyboard.press(GOTO);
+      await expect(kind(page, "session")).toHaveCount(2);
       await expect(kind(page, "session").first()).toHaveAttribute("aria-selected", "true");
       await page.keyboard.press("Enter");
       await expect(page.getByTestId(PALETTE)).toHaveCount(0);
-      await expect(onSession(page, 1)).toHaveCount(1);
+      await expect(onSession(page, 2)).toHaveCount(1);
       await page.keyboard.type("y");
-      await expect.poll(() => writtenTo(page, "pty-1")).toBe("y");
+      await expect.poll(() => writtenTo(page, "pty-2")).toBe("y");
     });
 
     test("goes to the session under the cursor, with the keyboard in its terminal", async ({ page }) => {
@@ -2261,10 +2260,11 @@ test.describe("the palettes", () => {
       await page.keyboard.press(GOTO);
       await page.keyboard.type("new session");
       await expect(kind(page, "session")).toHaveCount(2);
-      // Typing puts the cursor on the first row, the newest, which is on screen.
+      // Typing finds the one on screen too, after the rest.
       await expect(kind(page, "session").first()).toHaveAttribute("aria-selected", "true");
       await page.keyboard.press("ArrowDown");
       await expect(kind(page, "session").nth(1)).toHaveAttribute("aria-selected", "true");
+      await page.keyboard.press("ArrowUp");
       await page.keyboard.press("Enter");
       await expect(page.getByTestId(PALETTE)).toHaveCount(0);
       await expect(onSession(page, 1)).toHaveCount(1);
@@ -2539,24 +2539,12 @@ test.describe("the palettes", () => {
     });
 
     test("drops a session that is closed while the list is up", async ({ page }) => {
+      await third(page);
       await page.keyboard.press(GOTO);
       await expect(kind(page, "session")).toHaveCount(2);
-      await expect(kind(page, "session").nth(1)).toHaveAttribute("aria-selected", "true");
+      await expect(kind(page, "session").first()).toHaveAttribute("aria-selected", "true");
       // Another way of stopping a session: through the scrim, from the
-      // pane behind the palette. Session 2 is not under the cursor.
-      await named(page, "session 2").evaluate((el) =>
-        el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
-      );
-      await page.getByTestId("session-menu-stop").evaluate((el) => (el as HTMLElement).click());
-      await expect(kind(page, "session")).toHaveCount(1);
-      await expect(chosen(page)).toHaveCount(1);
-      await expect(chosen(page)).toHaveAttribute("data-kind", "session");
-    });
-
-    test("moves the cursor on when the session under it is closed", async ({ page }) => {
-      await page.keyboard.press(GOTO);
-      await expect(kind(page, "session")).toHaveCount(2);
-      await expect(kind(page, "session").nth(1)).toHaveAttribute("aria-selected", "true");
+      // pane behind the palette. Session 1 is not under the cursor.
       await named(page, "session 1").evaluate((el) =>
         el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
       );
@@ -2566,19 +2554,42 @@ test.describe("the palettes", () => {
       await expect(chosen(page)).toHaveAttribute("data-kind", "session");
     });
 
-    test("keeps the cursor on its entry while sessions change under it", async ({ page }) => {
+    test("moves the cursor on when the session under it is closed", async ({ page }) => {
+      await third(page);
       await page.keyboard.press(GOTO);
-      await expect(kind(page, "session").nth(1)).toHaveAttribute("aria-selected", "true");
-      await page.evaluate(() => window.__fake.emit("pty-1", "\x07"));
-      // Session 1 changed, so it moves to the top and the cursor goes with it.
+      await expect(kind(page, "session")).toHaveCount(2);
       await expect(kind(page, "session").first()).toHaveAttribute("aria-selected", "true");
+      await named(page, "session 2").evaluate((el) =>
+        el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
+      );
+      await page.getByTestId("session-menu-stop").evaluate((el) => (el as HTMLElement).click());
+      await expect(kind(page, "session")).toHaveCount(1);
+      await expect(chosen(page)).toHaveCount(1);
+      await expect(chosen(page)).toHaveAttribute("data-kind", "session");
+    });
+
+    test("keeps the cursor on its entry while sessions change under it", async ({ page }) => {
+      await third(page);
+      await page.keyboard.press(GOTO);
+      await expect(kind(page, "session")).toHaveCount(2);
+      await page.keyboard.press("ArrowDown");
+      await expect(kind(page, "session").nth(1)).toHaveAttribute("aria-selected", "true");
+      await named(page, "session 2").evaluate((el) =>
+        el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
+      );
+      await page.getByTestId("session-menu-stop").evaluate((el) => (el as HTMLElement).click());
+      // Session 2 went, so session 1 moves to the top and the cursor with it.
+      await expect(kind(page, "session")).toHaveCount(1);
+      await expect(kind(page, "session").first()).toHaveAttribute("aria-selected", "true");
+      // The menu behind the palette took the keyboard with it.
+      await field(page).focus();
       await page.keyboard.press("Enter");
       await expect(onSession(page, 1)).toHaveCount(1);
     });
 
     test("switches to commands on a > typed first", async ({ page }) => {
       await page.keyboard.press(GOTO);
-      await expect(kind(page, "session")).toHaveCount(2);
+      await expect(kind(page, "session")).toHaveCount(1);
       await page.keyboard.type(">");
       await expect(page.getByTestId("palette-prefix")).toBeVisible();
       await expect(field(page)).toHaveValue("");
@@ -2591,7 +2602,7 @@ test.describe("the palettes", () => {
 
     test("and the commands chord switch between each other, and the same one closes", async ({ page }) => {
       await page.keyboard.press(GOTO);
-      await expect(kind(page, "session")).toHaveCount(2);
+      await expect(kind(page, "session")).toHaveCount(1);
       await page.keyboard.press(COMMANDS);
       await expect(page.getByTestId(PALETTE)).toHaveAttribute("data-mode", "commands");
       await expect(field(page)).toBeFocused();
@@ -2675,7 +2686,7 @@ test.describe("a new session from the palette", () => {
     expect(Math.abs(first.y + first.height / 2 - (input.y + input.height / 2))).toBeLessThanOrEqual(1);
     expect(input.x + input.width).toBeLessThanOrEqual(dialog.x + dialog.width);
     await expect(chosen(page)).toHaveAttribute("data-kind", "ready");
-    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Claude Code");
+    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Claude Code · in a terminal");
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("palette")).toHaveCount(0);
     await expect.poll(() => spawnCount(page)).toBe(1);
@@ -2734,13 +2745,15 @@ test.describe("a new session from the palette", () => {
     await expect(field(page)).toBeFocused();
   });
 
-  // The + beside it is the palette's New session: with two projects open
-  // it asks which, then offers the defaults.
-  test("asks which project from the sessions pane's +, and starts there", async ({ page }) => {
+  // The + beside it is the palette's New session with the project on screen
+  // filled in: Backspace takes it out to pick another.
+  test("fills in the project on screen from the sessions pane's +, and starts in another picked instead", async ({ page }) => {
     await open(page, { open: [ONE, TWO] });
     await page.getByTestId("new-session").click();
     await expect(page.getByTestId("palette")).toHaveAttribute("data-mode", "new");
     await expect(field(page)).toBeFocused();
+    await expect(ready(page)).toBeVisible();
+    await page.keyboard.press("Backspace");
     await expect(field(page)).toHaveAttribute("placeholder", "Which project");
     await expect(entries(page)).toHaveCount(2);
     await page.keyboard.type("tw");
@@ -2836,7 +2849,7 @@ test.describe("a new session from the palette", () => {
     await page.keyboard.type("two");
     await page.keyboard.press("Enter");
     await expect(ready(page)).toBeVisible();
-    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Claude Code");
+    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Claude Code · in a terminal");
     await expect(chips(page)).toHaveText(["New session", "two"]);
     await askChange(page);
     await expect(field(page)).toHaveAttribute("placeholder", "How should it run");
@@ -2886,7 +2899,7 @@ test.describe("a new session from the palette", () => {
     // it.
     await open(page, { open: [ONE] });
     await askNew(page, "new session in");
-    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Claude Code");
+    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Claude Code · in a terminal");
     await expect(change(page)).toHaveCount(0);
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("palette")).toHaveCount(0);
@@ -2912,7 +2925,7 @@ test.describe("a new session from the palette", () => {
     await open(page, { open: [ONE], codex: "/usr/local/bin/codex", withWorkflow: true, agentsOff: true });
     await askNew(page, "new session in");
     // The project follows the workflow, so the defaults say so.
-    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Build and review");
+    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Build and review · in a terminal");
     await askChange(page);
     await expect(field(page)).toHaveAttribute("placeholder", "How should it run");
     await expect(page.getByTestId("palette-group")).toHaveText(["Workflows", "No workflow"]);
@@ -2947,7 +2960,7 @@ test.describe("a new session from the palette", () => {
   }) => {
     await open(page, { open: [ONE], codex: "/usr/local/bin/codex", withWorkflow: true, agentsOff: true });
     await page.locator("[data-testid='project-head'].on [data-testid='project-new-session']").click();
-    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Build and review");
+    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Build and review · in a terminal");
     await page.keyboard.press("Enter");
     await expect.poll(() => spawnCount(page)).toBe(1);
     expect((await spawns(page))[0]).toMatchObject({ agent: "claude-code", model: "fable" });
@@ -2981,7 +2994,7 @@ test.describe("a new session from the palette", () => {
   }) => {
     await open(page, { open: [ONE], codex: "/usr/local/bin/codex", withWorkflow: true });
     await page.locator("[data-testid='project-head'].on [data-testid='project-new-session']").click();
-    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Claude Code");
+    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Claude Code · in a terminal");
     await page.keyboard.press("Enter");
     await expect.poll(() => spawnCount(page)).toBe(1);
     expect((await spawns(page))[0].agent).toBe("claude-code");
@@ -3016,10 +3029,10 @@ test.describe("a new session from the palette", () => {
     await page.keyboard.press("Enter");
     await expect.poll(() => spawnCount(page)).toBe(1);
     await askNew(page, "new session in");
-    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Codex");
+    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Codex · in a terminal");
     await askChange(page);
     await expect(chosen(page)).toContainText("Codex");
-    await expect(chosen(page)).toContainText("last used");
+    await expect(chosen(page)).toContainText("last picked");
   });
 
   test("Escape closes it from any step and the keyboard goes back", async ({ page }) => {

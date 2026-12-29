@@ -35,6 +35,9 @@
   import { loadLayout } from "$lib/layout.svelte";
   import { loadCompact } from "$lib/compact.svelte";
   import { loadWrap } from "$lib/wrap.svelte";
+  import { smallWindow } from "$lib/desktopSnapshot";
+  import { onStorageTrouble } from "$lib/windowStorage";
+  import { sayError } from "$lib/flash.svelte";
   import { loadStarted, watchStops } from "$lib/conductor.svelte";
   import { tellPluginsOfSessions } from "$lib/sessionsTold.svelte";
   import { followSetting } from "$lib/sessionMoves.svelte";
@@ -82,7 +85,7 @@
   onMount(() => {
     // The welcome and About are small windows of their own: they take the
     // look and nothing of the workspace.
-    if (/^\/(welcome|about)\b/.test(location.pathname)) {
+    if (smallWindow(location.pathname)) {
       loadTheme();
       return;
     }
@@ -97,6 +100,18 @@
     loadLayout();
     loadCompact();
     loadWrap();
+    onStorageTrouble((trouble, setAside) =>
+      sayError(
+        {
+          full: "The window's storage is full, so what changes now is not kept after a restart.",
+          unsaved: "Chord could not save what it remembers of your sessions. It tries again while it is open.",
+          unread:
+            "Chord could not read what it remembers of your sessions and started without it. Quit and open Chord to try again.",
+          damaged: `Chord's file of what it remembers of your sessions was damaged. It is kept as ${setAside}, and Chord began a new one.`,
+          gone: "Chord's file of what it remembers of your sessions was missing, so Chord began a new one.",
+        }[trouble],
+      ),
+    );
     loadRemembered();
     // What waits on the user is kept as it changes, so it comes back after
     // a quit or a crash.

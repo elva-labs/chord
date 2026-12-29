@@ -361,12 +361,17 @@ test("pressing an unopened project toggles it without replacing the draft", asyn
   await expect(page.getByTestId("composer-input")).toHaveValue("Keep this");
 });
 
-test("the header asks for a project within each machine", async ({ page }) => {
+test("the header starts in the project on screen and offers the others within each machine", async ({ page }) => {
   await boot(page, [juniper], [path, "/local-only"]);
   for (const name of ["This", "All", "Juniper"]) {
     await chip(page, name).click();
     await page.getByTestId("new-session").click();
     const choices = page.locator('[data-testid="palette-row"][data-kind="choice"]');
+    // The project on screen is on this computer, so it is filled in there.
+    if (name !== "Juniper") {
+      await expect(page.locator('[data-testid="palette-row"][data-kind="ready"]')).toBeVisible();
+      await page.keyboard.press("Backspace");
+    }
     await expect(choices.filter({ hasText: "local-only" })).toHaveCount(name === "Juniper" ? 0 : 1);
     await expect(choices.filter({ hasText: "kiln-log" })).toHaveCount(name === "Juniper" ? 1 : 0);
     if (name === "Juniper") {
@@ -429,6 +434,15 @@ test("a resumed machine row keeps its close control and Delete sends it to Earli
   await page.getByTestId("sessions-nav").focus();
   await page.keyboard.press("End");
   await page.keyboard.press("Delete");
+  await expect(page.getByTestId("left-line")).toContainText("Moved to Earlier");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("left-line")).toHaveCount(0);
+  await expect(rows(page)).toBeVisible();
+  await page.keyboard.press("Delete");
+  await expect(page.getByTestId("left-line")).toBeVisible();
+  // The line goes once the pointer and the keyboard are off the list.
+  await page.mouse.move(1000, 400);
+  await page.getByTestId("composer-input").focus();
   await expect(page.getByTestId("earlier-fold")).toContainText("1");
 });
 
@@ -456,6 +470,23 @@ test("an unknown request counts once and has the same marks as a question", asyn
   await expect(rows(page).locator(".note.asking")).toHaveCount(2);
   await update(page, [computer("Juniper", [{ ...pending, unread: true }])]);
   await expect(chip(page, "Juniper")).toHaveText("Juniper1");
+});
+
+test("go to lists what another machine's list keeps out of Earlier, and not the rest", async ({ page }) => {
+  await boot(page, [computer("Juniper", [
+    row("Asks", { waits: "permission", earlier: true }),
+    row("Unread", { unread: true, earlier: true }),
+    row("Starter", { earlier: true }),
+    row("Kid", { starter: "Starter", waits: "permission" }),
+    row("Quiet", { earlier: true }),
+  ])]);
+  await page.getByTestId("sessions-nav").focus();
+  await page.keyboard.press("ControlOrMeta+p");
+  const found = page.locator("[data-testid='palette-row'][data-kind='session']");
+  await expect(found).toHaveCount(4);
+  for (const name of ["Asks", "Unread", "Starter", "Kid"]) await expect(found.filter({ hasText: name })).toHaveCount(1);
+  await page.keyboard.type("Quiet");
+  await expect(found).toHaveCount(1);
 });
 
 test("the folded Mac column names its machine above the folds", async ({ page }) => {

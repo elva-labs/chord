@@ -228,11 +228,17 @@ export const daemonSeen = (seen: Record<string, unknown>) => ({
 export const remoteCalls = (page: Page) =>
   page.evaluate(() => (window as unknown as { __remoteCalls?: string[] }).__remoteCalls ?? []);
 
-/** The row of a palette step that offers choices, by its label. */
-export const paletteChoice = (page: Page, label: string) =>
-  page
+/** The row of a palette step that offers choices, by its label. A harness
+    has a row for each way it runs: its name alone is the one in a terminal,
+    and its name with "in Chord" after it the other. */
+export const paletteChoice = (page: Page, label: string) => {
+  const name = label.replace(/ in Chord$/, "");
+  const inChord = page.locator("[data-testid='palette-detail']", { hasText: /^in Chord/ });
+  return page
     .locator("[data-testid='palette-row']")
-    .filter({ has: page.locator("[data-testid='palette-label']", { hasText: new RegExp(`^${label}$`) }) });
+    .filter({ has: page.locator("[data-testid='palette-label']", { hasText: new RegExp(`^${name}$`) }) })
+    .filter(name === label ? { hasNot: inChord } : { has: inChord });
+};
 
 /** Opens every folder of a tree of `paths` as if each had been opened by
     hand, kept for the project, and loads the page again on them. `first`

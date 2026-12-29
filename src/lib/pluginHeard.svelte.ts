@@ -7,6 +7,7 @@
  * running as the user could write, so neither is enough alone.
  */
 
+import { windowStorage } from "$lib/windowStorage";
 import type { PluginHeardEvent } from "$lib/core";
 
 const KEY = "chord.plugin-heard";
@@ -37,7 +38,7 @@ function kept(): Record<string, Heard[]> {
   if (byPlugin !== null) return byPlugin;
   byPlugin = {};
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(KEY) ?? "{}");
+    const stored: unknown = JSON.parse(windowStorage.getItem(KEY) ?? "{}");
     if (typeof stored === "object" && stored !== null && !Array.isArray(stored))
       for (const [plugin, list] of Object.entries(stored))
         if (Array.isArray(list)) byPlugin[plugin] = list.filter(valid).slice(-HEARD_MOST);
@@ -49,7 +50,7 @@ function kept(): Record<string, Heard[]> {
 
 function save() {
   try {
-    localStorage.setItem(KEY, JSON.stringify(kept()));
+    windowStorage.setItem(KEY, JSON.stringify(kept()));
   } catch {
     // Non-fatal: it is known until the window closes.
   }

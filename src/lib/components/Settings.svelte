@@ -44,7 +44,7 @@
     type Chord,
     type PresetName,
   } from "$lib/keys.svelte";
-  import { SEQUENCE_TIMEOUT, closeAlso } from "$lib/keymap";
+  import { SEQUENCE_TIMEOUT, chordNote, closeAlso } from "$lib/keymap";
   import { isMac } from "$lib/platform";
   import { returnFocus } from "$lib/layout.svelte";
   import { closeSettings, settings } from "$lib/settings.svelte";
@@ -1643,11 +1643,12 @@
                 <div class="s-head"><h3 class="s-title">{group.name}</h3></div>
                 <div class="s-card dense">
                   {#each group.actions as action (action.key)}
+                    {const note = $derived(chordNote(action.key))}
                     <div class={["s-row", { problem: problem?.action === action.key }]}>
                       <span class="s-name"
                         >{action.label}{#if action.key === "file.close" && also !== null}<small
                             data-testid="chord-also">Also {describe(also)}, which works in a terminal</small
-                          >{/if}</span
+                          >{/if}{#if note !== null}<small data-testid="chord-note-{action.key}">{note}</small>{/if}</span
                       >
                       <div class="s-ctl">
                         {#if changed(action.key)}
