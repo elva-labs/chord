@@ -15,7 +15,6 @@ test.beforeEach(async ({ page }) => {
   await installFakeCore(page, { open: [PROJECT, OTHER] });
   await page.goto("/");
   await page.getByTestId("new-session").click();
-  await page.keyboard.press("Enter");
   await startNew(page);
   await expect(page.getByTestId("status-bar")).toHaveAttribute("data-state", "running");
   await page.keyboard.press(`${MOD}+d`);

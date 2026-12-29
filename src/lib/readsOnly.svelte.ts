@@ -11,6 +11,8 @@
  * once; turned on and off again before one is sent, nothing is said.
  */
 
+import { windowStorage } from "$lib/windowStorage";
+
 /** What is kept for a session: how it was turned by hand, or null where it
     goes by its agent, and whether the agent was last told that it reads
     only. */
@@ -35,7 +37,7 @@ function read(): Map<string, Kept> {
   if (byId !== null) return byId;
   byId = new Map();
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = windowStorage.getItem(KEY);
     const stored: unknown = raw === null ? null : JSON.parse(raw);
     if (Array.isArray(stored))
       for (const entry of stored)
@@ -53,7 +55,7 @@ function keepById(id: string, kept: Kept | null) {
   if (kept !== null) all.set(id, kept);
   while (all.size > MOST) all.delete(all.keys().next().value as string);
   try {
-    localStorage.setItem(KEY, JSON.stringify([...all]));
+    windowStorage.setItem(KEY, JSON.stringify([...all]));
   } catch {
     // Non-fatal: the switch does not outlast the window.
   }

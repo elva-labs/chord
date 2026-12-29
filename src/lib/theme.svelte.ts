@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import type { Settings } from "$lib/core";
 import { rounded, roundedCards, validBackgrounds, validCards, type Background } from "$lib/background";
 import { validThemes, type CustomTheme } from "$lib/customThemes";
@@ -42,14 +43,14 @@ export function loadTheme() {
   let mono: string | null = null;
   let sans: string | null = null;
   try {
-    stored = localStorage.getItem(KEY);
-    palette = localStorage.getItem(PALETTE_KEY);
-    look = localStorage.getItem(LOOK_KEY);
-    mono = localStorage.getItem(MONO_KEY);
-    sans = localStorage.getItem(SANS_KEY);
-    theme.themes = validThemes(JSON.parse(localStorage.getItem(THEMES_KEY) ?? "{}"));
-    theme.backgrounds = validBackgrounds(JSON.parse(localStorage.getItem(BACKGROUNDS_KEY) ?? "{}"));
-    theme.cards = validCards(JSON.parse(localStorage.getItem(CARDS_KEY) ?? "{}"));
+    stored = windowStorage.getItem(KEY);
+    palette = windowStorage.getItem(PALETTE_KEY);
+    look = windowStorage.getItem(LOOK_KEY);
+    mono = windowStorage.getItem(MONO_KEY);
+    sans = windowStorage.getItem(SANS_KEY);
+    theme.themes = validThemes(JSON.parse(windowStorage.getItem(THEMES_KEY) ?? "{}"));
+    theme.backgrounds = validBackgrounds(JSON.parse(windowStorage.getItem(BACKGROUNDS_KEY) ?? "{}"));
+    theme.cards = validCards(JSON.parse(windowStorage.getItem(CARDS_KEY) ?? "{}"));
   } catch {
     // Storage can throw in a locked-down webview. The defaults hold.
   }
@@ -68,7 +69,7 @@ export function loadTheme() {
     start. A storage that refuses is not fatal: the core still has it. */
 function remember(key: string, value: string) {
   try {
-    localStorage.setItem(key, value);
+    windowStorage.setItem(key, value);
   } catch {
     // Non-fatal: the next start paints the defaults until the core answers.
   }

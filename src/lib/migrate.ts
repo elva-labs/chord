@@ -53,7 +53,16 @@ export async function migrateStorage(storage: Storage, folder: () => Promise<str
   for (const key of old) {
     const value = storage.getItem(key);
     const renamed = NEW_PREFIX + key.slice(OLD_PREFIX.length);
-    if (value !== null && storage.getItem(renamed) === null) storage.setItem(renamed, value);
+    if (value === null || storage.getItem(renamed) !== null) continue;
+    try {
+      storage.setItem(renamed, value);
+    } catch {
+      // No room for both. The earlier key makes room for its own copy once
+      // nothing reads it; until then it stays, to be moved at a later start.
+      if (!moved) continue;
+      storage.removeItem(key);
+      storage.setItem(renamed, value);
+    }
   }
   if (!moved) return;
   for (const key of keysUnder(storage, NEW_PREFIX)) {

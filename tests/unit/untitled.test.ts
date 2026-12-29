@@ -38,7 +38,7 @@ import { language, plain } from "$lib/codeEditor";
 import { colouringOf } from "$lib/languages";
 import { commitSaveAs, confirmReplace, newUntitled, resetFileOps, fileOps, savePathFor } from "$lib/fileOps.svelte";
 import { resolveAction } from "$lib/keymap";
-import { ACTIONS, PRESETS, chordFor, describe as describeChord } from "$lib/keys.svelte";
+import { ACTIONS, PRESETS, chordFor, describe as describeChord, resetKeys, setBinding } from "$lib/keys.svelte";
 import { clear, files, refresh, setScope } from "$lib/files.svelte";
 import { flash } from "$lib/flash.svelte";
 import { layout } from "$lib/layout.svelte";
@@ -592,13 +592,22 @@ describe("the chord", () => {
     expect(describeChord(chordFor("file.untitled"), false)).toBe("Ctrl+N");
   });
 
-  it("is the app's from anywhere on macOS, terminals included, in either mode", () => {
+  it("is the app's from anywhere on macOS, terminals included, a new session's in agent mode", () => {
     const press = { key: "n", metaKey: true };
     for (const focus of ["agent", "terminal", "changes", "sessions"] as const) {
-      for (const editing of [true, false]) {
-        expect(resolveAction(press, { focus, reviewing: false, editing, mac: true })).toEqual({ type: "newUntitled" });
-      }
+      expect(resolveAction(press, { focus, reviewing: false, editing: true, mac: true })).toEqual({ type: "newUntitled" });
+      expect(resolveAction(press, { focus, reviewing: false, editing: false, mac: true })).toEqual({ type: "newSession" });
     }
+  });
+
+  it("works in either mode once it is moved off the new session's", () => {
+    setBinding("file.untitled", { key: "u", shift: false, alt: false });
+    for (const editing of [true, false]) {
+      const at = { focus: "changes", reviewing: false, editing, mac: true } as const;
+      expect(resolveAction({ key: "u", metaKey: true }, at)).toEqual({ type: "newUntitled" });
+      expect(resolveAction({ key: "n", metaKey: true }, at)).toEqual({ type: "newSession" });
+    }
+    resetKeys();
   });
 
   it("leaves Ctrl+N to a terminal on Windows and Linux, and takes it elsewhere", () => {
@@ -609,7 +618,11 @@ describe("the chord", () => {
       type: "newUntitled",
     });
     expect(resolveAction(press, { focus: "sessions", reviewing: false, editing: false, mac: false })).toEqual({
-      type: "newUntitled",
+      type: "newSession",
+    });
+    // The palette has the keyboard, so the terminal under it does not.
+    expect(resolveAction(press, { focus: "agent", reviewing: false, editing: false, palette: true, mac: false })).toEqual({
+      type: "newSession",
     });
     // An integrated session's composer is a text field, not a terminal.
     expect(resolveAction(press, { focus: "agent", reviewing: false, editing: true, integrated: true, mac: false })).toEqual({
