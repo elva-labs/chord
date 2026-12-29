@@ -614,11 +614,15 @@ has no record of a copy there. It does not search the disk.
   chosen destination with the same normalized remote. A clone started
   elsewhere does not open a project here.
 
-When a session needs a checkout on another desktop, Chord uses these
-same operations with the project's git identity. It checks for a matching
-checkout under the last known clone parent on that computer, or its home
-folder. It checks access before cloning and leaves trust and changes of
-destination to the dialog. The move waits until the project opens and
+For a move or a new session on another desktop, Chord looks for an open
+project with the same Git remote and folder within the repository. When
+the local list has no match, Chord asks the destination for its open
+projects. Chord tries matching folders in order, skipping only those
+that no longer exist. A connection failure or another error stops the
+operation. With no open match, Chord checks for a matching checkout under
+the last known clone parent on that computer, or its home folder. It
+checks access before cloning and leaves trust and changes of destination
+to the dialog. The move waits until the project opens and
 passes its folder as the receiving computer names it.
 
 Git checks out into a private staging folder beside the destination.
@@ -768,6 +772,22 @@ tell otherwise, such as a parameter an older one passes over. Beside the answer,
 daemon was installed: `brew` where Homebrew put it there, `relay` for any
 other build while it hosts over the relay, since `chord-remote update` updates
 it, and `script` otherwise.
+
+### Project reports
+
+A desktop or server keeps a separate list of open projects for each
+client id in the greeting. A new report replaces that client’s list,
+including when it is empty. A client without an id has a list for its
+connection. Plugins and conversation permissions use the combined list.
+On a desktop, phone starts and incoming moves look for projects open in
+the local window.
+
+A dropped connection leaves the list in place. A returning client with
+the same id keeps its list until it sends another report. Once a client
+has been absent for twelve hours, Chord drops its unused projects at
+the next periodic check. A running conversation keeps its project and
+the main checkout of its worktree until it ends. This applies on both
+desktops and servers.
 
 ### The idle limit
 

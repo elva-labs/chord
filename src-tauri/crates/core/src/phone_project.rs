@@ -565,7 +565,7 @@ impl Core {
             .collect())
     }
     pub(crate) fn phone_adopted(&self, paths: &[String]) {
-        if self.phone_starts.daemon || paths.is_empty() {
+        if self.daemon || paths.is_empty() {
             return;
         }
         let Ok(file) = self.opened_path() else { return };

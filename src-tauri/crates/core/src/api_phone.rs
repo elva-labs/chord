@@ -13,7 +13,6 @@ use std::sync::Mutex;
 pub(super) struct Starts {
     #[cfg(all(test, unix))]
     before_send: std::sync::OnceLock<fn(&Core)>,
-    daemon: bool,
     removed: Mutex<std::collections::HashSet<String>>,
     peers: Mutex<Option<crate::relay_host::Peers>>,
     host: std::sync::OnceLock<std::sync::Weak<Core>>,
@@ -80,15 +79,6 @@ fn availability(
         signed_in => Availability::Offered {
             unverified: signed_in.is_none(),
         },
-    }
-}
-
-impl Starts {
-    pub(super) fn new(daemon: bool) -> Self {
-        Self {
-            daemon,
-            ..Default::default()
-        }
     }
 }
 
@@ -212,7 +202,15 @@ impl Core {
     fn phone_folders(&self) -> Result<Vec<PathBuf>, String> {
         let home = self.home().ok_or("No home directory.")?;
         let chats = dunce::canonicalize(crate::chats::path(home)).ok();
-        let mut folders = self.plugins()?.open_projects();
+        // A window can report sessions even when its plugin report failed.
+        let mut folders = if !self.daemon && self.sessions_held.window_tells() {
+            self.projects_held()
+                .into_iter()
+                .map(|project| PathBuf::from(project.path))
+                .collect()
+        } else {
+            self.open_projects()
+        };
         for path in self
             .phone_opened_projects()
             .unwrap_or_default()
@@ -223,7 +221,7 @@ impl Core {
                 folders.push(path);
             }
         }
-        if self.phone_starts.daemon {
+        if self.daemon {
             let data = self.session_store_get()?.data;
             folders.extend(data.mine.into_keys().map(PathBuf::from));
             folders.extend(data.tokens.into_values().map(|t| PathBuf::from(t.project)));
@@ -534,7 +532,7 @@ impl Core {
                 }),
             )
         });
-        if created.is_some() && !self.phone_starts.daemon {
+        if created.is_some() && !self.daemon {
             self.phone_starts
                 .awaiting_window
                 .lock()
@@ -587,6 +585,78 @@ mod tests {
             Some(json!({"token":"session"}))
         );
         assert!(open(10 + LIFETIME).entries.is_empty());
+    }
+
+    #[test]
+    fn phone_projects_follow_the_window_even_after_a_remote_plugin_report() {
+        use crate::account_crypto::wire::Platform;
+        use crate::caller::{from_device, RelayDevice};
+        use crate::sessions_held::HeldProject;
+
+        let home = crate::scratch::Scratch::new("phone-window");
+        let core = Core::at_home_with_registry(
+            crate::hub::Hub::new(Default::default()),
+            Some(home.to_path_buf()),
+            crate::adapter::Registry::for_test(vec![]),
+        );
+        let [one, two, idle, gone, other] =
+            ["one", "two", "idle", "gone", "other"].map(|name| home.join(name));
+        for path in [&one, &two, &idle, &other] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let projects = [&one, &two, &idle, &gone].map(|path| HeldProject {
+            path: path.to_string_lossy().into_owned(),
+            name: path.file_name().unwrap().to_string_lossy().into_owned(),
+            identity: None,
+            inactive: path == &idle,
+        });
+        core.plugin_projects(projects.iter().map(|p| p.path.clone()).collect())
+            .unwrap();
+        core.sessions_held_here(vec![]);
+        core.projects_held_here(projects.to_vec());
+        let call = |platform, method: &str, params| {
+            from_device(
+                Some(RelayDevice {
+                    id: [4; 16].into(),
+                    platform: Some(platform),
+                }),
+                || {
+                    crate::caller::connected(1, || {
+                        crate::protocol::dispatch(&core, method, params, |_| Box::new(|_| true))
+                    })
+                },
+            )
+        };
+        call(
+            Platform::Macos,
+            "plugin_projects",
+            json!({"paths":[one,two]}),
+        )
+        .unwrap();
+        let listed = call(Platform::Ios, "phone_projects", json!({})).unwrap();
+        let paths: Vec<_> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| &p["value"])
+            .collect();
+        assert_eq!(json!(paths), json!([one, two, idle]));
+
+        call(Platform::Macos, "plugin_projects", json!({"paths":[other]})).unwrap();
+        let refusal = |path| {
+            call(
+                Platform::Ios,
+                "phone_start",
+                json!({"id":uuid::Uuid::new_v4().to_string(),"project":path,"agent":"missing","text":"Hello"}),
+            )
+            .unwrap_err()
+        };
+        assert!(refusal(&idle).contains("Install"));
+        assert!(refusal(&other).contains("Open this project"));
+        assert!(refusal(&gone).contains("Open this project"));
+
+        core.projects_held_here(vec![]);
+        assert!(core.phone_folders().unwrap().is_empty());
     }
 
     #[test]
