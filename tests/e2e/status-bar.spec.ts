@@ -103,6 +103,13 @@ async function wholeFlash(page: Page): Promise<boolean | null> {
   });
 }
 
+/** Has the bar say a word in passing: sending what waits, with nothing
+    waiting. */
+async function sayWord(page: Page) {
+  await page.keyboard.press("Control+x");
+  await page.keyboard.press("s");
+}
+
 /** Sets the window's width and waits for the bar to be measured at it,
     which happens before the frame after next is drawn. */
 async function settled(page: Page, width: number) {
@@ -159,7 +166,7 @@ test.describe("the session on screen", () => {
     const foot = (await bar(page).boundingBox())!;
     const mark = (await page.getByTestId("account-mark").boundingBox())!;
     expect(foot.x + foot.width - (mark.x + mark.width)).toBeLessThan(40);
-    await page.keyboard.press("ControlOrMeta+=");
+    await sayWord(page);
     await expect(page.getByTestId("flash-readout")).not.toHaveText("");
     const word = (await page.getByTestId("flash-readout").boundingBox())!;
     expect(word.x + word.width).toBeLessThanOrEqual(mark.x);
@@ -454,7 +461,7 @@ test.describe("a narrow window", () => {
       { kind: "weekly", percent: 100, resetsAt: 3 * 24 * HOUR, severity: "reached" },
       { kind: "weeklyScoped", model: "Fable", percent: 64, resetsAt: 3 * 24 * HOUR },
     ]);
-    await page.keyboard.press("ControlOrMeta+=");
+    await sayWord(page);
     await expect(page.getByTestId("flash-readout")).not.toHaveText("");
     const seen: string[] = [];
     for (let width = 1440; width >= 300; width -= 20) {
@@ -475,7 +482,7 @@ test.describe("a narrow window", () => {
       expect(await whole(page, "waiting-readout"), `waiting at ${width}`).toBe(true);
       // The word goes by itself, so it is said again at each width and
       // read in the same turn as its text.
-      await page.keyboard.press("ControlOrMeta+=");
+      await sayWord(page);
       await expect(page.getByTestId("flash-readout")).not.toHaveText("");
       expect(await wholeFlash(page), `flash at ${width}`).not.toBe(false);
     }
@@ -543,7 +550,7 @@ test.describe("a narrow window", () => {
     // The word goes by itself after a moment: the page's clock stands
     // still until the checks are done, so it is there for all of them.
     await page.clock.install();
-    await page.keyboard.press("ControlOrMeta+=");
+    await sayWord(page);
     const word = page.getByTestId("flash-readout");
     await expect(word).not.toHaveText("");
     await page.clock.runFor(100);

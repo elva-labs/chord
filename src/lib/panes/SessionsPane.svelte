@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { SIGN_IN } from "$lib/machines.svelte";
   import { fromAction } from "svelte/attachments";
   import { splitEarlier } from "$lib/sessionFold";
   import { loginLabel } from "$lib/logins.svelte";
@@ -97,7 +98,7 @@
   import { runs, stepNow } from "$lib/runs.svelte";
   import { memberWords, rowStep, waitingOnYou } from "$lib/runSteps";
   import { switches } from "$lib/switches.svelte";
-  import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf as allChildren, conducting, isAsking, ownFor,
+  import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf as allChildren, conducting, isAsking, isDone, ownFor,
     parentOf, stateWord } from "$lib/orchestrator.svelte";
   import { chats, isChat, isChatsFolder } from "$lib/chats.svelte";
   import { bringsBack, heldNow, holdWords, listed, reopenEnds } from "$lib/sessionMoves.svelte";
@@ -354,6 +355,10 @@
 
   function sameList<T>(a: T[], b: T[]): boolean {
     return a.length === b.length && a.every((item, at) => item === b[at]);
+  }
+
+  function sameIds(a: { id: string }[], b: { id: string }[]): boolean {
+    return a.length === b.length && a.every((item, at) => item.id === b[at].id);
   }
 
   /** The project on screen, which everything here that follows the
@@ -1173,7 +1178,7 @@
 
   /** What the sessions a session started are doing, in words, each counted
       once: how many run, how many ask for a permission, and how many are
-      done. */
+      done, by a turn that is over as much as by having ended. */
   /** The run a team's lead leads, once read. */
   function leadRunOf(session: Session) {
     if (session.team === null || !switches.agents) return null;
@@ -1183,8 +1188,8 @@
 
   function startedWords(kids: Session[]): string {
     const asking = kids.filter(isAsking).length;
-    const running = kids.filter(isLive).length - asking;
-    const done = kids.length - running - asking;
+    const done = kids.filter(isDone).length;
+    const running = kids.length - asking - done;
     return [
       running > 0 ? `${running} running` : null,
       asking > 0 ? `${asking} asking` : null,
@@ -1367,7 +1372,9 @@
     return !tucked && !isChat(session);
   }
 
-  type Body = ReturnType<typeof bodyOf>;
+  /** What stands under a project, and whether its rows and their order are
+      those last drawn, only what they say having changed. */
+  type Body = ReturnType<typeof bodyOf> & { held: boolean };
 
   /** The bodies and the entries last drawn, by project and by row id. */
   let shownBodies = new Map<string, Body>();
@@ -1454,7 +1461,7 @@
         path,
         prev !== undefined && sameList(prev.entries, entries) && sameList(prev.tail, tail)
           ? prev
-          : { entries, tail },
+          : { entries, tail, held: prev !== undefined && sameIds(prev.entries, entries) && sameIds(prev.tail, tail) },
       );
     };
     for (const project of split.active) keep(project.path);
@@ -1479,7 +1486,7 @@
     };
   }
 
-  const NO_BODY: ReturnType<typeof bodyOf> = { entries: [], tail: [] };
+  const NO_BODY: Body = { entries: [], tail: [], held: false };
 
   function toggle(id: string) {
     opened[id] = !opened[id];
@@ -2713,10 +2720,10 @@
           working: went === null ? conducting(session) : went.turn === "running",
           cut: went?.turn === "cutOff",
           unread: went === null && session.unread,
-          permission: trust || session.needs === "permission" || secretWaits(session.token),
+          permission: trust || session.needs === "permission" || secretWaits(session.token) || due,
           moved: moved !== null && went === null,
         }]}
-        title={stays === null ? stateWord(session) : `${stateWord(session)}, ${stays.line}`}
+        title={due ? "waits for you" : stays === null ? stateWord(session) : `${stateWord(session)}, ${stays.line}`}
       ></span>
       <span class={["first", { away: moved === null && hostOf(session.project) !== null }]}>
         {#if isFork(session)}
@@ -3441,7 +3448,7 @@
     </div>
     <div class={["reach", { cursor: current === `leftover:${path}` }]} data-row="leftover:{path}">
       <p class="reach-text">
-        Chord no longer uses ssh. Run <code>chord-remote sign-in</code> on {name}, then pick its machine and open the project again.
+        Chord no longer uses ssh. Run <code>{SIGN_IN}</code> on {name}, or just <code>chord-remote sign-in</code> if Homebrew installed it, then pick its machine and open the project again.
       </p>
       <div class="reach-foot">
         <button
@@ -3462,10 +3469,10 @@
      rather than jump into it. The fold stays where it is while open, its
      chevron down, with the rows it holds under it. -->
 {#snippet projectBody(path: string)}
-  {const { entries, tail } = $derived(bodies.get(path) ?? NO_BODY)}
+  {const { entries, tail, held } = $derived(bodies.get(path) ?? NO_BODY)}
   {const open = $derived(opened[`more:${path}`] === true)}
   {#each entries as entry (entry.id)}
-    <div class="row-slot" animate:rowMove in:rowFade|local out:rowFade|local>
+    <div class="row-slot" animate:rowMove={held} in:rowFade|local out:rowFade|local>
       {@render entryRows(path, entry, false)}
     </div>
   {/each}
@@ -3489,7 +3496,7 @@
     </button>
     {#if open && tail.length > 0}
       {#each tail as entry (entry.id)}
-        <div class="row-slot" animate:rowMove in:rowFade|local out:rowFade|local>
+        <div class="row-slot" animate:rowMove={held} in:rowFade|local out:rowFade|local>
           {@render entryRows(path, entry, true)}
         </div>
       {/each}

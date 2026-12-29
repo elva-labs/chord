@@ -580,6 +580,8 @@ async function tap(page: Page, theme: string, mode: "ask" | "plain" | "away" | "
   const viewer = page.getByTestId("presentation-viewer");
   await expect(viewer).toBeVisible();
   if (!pages && mode !== "away") await expect(viewer.locator("img")).toBeVisible();
+  // A drag at a spot of the page does not wait for the half second after an unlock.
+  await expect(page.locator("html")).not.toHaveAttribute("data-rest");
   return viewer;
 }
 

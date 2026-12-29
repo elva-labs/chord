@@ -40,6 +40,7 @@
 
 import { windowStorage } from "$lib/windowStorage";
 import { Tween } from "svelte/motion";
+import { isDrawn } from "$lib/drawn";
 import { isMac } from "$lib/platform";
 import { theme } from "$lib/theme.svelte";
 import { compact } from "$lib/compact.svelte";
@@ -877,10 +878,11 @@ export function browserFocused() {
 }
 
 /** Whether a dialog or the palette has the keyboard. A pane never takes it
-    from one; the overlay hands it back when it goes. */
+    from one that is drawn; the overlay hands it back when it goes. */
 export function overlayHoldsKeyboard(): boolean {
   if (typeof document === "undefined") return false;
-  return document.activeElement?.closest('[aria-modal="true"]') != null;
+  const overlay = document.activeElement?.closest('[aria-modal="true"]') ?? null;
+  return overlay !== null && isDrawn(overlay);
 }
 
 /** Whether a question in a strip has the keyboard: one put in a pane

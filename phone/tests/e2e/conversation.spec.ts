@@ -545,7 +545,13 @@ for (const scheme of ["light", "dark"] as const) {
     await openConversation(page, { snapshot: { ...relaySnapshot(), state: "asking", requests: [ASKS_TO_RUN] }, history: relayHistory() }, { scheme });
     await page.clock.runFor(500);
     await expect(page.getByTestId("choice-allow")).toBeEnabled();
+    // The digits show once a keyboard is in use, and until then nothing does.
+    const digit = page.getByTestId("choice-allow").locator("[data-ask-key]");
+    await expect(digit).toBeHidden();
     await shoot(page, `ask-permission-${scheme}`);
+    await page.getByTestId("choice-allow").focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(digit).toBeVisible();
     await page.getByTestId("choice-allow").click();
     await expect(page.getByTestId("conversation-ask")).toHaveCount(0);
   });
@@ -1270,7 +1276,7 @@ for (const queued of [false, true]) {
     await reopened.clock.install({ time: NOW });
     await installFakePhone(reopened, { sessions: away, outgoing: sealed, conversations: { [RELAY]: conversation } });
     await reopened.goto("/");
-    await reopened.locator(`[data-testid="session-row"][data-token="${RELAY}"]`).click();
+    if (queued) await row(reopened, RELAY).click();
     if (!queued) {
       await expect(reopened.getByTestId("composer-field")).toHaveValue("Words that survive closing");
       await expect(reopened.getByTestId("composer-images").locator("img")).toBeVisible();
@@ -1490,7 +1496,7 @@ test("a fresh page asks for an interrupted pick before sending restored words", 
   const reopened = await context.newPage();
   await installFakePhone(reopened, { sessions: list(), outgoing, conversations: { [RELAY]: conversation } });
   await reopened.goto("/");
-  await row(reopened, RELAY).click();
+  await expect(reopened.getByTestId("conversation")).toHaveAttribute("data-token", RELAY);
   await expect(reopened.getByTestId("composer-field")).toHaveValue("Include the photo");
   await expect(reopened.getByTestId("composer-images").locator("img")).toBeVisible();
   await expect(reopened.getByTestId("attach-error")).toBeVisible();

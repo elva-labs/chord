@@ -35,6 +35,18 @@ for (const [look, height] of [
   });
 }
 
+test("says that a project has no uncommitted changes, in the changed files alone", async ({ page }) => {
+  await installFakeCore(page, { open: [PROJECT], fixture: { ...TREE_FIXTURE, status: [] } });
+  await page.goto("/");
+  const none = page.getByTestId("changes-none");
+  await expect(none).toHaveText("No uncommitted changes.");
+  await expect(none).toBeInViewport({ ratio: 1 });
+  await page.getByTestId("changes-menu").click();
+  await page.getByTestId("menu-scope-all").click();
+  await expect(rowOf(page, "github-roles")).toBeVisible();
+  await expect(none).toHaveCount(0);
+});
+
 test("cuts a long name in the middle, keeping its extension, before the change stat", async ({ page }) => {
   await open(page, "modern");
   const row = rowOf(page, `github-roles/${LONG_NAME}`);

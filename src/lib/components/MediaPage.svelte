@@ -18,6 +18,7 @@
     type Opened,
   } from "$lib/pageFrame";
   import { frameHeight, watchRoom } from "$lib/pageFit";
+  import { windowDialog } from "$lib/windowDialogs.svelte";
 
   /**
    * An HTML page the agent presented, in a frame of its own: scripts may
@@ -387,6 +388,11 @@
 
   let showing = $derived(opened !== null);
 
+  function closeOpened() {
+    opened = null;
+    frame?.focus();
+  }
+
   $effect(() => {
     if (!showing || look === undefined) return;
     const dialog = look;
@@ -394,10 +400,7 @@
     dialog.focus();
     return putAway({
       inside: () => [played],
-      close: () => {
-        opened = null;
-        frame?.focus();
-      },
+      close: closeOpened,
       control: () => frame,
     });
   });
@@ -461,6 +464,7 @@
     bind:this={look}
     aria-label={opened.name}
     tabindex="-1"
+    {@attach windowDialog(closeOpened)}
     data-testid="media-page-opened"
   >
     {#if opened.failed !== null}
