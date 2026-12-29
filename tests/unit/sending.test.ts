@@ -335,6 +335,14 @@ describe("sending a session to another machine", () => {
     expect((fake.sessionHold.mock.calls[0][1] as { takesMessages?: boolean }).takesMessages).toBe(takesMessages);
   });
 
+  it.each([true, undefined])("holds the session for what that machine says of command results: %s", async (takesCommandResults) => {
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: checks(), takesCommandResults });
+    const went = moveTo(token, "d2");
+    await settled();
+    await went;
+    expect((fake.sessionHold.mock.calls[0][1] as { takesCommandResults?: boolean }).takesCommandResults).toBe(takesCommandResults === true);
+  });
+
   it("holds it here for that machine, has it taken in, and keeps its row", async () => {
     answers = [working(false, 3), working(true), DONE];
     const went = moveTo(token, "d2");

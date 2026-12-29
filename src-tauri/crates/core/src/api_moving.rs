@@ -260,12 +260,13 @@ impl Core {
                 })
                 .map(|(id, _)| id.clone());
             if let Some(id) = run {
-                return integrated::moving::freeze(
+                return integrated::moving::freeze_for(
                     &self.integrated,
                     &id,
                     &req.claim,
                     req.now,
                     children_busy,
+                    req.takes_command_results,
                     save,
                 );
             }

@@ -183,7 +183,7 @@ test("the keyboard walks the machines and sends it, past those that cannot take 
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("Enter");
   await expect(went(page)).toBeVisible();
-  expect((await calls(page, "sessionHold"))[0]).toMatchObject(["sessionHold", HARBOR, { token, target: `id-${HOST}` }]);
+  expect((await calls(page, "sessionHold"))[0]).toMatchObject(["sessionHold", HARBOR, { token, target: `id-${HOST}`, takesCommandResults: true }]);
 });
 
 test("a machine that turns out unable keeps its place, and Enter does not send to the next one", async ({ page }) => {
