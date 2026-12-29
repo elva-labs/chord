@@ -68,7 +68,10 @@
     forkLinesOf,
     isForking,
   } from "$lib/forks.svelte";
-  import { mentionOpener } from "$lib/show.svelte";
+  import { mentionOpener, openNamed } from "$lib/show.svelte";
+  import { fileLinks, type FileLinks } from "$lib/fileLinks";
+  import { fileNamed, namesRead, readNames } from "$lib/fileNames.svelte";
+  import { fileChangeIn, stillThere } from "$lib/thread";
   import { files, setScope, showDiff, showPicture, showRangeChanges } from "$lib/files.svelte";
   import { reviewedChanges, type ReviewedChanges } from "$lib/review";
   import { unsent } from "$lib/mention";
@@ -211,6 +214,46 @@
   function toComposer() {
     view?.querySelector<HTMLTextAreaElement>("[data-testid='composer-input']")?.focus();
   }
+
+  /** The folder the session's files are listed from, which the names in
+      its answers are looked up in, and where in it the agent runs. */
+  let filesRoot = $derived(sessionRoot(session));
+  let runsIn = $derived(session.cwd ?? session.startIn ?? session.project);
+
+  // The names are read as the conversation is, and again as the pane sees
+  // the files move, though not while the agent works: what it changes is
+  // known from the pane's own list.
+  $effect(() => {
+    const root = filesRoot;
+    files.treeReads;
+    if (!active || floating || root === null || conversation.entries.length === 0) return;
+    if (conversation.current !== null && namesRead(root)) return;
+    untrack(() => void readNames(root));
+  });
+
+  /** What the turn of the run `row` did to a file, while the file still
+      holds it. */
+  async function turnChange(row: string, path: string) {
+    const run = conversation.entries.find((entry) => entry.key === row);
+    if (run?.kind !== "agent" || filesRoot === null) return null;
+    const parts = conversation.entries.flatMap((entry) => (entry.kind === "agent" && entry.turn === run.turn ? entry.parts : []));
+    const change = fileChangeIn(parts, (named) => fileNamed(named, filesRoot!, runsIn)?.path === path);
+    if (change === null) return null;
+    const content = await core().gitContent(filesRoot, path).catch(() => null);
+    return content !== null && stillThere(change, content.lines) ? change : null;
+  }
+
+  setContext<FileLinks>(fileLinks, {
+    find: (text) => (floating || filesRoot === null ? null : fileNamed(text, filesRoot, runsIn)),
+    open: (file, row, from) =>
+      void openNamed(session.key, file, () => turnChange(row, file.path), {
+        hold: () => thread?.hold(from) === true,
+        focus: () => {
+          layout.focus = "agent";
+          from.focus({ preventScroll: true });
+        },
+      }),
+  });
 
   let dock = $state<Dock | null>(null);
   let thread = $state<Thread | null>(null);
