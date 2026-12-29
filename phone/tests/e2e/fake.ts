@@ -3,7 +3,7 @@ import type { ReadHistory } from "../../src/historyParts";
 import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import type { Core, IntegratedEventBody, IntegratedHistory, IntegratedSnapshot, IntegratedImage } from "../../src/core";
-import type { MailAsk, MailOnward, MailState, AccountSettings, AccountAppearance, ConversationItem, GateState, GateView, Insets, PairingView, ScanEnd, Phone, SessionsList, Stage, Unlocked } from "../../src/phone";
+import type { MailAsk, MailOnward, MailState, AccountHints, AccountSettings, AccountAppearance, ConversationItem, GateState, GateView, Insets, PairingView, ScanEnd, Phone, SessionsList, Stage, Unlocked } from "../../src/phone";
 
 /** A session's conversation as its machine answers it: the snapshot of
     its run, or null where it runs no process until it is started again,
@@ -83,6 +83,8 @@ export interface FakePhone {
   /** Why the account service cannot be reached. */
   settingsError?: string;
   appearance?: AccountAppearance;
+  /** What the account has of the one-time hints. Never read while unset. */
+  hints?: AccountHints;
   signOutOffline?: boolean;
   stage?: Stage;
   insets?: Insets;
@@ -110,6 +112,8 @@ export interface FakePhone {
 
 /** What the page did through the fakes, read back by a spec. */
 export interface Heard {
+  /** What the account has of the one-time hints now. */
+  hints?: AccountHints;
   bars: boolean[];
   /** Whether text is selected, by an iPhone's page's last word. */
   selecting?: boolean;
@@ -509,6 +513,15 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       async outgoing(words) { if (words !== undefined) { heard.outgoing = words; return null; } requireOpen(); return heard.outgoing ?? null; },
     onAppearance: async (heard) => { appearanceListeners.add(heard); return () => { appearanceListeners.delete(heard); }; },
     async appearance() { requireOpen(); return options.appearance ?? { look: null, themes: [] }; },
+    async hints(change) {
+      requireOpen();
+      const has = options.hints;
+      if (has === undefined) return null;
+      if (change?.on !== undefined) has.on = change.on;
+      if (change?.shown !== undefined && !has.shown.includes(change.shown)) has.shown.push(change.shown);
+      heard.hints = structuredClone(has);
+      return structuredClone(has);
+    },
     async settings() {
       requireOpen();
       if (options.settingsHeld) await new Promise<void>((resolve) => held.push(resolve));
@@ -678,8 +691,8 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       page.webkit = { messageHandlers: {
         chordNotices: { postMessage(action: string) {
           if (action === "ready") {
-            (window.ChordSystem as unknown as { notices(on: boolean, id: string): void })
-              .notices(options.system?.enabled ?? true, pending ?? "");
+            (window.ChordSystem as unknown as { notices(on: boolean, id: string, asked: boolean | null): void })
+              .notices(options.system?.enabled ?? true, pending ?? "", options.system?.asked ?? null);
           } else if (action === "allow") document.body.dataset.prompt = "requested";
           else if (action === "settings") document.body.dataset.channel = "";
           else if (action === pending) pending = null;

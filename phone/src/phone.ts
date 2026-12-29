@@ -292,6 +292,18 @@ export type ScanEnd =
   /** The phone has no Google services, which the scanner needs. */
   | { ended: "no-services" };
 
+/** The one-time hints as the account has them. */
+export interface AccountHints {
+  /** The switch, null where nobody chose. */
+  on: boolean | null;
+  /** The hints that were shown, or whose feature was used, on any device. */
+  shown: string[];
+}
+export interface HintsChange {
+  on?: boolean;
+  shown?: string;
+}
+
 export interface AccountAppearance {
   look: Record<string, unknown> | null;
   themes: { name: string; fields: Record<string, unknown> }[];
@@ -374,6 +386,9 @@ export interface Phone {
   /** What `settings` last answered for this account, read on the phone. */
   keptSettings?(): Promise<AccountSettings | null>;
   appearance(): Promise<AccountAppearance>;
+  /** The account's one-time hints, once `change` is kept. Null until the
+      account's record of them has been read. */
+  hints?(change?: HintsChange): Promise<AccountHints | null>;
   onAppearance(heard: () => void): Promise<() => void>;
   rename(name: string): Promise<void>;
   gate(): Promise<GateView>;
@@ -524,6 +539,7 @@ function scopedPhone(account: number | null): Phone {
       if (event.payload === account && account === accountGeneration) heard();
     }),
     appearance: () => ask<AccountAppearance>("account_appearance", {}),
+    hints: (change) => ask<AccountHints | null>("account_hints", { change: change ?? null }),
     notifications: (save) => ask("phone_notifications",{save:save??null,event:null}),
     destination: (event) => ask("phone_notifications",{event,save:null}),
     settings: () => ask<AccountSettings>("account_settings", {}),
@@ -545,6 +561,7 @@ const tauriPhone: Phone = {
   forAccount: () => scopedPhone(accountGeneration),
   onAppearance: (heard) => scopedPhone(accountGeneration).onAppearance(heard),
   appearance: () => scopedPhone(accountGeneration).appearance(),
+  hints: (change) => scopedPhone(accountGeneration).hints!(change),
   settings: () => scopedPhone(accountGeneration).settings(),
   keptSettings: () => scopedPhone(accountGeneration).keptSettings!(),
   rename: (name) => scopedPhone(accountGeneration).rename(name),

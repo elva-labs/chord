@@ -52,6 +52,10 @@ internal fun noticeTitle(kind: String, harness: String?, place: String, about: S
 }
 
 internal fun needsPrompt(api: Int, granted: Boolean) = api >= 33 && !granted
+/** Whether the user has decided on notifications. Android tells one never asked apart from one who refused only through
+    `refused`, and not at all once it asks no more, so the app remembers that it asked. */
+internal fun wasAsked(api: Int, granted: Boolean, remembered: Boolean, refused: Boolean) =
+    !needsPrompt(api, granted) || remembered || refused
 internal fun blockedChannels(importance: (String) -> Int?) =
     channels.keys.filter { importance(it) == NotificationManager.IMPORTANCE_NONE }
 
@@ -289,9 +293,9 @@ internal class Notices(private val app: Context) {
 
     fun services() = runCatching { app.packageManager.getApplicationInfo("com.google.android.gms", 0).enabled }.getOrDefault(false)
 
-    fun state(): String {
+    fun state(asked: Boolean): String {
         channels.keys.forEach { channel(it) }
-        return JSONObject().put("problem", if (PushAddress.available) Notifications.problem else "noFcm").put("services", services()).put("enabled", eligible())
+        return JSONObject().put("problem", if (PushAddress.available) Notifications.problem else "noFcm").put("services", services()).put("enabled", eligible()).put("asked", asked)
             .put("blocked", JSONArray(blockedChannels { manager.getNotificationChannel(it)?.importance }))
             .toString()
     }
