@@ -4,7 +4,9 @@
   import Page from "./PresentedPage.svelte";
   import Document from "./PresentedDocument.svelte";
 
-  let { swipe, reason, row, file, files, online, place, step }: {
+  import type { Position } from "../place.svelte";
+  let { point, swipe, reason, row, file, files, online, place, step }: {
+    point: Position;
     swipe: Swipe; reason?: string; row: Presentation; file: Presented; files: Files; online: boolean; place: string; step: (by: number) => void;
   } = $props();
   let copy = $state.raw<Copy | null>(null);
@@ -68,13 +70,13 @@
   {#if failed}<small role="status">Couldn’t check the saved copy.</small>{/if}
   {#if file.kind === "image"}
     <div data-zoom>
-      <ZoomImage src={dataUrl(copy)} alt={file.name ?? title(row)} {step} failed={() => { copy = null; failed = true; }} />
+      <ZoomImage {point} src={dataUrl(copy)} alt={file.name ?? title(row)} {step} failed={() => { copy = null; failed = true; }} />
       {#if placeholder}<small class="loading" role="status">Loading…</small>{/if}
     </div>
   {:else if file.kind === "page"}
-    <Page html={contents(copy)} {files} id={row.id} {file} online={online && checked} {swipe} />
+    <Page {point} html={contents(copy)} {files} id={row.id} {file} online={online && checked} {swipe} />
   {:else}
-    <Document text={contents(copy)} {step} diagram={file.kind === "diagram"} {files} id={row.id} {file} online={online && checked} />
+    <Document {point} text={contents(copy)} {step} diagram={file.kind === "diagram"} {files} id={row.id} {file} online={online && checked} />
   {/if}
 {:else if !online}
   <div class="notice" role="status">

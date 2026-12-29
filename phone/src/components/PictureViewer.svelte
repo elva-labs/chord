@@ -7,7 +7,49 @@
   import { endDemo } from "../pairing.svelte";
   import { covered } from "../route.svelte";
 
-  let { src, status, close }: { src: string; status: string | null; close: () => void } = $props();
+  import { whole, MissingHistoryImage } from "$lib/historyImages";
+  import { pictureOf, UNSHOWABLE } from "../pictures";
+  import { accountPhone, phone, words } from "../phone";
+  import type { IntegratedImage } from "../core";
+  import type { Position } from "../place.svelte";
+
+  let { image, thumbnail, point, online, close }: {
+    image?: IntegratedImage; thumbnail?: string; point: Position; online: boolean; close: () => void;
+  } = $props();
+  let full = $state<string>();
+  let status = $state<string>();
+  $effect(() => {
+    if (full) return;
+    const source = image;
+    if (!source) { status = "Image unavailable."; return; }
+    const scope = accountPhone(phone());
+    const connected = online;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout>;
+    let delay = 1000;
+    status = "Loading image…";
+    async function read(image: IntegratedImage) {
+      try {
+        const part = image.picture ? await pictureOf(scope, image, true, connected, signal)
+          : thumbnail || (!connected && !image.data) ? null : await whole(image);
+        if (signal.aborted) return;
+        if (part) full = `data:${part.mediaType};base64,${part.data}`;
+        status = part || (!image.picture && thumbnail) ? undefined : "Image unavailable while offline.";
+      } catch (error) {
+        if (signal.aborted) return;
+        if (error instanceof MissingHistoryImage) status = "Gone from computer.";
+        else if (words(error) === UNSHOWABLE) status = "This image can’t be shown.";
+        else {
+          status = "Trying again…";
+          timer = setTimeout(() => void read(image), delay);
+          delay = Math.min(delay * 2, 60000);
+        }
+      }
+    }
+    void read(source);
+    return () => { controller.abort(); clearTimeout(timer); };
+  });
   let dialog: HTMLDialogElement;
 
   onMount(() => {
@@ -24,7 +66,7 @@
 
 <dialog bind:this={dialog} aria-label="Sent image" data-testid="picture-viewer"
   oncancel={(event) => { event.preventDefault(); close(); }}>
-  <ZoomImage {src} alt="Full size attachment" />
+  {#if full || thumbnail}<ZoomImage {point} src={full ?? thumbnail!} alt="Full size attachment" />{/if}
   <button aria-label="Close image" onclick={close} data-testid="close-image"><Icon name="x" size={22} /></button>
   {#if demo()}<Strip leave={endDemo} />{/if}
   {#if status}<p role="status">{status}</p>{/if}

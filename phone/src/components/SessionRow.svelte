@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { placeOf } from "../place.svelte";
   /**
    * One session in the list: its dot, its name and when it was last active
    * on the first line, and under it what the row needs to say. A row that
@@ -26,8 +27,10 @@
 
   let { session, now, pinned = false, machine, dim = false, onOpen }: Props = $props();
 
+  const page = placeOf();
   const id = $props.id();
-  let menu = $state(false);
+  const key = $derived(JSON.stringify([session.machine, session.token, pinned]));
+  const menu = $derived(page.rowMenu === key);
   let element = $state<HTMLElement | null>(null);
   let timer: ReturnType<typeof setTimeout> | null = null;
   let suppress = false;
@@ -36,7 +39,7 @@
   function down(event: PointerEvent) {
     cancel(); suppress = false;
     start = { x: event.clientX, y: event.clientY };
-    timer = setTimeout(() => { suppress = true; menu = true; }, 500);
+    timer = setTimeout(() => { suppress = true; page.rowMenu = key; }, 500);
   }
   onDestroy(cancel);
   const dot = $derived(dotOf(session, now));
@@ -58,8 +61,8 @@
   onpointermove={(event) => { if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) cancel(); }}
   onpointerup={cancel}
   onpointercancel={cancel}
-  oncontextmenu={(event) => { event.preventDefault(); cancel(); suppress = true; menu = true; }}
-  onkeydown={(event) => { if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); menu = true; } }}
+  oncontextmenu={(event) => { event.preventDefault(); cancel(); suppress = true; page.rowMenu = key; }}
+  onkeydown={(event) => { if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); page.rowMenu = key; } }}
   onclick={() => { if (suppress) { suppress = false; return; } onOpen(session); }}
 >
   <span class="dotcol"><SessionDot {dot} /></span>
@@ -83,10 +86,10 @@
   </span>
 </button>
 
-<button class="menu-action" aria-label={`Session menu for ${name}`} onclick={() => (menu = true)}>⋯</button>
+<button class="menu-action" aria-label={`Session menu for ${name}`} onclick={() => (page.rowMenu = key)}>⋯</button>
 </div>
 
-{#if menu}<SessionMenu {session} by={element} onClose={() => (menu = false)} onOpen={() => onOpen(session)} />{/if}
+{#if menu}<SessionMenu {session} by={element} onClose={() => (page.rowMenu = undefined)} onOpen={() => onOpen(session)} />{/if}
 
 <style>
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

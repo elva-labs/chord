@@ -16,7 +16,8 @@
   const away = $derived(!!unavailable(host) || !host.phoneMakeProjects);
   const folderMade = $derived(job.percent === 100 || job.kind === "startFailed");
   const failed = $derived(job.state === "failed" || job.state === "cancelled");
-  let menu = $state(false);
+  import { placeOf } from "../place.svelte";
+  const page = placeOf();
   let trusting = $state<string>();
   let busy = $state(false);
   let error = $state("");
@@ -96,7 +97,7 @@
 
 <div data-testid="project-job">
   {#if job.state === "cloning"}
-    <CloneProgress {job} {away} cancel={() => menu = true} />
+    <CloneProgress {job} {away} cancel={() => page.clone = job.id} />
   {:else if failed}
     <div class="fail">
       <p>
@@ -133,10 +134,10 @@
   <TrustProject project={job.name} agent={job.agents.find(a => a.value === job.agent)?.name ?? trusting} {computer}
     close={() => trusting = undefined} accept={() => finish("retry", true)} />
 {/if}
-{#if menu && job.state === "cloning"}
+{#if page.clone === job.id && job.state === "cloning"}
   <ChoiceSheet title="{job.name}, cloning on {computer}" testid="cancel-clone"
     choices={[{ value: "cancel", icon: "x", name: "Cancel the clone", about: job.text ? "Your message goes back to New session" : null, off: away || busy }]}
-    onClose={() => menu = false} onPick={() => finish("cancel")} />
+    onClose={() => page.clone = undefined} onPick={() => finish("cancel")} />
 {/if}
 
 <style>

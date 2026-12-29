@@ -8,7 +8,10 @@
   import { core } from "../core";
   import { dataUrl, relativeImage, type Files, type Presented } from "../presentations";
 
-  let { step, text, diagram, files, id, file, online }: {
+  import { lock } from "../gate.svelte";
+  import { Zoom, type Position } from "../place.svelte";
+  let { point, step, text, diagram, files, id, file, online }: {
+    point: Position;
     step?: (by: number) => void; text: string; diagram: boolean; files: Files; id: string; file: Presented; online: boolean;
   } = $props();
   let article: HTMLElement;
@@ -72,11 +75,47 @@
     return drawFences(article, dark, diagram ? image => standalone = image : undefined);
   });
 
+  // A diagram occupies its code block's place until it finishes drawing.
+  function pictures() {
+    return [...article.querySelectorAll("img, pre > code.language-mermaid")];
+  }
+  function enlarge(image: HTMLImageElement) {
+    point.inline = pictures().indexOf(image);
+    point.detail = new Zoom();
+    zoom = image;
+  }
+  $effect(() => {
+    const index = point.inline;
+    if (index === undefined || zoom) return;
+    const find = () => {
+      const image = pictures()[index];
+      if (image instanceof HTMLImageElement) zoom = image;
+    };
+    find();
+    const observer = new MutationObserver(find);
+    observer.observe(article, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  });
+
+  function remember(node: HTMLElement) {
+    if (diagram || !node.isConnected || !node.clientHeight) return;
+    point.y = node.scrollTop;
+    point.x = node.scrollLeft;
+  }
+  // The gate can close before the browser delivers the last scroll event.
+  $effect.pre(() => {
+    if (lock.state === "locked" && article) remember(article);
+  });
+
   function links(node: HTMLElement) {
+    if (!diagram) {
+      node.scrollTop = point.y;
+      node.scrollLeft = point.x;
+    }
     function open(event: MouseEvent) {
       if (event.target instanceof HTMLImageElement && !diagram) {
         event.preventDefault();
-        zoom = event.target;
+        enlarge(event.target);
         return;
       }
       const link = (event.target as Element).closest("a");
@@ -96,7 +135,7 @@
     function key(event: KeyboardEvent) {
       if (event.target instanceof HTMLImageElement && ["Enter"," "].includes(event.key)) {
         event.preventDefault();
-        zoom = event.target;
+        enlarge(event.target);
       }
     }
     node.addEventListener("click", open);
@@ -105,7 +144,7 @@
   }
 </script>
 
-<article bind:this={article} {@attach fromAction(links)} data-testid="presented-document" class={{ diagram, hidden: !!standalone }}>
+<article bind:this={article} onscroll={event => remember(event.currentTarget)} {@attach fromAction(links)} data-testid="presented-document" class={{ diagram, hidden: !!standalone }}>
   {#key dark}
     {#if diagram}{#key text}<pre><code class="language-mermaid">{text}</code></pre>{/key}
     {:else if html !== null}{#key html}<div>{@html html}</div>{/key}
@@ -113,11 +152,15 @@
   {/key}
 </article>
 {#if standalone}
-  <div class="zoom" data-zoom><ZoomImage src={standalone.src} alt={standalone.alt} {step} diagram /></div>
+  <div class="zoom" data-zoom><ZoomImage {point} src={standalone.src} alt={standalone.alt} {step} diagram /></div>
 {/if}
-{#if zoom}
-  <MediaScreen title={zoom.alt || "Image"} subtitle={file.name ?? ""} close={() => zoom = null}>
-    <div class="zoom" data-zoom><ZoomImage src={zoom.src} alt={zoom.alt} /></div>
+{#if point.inline !== undefined}
+  <MediaScreen title={zoom?.alt || "Image"} subtitle={file.name ?? ""} close={() => { point.inline = undefined; zoom = null; }}>
+    {#if zoom}
+      <div class="zoom" data-zoom><ZoomImage point={point.detail} src={zoom.src} alt={zoom.alt} /></div>
+    {:else}
+      <p role="status">Image unavailable.</p>
+    {/if}
   </MediaScreen>
 {/if}
 

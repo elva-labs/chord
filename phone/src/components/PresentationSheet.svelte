@@ -1,8 +1,7 @@
 <script lang="ts">
   import { fromAction } from "svelte/attachments";
   import { tick, type Snippet } from "svelte";
-  let { line, children }: { line: string; children: Snippet } = $props();
-  let folded = $state(false);
+  let { line, children, folded = $bindable(false) }: { folded?: boolean; line: string; children: Snippet } = $props();
   let activeQuestion = $state("");
   let fits = $state(false);
   function measure(line: HTMLElement) {

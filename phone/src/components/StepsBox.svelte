@@ -8,6 +8,7 @@
   import StepLine from "$lib/components/conversation/StepLine.svelte";
   import StepList from "$lib/components/conversation/StepList.svelte";
   import type { Steps } from "$lib/steps.svelte";
+  import { placeOf } from "../place.svelte";
   import { covered } from "../route.svelte";
 
   let { steps, onGone }: { steps: Steps; /** The line leaves with the focus in it. */ onGone: () => void } = $props();
@@ -20,7 +21,19 @@
     uncover();
   }
 
+  const page = placeOf();
+  let restore = page.steps;
   const open = $derived(steps.open);
+  $effect(() => {
+    if (restore && !steps.line) return;
+    if (restore && !open && !steps.asked()) {
+      restore = false;
+      steps.toggle(false);
+      return;
+    }
+    restore = false;
+    page.steps = open;
+  });
   $effect(() => {
     if (!open) return;
     uncover = untrack(() => covered(() => steps.toggle(false)));

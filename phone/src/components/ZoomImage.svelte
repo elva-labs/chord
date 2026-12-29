@@ -1,13 +1,13 @@
 <script lang="ts">
-  let { src, alt, diagram = false, failed }: {
-    diagram?: boolean; src: string; alt: string; step?: (by: number) => void; failed?: () => void;
+  import { Zoom } from "../place.svelte";
+  const local = new Zoom();
+  let { point = local, src, alt, diagram = false, failed }: {
+    point?: Zoom; diagram?: boolean; src: string; alt: string; step?: (by: number) => void; failed?: () => void;
   } = $props();
   let box: HTMLDivElement;
 
   let picture: HTMLImageElement;
-  let scale = $state(1);
-  let x = $state(0);
-  let y = $state(0);
+
   const pointers = new Map<number, PointerEvent>();
 
   function down(event: PointerEvent) {
@@ -32,6 +32,7 @@
     const before = gesture();
     pointers.set(event.pointerId, event);
     const after = gesture();
+    const { scale, x, y } = point;
     const zoom = Math.max(1, Math.min(8, scale * after.distance / before.distance));
     // Only the visible picture can be panned, excluding its letterbox.
     const { naturalWidth, naturalHeight } = picture;
@@ -41,16 +42,16 @@
       const bound = Math.max(0, (pixels * fit * zoom - viewport) / 2);
       return Math.max(-bound, Math.min(bound, value));
     };
-    x = limit(after.x + (x - before.x) * zoom / scale, naturalWidth, box.clientWidth);
-    y = limit(after.y + (y - before.y) * zoom / scale, naturalHeight, box.clientHeight);
-    scale = zoom;
+    point.x = limit(after.x + (x - before.x) * zoom / scale, naturalWidth, box.clientWidth);
+    point.y = limit(after.y + (y - before.y) * zoom / scale, naturalHeight, box.clientHeight);
+    point.scale = zoom;
   }
 
 </script>
 
-<div bind:this={box} data-scale={scale} role="group" aria-label={alt} onpointerdown={down} onpointermove={move}
+<div bind:this={box} data-scale={point.scale} role="group" aria-label={alt} onpointerdown={down} onpointermove={move}
   onlostpointercapture={(event) => pointers.delete(event.pointerId)}>
-  <img data-testid={diagram ? "presented-diagram" : undefined} bind:this={picture} {src} {alt} onerror={failed} draggable="false" style:transform={`translate(${x}px, ${y}px) scale(${scale})`} />
+  <img data-testid={diagram ? "presented-diagram" : undefined} bind:this={picture} {src} {alt} onerror={failed} draggable="false" style:transform={`translate(${point.x}px, ${point.y}px) scale(${point.scale})`} />
 </div>
 
 <style>

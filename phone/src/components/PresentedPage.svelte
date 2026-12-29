@@ -4,7 +4,9 @@
   import { pageAssets } from "../pageAssets";
   import type { Files, Presented, Swipe } from "../presentations";
 
-  let { html, files, id, file, online, swipe }: {
+  import type { Position } from "../place.svelte";
+  let { point, html, files, id, file, online, swipe }: {
+    point: Position;
     html: string; files: Files; id: string; file: Presented; online: boolean; swipe: Swipe;
   } = $props();
   let frame: HTMLIFrameElement;
@@ -36,10 +38,13 @@
     const assets = pageAssets(files, id, untrack(() => file), false,
       data => port?.postMessage(data), any => unavailable = any);
     $effect(() => assets.connect(online));
-    const receive = pageMessages(assets, swipe, () => missed = true, () => link = true);
+    const location = untrack(() => point);
+    const receive = pageMessages(assets, swipe, () => missed = true, () => link = true, location);
     const stop = startPage(frame, source, channel => {
       port = channel;
       port.onmessage = receive;
+      const { scale, x, y } = location;
+      if (scale !== 1 || x || y) port.postMessage({ restore: { scale, x, y } });
     });
     frame.removeAttribute("srcdoc");
     return () => {

@@ -41,6 +41,7 @@
   import { phone } from "./phone";
   import { clearOutboxes, followOutgoing, outgoing } from "./outbox.svelte";
   import { current, followHistory, route } from "./route.svelte";
+  import { forgetPlace, restorePlace, savePlace } from "./place.svelte";
   import { followScreen, showStrip } from "./screen.svelte";
   import { accountCopy, followSettings, forgetSettings } from "./settings.svelte";
   import { display, followSessions, following } from "./sessions.svelte";
@@ -114,6 +115,25 @@
     if (open && paired.state === "paired" && follows) {
       return untrack(() => followOutgoing(phone(), () => following.list));
     }
+  });
+  // Only a new web view needs to rebuild history. An explicit tap takes
+  // precedence, including one waiting behind the unlock prompt.
+  let started = false;
+  const device = $derived(accountCopy.data?.devices.find(d => d.current)?.id ?? null);
+  $effect.pre(() => {
+    if (sample) return;
+    if (lock.state === "no-screen-lock" || paired.state === "unpaired" || following.list?.inAccount === false) {
+      forgetPlace();
+      return;
+    }
+    if (started || !open || !follows || asking || paired.state !== "paired") return;
+    started = true;
+    // A reloaded web view can still be on the previous session's entry.
+    if (history.state?.depth || history.state?.covers) history.replaceState({ depth: 0 }, "");
+    if (!window.ChordSystem?.pendingNotice?.()) untrack(() => restorePlace(device));
+  });
+  $effect(() => {
+    if (!sample && follows && paired.state === "paired" && !asking && !notice.resolving && (open || lock.state === "locked")) savePlace(device);
   });
   $effect.pre(()=>{
     if(!sample && open && paired.state==="paired" && follows && !asking)return untrack(()=>followNotices(phone()));

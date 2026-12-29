@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { placeOf } from "../place.svelte";
+  import { untrack } from "svelte";
   import type { Talk } from "../talk.svelte";
   import type { Presentation } from "../presentations";
   import MediaScreen from "./MediaScreen.svelte";
@@ -7,6 +9,15 @@
   let { reason, talk, subtitle, online, close, open }: {
     reason?: string; talk: Talk; subtitle: string; online: boolean; close: () => void; open: (row: Presentation) => void;
   } = $props();
+  const page = placeOf();
+  let list: HTMLElement;
+  let positioned = false;
+  $effect(() => {
+    if (!positioned && rows.length) {
+      list.scrollTop = untrack(() => page.mediaTop);
+      positioned = true;
+    }
+  });
   let phase = $state("loading");
   let attempt = $state(0);
   const rows = $derived(talk.media ?? (!online ? talk.presentations.slice().reverse() : []));
@@ -22,7 +33,7 @@
 </script>
 
 <MediaScreen title="Media" list {subtitle} {close}>
-  <section>
+  <section bind:this={list} onscroll={event => page.mediaTop = event.currentTarget.scrollTop}>
     {#if phase === "failed"}
       <p role="alert">Couldn’t load Media. <button onclick={() => attempt++}>Try again</button></p>
     {:else if !rows.length}

@@ -1389,6 +1389,19 @@ Use **Media** in the conversation’s menu to see the latest presentations
 first. A row from another day includes the date. An older computer needs
 an update to show Media.
 
+Unlocking returns to the open file, even when the phone had to restart
+Chord. The viewer remembers the file number, reading position and zoom.
+Back returns to the conversation, or to **Media** when you opened the
+file there. A refresh of either list leaves the viewer open. When a file
+cannot be read, the viewer says so and stays open. Tapping a notification
+opens its destination instead.
+
+The phone also remembers open sheets, Settings pages and where you were
+writing a draft. It keeps identifiers and positions in the web view.
+It reads the file again from the saved copy or the computer and the draft
+from [sealed storage](#privacy). Signing out or removing the screen lock
+clears the remembered place.
+
 The phone keeps up to 64 previews in memory per open conversation,
 totalling at most 6 MiB of base64 data. Opening a file pauses background
 previews until the viewer closes. The viewer shows **Loading…** over the
@@ -1486,11 +1499,10 @@ blank and a line below the page says when something could not load.
 Pages use the browser’s own layout, SVG, canvas and event handling.
 External scripts do not load. Closing the viewer removes the frame.
 A loop or excessive memory use can freeze or stop the app. Force quit
-it if necessary. The phone remembers the last running page’s presentation
-identifier and file number while the viewer is visible. Hiding or
-closing the viewer clears that record. Returning to the page restores
-it. If the app stops while the record is present, the same page opens
-with scripts off. Choose **Run scripts** to
+it if necessary. A separate record marks a page running scripts while
+it is visible. Hiding or closing the viewer clears that mark. If the app
+stops with the mark in place, the page opens with scripts off.
+Choose **Run scripts** to
 try again. With scripts off the page shows only static markup, without
 folder files or the viewer’s zoom gestures. [Privacy](#privacy) describes
 what scripts can access.

@@ -1270,7 +1270,7 @@ for (const queued of [false, true]) {
     await reopened.clock.install({ time: NOW });
     await installFakePhone(reopened, { sessions: away, outgoing: sealed, conversations: { [RELAY]: conversation } });
     await reopened.goto("/");
-    await reopened.locator(`[data-testid="session-row"][data-token="${RELAY}"]`).click();
+    if (queued) await row(reopened, RELAY).click();
     if (!queued) {
       await expect(reopened.getByTestId("composer-field")).toHaveValue("Words that survive closing");
       await expect(reopened.getByTestId("composer-images").locator("img")).toBeVisible();
@@ -1490,7 +1490,7 @@ test("a fresh page asks for an interrupted pick before sending restored words", 
   const reopened = await context.newPage();
   await installFakePhone(reopened, { sessions: list(), outgoing, conversations: { [RELAY]: conversation } });
   await reopened.goto("/");
-  await row(reopened, RELAY).click();
+  await expect(reopened.getByTestId("conversation")).toHaveAttribute("data-token", RELAY);
   await expect(reopened.getByTestId("composer-field")).toHaveValue("Include the photo");
   await expect(reopened.getByTestId("composer-images").locator("img")).toBeVisible();
   await expect(reopened.getByTestId("attach-error")).toBeVisible();

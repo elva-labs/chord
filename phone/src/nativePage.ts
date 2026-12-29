@@ -1,6 +1,7 @@
 import { withPagePrelude } from "$lib/pagePrelude";
 import paint from "./pagePaint.js?raw";
 import policy from "../src-tauri/src/page-policy.txt?raw";
+import type { Position } from "./place.svelte";
 import type { Swipe } from "./presentations";
 
 // Wry maps this scheme to a loopback-shaped host on Android. No
@@ -56,7 +57,7 @@ type Assets = { ask(url: string, sheet: string): void };
 
 /** No page message is a command. The only possible file reads go through
     the current presentation's resource budget. Layout stays in the page. */
-export function pageMessages(assets: Assets, swipe: Swipe, miss: () => void, link: () => void = () => {}) {
+export function pageMessages(assets: Assets, swipe: Swipe, miss: () => void, link: () => void = () => {}, position?: Position) {
   let at = performance.now(), available = 240, requests = 0;
   return ({data}: MessageEvent) => {
     const now = performance.now();
@@ -64,6 +65,16 @@ export function pageMessages(assets: Assets, swipe: Swipe, miss: () => void, lin
     at = now;
     if (available < 1 || !data || typeof data !== "object") return;
     available--;
+    if (position && data.position) {
+      const { x, y, scale } = data.position;
+      if (Number.isFinite(x) && Number.isFinite(y) && Math.abs(x) <= 1e8 && Math.abs(y) <= 1e8 &&
+          Number.isFinite(scale) && scale >= 1 && scale <= 8) {
+        position.x = Math.round(x);
+        position.y = Math.round(y);
+        position.scale = scale;
+      }
+      return;
+    }
     if (data.link === true) return link();
     if (data.miss === true) return miss();
     if (typeof data.url === "string" && typeof data.sheet === "string") {
