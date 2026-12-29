@@ -50,6 +50,11 @@ body {
   user-select: text;
 }
 
+/* rest.ts sets it for the moment after an answer or an unlock. */
+:root[data-rest] body * { pointer-events: none !important; }
+:root[data-rest="answer"] body :is(.conversation, dialog) > header,
+:root[data-rest="answer"] body :is(.conversation, dialog) > header * { pointer-events: auto !important; }
+
 :root[data-background] .sessions,
 :root[data-background] .settings {
   background: linear-gradient(var(--tint-side), var(--tint-side)), var(--tint-backdrop);
@@ -98,4 +103,9 @@ body {
    iPhone its edge is a hairline of the background's own line over a drop. */
 :root[data-platform="iphone"][data-background][data-cards] {
   --card-cast: 0 0 0 0.5px var(--tint-line-strong), 0 2px 8px rgb(0 0 0 / 0.08);
+}
+
+/* The digit that picks an answer, shown only while a keyboard is connected. */
+:root:not([data-keys]) [data-ask-key] {
+  display: none;
 }

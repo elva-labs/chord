@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { MachineList, MachineRow, ProjectInfo } from "$lib/core";
-import { ALL, HERE, machineGroups, needs } from "$lib/machineGroups";
+import { ALL, HERE, machineGroups, machineStatus, needs } from "$lib/machineGroups";
 
 const identity = { remote: "example.org/team/map" };
 const local: ProjectInfo = { name: "map", path: "/map", identity, repository: null, isGit: true };
@@ -74,4 +74,11 @@ it("keeps an unfamiliar request in reach even without its starter", () => {
   const view = groups("a", [host]);
   expect(view.groups[1].active).toBe(true);
   expect(needs(view.groups[1].rows[0].row)).toBe(true);
+});
+
+it("says since when a machine sleeps in the system's form of the time", () => {
+  const at = new Date(2026, 11, 23, 15, 5);
+  const asleep: MachineList = { ...machine("a"), state: "asleep", lastSeen: at.getTime() / 1000 };
+  const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  expect(machineStatus(asleep, at.getTime() + 60_000)).toBe(`Asleep since ${time}`);
 });

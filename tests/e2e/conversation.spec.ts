@@ -242,6 +242,22 @@ test.describe("an integrated session", () => {
     expect(line.y + line.height).toBeLessThanOrEqual(said.y);
   });
 
+  test("counts no time as work while it waits for the user's answer", async ({ page }) => {
+    await openIntegrated(page);
+    await agent(
+      page,
+      `f.send("${H}", crypto.randomUUID(), "go"); f.startTurn("${H}");
+       const c = f.startTool("${H}", "Bash", { command: "ls" }, { kind: "command" });
+       f.ask("${H}", "Bash", { command: "ls" }, { call: c });`,
+    );
+    const head = page.getByTestId("work-line").locator(".head");
+    await expect(page.getByTestId("now")).toHaveText("Waiting for your answer");
+    await expect(head).not.toHaveClass(/running/);
+    await page.getByRole("button", { name: /Allow once/ }).click();
+    await expect(page.getByTestId("now")).toHaveText("Running ls");
+    await expect(head).toHaveClass(/running/);
+  });
+
   test("grows streaming text in place and says what the agent does meanwhile", async ({ page }) => {
     await openIntegrated(page);
     await agent(page, `f.send("${H}", crypto.randomUUID(), "go"); f.startTurn("${H}"); f.startTool("${H}", "Bash", { command: "cargo build" }, { kind: "command" });`);
@@ -700,11 +716,11 @@ test.describe("what the agent waits on the user for", () => {
       "1Allow once",
       "2Allow for this session",
       "3Don't allow",
-      "More",
       "4Always allow",
       "5Don't allow, and stop",
+      "Less",
     ]);
-    // More stays where it was, open, with the keyboard on it.
+    // Less stands in More's place at the end, with the keyboard on it.
     await expect(page.getByTestId("choice-more")).toHaveAttribute("aria-expanded", "true");
     await expect(page.getByTestId("choice-more")).toBeFocused();
     await page.getByTestId("choice-allowAlways").hover();
@@ -731,11 +747,14 @@ test.describe("what the agent waits on the user for", () => {
     await page.keyboard.press("ArrowLeft");
     await page.keyboard.press("ArrowLeft");
     await expect(page.getByTestId("choice-more")).toBeFocused();
-    // A digit of an answer behind More shows it and answers nothing, and
-    // the keyboard stays where it was.
+    await expect(page.getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled", "true");
+    // A digit of an answer behind More shows it marked, with the keyboard
+    // on the card, and answers nothing.
     await page.keyboard.press("5");
     await expect(page.getByTestId("choice-cancel")).toBeVisible();
-    await expect(page.getByTestId("choice-more")).toBeFocused();
+    await expect(page.getByTestId("choice-cancel")).toHaveClass(/marked/);
+    await expect(page.getByTestId("permission-dock")).toBeFocused();
+    await expect(page.getByTestId("choice-means")).toHaveText("Refuses this call and stops the turn. Press 5 again to take it.");
     await expect(page.getByTestId("permission-dock")).toHaveCount(1);
     expect((await calls(page)).find((call) => call.method === "answer")).toBeUndefined();
     await expect(page.getByTestId("choice-allowSession")).not.toHaveAttribute("aria-disabled", "true");
@@ -746,7 +765,7 @@ test.describe("what the agent waits on the user for", () => {
 
   // The digits: 1 Allow once, 2 Allow for this session, 3 Don't allow, and
   // behind More 4 Always allow and 5 Don't allow, and stop. A digit behind
-  // More only opens it; what follows at once answers nothing.
+  // More only brings that answer forward; what follows at once answers nothing.
   for (const [name, keys] of [
     ["4 pressed twice", async (page: Page) => (await page.keyboard.press("4"), await page.keyboard.press("4"))],
     ["4 held down", async (page: Page) => (await page.keyboard.down("4"), await page.keyboard.down("4"), await page.keyboard.up("4"))],
@@ -756,16 +775,150 @@ test.describe("what the agent waits on the user for", () => {
     test(`answers nothing for ${name} while what More shows settles`, async ({ page }) => {
       await openIntegrated(page);
       await agent(page, ASK);
+      await expect(page.getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled", "true");
       await page.getByTestId("choice-allow").focus();
       await keys(page);
       const always = page.getByTestId("choice-allowAlways");
       await expect(always).toBeVisible();
-      await expect(page.getByTestId("choice-allow")).toBeFocused();
+      await expect(page.getByTestId(name.startsWith("4") ? "choice-allowAlways" : "choice-cancel")).toHaveClass(/marked/);
+      await expect(page.getByTestId("permission-dock")).toBeFocused();
       await expect(always).not.toHaveAttribute("aria-disabled", "true");
       await expect(page.getByTestId("permission-dock")).toHaveCount(1);
       expect((await calls(page)).find((call) => call.method === "answer")).toBeUndefined();
     });
   }
+
+  test("says a number that is not there, and where no is, once a click gave the card the keyboard", async ({ page }) => {
+    await openIntegrated(page);
+    await agent(
+      page,
+      `f.send("${H}", crypto.randomUUID(), "clean"); f.startTurn("${H}");
+       const c = f.startTool("${H}", "Bash", { command: "rm -rf dist" }, { kind: "command" });
+       f.ask("${H}", "Bash", { command: "rm -rf dist" }, { call: c, always: "Bash(rm:*) in this project's uncommitted local settings" });`,
+    );
+    const dock = page.getByTestId("permission-dock");
+    await expect(dock.locator("[data-choice]")).toHaveText(["1Allow once", "3Don't allow", "More"]);
+    await expect(page.getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled", "true");
+    await page.getByTestId("permission-object").click();
+    await expect(dock).toBeFocused();
+    await expect(dock).toHaveCSS("outline-style", "solid");
+    const means = page.getByTestId("choice-means");
+    const before = (await dock.boundingBox())!;
+    await page.keyboard.press("2");
+    await expect(means).toHaveText("There is no 2 here. Don't allow is 3.");
+    // The line changes and the card stays as it was.
+    expect((await dock.boundingBox())!).toEqual(before);
+    expect((await calls(page)).find((call) => call.method === "answer")).toBeUndefined();
+    await page.keyboard.press("3");
+    await page.getByTestId("deny-words").press("Enter");
+    await expect(dock).toHaveCount(0);
+    expect((await calls(page)).find((call) => call.method === "answer")).toMatchObject({ choice: "deny" });
+  });
+
+  test("answers nothing for what is typed after a click on the card, whatever the pointer passed over", async ({ page }) => {
+    await openIntegrated(page);
+    await agent(page, ASK);
+    await agent(page, `const d = f.startTool("${H}", "Bash", { command: "ls" }, { kind: "command" }); f.ask("${H}", "Bash", { command: "ls" }, { call: d });`);
+    const dock = page.getByTestId("permission-dock");
+    const object = page.getByTestId("permission-object");
+    const first = await object.innerText();
+    const answers = async () => (await calls(page)).filter((call) => call.method === "answer").length;
+    await expect(page.getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled", "true");
+    await page.getByTestId("composer-input").fill("please wait");
+    await page.getByTestId("choice-allowSession").hover();
+    await object.click();
+    await expect(dock).toBeFocused();
+    await page.keyboard.type("no dont do that");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    await expect(dock).toBeFocused();
+    expect(await answers()).toBe(0);
+    await expect(page.getByTestId("composer-input")).toHaveValue("please wait");
+    // The next request gets the keyboard on its card too, and on no answer.
+    await page.keyboard.press("1");
+    await expect(object).not.toHaveText(first);
+    await expect(page.getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled", "true");
+    await expect(dock).toBeFocused();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    expect(await answers()).toBe(1);
+    await page.keyboard.press("Tab");
+    await expect(dock.locator(":focus")).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("composer-input")).toBeFocused();
+    await expect(dock).toHaveCount(1);
+  });
+
+  // However one request goes, the keyboard comes to the card of the next.
+  for (const [name, go, sent] of [
+    ["3, Enter, Enter from the card", async (page: Page) => {
+      await page.getByTestId("permission-object").click();
+      await page.keyboard.press("3");
+      await expect(page.getByTestId("deny-words")).toBeFocused();
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Enter");
+    }, ["deny"]],
+    ["3 from an answer and words", async (page: Page) => {
+      await page.getByTestId("choice-allow").focus();
+      await page.keyboard.press("3");
+      await expect(page.getByTestId("deny-words")).toBeFocused();
+      await page.keyboard.type("not this");
+      await page.keyboard.press("Enter");
+    }, ["deny"]],
+    ["a click on Allow once", async (page: Page) => page.getByTestId("choice-allow").click(), ["allow"]],
+    ["Enter on an answer reached by the arrows", async (page: Page) => {
+      await page.getByTestId("composer-input").press("ArrowUp");
+      await page.keyboard.press("ArrowRight");
+      await expect(page.getByTestId("choice-allowSession")).toBeFocused();
+      await page.keyboard.press("Enter");
+    }, ["allowSession"]],
+    ["the agent withdrawing it under the keyboard", async (page: Page) => {
+      await page.getByTestId("choice-allow").focus();
+      await agent(page, `f.expire("${H}", window.__first);`);
+    }, []],
+  ] as [string, (page: Page) => Promise<void>, string[]][])
+    test(`answers nothing on the next request for keys typed on after ${name}`, async ({ page }) => {
+      await openIntegrated(page);
+      await agent(page, `f.startTurn("${H}"); for (const each of ["first", "second"]) {
+        const c = f.startTool("${H}", "Bash", { command: each }, { kind: "command" });
+        const r = f.ask("${H}", "Bash", { command: each }, { call: c, session: "S" }); window.__first ??= r; }`);
+      const dock = page.getByTestId("permission-dock");
+      const allow = page.getByTestId("choice-allow");
+      const answered = async () => (await calls(page)).filter((call) => call.method === "answer").map((call) => call.choice);
+      await expect(page.getByTestId("permission-object")).toHaveText("first");
+      await expect(allow).not.toHaveAttribute("aria-disabled", "true");
+      await go(page);
+      await expect(page.getByTestId("permission-object")).toHaveText("second");
+      await expect(dock).toBeFocused();
+      await expect(allow).not.toHaveAttribute("aria-disabled", "true");
+      await page.keyboard.press("Space");
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("and one more thing");
+      await expect(dock).toBeFocused();
+      expect(await answered()).toEqual(sent);
+      await page.keyboard.press("ArrowDown");
+      await expect(allow).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(dock).toHaveCount(0);
+      expect(await answered()).toEqual([...sent, "allow"]);
+      await expect(page.getByTestId("composer-input")).toBeFocused();
+    });
+
+  test("allows nothing for Space after 3 and Esc", async ({ page }) => {
+    await openIntegrated(page);
+    await agent(page, ASK);
+    const dock = page.getByTestId("permission-dock");
+    await expect(page.getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled", "true");
+    await page.getByTestId("permission-object").click();
+    await page.keyboard.press("3");
+    await expect(page.getByTestId("deny-words")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(dock).toBeFocused();
+    await page.keyboard.press("Space");
+    await page.keyboard.press("Enter");
+    await expect(dock).toBeFocused();
+    expect((await calls(page)).find((call) => call.method === "answer")).toBeUndefined();
+  });
 
   test("takes the user's words with a denial", async ({ page }) => {
     await openIntegrated(page);
@@ -809,6 +962,7 @@ test.describe("what the agent waits on the user for", () => {
     );
     const dock = page.getByTestId("question-dock");
     await expect(dock).toContainText("Which stage?");
+    await expect(page.getByTestId("question-option").first()).not.toHaveAttribute("aria-disabled", "true");
     await page.getByTestId("question-option").first().focus();
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
@@ -1154,6 +1308,7 @@ test.describe("the composer", () => {
     await expect(input(page)).toBeFocused();
     await page.keyboard.press("ArrowUp");
     await expect(page.getByTestId("choice-allow")).toBeFocused();
+    await expect(page.getByTestId("choice-allow")).not.toHaveAttribute("aria-disabled", "true");
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("permission-dock")).toHaveCount(0);
     await expect(input(page)).toBeFocused();
@@ -3257,7 +3412,7 @@ test.describe("the keyboard, when the dock goes by itself", () => {
     await expect(page.getByTestId("step-status").last()).toHaveText("permission withdrawn");
   });
 
-  test("goes to the next ask's choices when another takes the place of the one it was on", async ({ page }) => {
+  test("goes to the next ask's card when another takes the place of the one it was on", async ({ page }) => {
     await openIntegrated(page);
     const first = await agent(
       page,
@@ -3266,15 +3421,18 @@ test.describe("the keyboard, when the dock goes by itself", () => {
     await page.getByTestId("composer-input").press("ArrowUp");
     const allow = page.getByTestId("choice-allow");
     await expect(allow).toBeFocused();
-    // Withdrawn, the next ask takes its place with the keyboard on it.
+    // Withdrawn, the next ask takes its place with the keyboard on its card.
+    const dock = page.getByTestId("permission-dock");
     await agent(page, `f.expire("${H}", "${first}");`);
     await expect(page.getByTestId("permission-dock")).toContainText("pwd");
-    await expect(allow).toBeFocused();
+    await expect(dock).toBeFocused();
     // Answered once it settles, the same.
     await expect(allow).not.toHaveAttribute("aria-disabled", "true");
-    await page.keyboard.press("Enter");
-    await expect(page.getByTestId("permission-dock")).toContainText("date");
+    await page.keyboard.press("ArrowDown");
     await expect(allow).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(dock).toContainText("date");
+    await expect(dock).toBeFocused();
   });
 });
 
@@ -4199,6 +4357,7 @@ test.describe("the conversation's width", () => {
        f.tool("${H}", "mcp__chord__start", { prompt: "x" }, "Started session session-1 in demo. It has the prompt. Call wait to hear how it goes.", { kind: "mcp" });
        f.question("${H}", [{ header: "Stage", question: "Which stage?", options: [{ label: "dev", description: "shared" }], multiple: false }]);`,
     );
+    await expect(page.getByTestId("question-option").first()).not.toHaveAttribute("aria-disabled", "true");
     await page.getByTestId("question-option").first().focus();
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("asked")).toBeVisible();
@@ -4325,4 +4484,19 @@ test("says above the next message that Claude Code started again to compact wher
   const made = await calls(page);
   expect(made.filter((call) => call.method === "stop")).toEqual([{ method: "stop", id: H }]);
   expect(made.filter((call) => call.method === "send").at(-1)).toMatchObject({ id: "int-2", text: "next" });
+});
+
+test("the zoom shortcuts do nothing and say nothing with a conversation on screen", async ({ page }) => {
+  await openIntegrated(page);
+  const readout = page.getByTestId("flash-readout");
+  await readout.evaluate((el) => {
+    const said: string[] = [];
+    (window as unknown as { __said: string[] }).__said = said;
+    new MutationObserver(() => said.push(el.textContent ?? "")).observe(el, { childList: true, characterData: true, subtree: true });
+  });
+  for (const key of ["=", "-", "0"]) await page.keyboard.press(`ControlOrMeta+${key}`);
+  // A word that does come is the only one there was.
+  await page.keyboard.press("ControlOrMeta+.");
+  await expect(readout).toHaveText("Nothing else needs you");
+  expect(await page.evaluate(() => (window as unknown as { __said: string[] }).__said)).toEqual(["Nothing else needs you"]);
 });

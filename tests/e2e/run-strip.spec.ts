@@ -46,6 +46,10 @@ test("the strip and the lead's row name the step as the run moves", async ({ pag
   await tell(page, own, { plan: true, changed: true, gates: [approved, { ...change, atLimit: true, asks: 3 }] });
   await expect(page.getByTestId("gate-line-why")).toHaveText("Reviewer asked for changes 3 times");
   await expect(row).toHaveText("Waits for you");
+  // Its dot says so too, as a ring, while it works as well.
+  const dot = page.getByTestId("session-row").filter({ has: row }).locator(".dot");
+  await expect(dot).toHaveClass(/permission/);
+  await expect(dot).toHaveAttribute("title", "waits for you");
   await page.getByTestId("run-waive").click();
   await expect(page.getByTestId("gate-waive-why")).toBeFocused();
   await page.keyboard.press("Escape");
@@ -66,6 +70,17 @@ test("the strip and the lead's row name the step as the run moves", async ({ pag
   await page.getByTestId("run-plan-open").click();
   await expect(page.getByTestId("run-plan")).toContainText("Rotate the refresh tokens.");
   await page.keyboard.press("Escape");
+  await expect(page.getByTestId("run-plan-open")).toBeFocused();
+
+  // The sheet holds the window: no shortcut acts behind it, and close closes it.
+  await page.getByTestId("run-plan-open").click();
+  await expect(page.getByTestId("run-plan")).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+f");
+  await page.keyboard.press("ControlOrMeta+\\");
+  await expect(page.getByTestId("conversation-find-bar")).toHaveCount(0);
+  await expect(page.locator("section[data-pane='changes']")).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+w");
+  await expect(page.getByTestId("run-plan")).toHaveCount(0);
   await expect(page.getByTestId("run-plan-open")).toBeFocused();
 
   await tell(page, own, { plan: true, changed: true, gates: [approved, { ...change, standing: "approved" }] });

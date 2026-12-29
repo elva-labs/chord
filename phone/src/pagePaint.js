@@ -1,5 +1,5 @@
 // Runs before the presented document. The port carries only requests
-// for files and swipe distances. The phone validates both independently.
+// for files, swipe distances and numeric reading positions.
 (() => {
   // A browser can ask this policy about a javascript: navigation too, by
   // the sink "Location href". Refused, none runs in a frame's empty document.
@@ -184,6 +184,12 @@
   }).observe(document, {subtree:true, childList:true, attributes:true, attributeFilter:["style","src","href","rel","srcset","poster"]});
   port1.onmessage = event => {
     const data = readData(event);
+    if (data.restore) {
+      restore = data.restore;
+      zoom = restore.scale;
+      remeasure();
+      return;
+    }
     if (data.resolved) {
       paths.set(JSON.stringify([data.url,data.sheet]),data.resolved);
       if (!files.has(data.resolved)) return;
@@ -202,6 +208,22 @@
   });
   addEventListener("DOMContentLoaded", remeasure);
   addEventListener("load", remeasure);
+  let restore;
+  let reporting = false;
+  function tell() {
+    if (!restore) send({position:{x:scrollX,y:scrollY,scale:zoom}});
+  }
+  // A frame's scroll and pinch events make one message.
+  function report() {
+    if (reporting) return;
+    reporting = true;
+    requestAnimationFrame(() => { reporting = false; tell(); });
+  }
+  document.addEventListener("visibilitychange", () => { if (document.hidden) tell(); });
+  addEventListener("scroll", report);
+  for (const event of ["pointerdown","touchstart","wheel","keydown"]) {
+    addEventListener(event, () => { restore = null; }, {passive:true});
+  }
   let fit = 1, zoom = 1, width, offset = 0;
   function measure() {
     if (!document.body || !innerWidth) return;
@@ -218,7 +240,10 @@
     offset = zoom === 1 && fit < 1 ? Math.max(0,room * 0.45) : 0;
     if (offset) root.style.translate = "0 "+offset/fit+"px";
     root.style.touchAction = zoom > 1 ? "pan-x pan-y" : "pan-y";
-    if (scrollX !== x || scrollY !== y) scrollTo(x,y);
+    if (restore) {
+      scrollTo(restore.x, restore.y);
+      if (Math.abs(scrollX-restore.x) < 1 && Math.abs(scrollY-restore.y) < 1) restore = null;
+    } else if (scrollX !== x || scrollY !== y) scrollTo(x,y);
   }
   let pending = false;
   function remeasure() {
@@ -227,7 +252,7 @@
   }
   document.fonts.addEventListener("loadingdone", remeasure);
   addEventListener("load", e => { if (e.target instanceof HTMLImageElement) remeasure(); },true);
-  addEventListener("resize", () => { zoom = 1; measure(); });
+  addEventListener("resize", () => { zoom = restore?.scale ?? 1; measure(); report(); });
   let swipe, pinch;
   // The frame itself moves during a drag, so client coordinates would
   // count its movement a second time.
@@ -272,6 +297,7 @@
     document.documentElement.style.zoom = String(fit*zoom);
     document.documentElement.style.touchAction = zoom > 1 ? "pan-x pan-y" : "pan-y";
     scrollTo(x,y);
+    report();
     pinch = next;
   },{passive:false});
   addEventListener("touchcancel", cancel);

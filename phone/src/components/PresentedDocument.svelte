@@ -2,13 +2,18 @@
   import { fromAction } from "svelte/attachments";
   import ZoomImage from "./ZoomImage.svelte";
   import MediaScreen from "./MediaScreen.svelte";
+  import { painted } from "../painted";
   import { drawFences } from "../drawFences";
   import { drawDocument, type ProjectImage } from "$lib/markdown";
   import { resolvedTheme } from "$lib/themePaint.svelte";
   import { core } from "../core";
   import { dataUrl, relativeImage, type Files, type Presented } from "../presentations";
 
-  let { step, text, diagram, files, id, file, online }: {
+  import { beforeLock, Zoom, type Position } from "../place.svelte";
+  let { reached, point, step, text, diagram, files, id, file, online }: {
+    /** How far the document has come: shown is with its pictures. */
+    reached: (state: "opening" | "waiting" | "shown") => void;
+    point: Position;
     step?: (by: number) => void; text: string; diagram: boolean; files: Files; id: string; file: Presented; online: boolean;
   } = $props();
   let article: HTMLElement;
@@ -43,21 +48,30 @@
 
     // Display cache hits while other images are still being checked.
     let frame: number | undefined;
+    const reads: Promise<void>[] = [];
 
     for (const [path, names] of paths) {
-      void files.open(id, file, online, controller.signal, copy => {
+      reads.push(files.open(id, file, online, controller.signal, copy => {
         const size = atob(copy.data).length;
         const total = state.bytes - (images.get(names[0])?.size ?? 0) + size;
         if (total > 16 * 1024 * 1024) return;
         state.bytes = total;
         const image = { src: dataUrl(copy), size };
         for (const name of names) images.set(name, image);
+        // On disk before the picture is drawn.
+        reached("opening");
+        arriving = true;
         frame ??= requestAnimationFrame(() => {
           frame = undefined;
+          arriving = false;
           loaded = render(source, images).html;
         });
-      }, false, path).catch(() => { /* Keep the image’s alt text on refusal. */ });
+      }, false, path).then(() => {}, () => { /* Keep the image’s alt text on refusal. */ }));
     }
+    read = arriving = false;
+    void Promise.all(reads).then(() => new Promise(requestAnimationFrame)).then(() => {
+      if (!controller.signal.aborted) read = true;
+    });
     return () => {
       controller.abort();
       if (frame !== undefined) cancelAnimationFrame(frame);
@@ -68,15 +82,62 @@
     void html;
     void text;
     standalone = null;
+    fenced = false;
     article.querySelectorAll("img").forEach(img => { img.tabIndex = 0; img.setAttribute("role", "button"); });
-    return drawFences(article, dark, diagram ? image => standalone = image : undefined);
+    return drawFences(article, dark, diagram ? image => standalone = image : undefined, () => fenced = true);
   });
 
+  // A picture or a diagram in it can still end the page once the text shows.
+  let read = $state(false);
+  let fenced = $state(false);
+  /** A picture has come and is not in the text yet. */
+  let arriving = $state(false);
+  $effect(() => {
+    if (diagram && standalone) return;
+    // The text shows while a picture has yet to arrive, and there is
+    // nothing left on the phone that could end the page.
+    if (fenced && !arriving) return painted([...article.querySelectorAll("img")], () => reached(read ? "shown" : "waiting"));
+  });
+
+  // A diagram occupies its code block's place until it finishes drawing.
+  function pictures() {
+    return [...article.querySelectorAll("img, pre > code.language-mermaid")];
+  }
+  function enlarge(image: HTMLImageElement) {
+    point.inline = pictures().indexOf(image);
+    point.detail = new Zoom();
+    zoom = image;
+  }
+  $effect(() => {
+    const index = point.inline;
+    if (index === undefined || zoom) return;
+    const find = () => {
+      const image = pictures()[index];
+      if (image instanceof HTMLImageElement) zoom = image;
+    };
+    find();
+    const observer = new MutationObserver(find);
+    observer.observe(article, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  });
+
+  function remember(node: HTMLElement) {
+    if (diagram || !node.isConnected || !node.clientHeight) return;
+    point.y = node.scrollTop;
+    point.x = node.scrollLeft;
+  }
+  // The gate can close before the browser delivers the last scroll event.
+  $effect(() => beforeLock(() => remember(article)));
+
   function links(node: HTMLElement) {
+    if (!diagram) {
+      node.scrollTop = point.y;
+      node.scrollLeft = point.x;
+    }
     function open(event: MouseEvent) {
       if (event.target instanceof HTMLImageElement && !diagram) {
         event.preventDefault();
-        zoom = event.target;
+        enlarge(event.target);
         return;
       }
       const link = (event.target as Element).closest("a");
@@ -96,7 +157,7 @@
     function key(event: KeyboardEvent) {
       if (event.target instanceof HTMLImageElement && ["Enter"," "].includes(event.key)) {
         event.preventDefault();
-        zoom = event.target;
+        enlarge(event.target);
       }
     }
     node.addEventListener("click", open);
@@ -105,7 +166,7 @@
   }
 </script>
 
-<article bind:this={article} {@attach fromAction(links)} data-testid="presented-document" class={{ diagram, hidden: !!standalone }}>
+<article bind:this={article} onscroll={event => remember(event.currentTarget)} {@attach fromAction(links)} data-testid="presented-document" class={{ diagram, hidden: !!standalone }}>
   {#key dark}
     {#if diagram}{#key text}<pre><code class="language-mermaid">{text}</code></pre>{/key}
     {:else if html !== null}{#key html}<div>{@html html}</div>{/key}
@@ -113,11 +174,15 @@
   {/key}
 </article>
 {#if standalone}
-  <div class="zoom" data-zoom><ZoomImage src={standalone.src} alt={standalone.alt} {step} diagram /></div>
+  <div class="zoom" data-zoom><ZoomImage {point} src={standalone.src} alt={standalone.alt} shown={() => reached("shown")} {step} diagram /></div>
 {/if}
-{#if zoom}
-  <MediaScreen title={zoom.alt || "Image"} subtitle={file.name ?? ""} close={() => zoom = null}>
-    <div class="zoom" data-zoom><ZoomImage src={zoom.src} alt={zoom.alt} /></div>
+{#if point.inline !== undefined}
+  <MediaScreen title={zoom?.alt || "Image"} subtitle={file.name ?? ""} close={() => { point.inline = undefined; zoom = null; }}>
+    {#if zoom}
+      <div class="zoom" data-zoom><ZoomImage point={point.detail} src={zoom.src} alt={zoom.alt} /></div>
+    {:else}
+      <p role="status">Image unavailable.</p>
+    {/if}
   </MediaScreen>
 {/if}
 

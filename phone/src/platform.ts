@@ -104,3 +104,29 @@ export function stampPlatform() {
   const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
   if (viewport) viewport.content += ", maximum-scale=1, user-scalable=no";
 }
+
+/**
+ * Stamps `data-keys` on `<html>` once a connected keyboard is in use, which
+ * is when the answers of a request show the digit that picks them. Neither
+ * system tells a page of its keyboard, but the one on the screen types only
+ * into a field, so a key pressed anywhere else is a real one. It is
+ * forgotten while the app is away, never under a finger. Returns the way to
+ * stop.
+ */
+export function followKeys(): () => void {
+  const root = document.documentElement;
+  const pressed = (e: KeyboardEvent) => {
+    if (e.target instanceof Element && e.target.closest("input, textarea, [contenteditable]") !== null) return;
+    root.dataset.keys = "";
+  };
+  const away = () => {
+    if (document.visibilityState === "hidden") delete root.dataset.keys;
+  };
+  window.addEventListener("keydown", pressed, true);
+  document.addEventListener("visibilitychange", away);
+  return () => {
+    window.removeEventListener("keydown", pressed, true);
+    document.removeEventListener("visibilitychange", away);
+    delete root.dataset.keys;
+  };
+}

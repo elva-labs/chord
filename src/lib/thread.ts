@@ -212,16 +212,59 @@ export function startsSession(call: ToolCall): boolean {
   return call.tool === "mcp" && call.done && !call.error && STARTED.test(`${call.result ?? ""} `);
 }
 
+/** A time the agent waited on the user: from when it asked, null where that
+    was not heard, to when it had its answer, while one is still due without
+    an end. `joined` is when the window first heard of one it did not hear
+    asked. */
+export interface Wait {
+  at: number | null;
+  joined?: number;
+  until?: number;
+}
+
+/** When a wait the window did not hear begin is taken to have begun, for a
+    stretch of work: at the last the window knows of the work before it
+    joined, where the stretch still ran then. Any other stretch waited only
+    from when the window joined, if at all. */
+function unheard({ joined = Infinity }: Wait, parts: (ToolCall | TextPart)[], to: number): number {
+  if (to <= joined) return joined;
+  const known = parts.filter((part) => part.at <= joined);
+  if (known.length === 0) return joined;
+  return Math.max(...known.map((part) => (part.done && part.until <= joined ? part.until : part.at)));
+}
+
+/** How much of a stretch of work the waits cover, each moment counted once. */
+function waited(waits: Wait[], parts: (ToolCall | TextPart)[], from: number, to: number): number {
+  let covered = 0;
+  let reached = from;
+  const spans = waits
+    .map((wait) => ({ at: wait.at ?? unheard(wait, parts, to), until: wait.until ?? to }))
+    .sort((a, b) => a.at - b.at);
+  for (const { at, until } of spans) {
+    const start = Math.max(at, reached);
+    const end = Math.min(until, to);
+    if (end <= start) continue;
+    covered += end - start;
+    reached = end;
+  }
+  return covered;
+}
+
 /** A stretch of work in one line: how long, and what came of it. While it
-    runs, how long so far. Work done in a review says it reviewed. */
+    runs, how long so far. The time it waited for the user's answers is no
+    work, so the count stands still while one is due. Work done in a review
+    says it reviewed. */
 export function workSummary(
   parts: (ToolCall | TextPart)[],
   now: number,
   review = false,
-): { running: boolean; head: string; detail: string } {
+  waits: Wait[] = [],
+): { running: boolean; waiting: boolean; head: string; detail: string } {
   const running = parts.some((part) => !part.done);
   const from = Math.min(...parts.map((part) => part.at));
   const to = running ? now : Math.max(...parts.map((part) => part.until));
+  const waiting = running && waits.some((wait) => wait.until === undefined);
+  const worked = to - from - waited(waits, parts, from, to);
   const files = new Set<string>();
   let commands = 0;
   let reads = 0;
@@ -277,11 +320,11 @@ export function workSummary(
   const head = thought
     ? running
       ? "Thinking"
-      : `Thought for ${span(to - from)}`
+      : `Thought for ${span(worked)}`
     : running
-      ? `${review ? "Reviewing" : "Working"} for ${span(to - from)}`
-      : `${review ? "Reviewed" : "Worked"} for ${span(to - from)}`;
-  return { running, head, detail: said.join(", ") };
+      ? `${review ? "Reviewing" : "Working"} for ${span(worked)}`
+      : `${review ? "Reviewed" : "Worked"} for ${span(worked)}`;
+  return { running, waiting, head, detail: said.join(", ") };
 }
 
 /** The path a tool's input names: a field of its own, or the first of the
@@ -1062,6 +1105,17 @@ export function choiceLabel(offer: PermissionOffer): string {
       return "Don't allow, and stop";
   }
 }
+
+/** The digit of each kind of answer, the same in every request, whatever
+    else the request offers. One it does not offer leaves a gap, so no
+    digit means yes in one request and no in another. */
+export const ANSWER_KEY: Record<PermissionChoice, number> = {
+  allow: 1,
+  allowSession: 2,
+  deny: 3,
+  allowAlways: 4,
+  cancel: 5,
+};
 
 /** What a choice does and keeps, in a sentence. */
 export function choiceMeans(offer: PermissionOffer): string {

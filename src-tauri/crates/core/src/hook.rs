@@ -51,6 +51,23 @@ pub(crate) fn lock_state() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// A trust edit checks the folder without holding the shared state lock.
+/// Only proceed if the lock is immediately available after the check.
+/// Waiting behind another writer invalidates the check.
+pub(crate) fn checked_state(
+    check: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<MutexGuard<'static, ()>, String> {
+    use std::sync::TryLockError;
+    loop {
+        check()?;
+        match STATE.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(TryLockError::Poisoned(err)) => return Ok(err.into_inner()),
+            Err(TryLockError::WouldBlock) => drop(lock_state()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HookStatus {
@@ -1083,7 +1100,15 @@ pub(crate) fn update_settings(
     path: &Path,
     change: impl FnOnce(&mut Map<String, Value>) -> Result<bool, String>,
 ) -> Result<(), String> {
-    let _state = lock_state();
+    update_checked(path, &mut || Ok(()), change)
+}
+
+pub(crate) fn update_checked(
+    path: &Path,
+    check: &mut dyn FnMut() -> Result<(), String>,
+    change: impl FnOnce(&mut Map<String, Value>) -> Result<bool, String>,
+) -> Result<(), String> {
+    let _state = checked_state(check)?;
     #[cfg(test)]
     tests::STATE_CHANGES.with(|changes| changes.set(changes.get() + 1));
     let mut settings = read_for_writing(path)?;
@@ -1221,8 +1246,16 @@ pub(crate) fn edit_toml(
     path: &Path,
     change: impl Fn(&mut toml_edit::DocumentMut) -> Result<bool, String>,
 ) -> Result<(), String> {
-    let _state = lock_state();
+    edit_checked_toml(path, &mut || Ok(()), change)
+}
+
+pub(crate) fn edit_checked_toml(
+    path: &Path,
+    check: &mut dyn FnMut() -> Result<(), String>,
+    change: impl Fn(&mut toml_edit::DocumentMut) -> Result<bool, String>,
+) -> Result<(), String> {
     for _ in 0..2 {
+        let _state = checked_state(check)?;
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),

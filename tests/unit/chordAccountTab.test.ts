@@ -443,7 +443,6 @@ describe("phones", () => {
     expect(screen.getByTestId("phone-qr")).toBeInTheDocument();
     expect(screen.getByTestId("phone-after")).toBeInTheDocument();
 
-    render(ChordAccountTab);
     adoptOverview(signedIn({ phone: phone() }));
     await waitFor(() => expect(screen.getByTestId("phone-digits")).toHaveTextContent("482 913"));
     expect(screen.queryByTestId("phone-row")).toBeNull();

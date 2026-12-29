@@ -266,20 +266,32 @@ While the palette is up it has the keyboard and no other shortcut reaches past
 it, except that Settings opened from the app's menu puts the palette away
 first.
 
-While a dialog, or an agent's question over the window, is up, neither
-shortcut opens a palette and <kbd>Cmd</kbd><kbd>.</kbd> does nothing, so the keyboard stays
-where the dialog has it. A new shell, a new untitled file and the shortcut to
-the status bar do nothing either while a dialog or a question in a strip
-holds the keyboard.
+While a dialog, the settings among them, or an agent's question over the
+window is up, no shortcut acts on what is behind it, so the keyboard stays
+where the dialog has it. Only the shortcuts that close what is in front, open
+the settings and change the theme still do something, and the settings open
+only over an agent's question, not under another dialog. The path asked for
+before a new file is saved keeps the shortcuts in the same way while it has the
+keyboard. A new shell, a new untitled file and the shortcut to the status bar
+do nothing either while a question in a strip holds the keyboard.
 Answering the question gives the keyboard back to
 the pane that has the focus.
+
+A plan or a review's record opened from a team's run belongs to its
+conversation. When another session comes to the front it goes out of sight with
+the conversation and holds nothing, and it is there again, with the keyboard,
+when that conversation comes back.
 
 ## Closing what is in front
 
 <kbd>Cmd</kbd><kbd>W</kbd> closes what is in front, wherever the keyboard is,
 and never more than that. It closes the first of these that holds:
 
-- the palette, or a dialog that holds the keyboard, as Escape does;
+- the palette;
+- the dialog in front, as Escape or its Cancel does, the one on top first where
+  one stands over another. An agent's question over the window is answered no,
+  once it takes an answer. A dialog that cannot be left yet, such as the
+  account key that waits to be saved, stays, and nothing behind it closes;
 - nothing, while a question in a strip holds the keyboard: a second press
   neither answers it nor reaches past it;
 - the shell in front, while the terminal panel has the keyboard;
@@ -520,7 +532,20 @@ is.
 The dock's choices are one stop for the keyboard. The arrow keys move
 between them, <kbd>Home</kbd> and <kbd>End</kbd> jump, <kbd>Enter</kbd> or a
 digit picks one, and the first is the choice that allows the call once and
-remembers nothing. The dock never takes the keyboard by itself, so nothing
+remembers nothing. The digits are the same in every request: <kbd>1</kbd>
+allow once, <kbd>2</kbd> for this session, <kbd>3</kbd> don't allow,
+<kbd>4</kbd> always and <kbd>5</kbd> don't allow, and stop. One that is not
+offered answers nothing and says which digit refuses, and <kbd>4</kbd> and
+<kbd>5</kbd>, where they stand behind More, take a second press. The keyboard
+is on an answer only where the arrows or <kbd>Tab</kbd> took it, the
+<kbd>↑</kbd> that reaches the dock from the composer among them. In every
+other case it is on the card itself: after a click on the card or on an
+answer, a question's too, after the first press of <kbd>4</kbd> or
+<kbd>5</kbd>, after <kbd>Esc</kbd> from the words of a denial, and when a
+request takes the place of another. The digits count from there, while
+<kbd>Enter</kbd> and <kbd>Space</kbd> answer nothing. One arrow goes from the
+card to its first answer, and what the pointer passed over never decides
+which one that is. The dock never takes the keyboard by itself, so nothing
 typed for something else answers it, and its digits answer only while it has
 the keyboard: the composer says Up reaches it, and a lone digit sent from the
 composer while it waits goes as a message only on a second Enter. With a
@@ -530,22 +555,27 @@ digit as the message it is, and the line under the composer says the
 question will close. A question's options move the same
 way; where one pick answers the question, picking it answers. A denial that
 asks for words takes them in a field where <kbd>Enter</kbd> denies and
-<kbd>Esc</kbd> goes back to the choices. Once an answer is on its way the
-keyboard goes to the next request, or back to the composer, and so it does
+<kbd>Esc</kbd> goes back to the card. Once an answer is on its way, a refusal
+with or without words among them, the keyboard goes to the card, and from
+there to the card of the next request or back to the composer, and so it does
 when the request with the keyboard goes by itself: a question that settles
 itself, or a permission the agent withdraws. A request of a session this one
 started is answered with the same keys, its Open a stop of its own before
 the choices; a terminal session's ask has one choice, Open, which
 <kbd>Enter</kbd> takes to that session with its terminal focused. While the
 keyboard is in the dock the request it is on stays there whatever arrives,
-and a request that takes the place of another, or comes just after the dock
-emptied, takes no key or click for half a second, so a key pressed for the
-one before never answers it. Once an answer is sent its choices stay
-reachable, faded, until the agent takes it, so the keyboard stays in the
+and a request takes no key or click for half a second after it comes on
+screen, by itself or with its session, so a key pressed as it appears never
+answers it. Once an answer is sent its choices stay
+in place, faded, until the agent takes it, and the keyboard stays in the
 dock until then and passes on to the next request or the composer when the
 request goes. <kbd>Esc</kbd> in the dock gives the keyboard back to the
-composer, as from the thread, and answers nothing. The model's menu
-opens from its button and is walked with the arrows, <kbd>Enter</kbd>
+composer, as from the thread, and answers nothing. In an ask that stands
+over the window it gives the keyboard back to where it was before. An answer
+there gives the keyboard back to the pane in use. When such an ask goes by
+itself with the keyboard in it, the card of the ask that takes its place gets
+the keyboard, or the pane in use where none does. The
+model's menu opens from its button and is walked with the arrows, <kbd>Enter</kbd>
 picking and <kbd>Esc</kbd> closing it. The choice under the pointer takes
 the keyboard, so the pointer and the arrows move one mark, and the keyboard
 going anywhere else, by a shortcut or a press, puts the menu away and stays

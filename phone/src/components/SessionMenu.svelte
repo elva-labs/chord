@@ -83,7 +83,6 @@
     </button>
   {/if}
   {#if shown.running}<hr /><button class="danger" disabled={busy} data-testid="menu-stop" onclick={() => void act("integrated_interrupt")}>Stop</button>{/if}
-  {#if !top}<button disabled>Fork <small>On the desktop</small></button>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
 </div>
 </div>

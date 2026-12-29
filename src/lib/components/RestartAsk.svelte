@@ -14,6 +14,7 @@
   import { machines } from "$lib/machines.svelte";
   import { answerRestart, restartQuestion } from "$lib/reconnect.svelte";
   import { tabWithin } from "$lib/tabStops";
+  import { windowDialog } from "$lib/windowDialogs.svelte";
 
   let host = $derived(machines.asking);
   let asked = $derived(host === null ? null : restartQuestion(host));
@@ -43,13 +44,17 @@
     if (event.key !== "Escape") return;
     event.preventDefault();
     event.stopPropagation();
+    cancel();
+  }
+
+  function cancel() {
     void answerRestart(false);
   }
 </script>
 
 {#if asked !== null}
   <div class="scrim" aria-hidden="true"></div>
-  <div class="restart" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(cancelFirst)} data-testid="restart-ask">
+  <div class="restart" data-card {@attach windowDialog(cancel)} {@attach fromAction(coversBrowser)} {@attach fromAction(cancelFirst)} data-testid="restart-ask">
     <AskCard
       variant="sheet"
       role="alertdialog"

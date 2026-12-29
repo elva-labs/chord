@@ -3,13 +3,14 @@
   import { onDestroy, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { aboveFoot } from "$lib/aboveFoot.svelte";
-  import { returnFocus } from "$lib/layout.svelte";
+  import { escapeGivesBack, keepsKeyboard } from "$lib/floatingKeyboard.svelte";
   import { secretDockedIn } from "$lib/docked.svelte";
   import { askerName, secrets } from "$lib/secrets.svelte";
   import { byToken, shownName } from "$lib/sessions.svelte";
   import SecretCard from "$lib/components/SecretCard.svelte";
   import Plain from "$lib/components/conversation/Plain.svelte";
   import { SETTLE } from "$lib/components/AskChoices.svelte";
+  import { windowDialog } from "$lib/windowDialogs.svelte";
 
   /**
    * An agent's ask for a secret, over the window: for a session in a
@@ -23,6 +24,10 @@
   let shown = $derived(secrets.asks.find((ask) => secretDockedIn(ask) === null) ?? null);
   let more = $derived(secrets.asks.filter((ask) => ask !== shown && secretDockedIn(ask) === null).length);
   let row = $derived(shown === null ? null : byToken(shown.request.session));
+
+  let over = $state<HTMLDivElement | null>(null);
+  const giveBack = keepsKeyboard(() => shown?.request.id, () => over);
+  let card = $state<SecretCard | null>(null);
 
   let armed = $state(false);
   let settling: ReturnType<typeof setTimeout> | null = null;
@@ -46,8 +51,9 @@
 
 {#if shown !== null}
   {#key shown.request.id}
-    <div class="over" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)}>
+    <div class="over" bind:this={over} data-card {@attach windowDialog(() => card?.decline(), { floats: true })} {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)} {@attach escapeGivesBack}>
       <SecretCard
+        bind:this={card}
         ask={shown}
         who={askerName(shown)}
         {armed}
@@ -55,7 +61,7 @@
         role="alertdialog"
         class="floating"
         place="over"
-        onAnswered={returnFocus}
+        onAnswered={giveBack}
       >
         {#snippet aside()}{#if row !== null}<span class="in" data-testid="secret-session"
               >in <Plain text={shownName(row)} /></span

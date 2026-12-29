@@ -29,16 +29,19 @@
    * put to the user, to start a session or for a round of review past the
    * workflow's limit, docks with its own. One at a time: while the user
    * is at the dock the one shown stays until it is answered or goes,
-   * whatever comes in meanwhile, and one that takes the place of another
-   * takes no answer for a moment, so nothing meant for the last one
-   * answers it.
+   * whatever comes in meanwhile, and each takes no answer for a moment
+   * after it comes on screen, so no key or click meant for what was there
+   * before answers it.
    *
    * Each is drawn as every ask is. The choices are one stop for the
-   * keyboard: the arrows move between them, a digit picks one, and the
-   * first is the one that remembers nothing. A permission's answers that
+   * keyboard: the arrows move between them, each kind of answer has its own
+   * digit, and the first is the one that remembers nothing. A permission's answers that
    * stand from now on, or stop the turn, wait behind More. The dock never
    * takes the keyboard by itself, so nothing typed for something else
-   * answers it; Up from an empty composer reaches it.
+   * answers it; Up from an empty composer reaches its first answer. The
+   * keyboard is on an answer only where the arrows or Tab took it: a click,
+   * an answer given and a request that goes by itself all leave it on the
+   * card.
    */
   interface Props {
     sessionKey: string;
@@ -144,19 +147,15 @@
 
   let dock = $state<HTMLDivElement | null>(null);
 
-  /** Whether the entry shown takes an answer yet: one shown in place of
-      another, or this soon after the last left the dock, waits out the
-      settle first. */
-  let armed = $state(true);
+  /** Whether the entry shown takes an answer yet: each one waits out the
+      settle first once it comes on screen, by itself or with its session. */
+  let armed = $state(false);
   let last: string | null = null;
-  /** When the dock last emptied. */
-  let leftAt = Number.NEGATIVE_INFINITY;
   let settling: ReturnType<typeof setTimeout> | null = null;
   $effect(() => {
-    const id = entry?.id ?? null;
+    const id = active ? (entry?.id ?? null) : null;
     untrack(() => {
-      const now = Date.now();
-      if (id !== null && id !== last && (last !== null || now - leftAt < SETTLE)) {
+      if (id !== null && id !== last) {
         armed = false;
         if (settling !== null) clearTimeout(settling);
         settling = setTimeout(() => {
@@ -164,7 +163,6 @@
           armed = true;
         }, SETTLE);
       }
-      if (id === null && last !== null) leftAt = now;
       last = id;
     });
   });
@@ -202,7 +200,7 @@
 
   // An entry going by itself, a question that settled itself or a request
   // the agent withdrew, moves the keyboard as an answer does when the dock
-  // had it: to the choices of the ask that takes its place, else back to
+  // had it: to the card of the ask that takes its place, else back to
   // the composer.
   let held = false;
   $effect.pre(() => {
@@ -229,6 +227,12 @@
   /** Puts the keyboard on the dock's first control. */
   export function focus() {
     dock?.querySelector<HTMLElement>("[data-choice], [data-option], input, textarea")?.focus();
+  }
+
+  /** Keeps the keyboard at the dock once an ask is answered or gone: on the
+      card, so Space and Enter answer nothing the user did not go to. */
+  export function stay() {
+    dock?.focus({ preventScroll: true });
   }
 </script>
 

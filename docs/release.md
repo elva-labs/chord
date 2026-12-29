@@ -127,6 +127,11 @@ entry at a time, so an entry of a later shape costs that entry and not the
 file. A test holds the settings file as the last releases wrote it, with
 content made up for it, and a change to the shape of a file adds one.
 
+A phone job for opening an existing folder keeps the folder’s identity
+together with the names shown to the person and their trust decision.
+Older versions preserve the job as an unknown entry. Jobs for making
+and cloning projects keep the folder identity alone.
+
 The core keeps briefings separately by session token and conversation.
 An earlier app ignores that record and reads the window's copy of pending
 briefings in its usual format. It can send a briefing without updating
@@ -152,6 +157,12 @@ turned off before it started. Older builds ignore these fields and the
 separate record of move questions and failures. Without a choice, Chord
 applies the usual rules for resuming a conversation. The local sync mirror
 names the device ids this machine had before, which older versions preserve.
+
+Chord keeps ACP command results beside the message queue, by harness
+and conversation. Earlier versions ignore that record. During a move
+the destination advertises support for command results in an optional
+field. Without it, the source leaves results out of the transfer and
+keeps them with a warning.
 
 The desktop snapshot can include starters by conversation id. Older
 versions ignore these and can replace the snapshot without them. The

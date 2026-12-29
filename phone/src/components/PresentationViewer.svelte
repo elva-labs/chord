@@ -1,11 +1,12 @@
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
   import { dataUrl, pageExcerpt, title, type Files, type Presentation } from "../presentations";
+  import type { Place } from "../place.svelte";
   import MediaScreen from "./MediaScreen.svelte";
   import PresentedFile from "./PresentedFile.svelte";
 
-  let { retry, reason, row, files, online, loading = false, place, subtitle, close, dock }: {
-    retry?: () => void; reason: string; row?: Presentation | null; loading?: boolean; files: Files; online: boolean; place: string; subtitle: string;
+  let { page: visit, gone, retry, reason, row, files, online, loading = false, place, subtitle, close, dock }: {
+    page: Place; /** The way on where the presentation cannot come back. */ gone?: Snippet; retry?: () => void; reason: string; row?: Presentation | null; loading?: boolean; files: Files; online: boolean; place: string; subtitle: string;
     close: () => void; dock?: Snippet;
   } = $props();
   $effect(() => {
@@ -13,11 +14,17 @@
     active.set(true);
     return () => active.set(false);
   });
-  let index = $state(0);
+  // Media omits unavailable files without renumbering the rest.
+  const index = $derived(row?.files.findIndex(file => file.index === visit.index) ?? -1);
   const total = $derived(row?.files.length ?? 0);
+  // Without its row nothing of the file is read.
+  $effect(() => {
+    if (!row?.files[index]) untrack(() => visit.reached("waiting"));
+  });
   function step(by: number) {
-    if (!total) return;
-    index = Math.max(0, Math.min(total - 1, index + by));
+    if (!row || !total) return;
+    const next = Math.max(0, Math.min(total - 1, index + by));
+    if (next !== index) visit.choose(row.files[next].index);
   }
   function key(e: KeyboardEvent) {
     if (e.target instanceof Element && e.target.closest("dialog") !== page.closest("dialog")) return;
@@ -66,7 +73,7 @@
 <svelte:window onkeydown={key} />
 <MediaScreen title={row ? title(row, index) : "Presented files"} {subtitle} {close}
   filename={row?.files[index]?.name}
-  count={total > 1 ? `${index + 1} of ${total}` : undefined}>
+  count={total > 1 && index >= 0 ? `${index + 1} of ${total}` : undefined}>
   <div class="stage" role="group" aria-label="Presented files" onpointerdown={down} onpointerup={e => pointer(e, true)} onpointermove={e => pointer(e, false)} onpointercancel={() => settle(offset)}>
     {#if adjacent}
       <div aria-hidden="true" class="adjacent" style:transform={`translateX(calc(${offset}px + ${offset > 0 ? -100 : 100}%))`}>
@@ -81,10 +88,12 @@
       {#if retry}
         <p role="alert">Couldn’t load the presentation.<button onclick={retry}>Try again</button></p>
       {:else if loading || !row}
-        <p role="status">{loading ? "Loading…" : reason}</p>
+        <div class="words"><p role="status">{loading ? "Loading…" : reason}</p>{#if !loading}{@render gone?.()}{/if}</div>
+      {:else if !row.files[index]}
+        <p role="alert">This file is no longer available.</p>
       {:else}
         {#key index}
-          <PresentedFile {swipe} {reason} {row} file={row.files[index]} {files} {online} {place} {step} />
+          <PresentedFile {gone} reached={state => visit.reached(state)} point={visit.point} {swipe} {reason} {row} file={row.files[index]} {files} {online} {place} {step} />
         {/key}
       {/if}
     </div>
@@ -92,7 +101,7 @@
       <nav aria-label="Choose file">
         {#each row.files as file, i}
           <button aria-label={`Show ${file.name ?? "file"}, ${i+1} of ${total}`} aria-current={index === i ? "true" : undefined}
-            data-testid="choose-file" onclick={() => index = i}></button>
+            data-testid="choose-file" onclick={() => step(i - index)}></button>
         {/each}
       </nav>
     {/if}
@@ -102,6 +111,7 @@
 
 <style>
   p { margin: auto; padding: 14px; text-align: center; overflow-wrap: anywhere; }
+  .words { margin: auto; text-align: center; }
   p button { width: 100%; color: var(--accent); font: inherit; }
   .adjacent { position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; pointer-events: none; color: var(--quiet-ink); }
   .excerpt { padding: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }

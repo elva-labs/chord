@@ -5,7 +5,8 @@ import "core-js/modules/es.array.at.js";
 import "core-js/modules/es.object.has-own.js";
 import { mount } from "svelte";
 import App from "./App.svelte";
-import { stampPlatform } from "./platform";
+import { followKeys, stampPlatform } from "./platform";
 
 stampPlatform();
+followKeys();
 mount(App, { target: document.getElementById("app")! });
