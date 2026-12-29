@@ -59,8 +59,14 @@ fn spki(key: &[u8; 32]) -> Vec<u8> {
     .concat()
 }
 
-#[derive(Clone, Debug)]
-struct Signing(Arc<SigningKey>);
+#[derive(Clone)]
+struct Signing(Arc<Zeroizing<[u8; 32]>>);
+
+impl std::fmt::Debug for Signing {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("Signing")
+    }
+}
 
 impl sign::SigningKey for Signing {
     fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn sign::Signer>> {
@@ -76,7 +82,10 @@ impl sign::SigningKey for Signing {
 
 impl sign::Signer for Signing {
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
-        Ok(self.0.sign(message).to_bytes().to_vec())
+        Ok(SigningKey::from_bytes(&self.0)
+            .sign(message)
+            .to_bytes()
+            .to_vec())
     }
 
     fn scheme(&self) -> SignatureScheme {
@@ -85,11 +94,14 @@ impl sign::Signer for Signing {
 }
 
 pub(super) fn listener() -> Option<(TlsAcceptor, [u8; 32])> {
-    let mut seed = Zeroizing::new([0; 32]);
-    getrandom::fill(seed.as_mut()).ok()?;
-    let key = Arc::new(SigningKey::from_bytes(&seed));
-    let public = key.verifying_key().to_bytes();
-    let cert = CertifiedKey::new(vec![spki(&public).into()], Arc::new(Signing(key)));
+    let mut seed = Arc::new(Zeroizing::new([0; 32]));
+    getrandom::fill(Arc::get_mut(&mut seed)?.as_mut_slice()).ok()?;
+    let public = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
+    Some((server(public, Signing(seed))?, public))
+}
+
+fn server(public: [u8; 32], key: Signing) -> Option<TlsAcceptor> {
+    let cert = CertifiedKey::new(vec![spki(&public).into()], Arc::new(key));
     let resolver = AlwaysResolvesServerRawPublicKeys::new(Arc::new(cert));
     let mut config = ServerConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -98,7 +110,7 @@ pub(super) fn listener() -> Option<(TlsAcceptor, [u8; 32])> {
         .with_cert_resolver(Arc::new(resolver));
     config.send_tls13_tickets = 0;
     config.session_storage = Arc::new(NoServerSessionStorage {});
-    Some((TlsAcceptor::from(Arc::new(config)), public))
+    Some(TlsAcceptor::from(Arc::new(config)))
 }
 
 #[derive(Debug)]
@@ -169,3 +181,7 @@ pub(super) fn phone(public: &[u8; 32]) -> Option<TlsConnector> {
     config.resumption = rustls::client::Resumption::disabled();
     Some(TlsConnector::from(Arc::new(config)))
 }
+
+#[cfg(test)]
+#[path = "tls_tests.rs"]
+mod tests;
