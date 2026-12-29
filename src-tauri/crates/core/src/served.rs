@@ -593,7 +593,7 @@ impl Served {
         let folder = if request.method == "phone_project"
             && matches!(
                 request.params["op"].as_str(),
-                Some("folders" | "folder" | "open")
+                Some("folders" | "folder" | "open" | "target" | "make" | "clone" | "choices")
             ) {
             // Count across connections so reconnects cannot strand unlimited workers.
             let place = request.params["path"].as_str().unwrap_or_default();

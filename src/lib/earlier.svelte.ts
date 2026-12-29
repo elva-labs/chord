@@ -9,6 +9,9 @@
  * kept.
  */
 
+import { forgetSeen, usedOnScreen } from "$lib/seen.svelte";
+import { windowStorage } from "$lib/windowStorage";
+
 const KEY = "chord.earlierSessions";
 /** How many moved sessions the storage keeps. */
 export const MOST_KEPT = 500;
@@ -24,7 +27,7 @@ export const earlier = $state({
 export function loadEarlier() {
   earlier.ids = [];
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = windowStorage.getItem(KEY);
     if (raw === null) return;
     const stored: unknown = JSON.parse(raw);
     if (!Array.isArray(stored)) return;
@@ -41,13 +44,13 @@ export function loadEarlier() {
 
 function save() {
   try {
-    localStorage.setItem(KEY, JSON.stringify(earlier.ids));
+    windowStorage.setItem(KEY, JSON.stringify(earlier.ids));
   } catch {
     // Non-fatal: the move holds for this run.
   }
 }
 
-type Row = { key: string; id: string | null };
+type Row = { key: string; id: string | null; token?: string };
 
 function movedAt(session: Row): number | undefined {
   if (session.id === null) return earlier.rows[session.key];
@@ -61,8 +64,10 @@ export function inEarlier(session: Row, active: number): boolean {
   return at !== undefined && active <= at;
 }
 
-/** Moves a session into Earlier as of `now`. */
+/** Moves a session into Earlier as of `now`. It has no place among those
+    last seen until it is on screen again or used there. */
 export function moveToEarlier(session: Row, now = Date.now()) {
+  if (session.token) forgetSeen(session.token);
   if (session.id === null) {
     earlier.rows[session.key] = now;
     return;
@@ -74,6 +79,7 @@ export function moveToEarlier(session: Row, now = Date.now()) {
 
 /** Puts a session moved into Earlier back in its own place. */
 export function takeFromEarlier(session: Row) {
+  if (session.token) usedOnScreen(session.token);
   if (session.key in earlier.rows) delete earlier.rows[session.key];
   if (session.id === null || !earlier.ids.some(([id]) => id === session.id)) return;
   earlier.ids = earlier.ids.filter(([id]) => id !== session.id);

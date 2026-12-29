@@ -19,6 +19,7 @@
  * overwriting legacy `localStorage` keys.
  */
 
+import { windowStorage } from "$lib/windowStorage";
 import { readSessionValue, writeSessionValue, resetSessionValues, mergeAckedDomains } from "$lib/sessionStorage";
 import {
   core,
@@ -723,7 +724,7 @@ function preserveUnackedBaselineKeys(
 function readHandedOver(): Set<string> {
   const set = new Set<string>();
   try {
-    const raw = localStorage.getItem(HANDED_OVER_KEY);
+    const raw = windowStorage.getItem(HANDED_OVER_KEY);
     if (raw === null) return set;
     const parsed: unknown = JSON.parse(raw);
     if (Array.isArray(parsed)) {
@@ -741,7 +742,7 @@ function markHandedOverPersisted(key: string): Set<string> {
   const merged = readHandedOver();
   merged.add(key);
   try {
-    localStorage.setItem(HANDED_OVER_KEY, JSON.stringify([...merged]));
+    windowStorage.setItem(HANDED_OVER_KEY, JSON.stringify([...merged]));
   } catch {
     // Non-fatal.
   }
@@ -792,7 +793,7 @@ function parseDataObject(raw: unknown): SessionStoreData | null {
 function readSeeds(): Record<string, SessionStoreData> {
   const out: Record<string, SessionStoreData> = {};
   try {
-    const raw = localStorage.getItem(SEED_KEY);
+    const raw = windowStorage.getItem(SEED_KEY);
     if (raw === null) return out;
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null) return out;
@@ -813,7 +814,7 @@ function putSeedIfAbsent(key: string, entry: SessionStoreData): SessionStoreData
   if (latest[key] !== undefined) return latest[key];
   latest[key] = entry;
   try {
-    localStorage.setItem(SEED_KEY, JSON.stringify(latest));
+    windowStorage.setItem(SEED_KEY, JSON.stringify(latest));
   } catch {
     // Non-fatal: in-memory seed still covers this session.
   }
@@ -825,8 +826,8 @@ function clearSeed(key: string) {
   if (!(key in latest)) return;
   delete latest[key];
   try {
-    if (Object.keys(latest).length === 0) localStorage.removeItem(SEED_KEY);
-    else localStorage.setItem(SEED_KEY, JSON.stringify(latest));
+    if (Object.keys(latest).length === 0) windowStorage.removeItem(SEED_KEY);
+    else windowStorage.setItem(SEED_KEY, JSON.stringify(latest));
   } catch {
     // Non-fatal.
   }

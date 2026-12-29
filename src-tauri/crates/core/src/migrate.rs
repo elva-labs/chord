@@ -660,6 +660,7 @@ fn move_json_entry(state: &Path, pairs: &[(String, String)], changes: &mut Chang
     }
     let mut moved = false;
     let result = hook::update_settings(state, |state| {
+        moved = false;
         let Some(projects) = state.get_mut("projects").and_then(Value::as_object_mut) else {
             return Ok(false);
         };

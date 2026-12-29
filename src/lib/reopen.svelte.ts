@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { tick } from "svelte";
 import { files, showMedia } from "$lib/files.svelte";
 import { viewerSettled } from "$lib/viewers.svelte";
@@ -14,7 +15,7 @@ import { isProfileName } from "$lib/codexProfiles.svelte";
 import { isStoredHarness } from "$lib/harness.svelte";
 import { pendingMove, recordMove } from "$lib/sessionMoves.svelte";
 import { heldHere, movedAwayOf } from "$lib/movedAway.svelte";
-import { cameBackOver, carryOver, desktopStarters, startedFor, workOver } from "$lib/conductor.svelte";
+import { cameBackOver, carryOver, desktopLinks, desktopStarters, startedFor, workOver } from "$lib/conductor.svelte";
 import { linkFor, handleOf, keptHandle, reattach, type Link } from "$lib/integrated.svelte";
 import { turnGoesOn } from "$lib/cutTurn.svelte";
 import { goOnAfterUpdate, stoppedForRestart } from "$lib/reconnect.svelte";
@@ -248,7 +249,7 @@ function isKeptShell(entry: unknown): entry is KeptShell {
 
 function readShells(): KeptShell[] {
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(SHELLS_KEY) ?? "[]");
+    const stored: unknown = JSON.parse(windowStorage.getItem(SHELLS_KEY) ?? "[]");
     return Array.isArray(stored) ? stored.filter(isKeptShell) : [];
   } catch {
     return [];
@@ -257,7 +258,7 @@ function readShells(): KeptShell[] {
 
 function writeShells(shells: KeptShell[]) {
   try {
-    localStorage.setItem(SHELLS_KEY, JSON.stringify(shells));
+    windowStorage.setItem(SHELLS_KEY, JSON.stringify(shells));
   } catch {
     // Non-fatal: the shells on other machines are not shown again.
   }
@@ -484,8 +485,8 @@ function mirror(snapshot: Snapshot) {
   mirrored = false;
   try {
     const rows = snapshot.rows;
-    localStorage.setItem(KEY, JSON.stringify({ ...rows, marks: snapshot.waiting, models: snapshot.models }));
-    if (rows.run) localStorage.setItem("chord.desktopRun", rows.run);
+    windowStorage.setItem(KEY, JSON.stringify({ ...rows, marks: snapshot.waiting, models: snapshot.models }));
+    if (rows.run) windowStorage.setItem("chord.desktopRun", rows.run);
     mirrored = true;
   } catch {
     // The local core still has the complete copy.
@@ -500,11 +501,11 @@ export async function restoreDesktop() {
   let held: Snapshot | undefined;
   let run: string | null = null;
   try {
-    const rows = JSON.parse(localStorage.getItem(KEY) ?? "null");
-    const value = { rows, waiting: rows?.marks ?? JSON.parse(localStorage.getItem("chord.waiting") ?? "{}"),
+    const rows = JSON.parse(windowStorage.getItem(KEY) ?? "null");
+    const value = { rows, waiting: rows?.marks ?? JSON.parse(windowStorage.getItem("chord.waiting") ?? "{}"),
       models: rows?.models };
     if (validDesktop(value)) held = value;
-    run = localStorage.getItem("chord.desktopRun");
+    run = windowStorage.getItem("chord.desktopRun");
   } catch {
     // A missing window mirror leaves the core copy.
   }
@@ -534,7 +535,7 @@ export async function restoreDesktop() {
 function read(): { open: Open[]; active: string | null } & Writer {
   const none = { open: [], active: null, version: null, run: null };
   try {
-    const raw = restoredDesktop ? JSON.stringify(restoredDesktop.rows) : localStorage.getItem(KEY);
+    const raw = restoredDesktop ? JSON.stringify(restoredDesktop.rows) : windowStorage.getItem(KEY);
     if (raw === null) return none;
     const stored: unknown = JSON.parse(raw);
     if (typeof stored !== "object" || stored === null) return none;
@@ -571,11 +572,12 @@ function write(open: Open[], active: string | null, { version, run }: Writer): b
   };
   if (saveDesktop) {
     // A record that did not change is not written again.
-    saveDesktop({ rows, waiting: waitingRecord(), models: modelRecords(), starters: desktopStarters() });
+    const starters = desktopStarters();
+    saveDesktop({ rows, waiting: waitingRecord(), models: modelRecords(), starters, links: desktopLinks(starters) });
     return mirrored;
   }
   try {
-    localStorage.setItem(KEY, JSON.stringify(rows));
+    windowStorage.setItem(KEY, JSON.stringify(rows));
     return true;
   } catch {
     // Older versions only have the window copy.
@@ -796,7 +798,7 @@ export function reopen(
   const known = new Set<string>();
   const here = (project: string) => isOpen(project) || known.has(project);
   const hiddenByProject = new Map<string, Set<string>>();
-  const stored = (key: string): Record<string, unknown> => { try { const value:unknown = JSON.parse(localStorage.getItem(key) ?? "{}"); return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string,unknown> : {}; } catch { return {}; } };
+  const stored = (key: string): Record<string, unknown> => { try { const value:unknown = JSON.parse(windowStorage.getItem(key) ?? "{}"); return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string,unknown> : {}; } catch { return {}; } };
   const marks = waitingRecord(), drafts = stored("chord.askDrafts");
   for (const project of new Set(open.map((row) => row.project))) {
     const saved = open.filter(row => row.project === project && row.id !== null);

@@ -8,6 +8,8 @@
  * kept, and only for the sessions changed most recently.
  */
 
+import { windowStorage } from "$lib/windowStorage";
+
 export const DEFAULT_SIZE = 12;
 export const MIN_SIZE = 8;
 export const MAX_SIZE = 24;
@@ -80,7 +82,7 @@ function prune() {
 
 function save() {
   try {
-    localStorage.setItem(KEY, JSON.stringify(zoom.kept));
+    windowStorage.setItem(KEY, JSON.stringify(zoom.kept));
   } catch {
     // Non-fatal: the sizes start at the default next time.
   }
@@ -89,7 +91,7 @@ function save() {
 export function loadZoom() {
   let raw: string | null = null;
   try {
-    raw = localStorage.getItem(KEY);
+    raw = windowStorage.getItem(KEY);
   } catch {
     return;
   }
