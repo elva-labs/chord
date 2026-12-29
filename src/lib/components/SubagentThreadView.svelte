@@ -203,13 +203,13 @@
     flex: none;
     display: inline-flex;
     align-items: center;
-    height: 26px;
+    height: calc(26px * max(1, var(--text-scale, 1)));
     padding: 0 11px;
     border: 0;
     border-radius: var(--radius);
     background: var(--surface);
     box-shadow: inset 0 0 0 1px var(--rule-strong);
-    font: 500 12px var(--chrome);
+    font: 500 calc(12px * var(--text-scale, 1)) var(--chrome);
     letter-spacing: var(--label-track-tight);
     text-transform: var(--label-case);
     color: var(--ink);

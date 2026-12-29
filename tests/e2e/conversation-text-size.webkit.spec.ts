@@ -1,0 +1,322 @@
+import { expect, test, type Page } from "@playwright/test";
+import { NO_WORKFLOW, PROJECT, installFakeCore, startNew } from "./fake";
+
+// What the size of the conversations' text does to what is on screen: the
+// reader's place stays, and every answer of a card can still be reached.
+
+const LARGER = "ControlOrMeta+=";
+const SMALLER = "ControlOrMeta+-";
+
+const agent = (page: Page, script: string) => page.evaluate(`(() => { const f = window.__integrated; ${script} })()`);
+const thread = (page: Page) => page.locator("[data-testid='thread']:visible");
+const fromFoot = (page: Page) => thread(page).evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight);
+const scale = (page: Page) => page.evaluate(() => document.documentElement.style.getPropertyValue("--text-scale") || "1");
+
+/** Presses a size key and waits until the page is drawn at the new size. */
+async function step(page: Page, key: string, to: string) {
+  await page.keyboard.press(key);
+  await expect.poll(() => scale(page)).toBe(to);
+  await drawn(page);
+}
+
+const drawn = (page: Page) =>
+  page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+
+/** The word at the start of the line at the top of the view. Every word of
+    the conversations here is there once. */
+const topWord = (page: Page) =>
+  thread(page).evaluate((node) => {
+    const top = node.getBoundingClientRect().top;
+    const range = document.createRange();
+    const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    for (let text = texts.nextNode(); text !== null; text = texts.nextNode())
+      for (const word of (text as Text).data.matchAll(/w\d+x\d+/g)) {
+        range.setStart(text, word.index);
+        range.setEnd(text, word.index + word[0].length);
+        const box = range.getBoundingClientRect();
+        if (box.height > 0 && box.bottom > top + 3) return { word: word[0], at: box.top - top };
+      }
+    throw new Error("no word in view");
+  });
+
+/** How far below the top of the view a word's line stands, or null where
+    it is not drawn. */
+const wordAt = (page: Page, word: string) =>
+  thread(page).evaluate((node, word) => {
+    const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+      const at = (text as Text).data.search(new RegExp(`${word}\\b`));
+      if (at < 0) continue;
+      const range = document.createRange();
+      range.setStart(text, at);
+      range.setEnd(text, at + 1);
+      return range.getBoundingClientRect().top - node.getBoundingClientRect().top;
+    }
+    return null;
+  }, word);
+
+const PAST = "past-sized";
+
+/** A conversation of `turns` turns, whose replies run over many lines with
+    code among their words. */
+async function openTurns(page: Page, turns: number) {
+  const now = Date.now();
+  const items: unknown[] = [];
+  let at = now - turns * 60_000 - 3_600_000;
+  for (let turn = 1; turn <= turns; turn++) {
+    const words = Array.from({ length: 150 }, (_, n) => (n % 23 === 22 ? `\`w${turn}x${n}\`` : `w${turn}x${n}`));
+    const text = `${words.slice(0, 100).join(" ")}\n\n${words.slice(100).join(" ")}`;
+    items.push({ at, event: { type: "message", message: `m-${turn}`, state: "sent", error: null, text: `Question ${turn}`, images: [] } });
+    items.push({ at, event: { type: "turnStarted", messages: [`m-${turn}`] } });
+    items.push({ at, event: { type: "text", block: `b-${turn}`, parent: null, text, done: true } });
+    items.push({ at, event: { type: "turnEnded", outcome: "done", error: null, totalCostUsd: null, durationMs: 1000, usage: null } });
+    at += 60_000;
+  }
+  await installFakeCore(page, {
+    open: [PROJECT],
+    settings: { ...NO_WORKFLOW, integrated: ["claude-code"] },
+    transcripts: [{ id: PAST, modified: Math.floor(now / 1000) - 60, size: 100, title: "Question 1" }],
+  });
+  await page.addInitScript(
+    ({ project, past }) => localStorage.setItem("chord.mine", JSON.stringify({ [project]: [past] })),
+    { project: PROJECT, past: PAST },
+  );
+  await page.goto("/");
+  await agent(page, `f.transcript("${PAST}", ${JSON.stringify(items)});`);
+  await page.getByTestId("past-session").click();
+  await expect(page.getByTestId("agent-text").last()).toContainText(`w${turns}x0 `);
+  await expect.poll(() => fromFoot(page)).toBeLessThan(2);
+}
+
+/** Scrolls up from the foot by the wheel, and waits until it is there. */
+async function scrollUp(page: Page, by: number) {
+  await thread(page).hover();
+  await page.mouse.wheel(0, -by);
+  await expect.poll(() => fromFoot(page)).toBeGreaterThan(by - 60);
+  await drawn(page);
+  // On to where the line at the top is one of a reply.
+  await expect
+    .poll(async () => {
+      const { at } = await topWord(page);
+      if (at > 3) await page.mouse.wheel(0, -80);
+      await drawn(page);
+      return at;
+    })
+    .toBeLessThanOrEqual(3);
+  await drawn(page);
+}
+
+for (const turns of [12, 30, 200])
+  test(`the line read stays where it is as the size changes, ${turns} turns`, async ({ page }) => {
+    await openTurns(page, turns);
+    await scrollUp(page, 1500);
+    const read = await topWord(page);
+    const off = async () => Math.abs(((await wordAt(page, read.word)) ?? Infinity) - read.at);
+    for (const to of ["1.1", "1.25", "1.5", "1.75", "2"]) {
+      await step(page, LARGER, to);
+      await expect.poll(off, `at ${to}`).toBeLessThan(3);
+    }
+    for (const to of ["1.75", "1.5", "1.25", "1.1", "1", "0.9"]) {
+      await step(page, SMALLER, to);
+      await expect.poll(off, `back at ${to}`).toBeLessThan(3);
+    }
+  });
+
+for (const turns of [12, 200])
+  test(`a thread at its foot stays there as the size changes, ${turns} turns`, async ({ page }) => {
+    await openTurns(page, turns);
+    for (const how of ["keyboard", "click"]) {
+      if (how === "keyboard") await thread(page).focus();
+      else await thread(page).click({ position: { x: 5, y: 200 } });
+      await step(page, LARGER, "1.1");
+      await expect.poll(() => fromFoot(page), how).toBeLessThan(2);
+      await step(page, LARGER, "1.25");
+      await expect.poll(() => fromFoot(page), how).toBeLessThan(2);
+      await step(page, "ControlOrMeta+0", "1");
+      await expect.poll(() => fromFoot(page), how).toBeLessThan(2);
+    }
+  });
+
+for (const turns of [12, 200])
+  test(`a conversation out of view keeps its place through a change of size, ${turns} turns`, async ({ page }) => {
+    await openTurns(page, turns);
+    await scrollUp(page, 1500);
+    const read = await topWord(page);
+    await page.getByTestId("new-session").click();
+    await startNew(page);
+    await expect(page.getByText(`w${turns}x0 `).first()).toBeHidden();
+    await step(page, LARGER, "1.1");
+    await step(page, LARGER, "1.25");
+    await page.getByTestId("session-row").filter({ hasText: "Question 1" }).first().click();
+    await expect(thread(page)).toContainText(read.word);
+    await expect.poll(async () => Math.abs(((await wordAt(page, read.word)) ?? Infinity) - read.at)).toBeLessThan(3);
+  });
+
+const COMMAND =
+  "cd packages/search && npm run build -- --mode production --out dist/search && cp -R dist/search ../../public/search && npm test -- --run search berths";
+
+/** Asks for a command with every answer there is. */
+const ask = (page: Page, id: string) =>
+  agent(
+    page,
+    `f.emit(${JSON.stringify(id)}, { type: "permissionAsked", request: "r-1", call: null, parent: null, tool: "Bash",
+      input: { command: ${JSON.stringify(COMMAND)} }, truncated: false, description: "Build the search pages", path: null,
+      choices: [
+        { choice: "allow", remembers: null, message: false },
+        { choice: "allowSession", remembers: "npm run build", message: false },
+        { choice: "allowAlways", remembers: "npm run build", message: false },
+        { choice: "deny", remembers: null, message: true },
+        { choice: "cancel", remembers: null, message: false },
+      ] });`,
+  );
+
+/** Every answer comes whole under the pointer by the wheel alone. */
+async function allInReach(page: Page) {
+  const card = page.locator("[data-testid='permission-dock']:visible");
+  await expect(card).toBeVisible();
+  await card.getByTestId("choice-more").evaluate((more) => (more as HTMLElement).click());
+  const wanted = ["allow", "allowSession", "allowAlways", "deny", "cancel", "more"];
+  await expect(card.locator("[data-choice]")).toHaveCount(wanted.length);
+  const seen = new Set<string>();
+  const box = (await card.boundingBox())!;
+  const view = page.viewportSize()!;
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height).toBeLessThanOrEqual(view.height);
+  // On the card's own edge, clear of the command, which scrolls by itself.
+  await page.mouse.move(box.x + 6, box.y + box.height / 2);
+  await expect
+    .poll(
+      async () => {
+        for (const id of await card.evaluate((node) => {
+          const inside = node.getBoundingClientRect();
+          return [...node.querySelectorAll<HTMLElement>("[data-choice]")]
+            .filter((button) => {
+              const at = button.getBoundingClientRect();
+              const hit = (y: number) => button.contains(document.elementFromPoint(at.left + at.width / 2, y));
+              return at.top >= inside.top && at.bottom <= inside.bottom && hit(at.top + 2) && hit(at.bottom - 2);
+            })
+            .map((button) => button.dataset.choice!);
+        }))
+          seen.add(id);
+        await page.mouse.wheel(0, 40);
+        return [...seen].sort();
+      },
+      { intervals: [60], timeout: 10_000 },
+    )
+    .toEqual([...wanted].sort());
+}
+
+for (const percent of [100, 150, 200])
+  for (const [width, height] of [
+    [1440, 900],
+    [1100, 700],
+    [760, 600],
+    [760, 420],
+  ])
+    test(`every answer of a permission is in reach at ${percent} %, ${width}x${height}`, async ({ page }) => {
+      await page.addInitScript((percent) => localStorage.setItem("chord.textSize", String(percent)), percent);
+      await page.setViewportSize({ width, height });
+      await installFakeCore(page, { open: [PROJECT], settings: { ...NO_WORKFLOW, integrated: ["claude-code"] } });
+      await page.goto("/");
+      await page.getByTestId("start-agent").click();
+      await startNew(page);
+      await expect(page.getByTestId("composer-input")).toBeEnabled();
+      await agent(page, `f.startTurn("int-1");`);
+      await ask(page, "int-1");
+      await allInReach(page);
+    });
+
+for (const height of [900, 600])
+  test(`a quick chat sizes its text by the keys, and keeps every answer in reach, ${height} high`, async ({ page }) => {
+    await page.setViewportSize({ width: 1100, height });
+    await installFakeCore(page, { open: [PROJECT], settings: NO_WORKFLOW });
+    await page.goto("/");
+    await page.getByTestId("quick-chats-bubble").click();
+    const chat = page.getByTestId("quick-chats-window");
+    const input = chat.getByTestId("composer-input");
+    await expect(input).toBeFocused();
+    const size = () => input.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+    const usual = await size();
+    for (const to of ["1.1", "1.25", "1.5", "1.75", "2"]) await step(page, LARGER, to);
+    await expect(page.getByTestId("flash-readout")).toHaveText("Conversation text 200 %");
+    expect(await size()).toBeCloseTo(usual * 2, 1);
+
+    type Call = { method: string; id: string };
+    const started = () =>
+      page.evaluate(() => (window as unknown as { __integrated: { calls: Call[] } }).__integrated.calls.find((call) => call.method === "start")?.id);
+    await expect.poll(started).toBeTruthy();
+    const id = (await started())!;
+    await agent(page, `f.startTurn(${JSON.stringify(id)});`);
+    await ask(page, id);
+    await allInReach(page);
+    const inside = (await chat.boundingBox())!;
+    const field = (await chat.getByTestId("composer").boundingBox())!;
+    expect(field.y + field.height).toBeLessThanOrEqual(inside.y + inside.height);
+    // What the empty field says is not cut.
+    await expect(input).toHaveAttribute("placeholder", "↑ to answer, or write a message");
+    const [has, needs] = await input.evaluate((el) => {
+      const copy = document.createElement("div");
+      const style = getComputedStyle(el);
+      copy.style.cssText = `position:absolute;visibility:hidden;font:${style.font};letter-spacing:${style.letterSpacing};width:${el.clientWidth - 4}px;line-height:normal`;
+      copy.textContent = (el as HTMLTextAreaElement).placeholder;
+      document.body.append(copy);
+      const lines = copy.offsetHeight;
+      copy.remove();
+      return [el.clientHeight, lines];
+    });
+    expect(has).toBeGreaterThanOrEqual(needs - 8);
+  });
+
+test("a fold opened at the foot stays where it is as the size changes", async ({ page }) => {
+  await openTurns(page, 12);
+  const lines = Array.from({ length: 60 }, (_, n) => `w99x${n}`).join("\n\n");
+  await agent(page, `f.turn("int-1", ${JSON.stringify(`<details><summary>All of it</summary>\n\n${lines}\n\n</details>`)});`);
+  const fold = thread(page).locator("summary");
+  await expect(fold).toBeVisible();
+  await expect.poll(() => fromFoot(page)).toBeLessThan(2);
+  await fold.click();
+  await expect.poll(() => fromFoot(page)).toBeGreaterThan(500);
+  await drawn(page);
+  const read = await topWord(page);
+  const foot = await fromFoot(page);
+  await step(page, LARGER, "1.1");
+  expect(await fromFoot(page)).toBeGreaterThan(foot - 50);
+  expect(Math.abs((await wordAt(page, read.word))! - read.at)).toBeLessThan(12);
+});
+
+for (const look of ["modern", "terminal"])
+  test(`the small text of a question grows with the rest, ${look}`, async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 900 });
+    await installFakeCore(page, { open: [PROJECT], settings: { ...NO_WORKFLOW, integrated: ["claude-code"], look } });
+    await page.goto("/");
+    await page.getByTestId("start-agent").click();
+    await startNew(page);
+    await expect(page.getByTestId("composer-input")).toBeEnabled();
+    const list = Array.from({ length: 11 }, (_, n) => `${n + 1}. Point ${n + 1} of the plan`).join("\n");
+    await agent(page, `f.turn("int-1", ${JSON.stringify(list)});`);
+    await expect(page.getByTestId("agent-text")).toBeVisible();
+    await agent(
+      page,
+      `f.startTurn("int-1");
+       f.emit("int-1", { type: "questionAsked", request: "q-1", call: null, parent: null, questions: [
+         { header: "Backend", question: "Which one keeps the berths?", multiple: false, optional: false, other: false, secret: false,
+           options: [{ label: "The file", description: "" }, { label: "The database", description: "" }] }] });`,
+    );
+    const card = page.getByTestId("question-dock");
+    await expect(card).toBeVisible();
+    const small = { chip: card.locator(".chip"), key: card.locator("[data-ask-key]").first() };
+    const measure = async () => {
+      const of = async (at: typeof small.chip) => ({
+        text: await at.evaluate((el) => parseFloat(getComputedStyle(el).fontSize)),
+        height: (await at.boundingBox())!.height,
+      });
+      return { chip: await of(small.chip), key: await of(small.key) };
+    };
+    const usual = await measure();
+    for (const to of ["1.1", "1.25", "1.5", "1.75", "2"]) await step(page, LARGER, to);
+    const large = await measure();
+    for (const name of ["chip", "key"] as const) {
+      expect(large[name].text).toBeCloseTo(usual[name].text * 2, 1);
+      expect(large[name].height).toBeCloseTo(usual[name].height * 2, 0);
+    }
+  });

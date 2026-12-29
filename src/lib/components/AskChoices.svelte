@@ -37,7 +37,7 @@
 </script>
 
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import { on } from "svelte/events";
   import AskKey from "$lib/components/AskKey.svelte";
   import { ANSWER_KEY } from "$lib/thread";
@@ -221,6 +221,8 @@
     note = { text: `Press ${choice.key} again to take it.`, instead: false };
     settle();
     card?.focus({ preventScroll: true });
+    // A card that scrolls shows the answer marked.
+    void tick().then(() => row?.querySelector(`[data-choice="${CSS.escape(choice.id)}"]`)?.scrollIntoView?.({ block: "nearest" }));
   }
 
   // The keys are the whole card's, which the answers stand in.
@@ -320,7 +322,7 @@
     align-items: center;
     gap: 6px;
     max-width: 100%;
-    height: calc(28px * max(1, var(--text-scale, 1)));
+    height: calc(28px * max(1, var(--ask-scale, 1)));
     padding: 0 11px;
     border: 0;
     border-radius: var(--radius);

@@ -193,6 +193,12 @@
     padding-left: 1.4em;
   }
 
+  /* The numbers stand out into the room beside the text, which is the same
+     at every text size: larger ones take what more they need from here. */
+  .md :global(ol) {
+    padding-left: calc(1.4em + 20px * max(0, var(--text-scale, 1) - 1));
+  }
+
   /* Words keep a measure that still reads in a wide pane; code, tables
      and what steps print use the whole width. */
   .md > :global(:is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, div:not(.code), details)) {

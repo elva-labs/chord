@@ -1436,9 +1436,24 @@
     scrolled();
   }
 
+  /** What an empty field says, which can take more than one line in a
+      narrow pane or at a large size. */
+  let placeholder = $derived(
+    offLine !== null
+      ? offLine
+      : forking
+        ? "Forking…"
+        : answers
+          ? "↑ to answer, or write a message"
+          : leads
+            ? "Reply to the lead"
+            : `Message ${agent}`,
+  );
+
   $effect(() => {
     void link.draft;
     void textSize.percent;
+    void placeholder;
     untrack(grow);
   });
 
@@ -2827,15 +2842,7 @@
       onblur={() => (focused = false)}
       rows="1"
       readonly={(offLine !== null && !editingDraft) || forking}
-      placeholder={offLine !== null
-        ? offLine
-        : forking
-        ? "Forking…"
-        : answers
-        ? "↑ to answer, or write a message"
-        : leads
-          ? "Reply to the lead"
-          : `Message ${agent}`}
+      {placeholder}
       aria-label="Message to {agent}"
       aria-autocomplete={menus || root !== null ? "list" : undefined}
       aria-controls={back.phase !== null
@@ -3566,7 +3573,6 @@
     min-width: 0;
   }
 
-  /* The row's parts whole, for their widths alone. */
   /* The controls under the field, and the copies their widths are read
      from, keep their size whatever the conversation's text is drawn at. */
   .bar,
@@ -3576,6 +3582,7 @@
     --conv-fine: calc(var(--meta-size) - 0.5px);
   }
 
+  /* The row's parts whole, for their widths alone. */
   .widths {
     position: absolute;
     inset: 0 0 auto;

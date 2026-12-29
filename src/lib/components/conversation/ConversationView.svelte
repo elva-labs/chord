@@ -1004,8 +1004,20 @@
   }
 
   .foot {
-    flex: none;
+    flex: 0 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
     padding: 0 max(14px, min(var(--conv-gutter), var(--conv-wide))) 14px;
+  }
+
+  /* Only the card on the dock gives way where the conversation is short. */
+  .foot > :global(*) {
+    flex: none;
+  }
+
+  .foot > .lead {
+    width: 100%;
   }
 
   /* A run, a goal and the agent's steps share at most two lines.
@@ -1121,7 +1133,7 @@
     display: block;
     margin-top: 2px;
     color: var(--ink-3);
-    font-size: var(--label-size);
+    font-size: calc(var(--label-size) * var(--text-scale, 1));
   }
 
   .gate {
