@@ -1952,6 +1952,33 @@ fn a_failed_camera_settlement_is_retried_by_the_next_scan() {
 }
 
 #[test]
+fn a_scan_that_waited_on_a_failing_settlement_asks_once_more() {
+    let desk = Desk::new();
+    let phone = Arc::new(Phone::new(&desk));
+    let platform = Arc::new(StandIn::default());
+    let app = Arc::new(app_phone(platform.clone()));
+    platform.fail_settlement(true);
+    platform.scan_answer(Ok(Scanned::Cancelled));
+    assert!(crate::scan(&app, &phone.pairing).is_err());
+    platform.hold_settlement(true);
+    until("the cleanup asks again", || platform.settling());
+
+    // The attempt under way fails, the camera is free after it.
+    platform.fail_settlement(false);
+    platform.scan_answer(Ok(Scanned::Cancelled));
+    let next = scanning(&app, &phone);
+    assert!(
+        next.recv_timeout(Duration::from_millis(100)).is_err(),
+        "the scan waits for the attempt under way"
+    );
+    platform.hold_settlement(false);
+
+    assert_eq!(ending(&next), Some(Ok(crate::ScanEnd::Cancelled)));
+    assert!(!app.scans.is_open());
+    assert_eq!(platform.scans_started(), 2);
+}
+
+#[test]
 fn cancel_retries_a_failed_camera_settlement() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);

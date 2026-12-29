@@ -726,37 +726,43 @@ fn scan(phone: &Phone, pairing: &Pairing) -> Result<ScanEnd, Failure> {
 
 /// Waits a bounded time for the native barrier. One worker owns a barrier
 /// even when it never answers; retries wait on that worker rather than
-/// creating more callbacks that could outlive a later scan.
+/// creating more callbacks that could outlive a later scan. A worker that
+/// was already under way and fails says nothing of the camera now, so the
+/// barrier is then asked once more.
 fn settle_camera(platform: Arc<dyn Platform>, scans: Arc<Scans>, scan: u64) -> Result<(), Failure> {
+    let since = Instant::now();
     let mut state = scans.state();
-    if state.open != Some(scan) {
-        return Ok(());
-    }
-    if !state.settling && !state.settled {
-        state.settling = true;
-        let owner = scans.clone();
-        std::thread::spawn(move || {
-            let settled = platform.settle_scan().is_ok();
-            let mut state = owner.state();
-            if state.open == Some(scan) {
-                state.settling = false;
-                state.settled = settled;
-            }
-            owner.changed.notify_all();
-        });
-    }
-    let (state, _) = scans
-        .changed
-        .wait_timeout_while(state, SETTLE_FOR, |state| {
-            state.open == Some(scan) && state.settling
-        })
-        .unwrap_or_else(PoisonError::into_inner);
-    if state.open != Some(scan) || state.settled {
-        Ok(())
-    } else {
-        Err(Failure::new(
-            "The camera is still closing. Try Scan again or type the code.",
-        ))
+    loop {
+        if state.open != Some(scan) || state.settled {
+            return Ok(());
+        }
+        let joined = state.settling;
+        if !joined {
+            state.settling = true;
+            let (platform, owner) = (platform.clone(), scans.clone());
+            std::thread::spawn(move || {
+                let settled = platform.settle_scan().is_ok();
+                let mut state = owner.state();
+                if state.open == Some(scan) {
+                    state.settling = false;
+                    state.settled = settled;
+                }
+                owner.changed.notify_all();
+            });
+        }
+        state = scans
+            .changed
+            .wait_timeout_while(state, SETTLE_FOR.saturating_sub(since.elapsed()), |state| {
+                state.open == Some(scan) && state.settling
+            })
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+        let failed = state.open == Some(scan) && !state.settled;
+        if failed && (!joined || state.settling) {
+            return Err(Failure::new(
+                "The camera is still closing. Try Scan again or type the code.",
+            ));
+        }
     }
 }
 
