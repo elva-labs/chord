@@ -2779,18 +2779,6 @@ impl Store {
         }
     }
 
-    /// The settings where there is no file: on an install nobody has used
-    /// yet, with every harness that can running in Chord, and the plain
-    /// defaults on any other. A file that was there and went missing is no
-    /// new install.
-    fn unwritten(&self, registry: &crate::adapter::Registry) -> Settings {
-        let mut settings = self.defaults(registry);
-        if self.new_install() {
-            settings.integrated = every_integrated(registry);
-        }
-        settings
-    }
-
     /// Whether nobody has used Chord on this machine: its welcome was not
     /// gone through and it keeps no session. One whose sessions cannot be
     /// read has been used.
@@ -3008,7 +2996,7 @@ impl Store {
             Found::Missing => Stored {
                 stored: false,
                 unreadable: false,
-                settings: self.unwritten(&registry),
+                settings: self.defaults(&registry),
             },
             Found::Unreadable | Found::Denied(_) => {
                 self.forget_announced();
@@ -3122,7 +3110,7 @@ impl Store {
                     self.note_missing();
                     return Err(GONE.into());
                 }
-                Found::Missing => self.unwritten(&registry),
+                Found::Missing => self.defaults(&registry),
                 unreadable => {
                     self.forget_announced();
                     return Err(self.unreadable_reason(&unreadable));
@@ -3607,13 +3595,7 @@ mod tests {
         let store = Store::new(&home, Arc::new(Recorder::default()));
         let loaded = store.load();
         assert!(!loaded.stored);
-        assert_eq!(
-            loaded.settings,
-            Settings {
-                integrated: every_integrated(&store.registry()),
-                ..Settings::default()
-            }
-        );
+        assert_eq!(loaded.settings, Settings::default());
         assert!(loaded.settings.hooks.everywhere);
     }
 
@@ -5955,7 +5937,9 @@ mod tests {
         let every = json!(["claude-code", "codex", "antigravity"]);
         let store = Store::new(&home, Arc::new(Recorder::default()));
         assert!(crate::setup::welcome_due(&home));
-        assert_eq!(json!(store.load().settings.integrated), every);
+        // Only what is written down is a choice: a look before that is the
+        // defaults, so nothing changes by itself once a session is kept.
+        assert!(store.load().settings.integrated.is_empty());
         let stored = store.hand_over(&held).unwrap();
         assert_eq!(json!(stored.settings.integrated), every);
         assert_eq!(file_of(&home)["integrated"], every);
@@ -5971,17 +5955,6 @@ mod tests {
         );
         let again = Store::new(&home, Arc::new(Recorder::default()));
         assert!(again.load().settings.integrated.is_empty());
-    }
-
-    #[test]
-    fn a_first_change_on_a_new_install_keeps_the_harnesses_in_chord() {
-        let home = home("integrated-new-change");
-        let store = Store::new(&home, Arc::new(Recorder::default()));
-        assert!(!store
-            .set(&json!({ "chime": true }))
-            .unwrap()
-            .integrated
-            .is_empty());
     }
 
     #[test]
@@ -6549,7 +6522,6 @@ mod tests {
         let mut out = String::new();
         for (case, accounts) in pinned_accounts() {
             let home = home("accounts-pin");
-            crate::setup::welcome_seen(&home);
             let store = Store::new(&home, Arc::new(Recorder::default()));
             store.set(&json!({ "accounts": accounts })).unwrap();
             let text = std::fs::read_to_string(store.path()).unwrap();
