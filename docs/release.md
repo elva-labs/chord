@@ -266,9 +266,28 @@ the window starts. It is joined with what the database has, written there
 with a digest of the text it came from, and removed from local storage once
 the write is on disk. A start that was interrupted between these steps
 finishes them at the next one, and the digest keeps a text from being taken
-in twice. When a write fails, the window says so once and tries again while
-it is open. When local storage refuses a small key, that key moves to the
+in twice. A text that does not parse gives way to one that does. When a
+write fails, the window says so once and tries again while it is open. When local storage refuses a small key, that key moves to the
 database too.
+
+When the database cannot be read, the window asks three times, for about ten
+seconds in all. It then starts without its records, says so, and marks the
+run in local storage, where that run keeps what it writes. Such a run brings
+no session back to its starter and saves nothing of which were stopped. The
+next start that can read the database joins what the marked run wrote with
+it, and replaces no record the database has.
+
+A damaged database is set aside in the same folder as
+`window.damaged-<time>.db`, and a new one is begun. The user is told once.
+What each session started then comes back from the session store as below.
+What only the database had, such as what sessions presented, does not.
+
+Each running copy of the app reads the database once, when its window
+starts, and writes a changed key whole. Two copies open at once, such as a
+pre-release beside the stable app, therefore overwrite each other's keys,
+and the last one to write a key wins. Names and session tokens are safe in
+the session store. What sessions presented, briefings and workflow runs are
+not, so only one copy should be open at a time.
 
 A version from before the database does not read it. It starts with the
 sessions, names and tokens it gets from the session store, and with the
@@ -279,11 +298,20 @@ reach the sessions it started before. What that version writes is joined in
 when a version with the database runs again, and nothing in the database is
 lost in between.
 
-The list of what each session started is also filled in from the session
-store, which keeps the starter of each conversation. A session its starter
-stopped is kept off the list by a record of its own. Where local storage was
-full, that record cannot be known, and sessions stopped earlier are listed
-once more as over.
+The list of what each session started decides which sessions an agent may
+read, write to and stop. It is also filled in from the session store, by the
+starter the desktop recorded for each conversation. Links the core works out
+from its usage log only sort the history. A session its starter stopped is
+kept off the list by a record of its own, and so is one the user has opened
+since, and any conversation either went on from or that went on from it.
+
+A session comes back only when nothing says the user may have taken it up.
+One that is open with no link to a starter stays with the user, and so does
+one still listed among its project's own sessions, since neither can be told
+apart from a session the user took up. An agent can therefore lose a session
+it started. One that is over and was put away or stopped comes back as over.
+Where local storage was full or the database was damaged, which sessions
+were stopped cannot be known, so those are listed once more too.
 
 ## The protocol between the desktop and the daemon
 

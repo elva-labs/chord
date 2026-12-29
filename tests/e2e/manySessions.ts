@@ -18,7 +18,9 @@ export const idOf = (n: number) => `00000000-0000-4000-8000-${String(n).padStart
 /** The conversation on screen at the quit, which started the others. */
 export const FRONT = idOf(0);
 
-export async function quitWithMany(page: Page, options: { scale?: number } = {}) {
+/** `putAway`: the finished sessions were put away, and are no longer among
+    the project's own. */
+export async function quitWithMany(page: Page, options: { scale?: number; putAway?: boolean } = {}) {
   const scale = options.scale ?? 1;
   const now = Math.floor(Date.now() / 1000);
   const past = Array.from({ length: Math.round(KEPT.names * scale) }, (_, n) => ({
@@ -37,7 +39,7 @@ export async function quitWithMany(page: Page, options: { scale?: number } = {})
   });
   await page.addInitScript(`window.__longHistory = ${longHistory.toString()};`);
   await page.addInitScript(
-    ({ project, OPEN, CHILDREN, KEPT, scale }) => {
+    ({ project, OPEN, CHILDREN, KEPT, scale, putAway }) => {
       const idOf = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
       const tokenOf = (n: number) => `10000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
       const upTo = (n: number) => Array.from({ length: Math.round(n * scale) }, (_, at) => at);
@@ -78,7 +80,7 @@ export async function quitWithMany(page: Page, options: { scale?: number } = {})
       const store: Record<string, unknown> & { revision: number } = {
         version: 1,
         revision: 1,
-        mine: { [project]: upTo(CHILDREN + 300).map(idOf) },
+        mine: { [project]: upTo(putAway ? OPEN / scale : CHILDREN + 300).map(idOf) },
         names: Object.fromEntries(upTo(KEPT.names).map((n) => [idOf(n), `Work item ${n} with a name of the usual length for one`])),
         ownNames: [],
         placeholderNames: [],
@@ -211,6 +213,6 @@ export async function quitWithMany(page: Page, options: { scale?: number } = {})
         return JSON.parse(text);
       }) as never;
     },
-    { project: PROJECT, OPEN, CHILDREN, KEPT, scale },
+    { project: PROJECT, OPEN, CHILDREN, KEPT, scale, putAway: options.putAway === true },
   );
 }

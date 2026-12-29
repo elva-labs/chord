@@ -38,7 +38,7 @@
  * per piece of work, up to the most the review sends the work back.
  */
 
-import { WAS_FULL, windowStorage } from "$lib/windowStorage";
+import { WAS_FULL, recordsUnread, windowStorage } from "$lib/windowStorage";
 import { harnessRanOn } from "$lib/sessionModels";
 import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 import { resolveChoices, sharesLogin, loginCount, loginLabel, loginOfConversation, savedLogin } from "$lib/logins.svelte";
@@ -144,7 +144,7 @@ import { asSeenFrom, besideProject, hostOf, pathOn } from "$lib/remote.svelte";
 import { accountThere, asksThere } from "$lib/accountThere";
 import { forgetNotes } from "$lib/notes";
 import { moveStartedFold } from "$lib/startedFolds.svelte";
-import { onWentOn, wentOn, wentOnFrom, wentOnTo, wholeLineageOf } from "$lib/goingOn.svelte";
+import { joinedTo, onWentOn, wentOn, wentOnFrom, wentOnTo, wholeLineageOf } from "$lib/goingOn.svelte";
 import { instructionLines, modelText } from "$lib/workflowInstructions";
 import { stepFacts } from "$lib/workflows.svelte";
 import {
@@ -1080,6 +1080,12 @@ let letGo: Set<string> | null = new Set();
 
 function loadLetGo() {
   letGo = null;
+  // Lists that could not be read say nothing of what was let go of, and
+  // nothing is brought back in such a run.
+  if (recordsUnread()) {
+    letGo = new Set();
+    return;
+  }
   try {
     const stored: unknown = JSON.parse(windowStorage.getItem(LET_GO_KEY) ?? "null");
     if (Array.isArray(stored)) letGo = new Set(stored.filter((id) => typeof id === "string"));
@@ -1094,7 +1100,10 @@ function loadLetGo() {
   }
 }
 
+/** Not saved by a run that could not read it, whose next good start would
+    take the few it knows for all there were. */
 function saveLetGo() {
+  if (recordsUnread()) return;
   try {
     windowStorage.setItem(LET_GO_KEY, JSON.stringify([...(letGo ?? [])]));
   } catch {
@@ -1105,16 +1114,21 @@ function saveLetGo() {
 /**
  * Puts the sessions the core's store knows a starter for back on the
  * starter's list where the list lacks them, so the starter can go on with
- * them. The store also keeps the starter of a session its caller let go
- * of, for the history, and those stay off. So do the earlier conversations
- * of one listed, one the user took back, and one whose starter only
- * another desktop has. A session waits for its project's history, which
- * says where it ran.
+ * them. The list gives control, so only one put away and not taken up by
+ * the user since comes back, by the desktop's own record of who started it.
+ * The store keeps that record for one its caller let go of too, and cannot
+ * say whether the user has gone on with it, so any sign of the user keeps a
+ * session off: a row open with no link of its own, a place among the
+ * project's own sessions, a detachment. So does each of these in a
+ * conversation it went on from or that went on from it. A session waits for
+ * its project's history, which says where it ran. A run that could not read
+ * the lists brings nothing back.
  */
 export function bringBackStarted() {
+  if (recordsUnread()) return;
   const starts = localStarts();
+  const listed = historyOwners.get(null);
   if (letGo === null) {
-    const listed = historyOwners.get(null);
     letGo = new Set([...starts.keys()].filter((id) => !listed?.has(id)));
     saveLetGo();
     return;
@@ -1122,18 +1136,21 @@ export function bringBackStarted() {
   const callers = new Set<string>();
   for (const { token, project } of Object.values(sessions.tokens)) if (hostOf(project) === null) callers.add(token);
   for (const row of sessions.all) if (hostOf(row.project) === null) callers.add(row.token);
-  const mineIn = new Map<string, string>();
-  for (const [project, ids] of Object.entries(sessions.mine)) for (const id of ids) mineIn.set(id, project);
-  const listed = historyOwners.get(null);
   const missing: { id: string; owner: string; project: string }[] = [];
   for (const [id, owner] of starts) {
     if (listed?.has(id) || letGo.has(id) || !callers.has(owner)) continue;
-    const project = sessions.tokens[id]?.project ?? mineIn.get(id);
+    const { project, token } = sessions.tokens[id] ?? {};
     if (project === undefined || hostOf(project) !== null || sessions.history[project] === undefined) continue;
-    if (sessions.tokens[id]?.token === owner || pastStarter(project, id) === null) continue;
+    if (token === owner || pastStarter(project, id) === null) continue;
     missing.push({ id, owner, project });
   }
   if (missing.length === 0) return;
+  const users = [...letGo];
+  for (const [project, ids] of Object.entries(sessions.mine))
+    if (hostOf(project) === null) users.push(...ids.filter((id) => !listed?.has(id)));
+  for (const row of sessions.all)
+    if (startedFor(row.key) === null) for (const id of [row.id, row.resumedFrom]) if (id !== null) users.push(id);
+  const off = joinedTo(users);
   const earlier = new Set(missing.flatMap(({ id, project }) => wholeLineageOf(id, project).filter((one) => one !== id)));
   const trees = new Map(Object.values(conductor.trees).flat().map((tree) => [tree.id, tree.path]));
   const histories = new Map(
@@ -1144,7 +1161,7 @@ export function bringBackStarted() {
   );
   const back: { owner: string; entry: Started; at: number }[] = [];
   for (const { id, owner, project } of missing) {
-    if (earlier.has(id)) continue;
+    if (off.has(id) || earlier.has(id)) continue;
     const past = histories.get(project)?.get(id);
     const login = past === undefined ? loginOfConversation(project, id) : undefined;
     const agent = past?.agent ?? login?.harness ?? harnessRanOn(id);
@@ -1160,9 +1177,7 @@ export function bringBackStarted() {
         agent,
         name: sessions.names[id] ?? null,
         account: past?.account ?? login?.account ?? null,
-        // Why its row went is not known. One put away is no longer among
-        // the project's own.
-        ...(byId(id) !== null ? {} : { left: mineIn.has(id) ? ("ended" as const) : ("done" as const) }),
+        left: "done",
       },
     });
   }
@@ -1173,6 +1188,23 @@ export function bringBackStarted() {
   // The latest are last, and what the list has is later than what it lost.
   for (const [owner, entries] of lists) conductor.started[owner] = [...entries, ...(conductor.started[owner] ?? [])];
   saveStarted();
+}
+
+/** Notes the conversations a caller started that are open with no link to
+    it: the user has taken them up, and closing one gives it to no caller. */
+export function noteTakenUp() {
+  const open = sessions.all.flatMap((row) =>
+    row.id !== null && hostOf(row.project) === null && startedFor(row.key) === null ? [row.id] : [],
+  );
+  untrack(() => {
+    const fresh = open.filter((id) => letGo !== null && !letGo.has(id));
+    if (fresh.length === 0) return;
+    const started = joinedTo(localStarts().keys());
+    const taken = fresh.filter((id) => started.has(id));
+    if (taken.length === 0) return;
+    for (const id of taken) letGo!.add(id);
+    saveLetGo();
+  });
 }
 
 function loadRuns() {
@@ -2665,6 +2697,7 @@ export function watchStops(): () => void {
       if (!startup.settled || !sessionStoreRead()) return;
       void Object.keys(sessions.history).length;
       untrack(bringBackStarted);
+      noteTakenUp();
     });
     $effect(() => {
       if (!startup.settled) return;
@@ -5609,6 +5642,11 @@ onForgotten((tokens, project) => {
 // under the fresh conversation's id, and the old id still names it.
 onWentOn((from, to) => {
   moveStartedFold(from, to);
+  // What goes on from a session let go of is let go of too.
+  if (letGo?.has(from) && !letGo.has(to)) {
+    letGo.add(to);
+    saveLetGo();
+  }
   let started = false;
   for (const list of Object.values(conductor.started))
     for (const entry of list)

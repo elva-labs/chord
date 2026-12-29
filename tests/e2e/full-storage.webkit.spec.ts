@@ -24,8 +24,14 @@ async function records(page: Page) {
     kept: {} as Kept,
     /** The write is made and the window never hears of it. */
     silent: false,
+    /** No read is answered, as while another program holds the file. */
+    locked: false,
+    setAside: null as string | null,
   };
-  await page.exposeFunction("__recordsRead", () => db.kept);
+  await page.exposeFunction("__recordsRead", () => {
+    if (db.locked) throw new Error("the database is locked");
+    return { records: db.kept, setAside: db.setAside };
+  });
   await page.exposeFunction("__recordsWrite", async (write: { records: Kept }) => {
     for (const [key, record] of Object.entries(write.records))
       db.kept[key] = { text: record.text, taken: record.taken ?? db.kept[key]?.taken };
@@ -114,7 +120,7 @@ async function knowsAll(page: Page) {
 }
 
 test.beforeEach(async ({ page }) => {
-  await quitWithMany(page, { scale: 1 });
+  await quitWithMany(page, { scale: 1, putAway: true });
 });
 
 test("a window starts with its storage full, has every session back and room again", async ({ page }) => {
@@ -176,4 +182,39 @@ test("the welcome leaves a full storage for the main window to take in", async (
   await page.goto("/");
   await knowsAll(page);
   expect(JSON.parse(db.kept["chord.media"].text!)).toHaveLength(900);
+});
+
+test("a start that cannot read the records says so, and the next has them all, with what was stopped still off", async ({ page }) => {
+  test.setTimeout(90_000);
+  const db = await records(page);
+  await fill(page);
+  await page.goto("/");
+  await knowsAll(page);
+  expect(await ask(page, "stop", { session: idOf(24) })).toContain("off your list");
+  await expect.poll(() => JSON.parse(db.kept["chord.startedLetGo"]?.text ?? "[]")).toContain(idOf(24));
+  await expect.poll(() => stored(page)).toBeLessThan(100_000);
+  const before = JSON.parse(db.kept["chord.started"].text!)[LEAD].length;
+
+  db.locked = true;
+  await page.reload();
+  await expect(page.getByText("started without it")).toBeVisible();
+  await expect(page.locator('[data-pane="sessions"]')).toBeVisible();
+  expect(await ask(page, "read", { session: idOf(24) })).toContain("Chord has no session");
+  expect(await page.evaluate(() => localStorage.getItem("chord.startedLetGo"))).toBeNull();
+
+  db.locked = false;
+  await page.reload();
+  await expect(page.locator('[data-pane="sessions"]')).toBeVisible();
+  await expect.poll(() => ask(page, "read", { session: LOST }), { timeout: 20_000 }).not.toContain("Chord has no session");
+  expect(await ask(page, "read", { session: idOf(24) })).toContain("Chord has no session");
+  expect(JSON.parse(db.kept["chord.started"].text!)[LEAD]).toHaveLength(before);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("chord.recordsUnread"))).toBeNull();
+});
+
+test("a damaged file is told of, and the starters have their sessions back from the session store", async ({ page }) => {
+  const db = await records(page);
+  db.setAside = "window.damaged-1.db";
+  await page.goto("/");
+  await expect(page.getByText("It is kept as window.damaged-1.db")).toBeVisible();
+  await expect.poll(() => ask(page, "read", { session: LOST }), { timeout: 20_000 }).not.toContain("Chord has no session");
 });

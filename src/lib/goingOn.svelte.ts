@@ -948,6 +948,28 @@ export function wholeLineageOf(id: string, project?: string): string[] {
   return chain;
 }
 
+/** `ids` with every conversation joined to one of them: those it went on
+    from or took the place of, those that did so from it, and so on through
+    any number of steps. */
+export function joinedTo(ids: Iterable<string>): Set<string> {
+  load();
+  void graphEpoch.value;
+  const beside = new Map<string, string[]>();
+  const link = (a: string, b: string | null) => {
+    if (b === null) return;
+    beside.set(a, [...(beside.get(a) ?? []), b]);
+    beside.set(b, [...(beside.get(b) ?? []), a]);
+  };
+  for (const record of [going.lineage, going.back, going.took])
+    for (const [id, from] of Object.entries(record)) link(id, from);
+  for (const graph of hostLinks.values())
+    for (const [id, { from, back, took }] of Object.entries(graph)) for (const one of [from, back, took]) link(id, one);
+  const found = new Set(ids);
+  // A set is walked on through what is added to it meanwhile.
+  for (const id of found) for (const next of beside.get(id) ?? []) found.add(next);
+  return found;
+}
+
 /** The row's run no longer counts as one that went on. */
 export function forgetWent(key: string) {
   externalStarts.delete(key);

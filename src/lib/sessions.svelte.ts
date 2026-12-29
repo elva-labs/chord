@@ -1840,6 +1840,13 @@ export function everyPast(project: string): HistoryEntry[] {
     window no control over the sessions on that list. */
 const savedStarts = new SvelteMap<string | null, Map<string, string>>();
 
+/** The starts this machine's desktop recorded from its callers' own lists.
+    `savedStarts` also has what the core reads from its log and follows to
+    later conversations, which may be the user's by then: those only sort
+    the history, and are never written back as recorded. */
+let recordedStarts = $state.raw<ReadonlyMap<string, string>>(new Map());
+let startsRead = $state(false);
+
 const desktopDetachments = new SvelteMap<string | null, Set<string>>();
 
 // A window can open a remote conversation independently without changing
@@ -1867,6 +1874,10 @@ function sameIds(previous: Set<string> | undefined, next: Set<string>): boolean 
   return previous?.size === next.size && [...next].every(id => previous.has(id));
 }
 
+function sameStarts(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): boolean {
+  return a.size === b.size && [...b].every(([id, owner]) => a.get(id) === owner);
+}
+
 export function takeRemoteStarts(host: string | null, data: SessionStoreData) {
   if (host === null) {
     for (const [project, marks] of Object.entries(data.desktop?.remoteDetached ?? {}))
@@ -1890,8 +1901,13 @@ export function takeRemoteStarts(host: string | null, data: SessionStoreData) {
   for (const [id, starter] of Object.entries(data.desktop?.starters ?? {}))
     if (typeof starter === "string") starts.set(id, starter);
   for (const id of data.quarantined ?? []) starts.delete(id);
+  if (host === null) {
+    const recorded = new Map([...starts].filter(([id]) => typeof data.desktop?.starters?.[id] === "string"));
+    if (!sameStarts(recordedStarts, recorded)) recordedStarts = recorded;
+    startsRead = true;
+  }
   const previous = savedStarts.get(host);
-  if (previous?.size !== starts.size || [...starts].some(([id, owner]) => previous.get(id) !== owner))
+  if (previous === undefined || !sameStarts(previous, starts))
     savedStarts.set(host, starts);
 }
 
@@ -1899,15 +1915,18 @@ export function takeRemoteStarts(host: string | null, data: SessionStoreData) {
 export function rememberStart(project: string, id: string, owner: string) {
   const host = hostOf(project);
   savedStarts.set(host, new Map(savedStarts.get(host)).set(id, owner));
+  if (host === null) recordedStarts = new Map(recordedStarts).set(id, owner);
 }
 
 /** Whether this machine's session store has been read. */
 export function sessionStoreRead(): boolean {
-  return savedStarts.has(null);
+  return startsRead;
 }
 
+/** Who started each conversation of this machine, from the desktop's own
+    record alone. */
 export function localStarts(): ReadonlyMap<string, string> {
-  return savedStarts.get(null) ?? new Map();
+  return recordedStarts;
 }
 
 const savedHistory = $derived.by(() => {
@@ -5444,6 +5463,8 @@ export function reset() {
   dirtyMirror.clear();
   mirrorFlushScheduled = false;
   savedStarts.clear();
+  recordedStarts = new Map();
+  startsRead = false;
   desktopDetachments.clear();
   remoteDetached.clear();
   resetSessionStore();

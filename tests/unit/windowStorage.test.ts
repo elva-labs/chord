@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  UNREAD_RUN,
   WAS_FULL,
   digestOf,
   flushWindowStorage,
   joinRecords,
   onStorageTrouble,
   openWindowStorage,
+  recordsUnread,
   resetWindowStorage,
   windowStorage,
   type WindowRecord,
@@ -23,9 +25,19 @@ function database() {
     /** `before`: the window is gone before the write. `after`: the write is
         made and its answer never comes. */
     stop: null as "before" | "after" | "refused" | null,
+    /** How the reads to come go, the first first; any after them answer. */
+    reads: [] as ("refused" | "hung")[],
+    setAside: null as string | null,
+    asked: 0,
     text: (key: string) => disk[key]?.text ?? null,
     keeper: {
-      read: async () => structuredClone(disk),
+      read: async () => {
+        db.asked += 1;
+        const how = db.reads.shift();
+        if (how === "refused") throw new Error("the database is locked");
+        if (how === "hung") return new Promise<never>(() => {});
+        return { records: structuredClone(disk), setAside: db.setAside };
+      },
       write: async (write: WindowRecordsWrite) => {
         if (db.stop === "refused") throw new Error("the disk is full");
         if (db.stop === "before") return new Promise<void>(() => {});
@@ -163,7 +175,6 @@ it("joins a record entry by entry and never mixes two versions of one", () => {
     joinRecords("chord.sessionStoreAcked", '{"names":{"a":"1"},"mine":{"/p":["a"]}}', '{"names":{"b":"2"},"mine":{"/p":["b"]}}'),
   ).toBe('{"names":{"a":"1","b":"2"},"mine":{"/p":["a","b"]}}');
   expect(joinRecords("chord.models", '[["a",1],["b",1]]', '[["a",2]]')).toBe('[["b",1],["a",2]]');
-  expect(joinRecords("chord.names", '{"a":"1"}', "{cut off")).toBe('{"a":"1"}');
 });
 
 it("moves a small value to the core when localStorage refuses it", async () => {
@@ -187,7 +198,7 @@ it("says a refused write once and tells its caller where there is no core", () =
   const heard = vi.fn();
   onStorageTrouble(heard);
   for (let n = 0; n < 2; n++) expect(() => windowStorage.setItem("chord.names", names(3))).toThrow();
-  expect(heard.mock.calls).toEqual([["full"]]);
+  expect(heard.mock.calls).toEqual([["full", null]]);
 });
 
 it("tries again when the core cannot write, and says so once", async () => {
@@ -200,22 +211,154 @@ it("tries again when the core cannot write, and says so once", async () => {
   await vi.advanceTimersByTimeAsync(5000);
   windowStorage.setItem("chord.names", '{"a":"2"}');
   await vi.advanceTimersByTimeAsync(20_000);
-  expect(heard.mock.calls).toEqual([["unsaved"]]);
+  expect(heard.mock.calls).toEqual([["unsaved", null]]);
   db.stop = null;
   await vi.advanceTimersByTimeAsync(15_000);
   expect(db.text("chord.names")).toBe('{"a":"2"}');
 });
 
-it("goes on with localStorage when the records cannot be read, and takes that in later", async () => {
+const refused = ["refused", "refused", "refused"] as const;
+
+it.each([["refused"], ["hung"], ["refused", "hung"]] as const)("asks again when a read fails (%s, %s)", async (...reads) => {
   const db = database();
   localStorage.setItem("chord.names", '{"a":"1"}');
   await start(db);
-  resetWindowStorage();
-  await openWindowStorage({ ...db.keeper, read: async () => Promise.reject(new Error("locked")) });
-  windowStorage.setItem("chord.names", '{"b":"2"}');
-  expect(db.text("chord.names")).toBe('{"a":"1"}');
+  db.reads = [...reads];
+  await start(db);
+  expect(windowStorage.getItem("chord.names")).toBe('{"a":"1"}');
+  expect(recordsUnread()).toBe(false);
+  expect(localStorage.getItem(UNREAD_RUN)).toBeNull();
+});
+
+it.each(["refused", "hung"] as const)("starts within ten seconds, says so and marks the run when every read is %s", async (how) => {
+  const db = database();
+  db.reads = Array(10).fill(how);
+  const opened = vi.fn();
+  void openWindowStorage(db.keeper).then(opened);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(opened).toHaveBeenCalled();
+  expect(db.asked).toBe(3);
+  expect(recordsUnread()).toBe(true);
+  expect(localStorage.getItem(UNREAD_RUN)).toBe("1");
+  const heard = vi.fn();
+  onStorageTrouble(heard);
+  expect(heard.mock.calls).toEqual([["unread", null]]);
+});
+
+it("joins what a run that could not read them wrote, and replaces no record with it", async () => {
+  const db = database();
+  const latest = ["askDrafts", "folds", "later", "moveLines", "sent", "waiting"].map((key) => `chord.${key}`);
+  for (const key of latest) localStorage.setItem(key, '{"a":"good"}');
+  localStorage.setItem("chord.open", '{"open":[{"id":"x","at":1}],"active":"x"}');
+  localStorage.setItem("chord.remoteShells", '[{"id":"x","at":1}]');
+  localStorage.setItem("chord.started", '{"lead":[{"id":"a","name":"good"}]}');
+  await start(db);
+  db.reads = [...refused];
+  await start(db);
+  for (const key of latest) {
+    expect(windowStorage.getItem(key)).toBeNull();
+    windowStorage.setItem(key, '{"a":"begun from none","b":"new"}');
+  }
+  windowStorage.setItem("chord.open", '{"open":[{"id":"x","at":2},{"id":"y"}],"active":"y"}');
+  windowStorage.setItem("chord.remoteShells", "[]");
+  windowStorage.setItem("chord.started", '{"lead":[{"id":"a"},{"id":"b"}]}');
+  await start(db);
+  for (const key of latest) expect(JSON.parse(windowStorage.getItem(key)!)).toEqual({ a: "good", b: "new" });
+  expect(JSON.parse(windowStorage.getItem("chord.open")!)).toEqual({ open: [{ id: "x", at: 1 }, { id: "y" }], active: "x" });
+  expect(windowStorage.getItem("chord.remoteShells")).toBe('[{"id":"x","at":1}]');
+  expect(JSON.parse(windowStorage.getItem("chord.started")!)).toEqual({ lead: [{ id: "a", name: "good" }, { id: "b" }] });
+  // Taken in, the mark is gone, and the version before is newer again.
+  expect(localStorage.length).toBe(0);
+  localStorage.setItem("chord.waiting", '{"c":"later"}');
+  await start(db);
+  expect(windowStorage.getItem("chord.waiting")).toBe('{"c":"later"}');
+});
+
+it("keeps the mark until what the run wrote is on disk", async () => {
+  const db = database();
+  localStorage.setItem("chord.waiting", '{"a":"good"}');
+  await start(db);
+  db.reads = [...refused];
+  await start(db);
+  windowStorage.setItem("chord.waiting", "{}");
+  db.stop = "before";
+  await start(db);
+  expect(localStorage.getItem(UNREAD_RUN)).toBe("1");
+  db.stop = null;
+  await start(db);
+  expect(db.text("chord.waiting")).toBe('{"a":"good"}');
+  expect(localStorage.length).toBe(0);
+});
+
+it("does not let a small choice made in such a run replace one the core keeps", async () => {
+  const db = database();
+  db.disk["chord.layout"] = { text: "kept by the core" };
+  db.reads = [...refused];
+  await start(db);
+  windowStorage.setItem("chord.layout", "made since");
+  await start(db);
+  expect(windowStorage.getItem("chord.layout")).toBe("kept by the core");
+});
+
+it("writes no record in a run that could not be marked", async () => {
+  const db = database();
+  db.disk["chord.waiting"] = { text: '{"a":"good"}' };
+  localStorage.setItem("chord.layout", "x".repeat(50));
+  limited(sizeOf());
+  db.reads = [...refused];
+  await start(db);
+  expect(localStorage.getItem(UNREAD_RUN)).toBeNull();
+  expect(() => windowStorage.setItem("chord.waiting", "")).toThrow();
+  vi.restoreAllMocks();
+  expect(() => windowStorage.setItem("chord.waiting", "{}")).toThrow();
+  await start(db);
+  expect(windowStorage.getItem("chord.waiting")).toBe('{"a":"good"}');
+});
+
+it("tells once of a damaged file that was set aside", async () => {
+  const db = database();
+  db.setAside = "window.damaged-1.db";
+  await start(db);
+  const heard = vi.fn();
+  onStorageTrouble(heard);
+  expect(heard.mock.calls).toEqual([["damaged", "window.damaged-1.db"]]);
+  expect(recordsUnread()).toBe(false);
+});
+
+it("lets a text that does not parse give way to one that does", () => {
+  for (const key of ["chord.names", "chord.waiting"])
+    for (const keptStands of [false, true]) {
+      expect(joinRecords(key, "{cut off", '{"a":"1"}', keptStands)).toBe('{"a":"1"}');
+      expect(joinRecords(key, '{"a":"1"}', "{cut off", keptStands)).toBe('{"a":"1"}');
+    }
+});
+
+it("leaves a text another window wrote while the one before it was taken in", async () => {
+  const db = database();
+  localStorage.setItem("chord.names", '{"a":"1"}');
+  const write = db.keeper.write;
+  db.keeper.write = async (sent) => {
+    await write(sent);
+    localStorage.setItem("chord.names", '{"b":"2"}');
+    db.keeper.write = write;
+  };
+  await start(db);
+  expect(localStorage.getItem("chord.names")).toBe('{"b":"2"}');
   await start(db);
   expect(windowStorage.getItem("chord.names")).toBe('{"a":"1","b":"2"}');
+  expect(localStorage.length).toBe(0);
+});
+
+it("holds the start up for ten seconds at most when the first write is not answered", async () => {
+  const db = database();
+  localStorage.setItem("chord.names", '{"a":"1"}');
+  db.stop = "after";
+  const opened = vi.fn();
+  void openWindowStorage(db.keeper).then(opened);
+  await vi.advanceTimersByTimeAsync(9_900);
+  expect(opened).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(200);
+  expect(opened).toHaveBeenCalled();
 });
 
 it("writes what changed together in one write, and one write at a time", async () => {

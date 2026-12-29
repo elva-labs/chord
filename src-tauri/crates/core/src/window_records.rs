@@ -15,6 +15,10 @@
 //! it is about to go, so writes can arrive out of turn. Each names the run
 //! of the window it is from and its turn in it, and a record is never
 //! replaced by an earlier turn of the same run.
+//!
+//! A file that is damaged is set aside beside the new one that is begun, and
+//! the window is told its name. A file that cannot be read for any other
+//! reason, such as another program holding it, is left as it is.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -45,8 +49,21 @@ pub struct Write {
     pub records: BTreeMap<String, Record>,
 }
 
+/// What a read finds.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Read {
+    pub records: BTreeMap<String, Record>,
+    /// The name a damaged file was set aside under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_aside: Option<String>,
+}
+
 pub struct WindowRecords {
     file: PathBuf,
+    /// The damaged file set aside, told with each read until the window
+    /// has written, since an answer can come too late to be heard.
+    set_aside: Mutex<Option<String>>,
     /// One read or write at a time, so a window that reloads reads what the
     /// page before it had sent.
     using: Mutex<()>,
@@ -60,6 +77,7 @@ impl WindowRecords {
     pub fn new(home: &Path) -> Self {
         Self {
             file: crate::home::dir(home).join(FILE),
+            set_aside: Mutex::new(None),
             using: Mutex::new(()),
         }
     }
@@ -73,8 +91,24 @@ impl WindowRecords {
         crate::stores::WINDOW.open(&self.file)
     }
 
-    pub fn read(&self) -> Result<BTreeMap<String, Record>, String> {
+    /// The records, from a new file where the one there was damaged.
+    pub fn read(&self) -> Result<Read, String> {
         let _using = self.using.lock().unwrap_or_else(|e| e.into_inner());
+        let mut set_aside = self.set_aside.lock().unwrap_or_else(|e| e.into_inner());
+        let records = match self.records() {
+            Err(_) if damaged(&self.file) => {
+                *set_aside = Some(put_aside(&self.file).map_err(failed)?);
+                self.records()?
+            }
+            read => read?,
+        };
+        Ok(Read {
+            records,
+            set_aside: set_aside.clone(),
+        })
+    }
+
+    fn records(&self) -> Result<BTreeMap<String, Record>, String> {
         let conn = self.open()?;
         let mut statement = conn
             .prepare("SELECT key, text, taken FROM records")
@@ -123,8 +157,53 @@ impl WindowRecords {
                 )
                 .map_err(failed)?;
         }
-        change.commit().map_err(failed)
+        change.commit().map_err(failed)?;
+        *self.set_aside.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        Ok(())
     }
+}
+
+/// Whether the file holds no sound database. One that is busy, or cannot be
+/// opened or read by the system, is not said to be damaged.
+fn damaged(file: &Path) -> bool {
+    let check = || -> rusqlite::Result<bool> {
+        let conn = rusqlite::Connection::open_with_flags(
+            file,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?;
+        conn.busy_timeout(crate::stores::BUSY)?;
+        let said: String = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+        Ok(said != "ok")
+    };
+    check().unwrap_or_else(|error| {
+        matches!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
+        )
+    })
+}
+
+/// Moves a damaged file out of the way, and answers its new name. What
+/// SQLite keeps beside it goes first, so none of it is ever taken for the
+/// new file's.
+fn put_aside(file: &Path) -> std::io::Result<String> {
+    let folder = file.parent().unwrap_or(Path::new(""));
+    let at = crate::notes::now();
+    let name = (0..)
+        .map(|n: u32| match n {
+            0 => format!("window.damaged-{at}.db"),
+            n => format!("window.damaged-{at}-{n}.db"),
+        })
+        .find(|name| !folder.join(name).exists())
+        .unwrap_or_default();
+    for beside in ["-wal", "-shm", ""] {
+        let from = folder.join(format!("{FILE}{beside}"));
+        match std::fs::rename(from, folder.join(format!("{name}{beside}"))) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !beside.is_empty() => {}
+            moved => moved?,
+        }
+    }
+    Ok(name)
 }
 
 #[cfg(test)]
@@ -154,7 +233,7 @@ mod tests {
     fn what_is_written_is_read_by_the_next_run() {
         let home = Scratch::new("window-records");
         let kept = WindowRecords::new(home.path());
-        assert_eq!(kept.read().unwrap(), BTreeMap::new());
+        assert_eq!(kept.read().unwrap(), Read::default());
         kept.write(&write("a", 1, &[("x", text("1")), ("y", text("é"))]))
             .unwrap();
         let gone = Record {
@@ -162,7 +241,7 @@ mod tests {
             taken: None,
         };
         kept.write(&write("a", 2, &[("x", gone.clone())])).unwrap();
-        let read = WindowRecords::new(home.path()).read().unwrap();
+        let read = WindowRecords::new(home.path()).read().unwrap().records;
         assert_eq!(read["x"], gone);
         assert_eq!(read["y"], text("é"));
     }
@@ -174,11 +253,11 @@ mod tests {
         kept.write(&write("a", 7, &[("x", text("new"))])).unwrap();
         kept.write(&write("a", 6, &[("x", text("old")), ("y", text("only"))]))
             .unwrap();
-        let read = kept.read().unwrap();
+        let read = kept.read().unwrap().records;
         assert_eq!((&read["x"], &read["y"]), (&text("new"), &text("only")));
         // Another run counts its turns from the start.
         kept.write(&write("b", 1, &[("x", text("next"))])).unwrap();
-        assert_eq!(kept.read().unwrap()["x"], text("next"));
+        assert_eq!(kept.read().unwrap().records["x"], text("next"));
     }
 
     #[test]
@@ -192,7 +271,7 @@ mod tests {
         kept.write(&write("a", 1, &[("x", taken)])).unwrap();
         kept.write(&write("a", 2, &[("x", text("later"))])).unwrap();
         assert_eq!(
-            kept.read().unwrap()["x"],
+            kept.read().unwrap().records["x"],
             Record {
                 text: Some("later".into()),
                 taken: Some("digest".into()),
@@ -201,18 +280,62 @@ mod tests {
     }
 
     #[test]
-    fn a_store_that_cannot_be_opened_says_so_and_is_left_alone() {
-        let home = Scratch::new("window-records-broken");
+    fn a_damaged_file_is_set_aside_as_it_was_and_a_new_one_begun() {
+        // Not a database at all, and one whose pages are overwritten.
+        for cut in [false, true] {
+            let home = Scratch::new("window-records-broken");
+            let folder = crate::home::dir(home.path());
+            let file = folder.join(FILE);
+            let kept = WindowRecords::new(home.path());
+            std::fs::create_dir_all(&folder).unwrap();
+            if cut {
+                let long = text(&"long ".repeat(20_000));
+                kept.write(&write("a", 1, &[("x", long)])).unwrap();
+                let mut held = std::fs::read(&file).unwrap();
+                assert!(held.len() > 50_000, "the write is in the file itself");
+                held[4096..].fill(0xa5);
+                std::fs::write(&file, held).unwrap();
+            } else {
+                std::fs::write(&file, "not a database, whatever its name says").unwrap();
+            }
+            let was = std::fs::read(&file).unwrap();
+            let read = kept.read().unwrap();
+            assert_eq!(read.records, BTreeMap::new());
+            let name = read.set_aside.clone().unwrap();
+            assert!(name.starts_with("window.damaged-"), "{name}");
+            assert_eq!(std::fs::read(folder.join(&name)).unwrap(), was);
+            // Told until the window has written, then no more.
+            assert_eq!(kept.read().unwrap(), read);
+            kept.write(&write("b", 1, &[("x", text("1"))])).unwrap();
+            let after = kept.read().unwrap();
+            assert_eq!((after.set_aside, &after.records["x"]), (None, &text("1")));
+        }
+    }
+
+    #[test]
+    fn a_sound_file_that_cannot_be_read_is_left_alone() {
+        let home = Scratch::new("window-records-later");
+        let folder = crate::home::dir(home.path());
         let kept = WindowRecords::new(home.path());
-        let file = crate::home::dir(home.path()).join(FILE);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, "not a database, whatever its name says").unwrap();
+        kept.write(&write("a", 1, &[("x", text("1"))])).unwrap();
+        let set = |version: i64| {
+            rusqlite::Connection::open(folder.join(FILE))
+                .unwrap()
+                .execute_batch(&format!("PRAGMA user_version = {version}"))
+                .unwrap()
+        };
+        // As a later Chord with a breaking migration leaves it.
+        set(99);
         assert!(kept.read().is_err());
-        assert!(kept.write(&write("a", 1, &[("x", text("1"))])).is_err());
-        assert_eq!(
-            std::fs::read_to_string(&file).unwrap(),
-            "not a database, whatever its name says"
-        );
+        assert!(kept.write(&write("a", 2, &[("x", text("2"))])).is_err());
+        set(crate::stores::WINDOW.level());
+        let read = kept.read().unwrap();
+        assert_eq!((read.set_aside, &read.records["x"]), (None, &text("1")));
+        assert!(!std::fs::read_dir(&folder).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains("damaged")));
     }
 
     #[cfg(unix)]

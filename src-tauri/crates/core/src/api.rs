@@ -1207,9 +1207,7 @@ impl Core {
     /// What the app's window on this machine remembers, by its own keys.
     /// Only that window reads and writes it, so no request from another
     /// machine reaches it.
-    pub fn window_records_read(
-        &self,
-    ) -> Result<std::collections::BTreeMap<String, crate::window_records::Record>, String> {
+    pub fn window_records_read(&self) -> Result<crate::window_records::Read, String> {
         self.window_records()?.read()
     }
 

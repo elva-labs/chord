@@ -22,6 +22,11 @@
  * A write `localStorage` refuses moves that key to the core as well, by the
  * same steps, and it stays there.
  *
+ * Records that could not be read are not records that are not there. Such a
+ * run starts without them, is marked in `localStorage`, and writes there.
+ * The next start that reads the records joins what a marked run wrote with
+ * them and replaces none of them.
+ *
  * With no core to keep the records, as in a development window, all keys
  * are in `localStorage`.
  */
@@ -41,8 +46,14 @@ export interface WindowRecordsWrite {
   records: Record<string, WindowRecord>;
 }
 
+export interface WindowRecordsRead {
+  records: Record<string, WindowRecord>;
+  /** The name a damaged file was set aside under, where there was one. */
+  setAside?: string | null;
+}
+
 export interface WindowRecordsKeeper {
-  read(): Promise<Record<string, WindowRecord>>;
+  read(): Promise<WindowRecordsRead>;
   /** Answers once the records are on disk. */
   write(write: WindowRecordsWrite): Promise<void>;
 }
@@ -53,6 +64,9 @@ const PREFIX = "chord.";
     what the window kept there may lack what was written since it filled. */
 export const WAS_FULL = "chord.storageWasFull";
 
+/** Set by a run that could not read the records. */
+export const UNREAD_RUN = "chord.recordsUnread";
+
 const SMALL = new Set(
   [
     // How the window looks, painted before the core answers.
@@ -60,6 +74,7 @@ const SMALL = new Set(
     "quickChatGeometry", "renderer", "sans", "theme", "themes", "userStyles", "wordWrap", "zoom",
     // Answers and choices of a fixed size.
     "clones", "desktopRun", "hooks", "hostingOffer", "notices", "orchestratorFolder",
+    "recordsUnread",
     // One entry for each project, machine, account or plugin.
     "account.offered", "agents", "filed", "foldedProjects", "harnesses", "lastAgents",
     "machines.awayCardsClosed", "machines.desktops", "machines.seen", "pickedAccounts",
@@ -86,6 +101,11 @@ const RETRY_MS = 1000;
 const RETRY_MOST_MS = 15_000;
 /** How long the first write may hold the window's start up. */
 const START_MS = 10_000;
+/** How often the records are asked for, how long each answer may take, and
+    the time between: the start waits no longer than these together. */
+const READS = 3;
+const READ_MS = 3000;
+const READ_AGAIN_MS = 300;
 
 const isSmall = (key: string) => SMALL.has(key) || SMALL_PREFIXES.some((prefix) => key.startsWith(prefix));
 
@@ -102,24 +122,34 @@ let scheduled = false;
 let leaving = false;
 let failures = 0;
 let retry: ReturnType<typeof setTimeout> | null = null;
+/** Whether this run could not read the records, and whether it is marked
+    as such a run. */
+let unread: "marked" | "unmarked" | null = null;
 
-/** Why something the window remembers is not kept: the core could not write
-    it, which is tried again, or there is no room and no core. */
-export type StorageTrouble = "unsaved" | "full";
+/** Whether the records are there and could not be read, so what is missing
+    in this run says nothing of what they hold. */
+export const recordsUnread = () => unread !== null;
+
+/** What is wrong with what the window remembers: the core could not write
+    it, which is tried again; there is no room and no core; it could not be
+    read, so the window started without it; or its file was damaged, set
+    aside, and a new one begun. */
+export type StorageTrouble = "unsaved" | "full" | "unread" | "damaged";
 let trouble: StorageTrouble | null = null;
-let onTrouble: ((trouble: StorageTrouble) => void) | null = null;
+let aside: string | null = null;
+let onTrouble: ((trouble: StorageTrouble, setAside: string | null) => void) | null = null;
 
 /** Hears of trouble once each time it begins, and at once of any there is. */
-export function onStorageTrouble(handler: ((trouble: StorageTrouble) => void) | null) {
+export function onStorageTrouble(handler: typeof onTrouble) {
   onTrouble = handler;
-  if (trouble !== null) handler?.(trouble);
+  if (trouble !== null) handler?.(trouble, aside);
 }
 
 function inTrouble(what: StorageTrouble, error: unknown) {
   if (trouble === what) return;
   trouble = what;
   console.warn(`The window's records are not kept (${what})`, error);
-  onTrouble?.(what);
+  onTrouble?.(what, aside);
 }
 
 /** Tells one stored text from another. It guards against nothing else. */
@@ -147,27 +177,39 @@ function identity(entry: unknown): string {
   return typeof entry.id === "string" ? entry.id : JSON.stringify(entry);
 }
 
-function join(kept: unknown, newer: unknown, levels: number): unknown {
+function join(kept: unknown, newer: unknown, levels: number, keptStands: boolean): unknown {
   if (Array.isArray(kept) && Array.isArray(newer)) {
-    const has = new Set(newer.map(identity));
-    return [...kept.filter((entry) => !has.has(identity(entry))), ...newer];
+    const has = new Set((keptStands ? kept : newer).map(identity));
+    const lacks = (entry: unknown) => !has.has(identity(entry));
+    return keptStands ? [...kept, ...newer.filter(lacks)] : [...kept.filter(lacks), ...newer];
   }
-  if (levels === 0 || !isTable(kept) || !isTable(newer)) return newer;
+  if (levels === 0 || !isTable(kept) || !isTable(newer)) return keptStands ? kept : newer;
   const joined = { ...kept };
   for (const [key, value] of Object.entries(newer))
-    joined[key] = Object.hasOwn(kept, key) ? join(kept[key], value, levels - 1) : value;
+    joined[key] = Object.hasOwn(kept, key) ? join(kept[key], value, levels - 1, keptStands) : value;
   return joined;
 }
 
-/** `newer` was written by a version that could not see `kept`, so what it
-    lacks was not taken away. */
-export function joinRecords(key: string, kept: string, newer: string): string {
-  if (LATEST.has(key) || isSmall(key)) return newer;
+function parsed(text: string): { value: unknown } | null {
   try {
-    return JSON.stringify(join(JSON.parse(kept), JSON.parse(newer), LEVELS[key] ?? 1));
+    return { value: JSON.parse(text) };
   } catch {
-    return kept;
+    return null;
   }
+}
+
+/** `newer` was written by a run that could not see `kept`, so what it lacks
+    was not taken away. Where both have a record, the newer one stands, or
+    with `keptStands` the kept one: a run that could not read the records
+    began from none, so nothing it wrote is a later state of one. A text
+    that does not parse gives way to one that does. */
+export function joinRecords(key: string, kept: string, newer: string, keptStands = false): string {
+  if (isSmall(key)) return keptStands ? kept : newer;
+  const [before, after] = [parsed(kept), parsed(newer)];
+  if (after === null) return kept;
+  if (before === null) return newer;
+  if (LATEST.has(key) && !keptStands) return newer;
+  return JSON.stringify(join(before.value, after.value, LEVELS[key] ?? 1, keptStands));
 }
 
 /** Whether there is so little room that writes have been refused. */
@@ -183,18 +225,53 @@ function isFull(): boolean {
   }
 }
 
+/** Asks for the records, again where the answer fails or does not come. */
+async function readRecords(from: WindowRecordsKeeper): Promise<WindowRecordsRead> {
+  let why: unknown;
+  for (let read = 0; read < READS; read++) {
+    if (read > 0) await new Promise((resolve) => setTimeout(resolve, READ_AGAIN_MS));
+    let late: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        from.read(),
+        new Promise<never>((_, reject) => (late = setTimeout(() => reject(new Error("no answer")), READ_MS))),
+      ]);
+    } catch (error) {
+      why = error;
+    } finally {
+      clearTimeout(late);
+    }
+  }
+  throw why;
+}
+
+/** Marks this run before it writes anything. One that cannot be marked
+    writes no record, since the next start would take it for a newer one. */
+function startUnread(error: unknown) {
+  try {
+    localStorage.setItem(UNREAD_RUN, "1");
+    unread = "marked";
+  } catch {
+    unread = "unmarked";
+  }
+  inTrouble("unread", error);
+}
+
 /** Reads the records the core keeps and takes in what `localStorage` holds
-    of them. Where the core cannot be read, the window goes on with
-    `localStorage`, and what it writes there is taken in at a later start. */
+    of them. Where they cannot be read, the window starts without them. */
 export async function openWindowStorage(given: WindowRecordsKeeper): Promise<void> {
   let kept: Record<string, WindowRecord>;
   try {
-    kept = await given.read();
-    if (!isTable(kept)) return;
+    const read = await readRecords(given);
+    if (!isTable(read?.records)) return;
+    kept = read.records;
+    aside = read.setAside ?? null;
   } catch (error) {
-    inTrouble("unsaved", error);
+    startUnread(error);
     return;
   }
+  if (aside !== null) inTrouble("damaged", aside);
+  const afterUnread = localStorage.getItem(UNREAD_RUN) !== null;
   for (const [key, record] of Object.entries(kept)) if (typeof record.text === "string") records.set(key, record.text);
   for (const key of Object.keys(localStorage).filter((key) => key.startsWith(PREFIX))) {
     const text = localStorage.getItem(key);
@@ -205,7 +282,7 @@ export async function openWindowStorage(given: WindowRecordsKeeper): Promise<voi
       localStorage.removeItem(key);
       continue;
     }
-    records.set(key, typeof held?.text === "string" ? joinRecords(key, held.text, text) : text);
+    records.set(key, typeof held?.text === "string" ? joinRecords(key, held.text, text, afterUnread) : text);
     taking.set(key, digest);
     dirty.add(key);
   }
@@ -215,6 +292,7 @@ export async function openWindowStorage(given: WindowRecordsKeeper): Promise<voi
   }
   run = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
   keeper = given;
+  if (taking.size === 0) localStorage.removeItem(UNREAD_RUN);
   if (dirty.size === 0) return;
   let late: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([send(), new Promise<void>((resolve) => (late = setTimeout(resolve, START_MS)))]);
@@ -264,6 +342,7 @@ function takenIn(key: string, digest: string) {
   taking.delete(key);
   const text = localStorage.getItem(key);
   if (text !== null && digestOf(text) === digest) localStorage.removeItem(key);
+  if (taking.size === 0) localStorage.removeItem(UNREAD_RUN);
 }
 
 function changed(key: string) {
@@ -296,10 +375,11 @@ export const windowStorage = {
       return;
     }
     try {
+      if (unread === "unmarked" && !isSmall(key)) throw new Error("the records were not read");
       localStorage.setItem(key, text);
     } catch (error) {
       if (keeper === null) {
-        inTrouble("full", error);
+        if (unread !== "unmarked") inTrouble("full", error);
         throw error;
       }
       const old = localStorage.getItem(key);
@@ -347,6 +427,6 @@ export function resetWindowStorage() {
   retry = null;
   turn = writing = failures = 0;
   leaving = false;
-  trouble = null;
+  trouble = aside = unread = null;
   onTrouble = null;
 }
