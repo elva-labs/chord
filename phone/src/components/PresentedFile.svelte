@@ -89,7 +89,7 @@
   {:else if file.kind === "page"}
     <Page {shown} {point} html={contents(copy)} {files} id={row.id} {file} online={online && checked} {swipe} />
   {:else}
-    <Document {shown} {point} text={contents(copy)} {step} diagram={file.kind === "diagram"} {files} id={row.id} {file} online={online && checked} />
+    <Document reached={state => { if (!placeholder) reached(state); }} {point} text={contents(copy)} {step} diagram={file.kind === "diagram"} {files} id={row.id} {file} online={online && checked} />
   {/if}
 {:else if !online}
   <div class="notice" role="status">

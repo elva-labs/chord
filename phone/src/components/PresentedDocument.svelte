@@ -10,9 +10,9 @@
   import { dataUrl, relativeImage, type Files, type Presented } from "../presentations";
 
   import { beforeLock, Zoom, type Position } from "../place.svelte";
-  let { shown, point, step, text, diagram, files, id, file, online }: {
-    /** The document is on screen with its pictures. */
-    shown: () => void;
+  let { reached, point, step, text, diagram, files, id, file, online }: {
+    /** How far the document has come: shown is with its pictures. */
+    reached: (state: "opening" | "waiting" | "shown") => void;
     point: Position;
     step?: (by: number) => void; text: string; diagram: boolean; files: Files; id: string; file: Presented; online: boolean;
   } = $props();
@@ -58,13 +58,17 @@
         state.bytes = total;
         const image = { src: dataUrl(copy), size };
         for (const name of names) images.set(name, image);
+        // On disk before the picture is drawn.
+        reached("opening");
+        arriving = true;
         frame ??= requestAnimationFrame(() => {
           frame = undefined;
+          arriving = false;
           loaded = render(source, images).html;
         });
       }, false, path).then(() => {}, () => { /* Keep the image’s alt text on refusal. */ }));
     }
-    read = false;
+    read = arriving = false;
     void Promise.all(reads).then(() => new Promise(requestAnimationFrame)).then(() => {
       if (!controller.signal.aborted) read = true;
     });
@@ -86,9 +90,13 @@
   // A picture or a diagram in it can still end the page once the text shows.
   let read = $state(false);
   let fenced = $state(false);
+  /** A picture has come and is not in the text yet. */
+  let arriving = $state(false);
   $effect(() => {
     if (diagram && standalone) return;
-    if (read && fenced) return painted([...article.querySelectorAll("img")], shown);
+    // The text shows while a picture has yet to arrive, and there is
+    // nothing left on the phone that could end the page.
+    if (fenced && !arriving) return painted([...article.querySelectorAll("img")], () => reached(read ? "shown" : "waiting"));
   });
 
   // A diagram occupies its code block's place until it finishes drawing.
@@ -166,7 +174,7 @@
   {/key}
 </article>
 {#if standalone}
-  <div class="zoom" data-zoom><ZoomImage {point} src={standalone.src} alt={standalone.alt} {shown} {step} diagram /></div>
+  <div class="zoom" data-zoom><ZoomImage {point} src={standalone.src} alt={standalone.alt} shown={() => reached("shown")} {step} diagram /></div>
 {/if}
 {#if point.inline !== undefined}
   <MediaScreen title={zoom?.alt || "Image"} subtitle={file.name ?? ""} close={() => { point.inline = undefined; zoom = null; }}>

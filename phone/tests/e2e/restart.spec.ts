@@ -140,6 +140,19 @@ test("a conversation reloaded with nothing over it leaves no entry behind", asyn
   expect(page.url()).toBe("about:blank");
 });
 
+test("a document whose picture has not arrived is opened by the next start", async ({ page }) => {
+  const phone = options("document", { holdResource: "path.svg" });
+  await start(page, phone, { viewer: "guide", index: 0 });
+  await expect(page.getByTestId("presented-document")).toContainText("Walk");
+  await expect.poll(async () => (await record(page)).opening).toBeUndefined();
+  const next = await crash(page, phone);
+  await expect(next.getByTestId("presented-document")).toContainText("Walk");
+  await expect.poll(async () => (await record(next)).opening).toBeUndefined();
+  await next.evaluate(() => window.dispatchEvent(new Event("release-resource")));
+  await expect(next.getByTestId("presented-document").locator("img")).toBeVisible();
+  await expect.poll(async () => (await record(next)).opening).toBeUndefined();
+});
+
 test("an expired notification says so and leaves the last file closed", async ({ page }) => {
   await installFakePhone(page, { ...options(), resolutions: ["expired"] });
   await page.goto("/");
