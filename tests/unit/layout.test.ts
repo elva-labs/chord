@@ -57,10 +57,7 @@ import {
   sessionsVisible,
   shaping,
   terminalVisible,
-  giveBackStarted,
-  lendStarted,
   setStartedOpen,
-  startedShown,
   togglePane,
   toggleTerminal,
 } from "$lib/layout.svelte";
@@ -92,8 +89,8 @@ function reset() {
   layout.editTreeForced = false;
   layout.changesDragged = false;
   layout.editAgentDragged = false;
-  layout.startedOpen = true;
-  layout.startedLent = false;
+  layout.startedOpen = false;
+  layout.startedOpenBefore = undefined;
 }
 
 beforeEach(reset);
@@ -554,43 +551,43 @@ describe("persistence", () => {
     expect(layout).not.toHaveProperty("sessionsView");
   });
 
-  it("remembers the fold of the sessions the session on screen started, open until folded", () => {
-    layout.startedOpen = false;
-    saveLayout();
-    expect(JSON.parse(localStorage.getItem("chord.layout")!).startedOpen).toBe(false);
-
-    layout.startedOpen = true;
+  it("keeps the sessions the session on screen started folded until they are opened, and remembers that", () => {
     loadLayout();
     expect(layout.startedOpen).toBe(false);
 
-    // A layout kept by a version that had no such fold reads it open.
-    localStorage.setItem("chord.layout", JSON.stringify({ sessions: 300 }));
-    layout.startedOpen = true;
+    setStartedOpen(true);
+    layout.startedOpen = false;
     loadLayout();
     expect(layout.startedOpen).toBe(true);
+
+    setStartedOpen(false);
+    layout.startedOpen = true;
+    loadLayout();
+    expect(layout.startedOpen).toBe(false);
   });
 
-  it("lends the folded section of the sessions started open, and keeps the fold chosen", () => {
-    setStartedOpen(false);
-    lendStarted();
-    expect(startedShown()).toBe(true);
+  it("reads no choice from a layout the version before kept, and keeps the fold where that version reads it", () => {
+    // That version kept the section open until folded, so its true is no
+    // sign that anyone opened it.
+    localStorage.setItem("chord.layout", JSON.stringify({ sessions: 300, startedOpen: true }));
+    loadLayout();
     expect(layout.startedOpen).toBe(false);
+
+    // Saving something else is no choice about this section.
+    const kept = () => JSON.parse(localStorage.getItem("chord.layout")!);
     saveLayout();
-    expect(JSON.parse(localStorage.getItem("chord.layout")!).startedOpen).toBe(false);
+    expect(kept().startedOpen).toBe(true);
+    loadLayout();
+    expect(layout.startedOpen).toBe(false);
+    localStorage.setItem("chord.layout", JSON.stringify({ sessions: 300 }));
+    loadLayout();
+    saveLayout();
+    expect(kept()).not.toHaveProperty("startedOpen");
 
-    giveBackStarted();
-    expect(startedShown()).toBe(false);
-
-    // Folding it while lent folds it, and it stays folded.
-    lendStarted();
-    setStartedOpen(false);
-    expect(startedShown()).toBe(false);
-
-    // Open by choice, nothing is lent, and nothing given back folds it.
     setStartedOpen(true);
-    lendStarted();
-    giveBackStarted();
-    expect(startedShown()).toBe(true);
+    expect(JSON.parse(localStorage.getItem("chord.layout")!).startedOpen).toBe(true);
+    setStartedOpen(false);
+    expect(JSON.parse(localStorage.getItem("chord.layout")!).startedOpen).toBe(false);
   });
 
   it("does not persist focus", () => {

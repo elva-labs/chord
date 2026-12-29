@@ -100,8 +100,8 @@
   import { memberWords, rowStep, waitingOnYou } from "$lib/runSteps";
   import { switches } from "$lib/switches.svelte";
   import { finishedBy, type FinishedChild, chatLine, chatOf, chatStarted, childrenOf as allChildren, conducting, isAsking, isDone, ownFor,
-    parentOf, isPutAway, stateWord } from "$lib/orchestrator.svelte";
-  import { chats, isChat } from "$lib/chats.svelte";
+    parentOf, isPutAway, startedCounts, stateWord } from "$lib/orchestrator.svelte";
+  import { chats, isChat, isChatsFolder } from "$lib/chats.svelte";
   import { bringsBack, heldNow, holdWords, listed, reopenEnds } from "$lib/sessionMoves.svelte";
   import { folderShown, folderToRead, startsIn } from "$lib/orchestratorFolder.svelte";
   import {
@@ -1190,9 +1190,7 @@
   }
 
   function startedWords(kids: Session[]): string {
-    const asking = kids.filter(isAsking).length;
-    const done = kids.filter(isDone).length;
-    const running = kids.length - asking - done;
+    const { running, asking, done } = startedCounts(kids);
     return [
       running > 0 ? `${running} running` : null,
       asking > 0 ? `${asking} asking` : null,
@@ -3080,7 +3078,7 @@
                     recent: dotAge(kid, now) === "recent",
                     stale: dotAge(kid, now) === "stale",
                     working: conducting(kid),
-                    permission: kid.needs === "permission" || trustPending(kid.key),
+                    permission: isAsking(kid),
                   }]}
                 ></span>{/each}
             </span>
@@ -3093,7 +3091,7 @@
                     stale: dotAge(kid, now) === "stale",
                     working: conducting(kid),
                     unread: kid.unread,
-                    permission: kid.needs === "permission" || trustPending(kid.key),
+                    permission: isAsking(kid),
                   }]}
                 ></span>{/each}
             </span>
@@ -3387,7 +3385,7 @@
                 stale: dotAge(kid, now) === "stale",
                 working: conducting(kid),
                 unread: kid.unread,
-                permission: kid.needs === "permission" || trustPending(kid.key),
+                permission: isAsking(kid),
               }]}
               title={kidStays === null ? stateWord(kid) : `${stateWord(kid)}, ${kidStays.line}`}
             ></span>
