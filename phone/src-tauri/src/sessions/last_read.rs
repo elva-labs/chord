@@ -119,7 +119,7 @@ impl LastRead {
             let saved = self.kept.machines.get(device);
             if !list.machines.iter().any(|m| m.device == *device) {
                 list.machines.push(MachineView {
-                    phone_run: false,
+                    phone_commands: false,
                     phone_start: false,
                     phone_make_projects: false,
                     project_jobs: None,

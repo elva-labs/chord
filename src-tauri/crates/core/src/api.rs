@@ -30,10 +30,10 @@ mod goal_seat;
 mod moving;
 #[path = "api_phone.rs"]
 mod phone;
-#[path = "phone_offers.rs"]
-pub(crate) mod phone_offers;
-#[path = "phone_run.rs"]
-pub(crate) mod phone_run;
+#[path = "phone_command_offers.rs"]
+pub(crate) mod phone_command_offers;
+#[path = "phone_command_run.rs"]
+pub(crate) mod phone_command_run;
 #[path = "api_projects.rs"]
 mod projects;
 #[path = "api_review.rs"]

@@ -149,8 +149,8 @@ pub fn shape(
     }
     let row = row.ok_or_else(|| Failure::new("That session is no longer on the machine."))?;
     match method {
-        "phone_offers" => Ok(json!({"token": row.token})),
-        "phone_run" => Ok(json!({
+        "phone_command_offers" => Ok(json!({"token": row.token})),
+        "phone_command_run" => Ok(json!({
             "token": row.token, "id": given["id"].as_str(),
             "offer": given["offer"].as_str(), "folder": given["folder"].as_str()
         })),
@@ -264,16 +264,19 @@ pub fn call(
     let told = machine.and_then(Machine::told);
     if matches!(
         method,
-        "phone_offers" | "phone_run" | "phone_ran" | "integrated_stop_command"
+        "phone_command_offers"
+            | "phone_command_run"
+            | "phone_command_state"
+            | "integrated_stop_command"
     ) {
         let (Some(host), Some((opening, _))) = (machine, &told) else {
             return Err(Failure::new(AWAY));
         };
-        if !host.phone_run() {
+        if !host.phone_commands() {
             return Err(Failure::new("Update Chord on this computer first."));
         }
         // A receipt stays with its machine even after the session moves.
-        if method == "phone_ran" {
+        if method == "phone_command_state" {
             return host.call_for_phone(*opening, method, json!({"id":given["id"].as_str()}));
         }
     }
@@ -471,11 +474,11 @@ mod tests {
         let here = followed(Some("int-1"));
         let row = row(Some("int-1"));
         assert_eq!(
-            shape("phone_run", &given, &here, Some(&row)).unwrap(),
+            shape("phone_command_run", &given, &here, Some(&row)).unwrap(),
             json!({"token":"t-1","id":"request","offer":"o","folder":"/p"})
         );
         assert_eq!(
-            shape("phone_offers", &given, &here, Some(&row)).unwrap(),
+            shape("phone_command_offers", &given, &here, Some(&row)).unwrap(),
             json!({"token":"t-1"})
         );
         assert!(shape("integrated_run", &given, &here, Some(&row)).is_err());

@@ -1,4 +1,4 @@
-import offerExamples from "../phone-offers.json";
+import offerExamples from "../phone-command-offers.json";
 import { withLoginCore } from "../fakeLogins";
 import { quickChats } from "$lib/quickChats.svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";

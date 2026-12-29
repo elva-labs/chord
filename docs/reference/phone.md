@@ -1642,7 +1642,7 @@ including on a cache check. Removing a resource frees its space and slot.
 
 ## Commands offered by the agent
 
-A computer that advertises `phoneRun` in its greeting lets every paired
+A computer that advertises `phoneCommands` in its greeting lets every paired
 phone run a command from the current conversation. Review the whole
 command, computer and folder before running it. The command runs as you
 and the agent gets the result [as on the desktop](../integrated.md#commands-the-user-runs).
@@ -1652,10 +1652,10 @@ including one started on the desktop. Stopping cannot undo work already done.
 Only a finished reply by the main agent counts. An offer is a code span
 or one line of a code block beginning with `! `. Earlier conversations,
 text removed by going back, plans, thinking, tools and subagents do not
-supply offers. A harness must accept command results. Without saved
-history, only offers in the live run are available. An older computer
-without the capability and an older phone without these calls can still
-exchange messages.
+supply offers. The session snapshot sets `phoneCommands` to true when
+the harness accepts command results. Without saved history, only offers
+in the live run are available. Older computers and phones without these
+calls can still exchange messages.
 
 The phone and computer must agree on the exact text. The computer leaves
 out multiline spans, controls including tabs, invisible formatting and
@@ -1666,12 +1666,13 @@ It cannot send a command line or mark a message as offered.
 
 ### Checking a run
 
-The phone asks `phone_offers` for the session it follows. The computer
-supplies the folder and a separate id for each offer. The phone saves a
-fresh request UUID before sending `phone_run` with that id and the folder
-shown. The computer checks the paired device, held session, conversation,
-folder and offer. It can resume an idle session from its records before
-checking again. A sheet for a run that ended cannot start a new one.
+The phone calls `phone_command_offers` for the session it follows. The
+computer supplies the folder and a separate id for each offer. The phone
+saves a fresh request UUID, then calls `phone_command_run` with that UUID,
+the offer id and the folder shown. The computer checks the paired device,
+held session, conversation, folder and offer. It can resume an idle
+session from its records before checking again. A sheet for a run that
+ended cannot start a new one.
 The computer checks again when a queued command reaches the front.
 Removal of the phone prevents a waiting command from starting.
 
@@ -1682,10 +1683,11 @@ device, session, conversation, time, exact user command and state. It keeps
 up to 4,096 receipts for 30 days. An unreadable or full record blocks new runs.
 
 A command never waits in the account or on the phone for a connection.
-After losing the reply, ask the original computer with `phone_ran` and
-the saved request id. Only that device can read the receipt. An unseen
-request or one still being checked is closed as `notRun`, so a late delivery
-cannot run. Other answers are `queued`, `running`, `ended` and `unknown`.
+After losing the reply, call `phone_command_state` on the original computer
+with the saved request id. Only the requesting phone can read the receipt.
+The computer closes an unseen request or one still being checked as
+`notRun`, so a late delivery cannot run. Other answers are `queued`,
+`running`, `ended` and `unknown`.
 An interrupted computer may know only that it reserved the run. Check
 what happened before deciding to run the command again.
 

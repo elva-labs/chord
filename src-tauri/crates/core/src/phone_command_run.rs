@@ -1,11 +1,11 @@
 //! A paired phone names an offer issued by this host. Only the host
 //! supplies the line, the run, the working directory and the author.
-#[path = "phone_receipts.rs"]
+#[path = "phone_command_receipts.rs"]
 mod receipts;
 
 use super::{
     phone,
-    phone_offers::{visible, Blocks, Line},
+    phone_command_offers::{visible, Blocks, Line},
     Core,
 };
 use crate::{
@@ -247,7 +247,7 @@ impl Core {
         })
     }
 
-    pub(crate) fn phone_offers(&self, List { token }: List) -> Result<Value, String> {
+    pub(crate) fn phone_command_offers(&self, List { token }: List) -> Result<Value, String> {
         self.run_device()?;
         let scope = self.phone_scope(&token)?;
         let history = scope.history(self);
@@ -273,12 +273,12 @@ impl Core {
         };
         snapshot["phoneFolder"] = json!(run.cwd.as_ref().unwrap_or(&run.project).to_str());
         snapshot["phoneRecords"] = json!(harness.records().is_some());
-        snapshot["phoneRun"] = json!(harness
+        snapshot["phoneCommands"] = json!(harness
             .integrated()
             .is_some_and(|p| p.takes_command_results()));
     }
 
-    pub(crate) fn phone_ran(&self, Query { id }: Query) -> Result<Value, String> {
+    pub(crate) fn phone_command_state(&self, Query { id }: Query) -> Result<Value, String> {
         let device = self.run_device()?;
         let host = &self.phone_starts.offers.host;
         receipts::edit(self.home().ok_or(CLOSED)?, &device, &id, host, |r, _| {
@@ -286,7 +286,7 @@ impl Core {
         })
     }
 
-    pub(crate) fn phone_run(&self, request: Request) -> Result<Value, String> {
+    pub(crate) fn phone_command_run(&self, request: Request) -> Result<Value, String> {
         let device = self.run_device()?;
         if request.token.len() > 1024 || request.folder.len() > 32768 || request.offer.len() > 64 {
             return Err("Invalid command request.".into());
@@ -347,7 +347,7 @@ impl Core {
             ticket,
             id: request.id.clone(),
         };
-        integrated::phone_run(&self.integrated, &id, command).map_err(|_| STALE)?;
+        integrated::phone_command_run(&self.integrated, &id, command).map_err(|_| STALE)?;
         self.fork_said(&id);
         Ok(())
     }
@@ -441,5 +441,5 @@ impl Command {
 }
 
 #[cfg(all(test, unix))]
-#[path = "phone_run_tests.rs"]
+#[path = "phone_command_run_tests.rs"]
 mod tests;

@@ -54,7 +54,7 @@ pub enum Follows {
 #[serde(rename_all = "camelCase")]
 pub struct MachineView {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub phone_run: bool,
+    pub phone_commands: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub phone_start: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -630,7 +630,7 @@ pub fn list(standing: &Standing, rows: &[Row], links: &HashMap<String, Link>) ->
             sessions.extend(held.iter().map(|session| told(&row.device, session)));
         }
         machines.push(MachineView {
-            phone_run: false,
+            phone_commands: false,
             phone_start: false,
             phone_make_projects: false,
             project_jobs: None,

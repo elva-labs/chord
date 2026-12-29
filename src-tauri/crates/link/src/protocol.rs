@@ -140,7 +140,7 @@ pub fn unknown_method(error: &str) -> bool {
 /// change of permission mode and a compaction from a phone.
 pub const PHONE_COMPOSER: &str = "phoneComposer";
 /// The host checks and runs a command offered by the main agent.
-pub const PHONE_RUN: &str = "phoneRun";
+pub const PHONE_COMMANDS: &str = "phoneCommands";
 /// The host offers open projects and accepts a text-only start.
 pub const PHONE_START: &str = "phoneStart";
 pub const PHONE_MAKE_PROJECTS: &str = "phoneMakeProjects";
@@ -218,9 +218,9 @@ pub const PHONE_METHODS: &[&str] = &[
     "phone_presentation_follow",
     "phone_presentations",
     "phone_presented_file",
-    "phone_offers",
-    "phone_run",
-    "phone_ran",
+    "phone_command_offers",
+    "phone_command_run",
+    "phone_command_state",
     "integrated_stop_command",
     "integrated_snapshot",
     "integrated_history",

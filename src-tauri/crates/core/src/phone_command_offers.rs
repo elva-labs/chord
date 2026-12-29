@@ -140,7 +140,8 @@ mod tests {
     #[test]
     fn examples_shared_with_the_window() {
         let examples: Vec<(String, Vec<String>)> =
-            serde_json::from_str(include_str!("../../../../tests/phone-offers.json")).unwrap();
+            serde_json::from_str(include_str!("../../../../tests/phone-command-offers.json"))
+                .unwrap();
         for (markdown, expected) in examples {
             assert_eq!(commands(&markdown), expected, "{markdown:?}");
         }

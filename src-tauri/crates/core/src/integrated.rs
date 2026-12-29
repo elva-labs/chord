@@ -2289,8 +2289,8 @@ pub struct WentBack {
 /// all of them when the session does.
 #[derive(Debug, Default)]
 struct Tracker {
-    offers: crate::api::phone_offers::Blocks,
-    phone_runs: HashMap<String, crate::api::phone_run::Command>,
+    offers: crate::api::phone_command_offers::Blocks,
+    phone_commands: HashMap<String, crate::api::phone_command_run::Command>,
     /// Sent and not yet taken, in the order sent.
     pending: Vec<String>,
     /// Reserved from handoff until the agent confirms receipt. Only the
@@ -3007,10 +3007,10 @@ impl Tracker {
                 mut truncated,
                 error,
             } => {
-                if let Some(phone) = self.phone_runs.get(&command) {
+                if let Some(phone) = self.phone_commands.get(&command) {
                     phone.changed(state);
                     if state.over() {
-                        self.phone_runs.remove(&command);
+                        self.phone_commands.remove(&command);
                     }
                 }
                 let at = self
@@ -3194,7 +3194,7 @@ impl Tracker {
             } = known
             {
                 let ran = state == CommandState::Running;
-                if let Some(phone) = self.phone_runs.remove(&command) {
+                if let Some(phone) = self.phone_commands.remove(&command) {
                     phone.changed(if ran {
                         CommandState::Stopped
                     } else {
@@ -4478,7 +4478,7 @@ impl Live {
             offered,
             ..
         } = held;
-        if let Some(phone) = machine.tracker.phone_runs.get(&command) {
+        if let Some(phone) = machine.tracker.phone_commands.get(&command) {
             if self.stopping.load(Ordering::SeqCst)
                 || machine.frozen
                 || machine.going_back
@@ -6617,7 +6617,7 @@ pub(crate) fn phone_blocks(
     sessions: &Sessions,
     id: &str,
     conversation: &str,
-) -> Result<crate::api::phone_offers::Blocks, String> {
+) -> Result<crate::api::phone_command_offers::Blocks, String> {
     let live = sessions.get(id)?;
     let machine = live.machine.lock().expect("machine lock");
     if machine.tracker.conversation().as_deref() != Some(conversation)
@@ -6629,10 +6629,10 @@ pub(crate) fn phone_blocks(
     Ok(machine.tracker.offers.clone())
 }
 
-pub(crate) fn phone_run(
+pub(crate) fn phone_command_run(
     sessions: &Sessions,
     id: &str,
-    phone: crate::api::phone_run::Command,
+    phone: crate::api::phone_command_run::Command,
 ) -> Result<(), String> {
     let command = phone.id.clone();
     let text = phone.text().to_owned();
@@ -6645,7 +6645,7 @@ fn run_command(
     command: &str,
     text: &str,
     offered: bool,
-    phone: Option<crate::api::phone_run::Command>,
+    phone: Option<crate::api::phone_command_run::Command>,
 ) -> Result<(), String> {
     let live = sessions.get(id)?;
     if text.trim().is_empty() {
@@ -6674,7 +6674,7 @@ fn run_command(
             &machine.tracker.offers,
             true,
         )?;
-        machine.tracker.phone_runs.insert(command.into(), phone);
+        machine.tracker.phone_commands.insert(command.into(), phone);
     }
     machine.tracker.activity += 1;
     machine.hold(command, text, &[], true);

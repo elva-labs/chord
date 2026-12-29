@@ -169,9 +169,9 @@ export function demoPhone(): Phone & { dispose(): void } {
       pending.set(token, { timer: setTimeout(deliver, delay), deliver });
     }
     switch (method) {
-      case "phone_offers":
-      case "phone_run":
-      case "phone_ran":
+      case "phone_command_offers":
+      case "phone_command_run":
+      case "phone_command_state":
       case "integrated_stop_command":
         throw new Error("The demo has no computer to run commands on.");
       case "integrated_snapshot":

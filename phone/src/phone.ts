@@ -62,7 +62,7 @@ export type Follows = "held" | "connecting" | "update" | "away";
 /** One of the account's machines that hold sessions. */
 export interface FollowedMachine {
   phonePresentations?: boolean;
-  phoneRun?: boolean;
+  phoneCommands?: boolean;
   phoneStart?: boolean;
   phoneMakeProjects?: boolean;
   projectJobs?: import("./projects.svelte").Job[];
@@ -155,28 +155,28 @@ export const CONVERSATION_CHANGED = "chord-conversation";
 
 /** Only a mark with exactly this command in this main-agent block can open
     a sheet. Display command and folder verbatim. Refresh after a run. */
-export interface PhoneOffer {
+export interface PhoneCommandOffer {
   offer: string;
   block: string;
   index: number;
   command: string;
 }
 
-export interface PhoneOffers {
+export interface PhoneCommandOffers {
   conversation: string;
   run: string | null;
   folder: string;
-  offers: PhoneOffer[];
+  offers: PhoneCommandOffer[];
 }
 
 /** Save a fresh UUID before sending. Only query that id after a lost reply. */
-export type PhoneRun = {
+export type PhoneCommandRun = {
   id: string;
   offer: string;
   folder: string;
 };
 
-export interface PhoneReceipt {
+export interface PhoneCommandState {
   state: "queued" | "running" | "ended" | "notRun" | "unknown";
   reason: "offer" | "session" | "folder" | null;
 }
@@ -191,9 +191,9 @@ export type ConversationMethod =
   | "phone_project"
   | "phone_projects"
   | "phone_start"
-  | "phone_offers"
-  | "phone_run"
-  | "phone_ran"
+  | "phone_command_offers"
+  | "phone_command_run"
+  | "phone_command_state"
   | "integrated_stop_command"
   | "integrated_snapshot"
   | "integrated_history"

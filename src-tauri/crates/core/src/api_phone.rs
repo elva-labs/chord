@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 #[derive(Default)]
 pub(super) struct Starts {
-    pub(super) offers: super::phone_run::Offers,
+    pub(super) offers: super::phone_command_run::Offers,
     #[cfg(all(test, unix))]
     before_send: std::sync::OnceLock<fn(&Core)>,
     removed: Mutex<std::collections::HashSet<String>>,
