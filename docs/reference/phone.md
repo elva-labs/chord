@@ -93,7 +93,9 @@ them and close the viewer to answer the question. You can also
 allow or refuse the request in **Update the packages**, or stop the work
 in **Make the start page faster**. In **Share a recipe by link** an
 approval waits for you: allow another round or waive it, and the team
-hands its change over. Replies are prepared. No agent reads
+hands its change over. In **Fix the broken links** the agent leaves a
+command to you: run it from the mark beside it and the agent goes on.
+Nothing runs anywhere. Replies are prepared. No agent reads
 the messages. Words and attached images stay on the phone. The demo
 opens no links and asks for no permissions. Copy uses the phone’s clipboard.
 
@@ -1795,8 +1797,8 @@ including on a cache check. Removing a resource frees its space and slot.
 ## Commands offered by the agent
 
 A computer that advertises `phoneCommands` in its greeting lets every paired
-phone run a command from the current conversation. Review the whole
-command, computer and folder before running it. The command runs as you
+phone run a command from the current conversation. [A sheet](#running-one-from-the-conversation)
+shows the whole command, computer and folder first. The command runs as you
 and the agent gets the result [as on the desktop](../integrated.md#commands-the-user-runs).
 The phone can stop a running command or take back one still waiting,
 including one started on the desktop. Stopping cannot undo work already done.
@@ -1838,6 +1840,59 @@ keeps the newest offers up to 1,024 lines or 256 KiB of block ids and
 command text. The phone must display the
 whole line as plain text in left-to-right character order, preserving spaces.
 It cannot send a command line or mark a message as offered.
+
+### Running one from the conversation
+
+Each offered command has a round mark after it. A tap within 24 pixels of
+a mark counts as a tap on the nearest one, except on a link or another
+button. The mark opens a sheet and runs nothing. A command the computer
+does not offer has no mark, and neither has any command where the
+computer does not advertise `phoneCommands`.
+
+The sheet names the computer and shows the whole command, wrapped, with
+the folder it runs in. Characters that are not drawn, or that change the
+order of others, show as their number. **Run** takes a press half a second
+after the sheet opens or anything on it changes. Where the command is
+taller than its box, the button reads **Scroll to the end** until all of it
+has been in sight. Cancel, Back, Escape and a tap outside close only the
+sheet. It stays through a lock of the app and has to be pressed again.
+
+What runs is what the sheet shows. If the folder or the offer changes
+while it is open, the sheet says so and the button reads **Look again**.
+That shows the command as it is offered now, to be pressed anew. The sheet
+also says when the session is limited to reading or planning, which does
+not hold the command, and when the same command is already running or
+waiting.
+
+While the computer is asleep or away the marks stay, and the sheet says
+why nothing can run. For this the phone keeps the latest offers of the
+session, up to 32 KiB, sealed with the [drafts](#outgoing-messages).
+Signing out clears them, with the runs started from the phone. They are
+also cleared when the computer reports that the session was removed, when
+an account listing no longer has the computer, and when the computer stops
+advertising the support. A computer that is only away clears nothing.
+
+Commands that did not run are cleared with a removed session or computer.
+A run whose end is not known is kept until it is known, or for 30 days.
+
+A command that was started has a row in the conversation:
+
+| The row says | Meaning |
+| --- | --- |
+| Starting the session | The computer resumes the session before the command runs. |
+| Waiting for the agent to finish what it is doing | It starts after the turn. **Take back** removes it. |
+| Running | The output shows as it comes. **Stop** ends the command. |
+| Running, nothing new for 1 min | The phone has heard no output for that long. If the command waits for somebody, that is on the computer. |
+| Was running when the computer went away | Its state is read again once the computer is back. |
+| Asking the computer | The computer has the command. The phone is asking how it stands and asks again until it hears. |
+| The computer got this | The computer has the command, and the conversation does not show it yet. If the computer is away, the phone asks how the command stands once it is back. |
+| Not known if it started | The reply was lost. The phone [asks the computer](#checking-a-run) and sends nothing again. |
+| Not run | The reason follows. The command stays until **Remove**, or until the same command is run again. |
+| The computer can't tell whether it ran | It may have run. Check before running it again. |
+
+**Run again** opens the sheet for a new run where another try can help and
+the command is still offered. While it is not known whether a command
+started, the same command cannot be run again from this phone.
 
 ### Checking a run
 

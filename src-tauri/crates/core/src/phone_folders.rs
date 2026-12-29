@@ -1940,13 +1940,24 @@ mod tests {
 
     // A blocking lock here would let the caller time out and mask a
     // regression while the worker is still parked on its gate.
+    /// A program another test starts holds a copy of every open file until
+    /// it runs, so a lock let go can stand a moment longer. One held by the
+    /// project read stands for as long as the test keeps that read waiting.
     fn assert_book_unlocked(core: &Core) {
         let path = Book::read(core, false)
             .unwrap()
             .path
             .with_extension("json.lock");
         let file = fs::File::options().write(true).open(path).unwrap();
-        file.try_lock().expect("project read holds the job lock");
+        let (locked, taken) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            file.lock().unwrap();
+            drop(file);
+            let _ = locked.send(());
+        });
+        taken
+            .recv_timeout(Duration::from_secs(30))
+            .expect("project read holds the job lock");
     }
 
     #[test]

@@ -3,7 +3,7 @@ import type { ReadHistory } from "../../src/historyParts";
 import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import type { Core, IntegratedEventBody, IntegratedHistory, IntegratedSnapshot, IntegratedImage } from "../../src/core";
-import type { MailAsk, MailOnward, MailState, AccountSettings, AccountAppearance, ConversationItem, GateState, GateView, Insets, PairingView, ScanEnd, Phone, SessionsList, Stage, Unlocked } from "../../src/phone";
+import type { MailAsk, MailOnward, MailState, AccountSettings, AccountAppearance, ConversationItem, GateState, GateView, Insets, PairingView, ScanEnd, Phone, PhoneCommandState, SessionsList, Stage, Unlocked } from "../../src/phone";
 
 /** A session's conversation as its machine answers it: the snapshot of
     its run, or null where it runs no process until it is started again,
@@ -47,6 +47,20 @@ export interface FakeConversation {
       becomes of the user's answer: taken unless this says otherwise. */
   approvals?: import("../../src/phone").PhoneApprovals;
   decision?: "lose" | "hold" | "untold" | { error: string };
+  /** The commands its computer offers a phone, how it answers a run of one,
+      which runs unless this says otherwise, and what it says became of one
+      it is asked about. `lose` answers nothing, `hold` once the spec says. */
+  commands?: {
+    folder: string;
+    offers: { offer: string; block: string; command: string }[];
+    reply?: "lose" | "hold" | "away" | PhoneCommandState;
+    became?: "lose" | "hold" | PhoneCommandState;
+    /** What is offered is told once the spec says. */
+    holdOffers?: boolean;
+    /** One taken back is told of at once, and the reply comes once the
+        spec says. */
+    holdWithdraw?: boolean;
+  };
   /** Suppress one completed reply across a lock. */
   lockAfter?: string;
 }
@@ -325,6 +339,13 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         return { token: "tok" };
       }
       if (method === "phone_start") throw { message: "Review folder trust on this computer first.", refused: true };
+      if (method === "phone_command_state") {
+        const became = conversations[of]?.commands?.became ?? { state: "notRun", reason: null };
+        if (became === "lose") throw { message: "The connection closed.", unsure: true };
+        if (became !== "hold") return structuredClone(became);
+        await new Promise<void>((resolve) => starts.push(resolve));
+        return { state: "notRun", reason: null };
+      }
       const writes = ["integrated_send", "sessions_held_resume", "integrated_snapshot", "integrated_history"].includes(method);
       const destination = JSON.stringify([device, of]);
       if (writes && sessions.inAccount && sessions.sessions.some((row) => row.machine === device && row.token === of)) admitted.add(destination);
@@ -359,6 +380,22 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           return { ...file, start, total: bytes.length, unchanged: params.knownDigest === file.digest,
             data: params.knownDigest === file.digest ? undefined : btoa(bytes.slice(start, start + 24576)) };
         }
+        case "phone_command_offers":
+          if (!followed.commands) throw { message: "This session takes no commands.", refused: true };
+          if (followed.commands.holdOffers) await new Promise<void>((resolve) => starts.push(resolve));
+          return { conversation: "conv", run: followed.snapshot?.run ?? null, folder: followed.commands.folder, offers: followed.commands.offers.map((offer, index) => ({ ...offer, index })) };
+        case "phone_command_run": {
+          const { reply, offers = [] } = followed.commands ?? {};
+          if (reply === "lose") throw { message: "The connection closed.", unsure: true };
+          if (reply === "away") throw { message: "The machine is not reachable." };
+          if (typeof reply === "object") return structuredClone(reply);
+          if (reply === "hold") await new Promise<void>((resolve) => starts.push(resolve));
+          tellEvent({ type: "command", command: params.id as string, state: "running", text: offers.find(({ offer }) => offer === params.offer)!.command, exitCode: null, output: null, truncated: false, error: null });
+          return { state: "running", reason: null };
+        }
+        case "integrated_stop_command":
+          tellEvent({ type: "command", command: params.command as string, state: "stopped", text: "", exitCode: null, output: null, truncated: false, error: null });
+          return null;
         case "phone_approvals":
           if (!followed.approvals) throw { message: "This team's run is no longer available.", refused: true };
           return structuredClone(followed.approvals);
@@ -384,7 +421,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         case "integrated_snapshot":
           if (followed.holdSnapshot) await new Promise<void>((resolve) => starts.push(resolve));
           if (followed.snapshot === null) throw notRunning;
-          return followed.snapshot === null ? null : { ...followed.snapshot, phoneComposer: followed.composerSupport !== false, phoneHarness: { modes: [], compact: true } };
+          return followed.snapshot === null ? null : { ...followed.snapshot, phoneCommands: followed.commands !== undefined, phoneComposer: followed.composerSupport !== false, phoneHarness: { modes: [], compact: true } };
         case "integrated_answer":
         case "integrated_reply": {
           if (followed.snapshot === null) throw notRunning;
@@ -442,6 +479,11 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           if (sessions.machines.some((row) => row.device === device && row.state === "asleep")) throw { message: "The machine is not reachable." };
           if (used.has(params.message as string)) throw { message: "that answer was used already", refused: true };
           if (followed.withdrawError !== undefined) throw { message: followed.withdrawError, refused: true };
+          if (followed.commands) {
+            tellEvent({ type: "command", command: params.message as string, state: "withdrawn", text: "", exitCode: null, output: null, truncated: false, error: null });
+            if (followed.commands.holdWithdraw) await new Promise<void>((resolve) => starts.push(resolve));
+            return null;
+          }
           tellEvent({ type: "message", message: params.message as string, state: "withdrawn", error: null, text: null, images: [] });
           return null;
         case "integrated_compact": return null;
