@@ -142,6 +142,8 @@ pub const PHONE_COMPOSER: &str = "phoneComposer";
 /// The host offers open projects and accepts a text-only start.
 pub const PHONE_START: &str = "phoneStart";
 pub const PHONE_MAKE_PROJECTS: &str = "phoneMakeProjects";
+/// A phone can list and open existing folders in the offered places.
+pub const PHONE_OPEN_FOLDERS: &str = "phoneOpenFolders";
 /// Held history includes presentations and the phone can read their files.
 pub const PHONE_PRESENTATIONS: &str = "phonePresentations";
 /// A followed phone receives one journal description per presentation.

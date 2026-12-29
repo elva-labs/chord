@@ -497,7 +497,12 @@ async fn conversation_call(
                     let (opening, _) = host
                         .told()
                         .ok_or_else(|| Failure::new(conversation::AWAY))?;
-                    if !host.starts() || (method == "phone_project" && !host.makes_projects()) {
+                    let folders =
+                        matches!(params["op"].as_str(), Some("folders" | "folder" | "open"));
+                    if !host.starts()
+                        || (method == "phone_project"
+                            && (!host.makes_projects() || (folders && !host.opens_folders())))
+                    {
                         return Err(Failure::new("Update Chord on this computer first."));
                     }
                     return host.call_for_phone(opening, &method, params);

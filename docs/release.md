@@ -127,6 +127,11 @@ entry at a time, so an entry of a later shape costs that entry and not the
 file. A test holds the settings file as the last releases wrote it, with
 content made up for it, and a change to the shape of a file adds one.
 
+A phone job for opening an existing folder keeps the folder’s identity
+together with the names shown to the person and their trust decision.
+Older versions preserve the job as an unknown entry. Jobs for making
+and cloning projects keep the folder identity alone.
+
 The core keeps briefings separately by session token and conversation.
 An earlier app ignores that record and reads the window's copy of pending
 briefings in its usual format. It can send a briefing without updating
