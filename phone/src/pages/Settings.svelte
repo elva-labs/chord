@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { ownSheet, placeOf, rememberScroll } from "../place.svelte";
   /** Account details and the phone's name, over the sessions list. */
   import { onMount, tick } from 'svelte';
   import AccountGlyph from '$lib/components/AccountGlyph.svelte';
@@ -12,6 +13,10 @@
   import ProfilePicture from '../components/ProfilePicture.svelte';
   import { accountCopy, addedDate, computersOf, computerSummary, profilePicture, refreshSettings, renamePhone, signOutPhone } from '../settings.svelte';
   import { covered, push } from '../route.svelte';
+  const page = placeOf();
+  ownSheet(page, "confirming");
+  ownSheet(page, "rename");
+  ownSheet(page, "machines");
   const says = platformWords();
   const source = phone();
   const status = accountCopy;
@@ -29,10 +34,15 @@
     renaming = false;
     machines = false;
   }
-  let confirm = $state(false);
-  let renaming = $state(false);
-  let machines = $state(false);
-  let name = $state('');
+  let confirm = $state(page.confirming);
+  let renaming = $state(page.rename !== undefined);
+  let machines = $state(page.machines);
+  let name = $state(page.rename ?? '');
+  $effect(() => {
+    page.confirming = confirm;
+    page.rename = renaming ? name : undefined;
+    page.machines = machines;
+  });
   // The dialog shares the system back gesture and restores its opener.
   $effect(() => {
     if (!confirm && !renaming && !machines) return;
@@ -76,7 +86,7 @@
 </script>
 <svelte:window onkeydown={pressed} />
 
-<main data-testid="settings" class="settings">
+<main {@attach rememberScroll} data-testid="settings" class="settings">
   <PushedBar title="Settings" />
   <div class={["set", { noted: failed }]}>
     <h3>Chord account</h3>

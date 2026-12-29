@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { ReadHistory } from "../../src/historyParts";
 import { NOW, STUDIO, machine, session } from "../lists";
-import { heard, installFakePhone, setConversation, tellAgain } from "./fake";
+import { heard, installFakePhone, setConversation, tellAgain, tellGate } from "./fake";
 import type { SessionsList } from "../../src/phone";
 const list = (): SessionsList => ({ inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio", {})], sessions: [session("parts", "Read a long conversation", { projectName: "chord", harness: "claude-code", running: false })] });
 function history(): ReadHistory {
@@ -98,8 +98,9 @@ for (const confirmed of [true, false]) test(confirmed
   }
 });
 
-for (const reading of ["foot", "newer", "older"] as const) test(`a repaired gap waits for a safe cut, reading at the ${reading}`, async ({ page }) => {
-  const readingOlder = reading === "older";
+for (const reading of ["foot", "newer", "older", "older side through unlock"] as const) test(`a repaired gap waits for a safe cut, reading at the ${reading}`, async ({ page }) => {
+  const locking = reading === "older side through unlock";
+  const readingOlder = reading === "older" || locking;
   const saved = pageOf(0, 10, "a");
   const d = pageOf(30, readingOlder ? 40 : 80, "d");
   saved.items.push(...d.items);
@@ -120,13 +121,18 @@ for (const reading of ["foot", "newer", "older"] as const) test(`a repaired gap 
     });
     await expect(answer(4)).toBeInViewport();
     const y = (await answer(4).boundingBox())!.y;
+    if (locking) {
+      await tellGate(page, { state: "locked", ask: false });
+      await expect(page.getByTestId("locked")).toBeVisible();
+    }
     const appended = pageOf(40, 41, "d");
     appended.part!.chain = delta.part!.chain;
     await setConversation(page, "parts", { snapshot: null, history: appended });
     await tellAgain(page);
+    if (locking) await tellGate(page, { state: "open", ask: false });
     await expect(answer(40)).toHaveCount(1);
     await expect(earlier).toHaveCount(0);
-    expect(Math.abs((await answer(4).boundingBox())!.y - y)).toBeLessThan(3);
+    await expect.poll(async () => Math.abs(((await answer(4).boundingBox())?.y ?? Infinity) - y)).toBeLessThan(3);
     await page.getByTestId("jump-latest").click();
     await expect(answer(40)).toBeInViewport();
   }
@@ -157,6 +163,8 @@ for (const reading of ["foot", "newer", "older"] as const) test(`a repaired gap 
     await expect(answer(79)).toBeInViewport();
   }
   const last = answer(readingOlder ? 40 : 79);
+  // Latest scrolls smoothly. The last row enters the viewport before it stops.
+  await expect.poll(() => thread.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(3);
   const y = (await last.boundingBox())!.y;
   await setConversation(page, "parts", { snapshot: null, history: delta });
   await tellAgain(page);

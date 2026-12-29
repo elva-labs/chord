@@ -40,7 +40,9 @@
   import { endDemo, followPairing, pairing } from "./pairing.svelte";
   import { phone } from "./phone";
   import { clearOutboxes, followOutgoing, outgoing } from "./outbox.svelte";
-  import { current, followHistory, route } from "./route.svelte";
+  import { current, followHistory, route, startAtRoot, startup } from "./route.svelte";
+  import { capturePlace, closeUnder, forgetPlace, lockPlace, placeRecord, placeShown, restorePlace, savePlace, screenUsed } from "./place.svelte";
+  import { restTaps } from "./rest";
   import { followScreen, showStrip } from "./screen.svelte";
   import { accountCopy, followSettings, forgetSettings } from "./settings.svelte";
   import { display, followSessions, following } from "./sessions.svelte";
@@ -48,7 +50,7 @@
   import { closeTalk } from "./talk.svelte";
 
   onMount(() => {
-    const stops = [followScreen(phone()), followGate(phone()), followHistory()];
+    const stops = [followScreen(phone()), followGate(phone()), followHistory(), startAtRoot()];
     return () => stops.forEach((stop) => stop());
   });
 
@@ -114,6 +116,78 @@
     if (open && paired.state === "paired" && follows) {
       return untrack(() => followOutgoing(phone(), () => following.list));
     }
+  });
+  let wasLocked = false;
+  $effect.pre(() => {
+    const locked = lock.state === "locked";
+    untrack(() => {
+      if (wasLocked && lock.state === "open") restTaps("lock");
+      wasLocked = locked;
+      if (locked) capturePlace(true);
+      lockPlace(locked);
+      if (locked) keep();
+    });
+  });
+  // Only a new web view needs to rebuild history. An explicit tap takes
+  // precedence, including one waiting behind the unlock prompt.
+  let started = $state(false);
+  const device = $derived(accountCopy.data?.devices.find(d => d.current)?.id ?? null);
+  $effect.pre(() => {
+    if (sample) return;
+    if (lock.state === "no-screen-lock" || paired.state === "unpaired" || following.list?.inAccount === false) {
+      forgetPlace();
+      return;
+    }
+    if (started || !open || !follows || asking || startup.rewinding || paired.state !== "paired") return;
+    started = true;
+    // A notification can have ended on the list with a message meanwhile.
+    untrack(() => {
+      if (!window.ChordSystem?.pendingNotice?.() && !notice.message) restorePlace(device);
+    });
+  });
+  const keeps = $derived(started && !sample && follows && paired.state === "paired" && !asking && !notice.resolving && (open || lock.state === "locked"));
+  function keep() {
+    if (keeps) savePlace(device);
+  }
+  // Another screen, file, sheet or picture is written at once, as is what
+  // hides or locks the app. Positions are written every 300 ms while they
+  // change.
+  const showing = $derived(keeps ? placeShown(device) : null);
+  $effect(() => {
+    if (showing !== null) untrack(keep);
+  });
+  let writing: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => {
+    if (!keeps) return;
+    void placeRecord(device);
+    if (lock.state === "locked" || document.hidden) return untrack(keep);
+    writing ??= setTimeout(() => { writing = undefined; keep(); }, 300);
+  });
+  onMount(() => () => clearTimeout(writing));
+  $effect(() => {
+    const leaving = () => {
+      if (document.hidden) capturePlace(false);
+      keep();
+    };
+    const gone = () => { capturePlace(false); keep(); };
+    document.addEventListener("visibilitychange", leaving);
+    window.addEventListener("pagehide", gone);
+    return () => {
+      document.removeEventListener("visibilitychange", leaving);
+      window.removeEventListener("pagehide", gone);
+    };
+  });
+  $effect(() => {
+    if (!open) return;
+    window.addEventListener("pointerdown", screenUsed, true);
+    window.addEventListener("keydown", screenUsed, true);
+    return () => {
+      window.removeEventListener("pointerdown", screenUsed, true);
+      window.removeEventListener("keydown", screenUsed, true);
+    };
+  });
+  $effect(() => {
+    if (route.stack.length > 1) untrack(closeUnder);
   });
   $effect.pre(()=>{
     if(!sample && open && paired.state==="paired" && follows && !asking)return untrack(()=>followNotices(phone()));

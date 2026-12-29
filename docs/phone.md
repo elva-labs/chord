@@ -38,6 +38,7 @@ see [images, documents, diagrams and HTML pages](reference/phone.md#presented-fi
 the agent showed. The viewer shows a preview when available while an image
 loads. Pinch a wide page to zoom in. Recently opened files are
 available offline while the phone keeps their saved copies.
+Unlocking returns to the file you were reading.
 Drafts and waiting messages keep their attachments across restarts.
 Where the account service offers it, words and images you send are also left sealed in
 your account, so a computer that is asleep gets them when it is back,

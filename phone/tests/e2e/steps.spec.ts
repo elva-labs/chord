@@ -280,12 +280,9 @@ test("a lock and its end leave the line, with what was told meanwhile", async ({
   await tellGate(page, { state: "open", ask: false });
   await expect(line).toHaveText(`5 of 6 ${NAMES[4]}`);
   expect((await composer.boundingBox())!.y).toBe(at);
-  // What it left in the back stack is one step at most: back closes the
-  // list where it is still open, and then the conversation.
-  if (await rows.count()) {
-    await page.goBack();
-    await expect(rows).toHaveCount(0);
-  }
+  await expect(rows).toBeVisible();
+  await page.goBack();
+  await expect(rows).toHaveCount(0);
   await expect(page.getByTestId("conversation")).toBeVisible();
   await page.goBack();
   await expect(page.getByTestId("conversation")).toHaveCount(0);
