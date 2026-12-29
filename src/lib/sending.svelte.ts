@@ -112,12 +112,13 @@ export function sentOf(token: string): Sent | null {
 export function followSent(): () => void {
   return $effect.root(() => {
     // Undo on the other computer reaches this window through the account.
-    // A live view can outlast the saved line for the move.
-    const away = new Set<string>();
+    // A saved move with a date was already confirmed before this window
+    // opened. Its return may be in the first overview we hear.
+    const away = new Set(Object.keys(sending.sent).filter(token => sending.sent[token]?.at != null));
     $effect(() => {
-      const { signedIn, sync, movedAway } = chordAccount.overview;
+      const { loaded, signedIn, sync, movedAway } = chordAccount.overview;
       if (!signedIn) {
-        away.clear();
+        if (loaded) away.clear();
         return;
       }
       if (!movedAway || sync.state !== "running") return;
@@ -128,8 +129,9 @@ export function followSent(): () => void {
         else away.delete(move.token);
       }
       for (const token of back) {
-        if (movingHere(token)) back.delete(token);
-        else if (moving(token) || !rowHere(token) || !liveThere(token)) {
+        // The local project and the remote project reopen separately.
+        if (movingHere(token) || !rowHere(token) || !liveThere(token)) back.delete(token);
+        else if (moving(token)) {
           away.delete(token);
           back.delete(token);
         }

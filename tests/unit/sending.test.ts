@@ -594,6 +594,34 @@ describe("a session that went", () => {
     expect(opensThere(row)?.machineId).toBe("m3");
   });
 
+  it.each(["before startup", "before the rows"])("follows a return known %s", async (when) => {
+    const before = chordAccount.overview;
+    const restored = when === "before startup";
+    if (!restored) resetSending();
+    chordAccount.overview = { ...before, loaded: false, signedIn: false, movedAway: [] };
+    const stop = followSent();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      chordAccount.overview = {
+        ...before, loaded: true, signedIn: true, sync: { state: "running" }, movedAway: restored ? [] : [away()],
+      };
+      await vi.advanceTimersByTimeAsync(0);
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resumed).not.toHaveBeenCalled();
+      const live = create("chord://m2/u/jo/chord", "conv", "claude-code", null, null, null, null, undefined, "integrated");
+      live.token = token;
+      sessions.active = live.key;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sessions.all.map(one => one.key)).toEqual([row.key]);
+      expect(sessions.active).toBe(row.key);
+      expect(resumed).toHaveBeenCalledExactlyOnceWith(row.key);
+    } finally {
+      stop();
+      chordAccount.overview = before;
+    }
+  });
+
   describe("with the session open live on Juniper", () => {
     let live: Session;
     beforeEach(async () => {

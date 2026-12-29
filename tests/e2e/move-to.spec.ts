@@ -849,6 +849,29 @@ test("typing survives the machine sleeping and waking after a move", async ({ pa
   )).toMatchObject([{ text: ASKED }, { text: "Finish this later", id: expect.stringMatching(/^chord:\/\/m-juniper#/) }]);
 });
 
+test("a reload finds a session Juniper has already given back", async ({ page }) => {
+  const token = await setup(page);
+  await moveToJuniper(page);
+  await expect(destination(page)).toBeVisible();
+  await page.waitForFunction(token => {
+    const rows = JSON.parse(localStorage.getItem("chord.open")!).open;
+    return rows.filter((s: { token: string }) => s.token === token).length === 2 &&
+      JSON.parse(localStorage.getItem("chord.sent")!)[token]?.at != null;
+  }, token);
+  await page.addInitScript(() => {
+    const w = window as unknown as { __setAccountOverview(input: object): void };
+    w.__setAccountOverview({ signedIn: true, login: "ada", keys: "held", sync: { state: "running" }, movedAway: [] });
+  });
+  await page.reload();
+  await expect(page.locator(".session.on").getByTestId("session-row")).toContainText(ASKED);
+  await expect(page.getByTestId("session-row")).toHaveCount(1);
+  await composer(page).fill("After reloading");
+  await composer(page).press("Enter");
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { __integrated: FakeIntegrated }).__integrated.calls.filter(c => c.method === "send"),
+  )).toMatchObject([{ text: "After reloading", id: expect.stringMatching(/^int-/) }]);
+});
+
 test("after a restart the sleeping home opens live when it wakes", async ({ page }) => {
   const token = await setup(page);
   const held = await page.evaluate(() => (window as unknown as { __goesTo: { held: object } }).__goesTo.held);
