@@ -117,16 +117,18 @@ impl crate::Core {
                 }
             }
             let mut changed = false;
-            // The requested path has priority over siblings at every split.
-            let start = resume
-                .take()
-                .and_then(|id| chain.windows(2).position(|pair| pair[1] == id))
-                .unwrap_or(0);
-            let splits = chain
-                .windows(2)
-                .skip(start)
-                .map(|pair| (true, pair))
-                .chain(chain.windows(2).map(|pair| (false, pair)));
+            // Visit the requested path first, then its siblings. Resume in
+            // either group only while the saved child is still at a split.
+            let mut pending = resume.take().filter(|id| {
+                chain.windows(2).any(|pair| {
+                    children
+                        .get(pair[0].as_str())
+                        .is_some_and(|ids| ids.len() > 1 && ids.contains(&id))
+                })
+            });
+            let splits = [true, false]
+                .into_iter()
+                .flat_map(|own| chain.windows(2).map(move |pair| (own, pair)));
             'splits: for (own, pair) in splits {
                 let from = pair[0].as_str();
                 let Some(ids) = children.get(from) else {
@@ -136,6 +138,10 @@ impl crate::Core {
                     continue;
                 }
                 for &id in ids.iter().filter(|&&id| (id == &pair[1]) == own) {
+                    if pending.as_ref().is_some_and(|next| next != id) {
+                        continue;
+                    }
+                    pending = None;
                     let link = &data.continuations[id];
                     if link.back.is_some()
                         || link.took != link.from
@@ -145,9 +151,7 @@ impl crate::Core {
                         continue;
                     }
                     if checked.len() == CHECKS {
-                        if own {
-                            self.history_checks.resume_at(head, id);
-                        }
+                        self.history_checks.resume_at(head, id);
                         return Ok(chain);
                     }
                     checked.insert(id.clone());
@@ -321,6 +325,39 @@ mod tests {
             read(),
             ["0", "1", "2", "3", "4", "5", "6", "7", "8", "side-9", "9"]
         );
+    }
+
+    #[test]
+    fn siblings_get_a_turn_after_eight_splits_on_the_requested_chain() {
+        let home = Scratch::new("repair-sibling-turn");
+        let project = home.join("project");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_owned());
+        let folder = crate::claude_records::directory_for(&home.join(".claude"), &project);
+        fs::create_dir_all(&folder).unwrap();
+        let mut links = json!({});
+        for i in 1..=8 {
+            let from = (i - 1).to_string();
+            links[i.to_string()] = json!({"from":from,"took":from});
+            links[format!("side-{i}")] = json!({"from":from,"took":from});
+        }
+        fs::write(
+            folder.join("side-8.jsonl"),
+            json!({"type":"user","message":{"content":briefing("8")}}).to_string(),
+        )
+        .unwrap();
+        core.session_store_hand_over(
+            serde_json::from_value(json!({"continuations":links})).unwrap(),
+        )
+        .unwrap();
+        let read = || {
+            core.history_lineage("claude-code", &project, None, "8", None)
+                .unwrap();
+            core.session_store_get().unwrap().data.continuations["side-8"]
+                .from
+                .clone()
+        };
+        assert_eq!(read().as_deref(), Some("7"));
+        assert_eq!(read().as_deref(), Some("8"));
     }
 
     #[test]

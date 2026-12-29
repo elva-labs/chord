@@ -2650,9 +2650,9 @@ handed over. Stored removals are kept and cannot be undone by this import.
 
 When several conversations name the same predecessor, a history read
 checks up to eight links at splits along its chain. It checks the row’s own
-links before siblings, starting with the oldest split. When more of the
-row’s links remain, the computer remembers where to resume on the next
-read. It keeps these positions in memory for up to 256 rows. After a
+links before siblings, starting with the oldest split. When either group
+has links left to check, the computer remembers where to resume on the
+next read. It keeps these positions in memory for up to 256 rows. After a
 complete pass it starts again at the oldest split. The run’s saved briefing can
 correct a link. Where that record is absent, Chord checks the start of
 the first message in the first MiB of the Claude Code transcript or Codex
