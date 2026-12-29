@@ -15,7 +15,17 @@
   import Resume from "$lib/components/Resume.svelte";
   import { resume } from "$lib/resume.svelte";
   import Palette from "$lib/components/Palette.svelte";
-  import { closePalette, openCommands, openGoTo, palette } from "$lib/palette.svelte";
+  import {
+    askingChat,
+    closePalette,
+    openCommands,
+    openGoTo,
+    openNew,
+    palette,
+    projectForNew,
+    tokenOnScreen,
+  } from "$lib/palette.svelte";
+  import { isReady } from "$lib/harness.svelte";
   import AsksSaid from "$lib/components/AsksSaid.svelte";
   import ConductAsk from "$lib/components/ConductAsk.svelte";
   import MoveAsk from "$lib/components/MoveAsk.svelte";
@@ -113,6 +123,7 @@
   import { loadZoom, zoomed } from "$lib/zoom.svelte";
   import { loadStartedFolds } from "$lib/startedFolds.svelte";
   import { loadEarlier } from "$lib/earlier.svelte";
+  import { cameOnScreen, loadSeen, steppedTo } from "$lib/seen.svelte";
   import { handle as handleDrag } from "$lib/drops.svelte";
   import { stash } from "$lib/exits";
   import {
@@ -128,7 +139,7 @@
   import { endSequence, pendingStep, sequenceKey } from "$lib/sequence";
   import { sendNow, sendNowBlocked } from "$lib/integrated.svelte";
   import { leaveAsked, watchRunning } from "$lib/leaving.svelte";
-  import { firstStepFromEvent, keys, sameFirst } from "$lib/keys.svelte";
+  import { firstStepFromEvent, inMode, keys, sameFirst, type ActionKey } from "$lib/keys.svelte";
   import { say } from "$lib/flash.svelte";
   import { openSettings, settings } from "$lib/settings.svelte";
   import { cycleTheme, theme } from "$lib/theme.svelte";
@@ -243,6 +254,14 @@
   loadEditorSize();
   loadStartedFolds();
   loadEarlier();
+  loadSeen();
+
+  // The order the sessions were last on screen in, which go to lists.
+  const onScreenToken = $derived(tokenOnScreen());
+  $effect(() => {
+    const token = onScreenToken;
+    untrack(() => cameOnScreen(token));
+  });
 
   // What is on screen, on record for the agent's tools and for the core
   // to watch where it is, and what runs under the sessions, for the
@@ -606,14 +625,17 @@
     void core().browserKeys(also === null ? chords : [...chords, also]);
   });
 
-  // The File menu's items that cannot act are greyed out: Save without a
+  // The File menu's items that cannot act are greyed out: New Session with
+  // no project to start in or no agent ready, Save without a
   // file in front to save, the new files and New Shell without a project,
   // and with a chat in front, which has no files or shells of its own.
   // Close can always act: with nothing smaller in front it is the window's.
   let projectInFront = $derived(workspace.active !== null && !isChatsFolder(workspace.active));
+  let canStartNew = $derived(workspace.open.length > 0 && isReady());
   $effect(() => {
     void core()
       .menuEnabled({
+        "session.new": canStartNew,
         "file.new": projectInFront,
         "file.untitled": projectInFront,
         "terminal.new": projectInFront,
@@ -632,10 +654,14 @@
   });
 
   // The File menu's items show and answer the chords of their actions. A
-  // menu has no sequences, so an item bound to one shows no chord.
+  // menu has no sequences, so an item bound to one shows no chord. The
+  // chord a new session and a new untitled file share is the item's whose
+  // mode it is.
   $effect(() => {
     const table = Object.fromEntries(
-      Object.entries(keys.bindings).filter(([, chord]) => chord.then === undefined),
+      Object.entries(keys.bindings).filter(
+        ([action, chord]) => chord.then === undefined && inMode(action as ActionKey, editing) === action,
+      ),
     );
     void core()
       .menuKeys(table)
@@ -968,6 +994,20 @@
     focusPane("terminal");
   }
 
+  /** The palette on the line that starts a session in the project on
+      screen, or on the question which project where none is. */
+  function newSession() {
+    if (workspace.open.length === 0) {
+      say("Open a project to start a session in");
+      return;
+    }
+    if (!isReady()) {
+      say("No agent is ready to start");
+      return;
+    }
+    openNew(projectForNew());
+  }
+
   /** The keyboard to the status bar's first control, where it has one. */
   function focusStatus() {
     const bar = document.querySelector<HTMLElement>("[data-testid='status-bar']");
@@ -1032,8 +1072,14 @@
       editing,
       inEditor: editing && editorHasKeyboard(),
       integrated: activeSession()?.kind === "integrated",
+      palette: palette.open,
     });
     if (!action) return;
+    // Held down, the chord of a list opens it once.
+    if (e.repeat && (action.type === "goto" || action.type === "palette" || action.type === "newSession")) {
+      e.preventDefault();
+      return;
+    }
     // A dialog holds the keyboard, so nothing behind it answers a chord, and
     // the webview gets nothing from one either. What closes the dialog, the
     // settings and the theme, which is the whole window's, still act. An
@@ -1042,11 +1088,11 @@
       e.preventDefault();
       return;
     }
-    // A new shell, a new untitled file and the chord to the status bar move
+    // A new session, a new shell, a new untitled file and the chord to the status bar move
     // the keyboard too, and do nothing while a question in a strip holds it
     // either.
     if (
-      (action.type === "newShell" || action.type === "newUntitled" || action.type === "focusStatus") &&
+      (action.type === "newSession" || action.type === "newShell" || action.type === "newUntitled" || action.type === "focusStatus") &&
       keyboardHeld()
     ) {
       e.preventDefault();
@@ -1056,7 +1102,13 @@
     // which put it away or switch its list, and close, which puts it away,
     // get past it. The others are swallowed so the native menu does not
     // act on them.
-    if (palette.open && action.type !== "palette" && action.type !== "goto" && action.type !== "close") {
+    if (
+      palette.open &&
+      action.type !== "palette" &&
+      action.type !== "goto" &&
+      action.type !== "newSession" &&
+      action.type !== "close"
+    ) {
       e.preventDefault();
       return;
     }
@@ -1118,6 +1170,12 @@
       case "newFile":
         if (projectInFront) newFile();
         break;
+      case "newSession":
+        // As the other lists' chords: again puts it away, and from another
+        // list it switches.
+        if (palette.open && palette.mode === "new" && !askingChat()) closePalette();
+        else newSession();
+        break;
       case "newUntitled":
         if (projectInFront) newUntitled();
         break;
@@ -1177,7 +1235,10 @@
         if (layout.focus === "terminal") cycleShell(action.direction);
         else if (cycleSession(workspace.active, action.direction)) {
           const picked = activeSession();
-          if (picked) revealPickedSession(picked, false);
+          if (picked) {
+            steppedTo(picked.token);
+            revealPickedSession(picked, false);
+          }
           focusPane("agent");
         }
         break;
@@ -1222,6 +1283,7 @@
   /** An item of the File menu: what its action does. */
   function menuAction(action: string) {
     if (action === "file.new" && !palette.open && !dialogUp()) newFile();
+    else if (action === "session.new" && !palette.open && !keyboardHeld()) newSession();
     else if (action === "file.untitled" && !palette.open && !keyboardHeld()) newUntitled();
     else if (action === "terminal.new" && !palette.open && !keyboardHeld()) newShell();
     else if (action === "file.save" && editing) void save();

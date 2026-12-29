@@ -30,6 +30,7 @@ export type ActionKey =
   | "session.next"
   | "session.previous"
   | "session.attention"
+  | "session.new"
   | "chat.new"
   | "send.now"
   | "review"
@@ -97,6 +98,7 @@ export const ACTIONS: ActionInfo[] = [
   { key: "session.next", label: "Next session or shell", group: "Sessions" },
   { key: "session.previous", label: "Previous session or shell", group: "Sessions" },
   { key: "session.attention", label: "Next session that needs you", group: "Sessions" },
+  { key: "session.new", label: "New session", group: "Sessions" },
   { key: "chat.new", label: "Show or hide quick chats", group: "Sessions" },
   { key: "send.now", label: "Send waiting messages now", group: "Sessions" },
   { key: "review", label: "Open or close the file viewer", group: "Changes" },
@@ -146,6 +148,7 @@ const MACOS: Record<PresetName, Keymap> = {
     "session.next": shifted("ArrowDown"),
     "session.previous": shifted("ArrowUp"),
     "session.attention": plain("."),
+    "session.new": plain("n"),
     "chat.new": shifted("c"),
     "send.now": SEND_NOW(true),
     review: plain("d"),
@@ -182,6 +185,7 @@ const MACOS: Record<PresetName, Keymap> = {
     "session.next": shifted("n"),
     "session.previous": shifted("p"),
     "session.attention": plain("."),
+    "session.new": plain("n"),
     "chat.new": shifted("c"),
     "send.now": SEND_NOW(true),
     review: plain("d"),
@@ -263,6 +267,35 @@ export function sameChord(a: Chord, b: Chord): boolean {
   return sameStep(a.then, b.then) && Boolean(a.then.modifier) === Boolean(b.then.modifier);
 }
 
+/** The two actions that may hold one chord. What it does then goes by what
+    the middle of the window holds: a new session beside the agent, a new
+    untitled file in the editor. */
+const BY_MODE: readonly ActionKey[] = ["session.new", "file.untitled"];
+
+/** Whether two actions may both hold a chord. */
+function mayShare(a: ActionKey, b: ActionKey): boolean {
+  return a !== b && BY_MODE.includes(a) && BY_MODE.includes(b);
+}
+
+/** Whether a new session and a new untitled file are on one chord, so the
+    mode of the window says which of them it is. */
+export function newByMode(): boolean {
+  return sameChord(keys.bindings["session.new"], keys.bindings["file.untitled"]);
+}
+
+/** What an action found by its chord is in the window's mode: itself, but
+    for the chord a new session and a new untitled file share. */
+export function inMode(action: ActionKey, editing: boolean): ActionKey {
+  if (!BY_MODE.includes(action) || !newByMode()) return action;
+  return editing ? "file.untitled" : "session.new";
+}
+
+/** Whether the chords of two actions cannot both be bound: they clash, and
+    are not one chord the two may share. */
+function collides(a: ActionKey, chord: Chord, b: ActionKey, other: Chord): boolean {
+  return clash(chord, other) && !(mayShare(a, b) && sameChord(chord, other));
+}
+
 /** Whether two chords cannot both be bound: the same chord, or a chord
     alone that is the first step of a sequence, which would then never get
     its second step. Two sequences may share a first step. */
@@ -282,7 +315,8 @@ function unbindable(chord: Chord): string | null {
   return null;
 }
 
-/** The action a chord is bound to, if any. */
+/** The action a chord is bound to, if any. Of two that share it, the first
+    in the table: see `inMode`. */
 export function actionOf(chord: Chord): ActionKey | null {
   for (const action of ACTIONS) {
     if (sameChord(keys.bindings[action.key], chord)) return action.key;
@@ -312,7 +346,7 @@ export function applyPreset(name: PresetName) {
 export function setBinding(action: ActionKey, chord: Chord): string | null {
   const refused = unbindable(chord);
   if (refused !== null) return refused;
-  const holder = ACTIONS.find(({ key }) => key !== action && clash(keys.bindings[key], chord))?.key;
+  const holder = ACTIONS.find(({ key }) => key !== action && collides(key, keys.bindings[key], action, chord))?.key;
   if (holder !== undefined) {
     const held = keys.bindings[holder];
     if (sameChord(held, chord)) {
@@ -329,14 +363,14 @@ export function setBinding(action: ActionKey, chord: Chord): string | null {
 }
 
 /** Why a whole table cannot be used, or null when it can: a chord two
-    actions share, a chord that begins another's sequence, or one the agent
+    actions hold that may not share it, a chord that begins another's sequence, or one the agent
     needs. */
 export function tableProblem(table: Keymap): string | null {
   for (const { key } of ACTIONS) {
     const chord = table[key];
     const refused = unbindable(chord);
     if (refused !== null) return refused;
-    const other = ACTIONS.find((action) => action.key !== key && clash(table[action.key], chord));
+    const other = ACTIONS.find((action) => action.key !== key && collides(action.key, table[action.key], key, chord));
     if (other !== undefined) {
       const theirs = table[other.key];
       return sameChord(theirs, chord)
@@ -579,8 +613,8 @@ function fromTable(table: unknown): Keymap {
   }
   const followed = followedPreset(stored);
   const bindings: Partial<Keymap> = { ...stored };
-  const held = (chord: Chord) =>
-    Object.values(bindings).some((other) => other !== undefined && clash(other, chord));
+  const held = (action: ActionKey, chord: Chord) =>
+    (Object.entries(bindings) as [ActionKey, Chord][]).some(([other, theirs]) => collides(other, theirs, action, chord));
   for (const { key } of ACTIONS) {
     if (bindings[key] !== undefined) continue;
     const presets = [PRESETS[followed][key], ...Object.values(PRESETS).map((preset) => preset[key])];
@@ -589,7 +623,7 @@ function fromTable(table: unknown): Keymap {
       ...presets.map((chord) => ({ ...chord, alt: true })),
       ...presets.map((chord) => ({ ...chord, shift: true, alt: true })),
     ];
-    bindings[key] = { ...(candidates.find((chord) => !held(chord)) ?? PRESETS[followed][key]) };
+    bindings[key] = { ...(candidates.find((chord) => !held(key, chord)) ?? PRESETS[followed][key]) };
   }
   return bindings as Keymap;
 }

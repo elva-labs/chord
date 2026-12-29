@@ -3,6 +3,7 @@ import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 import { heldHere } from "$lib/movedAway.svelte";
 import { allWhole, apart } from "$lib/historyImages";
 import { earlierIdChanged } from "$lib/earlier.svelte";
+import { usedOnScreen } from "$lib/seen.svelte";
 import { dropDraft, keepDraft, keptDraft } from "$lib/askDrafts";
 import type { QuestionDraft } from "$lib/requestAsk";
 import { lineBack, lineDelivered, takeLine } from "$lib/continuedLines";
@@ -751,6 +752,14 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   const granting = body.type === "answered" && body.choice === "allowSession" ? grantOf(link, body.request) : null;
   if (body.type === "turnEnded" || body.type === "turnStarted" || body.type === "ended") clearStop(link);
   const ending = body.type === "turnEnded" ? link.conversation.turn : null;
+  // A message this window did not send is the user's from another device,
+  // where nothing says that another sent it. An answer says which computer
+  // gave it.
+  const usedElsewhere =
+    (body.type === "message" &&
+      link.conversation.messages[body.message] === undefined &&
+      senderOf({ id: body.message, sender: body.sender }) === null) ||
+    (body.type === "answered" && body.by !== undefined && body.inChat === undefined);
   link.conversation.apply(body);
   heardAnswer(link, body);
   // A turn started by a notification can take a user's message midway.
@@ -835,6 +844,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   if (body.type === "ended") compactedAtFigure.delete(key);
   const session = byKey(key);
   if (session === null) return;
+  if (usedElsewhere) usedOnScreen(session.token);
   if (body.type === "conversationPolicy" && body.policy.effective === "auto" && previousPolicy !== "auto")
     void restoreOutage(session.project, previousPolicy !== undefined);
   if (body.type === "notice" && body.reviewerOutage) void checkOutage(session.project);
@@ -2779,6 +2789,7 @@ export function send(
   if (heldHere(session) !== null) return null;
   if (words.trim() === "" && images.length === 0) return null;
   spokeTo(session.token);
+  if (from === null) usedOnScreen(session.token);
   // A message the harness runs as a command goes alone, as typed: nothing
   // joined ahead of it would leave it a command. What waits to go ahead of
   // a message waits on for the next one that is not a command.
@@ -3160,6 +3171,7 @@ export function run(key: string, text: string, offered = false): string | null {
   // The command and its output go into the conversation the agent reads.
   session.engaged = true;
   userWrote(key);
+  usedOnScreen(session.token);
   const done = core()
     .integratedRun(link.handle, id, line, offered)
     .catch((error) => {
@@ -4300,11 +4312,19 @@ export async function undoGoBack(key: string): Promise<string | null> {
 const markOf = (link: Link | undefined, request: string) =>
   link?.conversation.requests.find((known) => known.request === request)?.asked.mark;
 
+/** The user answered what the session waits on, which is use of it as
+    writing in it is. */
+function answeredHere(key: string) {
+  const session = byKey(key);
+  if (session !== null) usedOnScreen(session.token);
+}
+
 /** Answers a permission request with one of the choices it offered. */
 export function answer(key: string, request: string, choice: PermissionChoice, words?: string) {
   const link = links.get(key);
   if (link === undefined || link.handle === null) return;
   const mark = markOf(link, request);
+  answeredHere(key);
   link.conversation.answering(request, true);
   core()
     .integratedAnswer(link.handle, request, choice, words?.trim() ? words.trim() : undefined, mark)
@@ -4319,6 +4339,7 @@ export function openPage(key: string, request: string, page: string) {
   const handle = link?.handle ?? null;
   if (link === undefined || handle === null) return;
   const mark = markOf(link, request);
+  answeredHere(key);
   link.conversation.answering(request, true);
   core()
     .openUrl(page)
@@ -4413,6 +4434,7 @@ export function reply(key: string, request: string, answers: string[][] | null) 
   const link = links.get(key);
   if (link === undefined || link.handle === null) return;
   const mark = markOf(link, request);
+  answeredHere(key);
   link.conversation.answering(request, true);
   core()
     .integratedReply(link.handle, request, answers, mark)

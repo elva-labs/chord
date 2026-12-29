@@ -51,6 +51,8 @@ import { quickChats } from "$lib/quickChats.svelte";
 import { paletteChanged, resetPluginPalette } from "$lib/pluginPalette.svelte";
 import { flash } from "$lib/flash.svelte";
 import { resetChats } from "$lib/chats.svelte";
+import { cameOnScreen, resetSeen } from "$lib/seen.svelte";
+import { inEarlier, moveToEarlier, resetEarlier, takeFromEarlier } from "$lib/earlier.svelte";
 import { resetSessionKinds, sessionKinds } from "$lib/sessionKind.svelte";
 import { agents } from "$lib/agents.svelte";
 import { reset as resetTeams, teams } from "$lib/teams.svelte";
@@ -107,6 +109,8 @@ const projectPaths = (items: PaletteItem[]) =>
 beforeEach(() => {
   reset();
   resetWorkspace();
+  resetSeen();
+  resetEarlier();
   resetProjects();
   resetConductor();
   resetKeys();
@@ -179,6 +183,7 @@ describe("go to", () => {
   it("lists the sessions, then the projects", () => {
     create(A);
     create(B);
+    sessions.active = null;
     const items = goToItems("");
     expect(items.map((item) => item.kind)).toEqual([
       "session",
@@ -189,7 +194,7 @@ describe("go to", () => {
     ]);
   });
 
-  it("orders the sessions by their latest change, and not by their status", () => {
+  it("orders the sessions not opened yet by their latest change, one that asks first", () => {
     attention.focused = false;
     const old = create(A);
     const waiting = create(B);
@@ -200,12 +205,119 @@ describe("go to", () => {
     waiting.activeAt = waiting.changedAt;
     newest.changedAt = 2000;
     newest.activeAt = newest.changedAt;
-    // The one that needs you is the oldest change, and stays last.
-    started(waiting.key, "pty-2", "session-pty-2");
-    exact("session-pty-2", "stop");
-    waiting.changedAt = 1000;
-    waiting.activeAt = waiting.changedAt;
+    sessions.active = null;
     expect(sessionKeys(goToItems(""))).toEqual([old.key, newest.key, waiting.key]);
+    waiting.needs = "permission";
+    expect(sessionKeys(goToItems(""))).toEqual([waiting.key, old.key, newest.key]);
+    expect(goToItems("")[0]).toMatchObject({ group: "Not opened yet" });
+  });
+
+  it("lists the sessions as they were last on screen, whatever changed since, without the one that is", () => {
+    const [one, two, three, fresh] = [create(A), create(B), create(C), create(A)];
+    for (const session of [one, two, three]) cameOnScreen(session.token);
+    select(three.key);
+    one.changedAt = 9000;
+    fresh.changedAt = 9999;
+    const items = goToItems("");
+    expect(sessionKeys(items)).toEqual([two.key, one.key, fresh.key]);
+    expect(items.slice(0, 3).map((item) => item.group)).toEqual(["Last seen", "Last seen", "Not opened yet"]);
+    // Going back turns the two about.
+    select(two.key);
+    cameOnScreen(two.token);
+    expect(sessionKeys(goToItems(""))[0]).toBe(three.key);
+  });
+
+  it("passes over one put away until it is on screen again, but finds it by typing", () => {
+    const [one, two, three] = [create(A), create(B), create(C)];
+    for (const session of [one, two, three]) cameOnScreen(session.token);
+    select(three.key);
+    moveToEarlier(two);
+    expect(sessionKeys(goToItems(""))).toEqual([one.key]);
+    expect(sessionKeys(goToItems("two"))).toEqual([two.key]);
+    cameOnScreen(two.token);
+    cameOnScreen(three.token);
+    expect(sessionKeys(goToItems(""))).toEqual([two.key, one.key]);
+  });
+
+  it("goes back to one put away on screen once it is taken out of Earlier there", () => {
+    const [one, two] = [create(A), create(B)];
+    for (const session of [one, two]) cameOnScreen(session.token);
+    select(two.key);
+    moveToEarlier(two);
+    takeFromEarlier(two);
+    select(one.key);
+    cameOnScreen(one.token);
+    expect(goToItems("")[0]).toMatchObject({ group: "Last seen", session: { key: two.key } });
+  });
+
+  it("lists one put away that is active again, however it came to be", () => {
+    const [one, two, three] = [create(A), create(B), create(C)];
+    for (const session of [one, two, three]) cameOnScreen(session.token);
+    select(three.key);
+    // Put away with an id and without one.
+    two.id = "sid-two";
+    const at = Date.now();
+    for (const session of [one, two]) {
+      session.activeAt = at;
+      moveToEarlier(session, at);
+    }
+    expect(sessionKeys(goToItems(""))).toEqual([]);
+    one.activeAt = at + 1;
+    two.activeAt = at + 2;
+    two.changedAt = one.changedAt + 1;
+    const items = goToItems("");
+    expect(sessionKeys(items)).toEqual([two.key, one.key]);
+    expect(items[0]).toMatchObject({ group: "Not opened yet" });
+  });
+
+  it.each(["asks", "is unread", "started one that asks"])("lists one put away that the sessions list keeps out of Earlier, as it %s", (why) => {
+    const [away, other, kid] = [create(A), create(B), create(C)];
+    started(away.key, "pty-1", "sid-1");
+    started(kid.key, "pty-2", "sid-2");
+    for (const session of [away, other]) cameOnScreen(session.token);
+    select(other.key);
+    if (why === "asks") away.needs = "permission";
+    else if (why === "is unread") away.unread = true;
+    else {
+      conductor.startedBy[kid.key] = away.token;
+      kid.needs = "permission";
+    }
+    away.activeAt = Date.now();
+    moveToEarlier(away, away.activeAt);
+    const own = goToItems("").find((item) => item.kind === "session" && item.session.key === away.key);
+    expect(own).toMatchObject({ group: "Not opened yet" });
+    away.needs = null;
+    away.unread = false;
+    kid.needs = null;
+    kid.status = "exited";
+    expect(sessionKeys(goToItems(""))).not.toContain(away.key);
+  });
+
+  it("opens one put away that is found by typing, as a click on its row does", () => {
+    const [one, two] = [create(A), create(B)];
+    for (const session of [one, two]) {
+      session.activeAt = Date.now();
+      cameOnScreen(session.token);
+    }
+    select(two.key);
+    moveToEarlier(two);
+    const found = goToItems("two").find((item) => item.kind === "session")!;
+    const picked = pickItem(found);
+    if (picked.type === "close") picked.then?.();
+    expect(inEarlier(two, two.activeAt!)).toBe(false);
+    select(one.key);
+    cameOnScreen(one.token);
+    expect(goToItems("")[0]).toMatchObject({ group: "Last seen", session: { key: two.key } });
+  });
+
+  it("finds the one on screen by typing, after the others", () => {
+    const [one, two] = [create(A), create(B)];
+    one.title = "Fix the cache";
+    two.title = "Fix the parser";
+    cameOnScreen(one.token);
+    cameOnScreen(two.token);
+    select(two.key);
+    expect(sessionKeys(goToItems("fix"))).toEqual([one.key, two.key]);
   });
 
   it("matches a session on its name or its project, every word", () => {
@@ -217,6 +329,7 @@ describe("go to", () => {
     second.activeAt = second.changedAt;
     first.title = "Fix the cache";
     second.title = "Fix the parser";
+    sessions.active = null;
     const keys = (query: string) => sessionKeys(goToItems(query));
     expect(keys("fix")).toEqual([second.key, first.key]);
     expect(keys("cache")).toEqual([first.key]);
@@ -250,8 +363,10 @@ describe("go to", () => {
     const own = create(A);
     own.changedAt = Date.now() - 3 * 60_000;
     own.activeAt = own.changedAt;
+    sessions.active = null;
     const item = goToItems("").find((candidate) => candidate.kind === "session");
-    expect(item).toMatchObject({ project: "one", when: "3m", group: "Sessions" });
+    expect(item).toMatchObject({ project: "one", when: "3m", group: "Not opened yet" });
+    expect(goToItems("one")[0]).toMatchObject({ group: "Sessions" });
   });
 
   it("gives a project its live sessions, else when it was last used", () => {
@@ -295,6 +410,7 @@ describe("go to", () => {
 
   it("lists what the palette is showing", () => {
     create(A);
+    sessions.active = null;
     openGoTo();
     expect(paletteItems().some((item) => item.kind === "session")).toBe(true);
     openCommands();
@@ -391,9 +507,19 @@ describe("chats in go to", () => {
     ];
   });
 
+  it("stand among the sessions last seen once one was on screen", () => {
+    const chat = sessions.all.find((session) => session.project === CHATS)!;
+    sessions.active = null;
+    cameOnScreen(chat.token);
+    expect(groups(goToItems("")).slice(0, 3)).toEqual(["session:Last seen", "session:Not opened yet", "past:Chats"]);
+    expect(goToItems("")[0]).toMatchObject({ label: "Plan the export rework", project: "chat" });
+    expect(groups(goToItems("export"))).toEqual(["session:Chats", "past:Chats"]);
+  });
+
   it("stand in a group of their own between the sessions and the projects, past chats too", () => {
+    sessions.active = null;
     expect(groups(goToItems(""))).toEqual([
-      "session:Sessions",
+      "session:Not opened yet",
       "session:Chats",
       "past:Chats",
       "project:Projects",
@@ -433,17 +559,15 @@ describe("chats in go to", () => {
 });
 
 describe("where go to starts", () => {
-  it("puts the cursor on the first session that is not the one on screen", () => {
+  it("starts on the session before the one on screen, which stands first", () => {
     const first = create(A);
     const second = create(B);
-    first.changedAt = 1_000;
-    first.activeAt = first.changedAt;
-    second.changedAt = 2_000;
-    second.activeAt = second.changedAt;
+    cameOnScreen(first.token);
+    cameOnScreen(second.token);
     select(second.key);
-    expect(goToItems("")[0]).toMatchObject({ id: `session:${second.key}` });
     openGoTo();
-    expect(startingId()).toBe(`session:${first.key}`);
+    expect(paletteItems()[0]).toMatchObject({ id: `session:${first.key}` });
+    expect(startingId()).toBeNull();
   });
 
   it("starts on the first entry when the only session is the one on screen, and when typing", () => {
@@ -1454,6 +1578,7 @@ describe("a new session", () => {
 
   it("starts with Cmd+Enter from a session or a project in go to", () => {
     const own = create(B);
+    sessions.active = null;
     harnesses.installed = ["claude-code", "codex"];
     openGoTo();
     const session = paletteItems().find((item) => item.kind === "session")!;

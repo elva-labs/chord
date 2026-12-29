@@ -52,7 +52,6 @@
     historyFor,
     everyPast,
     pastStarter,
-    rowStarter,
     historyLabel,
     hasName,
     rowName,
@@ -63,7 +62,6 @@
     markUnread,
     shownName,
     lastActive,
-    knownActive,
     awaitingTime,
     activeShown,
     turnAt,
@@ -76,7 +74,8 @@
     outsideFor,
     sessions,
     since,
-    removedHere,
+    disown,
+    knownActive,
     type HistoryEntry,
     type Session,
   } from "$lib/sessions.svelte";
@@ -169,9 +168,10 @@
   import { ALL, HERE, activeAt, hostFor, machineGroups, machineStatus, needs, running as runsThere, type Listed } from "$lib/machineGroups";
   import { cancelOpening, finishOpening, connect, machineLabel, machineView, openListed, pickMachine, revealMachine, setRead, unavailable } from "$lib/machineView.svelte";
   import { inEarlier, moveToEarlier, takeFromEarlier } from "$lib/earlier.svelte";
+  import { asWindowRow, destinationsOf, asksForUser, drawnHere, holdsOne, listedHoldsOne, listedInEarlier, standsInEarlier, staysVisible } from "$lib/putAway.svelte";
   import { compact } from "$lib/compact.svelte";
   import { shown } from "$lib/unseen";
-  import { openGoTo, openNew, resumePast } from "$lib/palette.svelte";
+  import { openGoTo, openNew, projectForNew, resumePast } from "$lib/palette.svelte";
   import { profileToStartHeard } from "$lib/codexProfiles.svelte";
   import { openSettings } from "$lib/settings.svelte";
   import { chordFor, describe } from "$lib/keys.svelte";
@@ -395,22 +395,11 @@
   const visibleProjects = $derived(view.groups.map(group => group.project));
   const heldByPath = $derived(new Map(sessions.all.map(s => [JSON.stringify([s.project, s.token]), s])));
   const heldSession = (item: Listed) => heldByPath.get(JSON.stringify([item.path, item.row.token]));
-  // A run started in this window keeps its own controls. In All a child
-  // already drawn under a starter here has no second row on its host.
-  function useWindowRow(item: Listed) {
-    const session = heldSession(item);
-    if (!session) return false;
-    const starter = parentOf(session);
-    return starter ? view.byPath.has(starter.project) : isLive(session) && !session.fromMachineList && !session.following;
-  }
+  const useWindowRow = (item: Listed) => asWindowRow(heldSession(item), path => view.byPath.has(path));
   const listedKeys = $derived(new Set([...view.listed.values()].filter(item => !useWindowRow(item)).map(item => heldSession(item)?.key)));
   const pathsOf = (path: string) => view.byPath.get(path)?.paths ?? [path];
-  const destinations = $derived(new Set([...view.listed.values()].filter(item => {
-    const move = movedAwayOf(item.row.token);
-    return move && !move.deleted && move.stage === "done" && hostOf(item.path) === movedHost(move);
-  }).map(item => item.row.token)));
-  const visibleHere = (session: Session) => !removedHere(session) &&
-    !(picked === ALL && !hostOf(session.project) && destinations.has(session.token));
+  const destinations = $derived(destinationsOf(view.listed.values()));
+  const visibleHere = (session: Session) => drawnHere(session, picked === ALL, destinations);
   /** The rows on a starter's rail, the lines of those put away or stopped
       in the places they had. */
   function childrenOf(parent: Session): Session[] {
@@ -1166,17 +1155,19 @@
     item.run();
   }
 
-  /** The header starts in the current project on the chosen computer,
-      falling back to its first available project. */
+  /** The projects the header's + can start in, on the chosen computer. */
   const startPaths = $derived(machine
     ? [...split.active, ...split.inactive].map(p => p.path).filter(startsIn)
     : workspace.open.map(p => p.path).filter(p => (!machines.length || !hostOf(p)) && startsIn(p))
       .sort((a, b) => (lastUsed(b) ?? 0) - (lastUsed(a) ?? 0)));
   function newFromHead() {
     if (!isReady() || !startPaths.length) return;
-    if (!machines.length) return openNew(null);
+    // The project on screen is filled in where it is one of them.
+    const here = projectForNew();
+    const path = here !== null && startPaths.includes(here) ? here : null;
+    if (!machines.length) return openNew(path);
     if (startPaths.length === 1) void offer(startPaths[0]);
-    else openNew(null, { paths: startPaths, prepare: ensureProject });
+    else openNew(path, { paths: startPaths, prepare: ensureProject });
   }
 
   /** What the sessions a session started are doing, in words, each counted
@@ -1270,18 +1261,6 @@
     return entry.kind === "session" && entry.session.status !== "dormant";
   }
 
-  /** Whether a session is unread or waits on the user. */
-  function asksForUser(session: Session): boolean {
-    return session.unread || session.needs !== null || isAsking(session);
-  }
-
-  /** A read failure stays listed but lets its row and starter fold. */
-  function staysVisible(session: Session): boolean {
-    if (asksForUser(session) || (continuing.to[session.token] && continuing.moves[session.token])) return true;
-    if (session.status === "failed" || session.status === "crashed") return false;
-    return rowStarter(session) !== null && (isLive(session) || session.key === sessions.active);
-  }
-
   function wantsAttention(entry: Entry): boolean {
     if (entry.kind === "listed") return needs(entry.item.row) || isShown(entry.item);
     return entry.kind === "session" && staysVisible(entry.session);
@@ -1290,9 +1269,9 @@
   /** Whether an entry is a session with a session it started that is live,
       asking or waiting to be read: its rail stands under it, and goes with
       the row if the row folds. */
-  function holdsOne(entry: Entry): boolean {
-    if (entry.kind === "listed") return entry.item.children.some(item => needs(item.row) || runsThere(item.row));
-    return entry.kind === "session" && childrenOf(entry.session).some(staysVisible);
+  function holdsLive(entry: Entry): boolean {
+    if (entry.kind === "listed") return listedHoldsOne(entry.item);
+    return entry.kind === "session" && holdsOne(childrenOf(entry.session));
   }
 
   /** What stands in a row's place once its session was put away or
@@ -1400,14 +1379,6 @@
     return () => window.removeEventListener("keydown", typed, true);
   });
 
-  /** Whether a session an entry's own session started asks or waits to be
-      read, which holds the entry out of Earlier. One that only works does
-      not. */
-  function heldByChild(entry: Entry): boolean {
-    if (entry.kind === "listed") return entry.item.children.some(item => needs(item.row));
-    return entry.kind === "session" && childrenOf(entry.session).some(asksForUser);
-  }
-
   /** What stands under a project's name: its sessions with something
       running behind them, in the order they were last active, then the quiet
       rows: the ones left open at the last quit, latest first, and after
@@ -1428,7 +1399,7 @@
     const stopped = stoppedLines(null, path).map(line => line.session);
     const own = byActivity([...localRows(path), ...stopped]).flatMap((session): Entry[] => {
       const entry: Entry = { kind: "session", id: `session:${session.key}`, session, at: lastActive(session) };
-      return awaitingTime(session) && !wantsAttention(entry) && !holdsOne(entry) ? [] : [entry];
+      return awaitingTime(session) && !wantsAttention(entry) && !holdsLive(entry) ? [] : [entry];
     });
     for (const item of machineRows(path)) {
       if (startingThere[item.row.token]) continue;
@@ -1447,31 +1418,18 @@
     return splitEarlier(order.map(id => byId.get(id)!), now, entry => ({
       at: entry.at,
       live: running(entry),
-      keep: wantsAttention(entry) || holdsOne(entry) || lineOf(entry.id) !== null,
+      keep: wantsAttention(entry) || holdsLive(entry) || lineOf(entry.id) !== null,
       moved: movedAway(entry),
     }));
   }
 
   /** Whether an entry is a session the user moved into Earlier and that
-      stands there now. A row with no activity known stays there: the time
-      it is placed by is only when the row was made. While the session asks,
-      is unread, or a session it started asks or is unread, it stands out of
-      Earlier, and goes back once that is over unless it was active since
-      the move. */
+      stands there now. */
   function movedAway(entry: Entry): boolean {
     const line = lineOf(entry.id);
     if (line !== null) return line.tucked;
-    if (entry.kind === "listed") {
-      const session = heldSession(entry.item);
-      const tucked = entry.item.row.earlier || (session && inEarlier(session, activeAt(entry.item.row)));
-      return !!tucked && !needs(entry.item.row) && !heldByChild(entry);
-    }
-    if (entry.kind !== "session") return false;
-    const { session } = entry;
-    if (!inEarlier(session, knownActive(session) ?? 0)) return false;
-    // One another session started, standing here without its starter, folds
-    // while it runs, as any other does.
-    return !asksForUser(session) && !heldByChild(entry);
+    if (entry.kind === "listed") return listedInEarlier(entry.item, heldSession(entry.item));
+    return entry.kind === "session" && standsInEarlier(entry.session, childrenOf(entry.session));
   }
 
   /** Whether an entry is in Earlier whatever else the project holds: moved
@@ -1479,7 +1437,7 @@
       the list is long is not, as others then stand above the fold. */
   function restsInEarlier(entry: Entry): boolean {
     if (movedAway(entry)) return true;
-    return !running(entry) && !wantsAttention(entry) && !holdsOne(entry) && recency(entry.at, now) === "old";
+    return !running(entry) && !wantsAttention(entry) && !holdsLive(entry) && recency(entry.at, now) === "old";
   }
 
   /** Whether a session waits on an answer from the user. */

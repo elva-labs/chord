@@ -2028,9 +2028,9 @@ describe("SessionsPane", () => {
     expect(screen.getByTestId("new-session")).toBeDisabled();
   });
 
-  // One new-session button in the head, which asks in the palette which
-  // project, and one in each project's header, which asks for a session in
-  // that project.
+  // One new-session button in the head, which asks in the palette with the
+  // project on screen filled in, and one in each project's header, which
+  // asks for a session in that project.
   it("offers a new session from the head and from each project's header", async () => {
     workspace.open.push(repo("/one", "one"), repo("/two", "two"));
     workspace.active = "/one";
@@ -2041,7 +2041,7 @@ describe("SessionsPane", () => {
     await fireEvent.click(screen.getByTestId("new-session"));
     expect(palette.open).toBe(true);
     expect(palette.mode).toBe("new");
-    expect(palette.steps).toEqual([]);
+    expect(palette.steps).toEqual([{ kind: "project", path: "/one" }]);
     expect(sessions.all).toHaveLength(0);
     resetPalette();
 
@@ -2057,6 +2057,13 @@ describe("SessionsPane", () => {
     startReady();
     expect(workspace.active).toBe("/two");
     expect(sessions.all.map((session) => session.project)).toEqual(["/two"]);
+
+    // With no project on screen the head's asks which.
+    resetPalette();
+    workspace.active = null;
+    await tick();
+    await fireEvent.click(screen.getByTestId("new-session"));
+    expect(palette.steps).toEqual([]);
   });
 
   // A session asked for from a project's + starts through the palette's own
