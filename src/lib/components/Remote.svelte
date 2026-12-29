@@ -24,7 +24,7 @@
   import { shorten } from "$lib/paths";
   import { thisKind } from "$lib/hosting.svelte";
   import { updateMachine } from "$lib/reconnect.svelte";
-  import { isDesktop, machines, updateCommands } from "$lib/machines.svelte";
+  import { ADD_SERVER, isDesktop, machines, updateCommands } from "$lib/machines.svelte";
   import { apart, platformWord, relay, standingWords, stateWords } from "$lib/relay.svelte";
   import { chordAccount, openSetUp } from "$lib/chordAccount.svelte";
   import { openChordAccount } from "$lib/settings.svelte";
@@ -279,13 +279,14 @@
             {/each}
           </div>
           <p class="s-say quiet">
-            A machine is listed once it signs in to your account: on a server, run <code>chord-remote sign-in</code> there.
+            A machine is listed once it signs in to your account. Settings › Your machines has the command for a server.
           </p>
         {:else if relay.standing.state === "connected"}
           <p class="s-say" data-testid="remote-none">
-            No other machine is signed in to your Chord account. On a server, run <code>chord-remote sign-in</code> there. On
-            a computer with Chord, sign in, then turn on Use this machine from my others in Settings › Your machines.
+            No other machine is signed in to your Chord account. On a computer with Chord, sign in, then turn on Use this
+            machine from my others in Settings › Your machines. On a server, run this, which installs Chord there and signs in:
           </p>
+          <UpdateCommand commands={ADD_SERVER} testid="add-server-command" />
         {:else}
           <p class="s-say" data-testid="remote-none">{standingWords(chordAccount.overview.login).line}</p>
           {#if relay.standing.state === "signed_out"}
@@ -447,12 +448,6 @@
 
   .none {
     padding: 8px 14px;
-  }
-
-  code {
-    font-family: var(--mono);
-    font-size: 11.5px;
-    color: var(--ink);
   }
 
   .path {

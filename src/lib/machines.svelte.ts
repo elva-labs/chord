@@ -135,6 +135,13 @@ export interface UpdateLine {
 const BREW_UPGRADE = "brew upgrade chord-remote";
 const INSTALL_SCRIPT = "curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | sh";
 
+/** Signs a server in to the account. The install script puts the program
+    here and leaves the PATH as it is. */
+export const SIGN_IN = "~/.chord/bin/chord-remote sign-in";
+
+/** Puts Chord on a server and signs it in, in one line to run there. */
+export const ADD_SERVER: UpdateLine[] = [{ label: null, command: `${INSTALL_SCRIPT} && ${SIGN_IN}` }];
+
 /** The commands that update Chord on a machine: the one its daemon said
     it was put there with, or both, each labelled, where it did not say,
     as a daemon too old to say it does not. */

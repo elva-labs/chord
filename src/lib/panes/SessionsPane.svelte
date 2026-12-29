@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { SIGN_IN } from "$lib/machines.svelte";
   import { fromAction } from "svelte/attachments";
   import { splitEarlier } from "$lib/sessionFold";
   import { loginLabel } from "$lib/logins.svelte";
@@ -3441,7 +3442,7 @@
     </div>
     <div class={["reach", { cursor: current === `leftover:${path}` }]} data-row="leftover:{path}">
       <p class="reach-text">
-        Chord no longer uses ssh. Run <code>chord-remote sign-in</code> on {name}, then pick its machine and open the project again.
+        Chord no longer uses ssh. Run <code>{SIGN_IN}</code> on {name}, or just <code>chord-remote sign-in</code> if Homebrew installed it, then pick its machine and open the project again.
       </p>
       <div class="reach-foot">
         <button

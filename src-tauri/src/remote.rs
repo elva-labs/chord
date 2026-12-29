@@ -1696,7 +1696,7 @@ fn tell(app: &AppHandle, host: &str, mut state: Value) {
 }
 
 /// What is said of a host Chord reached over ssh.
-const NO_SSH: &str = "Chord no longer uses ssh. Run chord-remote sign-in on that machine, then open the project again from Project on another machine";
+const NO_SSH: &str = "Chord no longer uses ssh. Run ~/.chord/bin/chord-remote sign-in on that machine, or just chord-remote sign-in if Homebrew installed it, then open the project again from Project on another machine";
 
 /// Checks a host: `chord://` and a machine id.
 fn check_host(host: &str) -> Result<(), String> {

@@ -23,7 +23,7 @@
     resetRename,
     startRename,
   } from "$lib/machineRename.svelte";
-  import { isDesktop, machines, restartingOn, stateOf, updateCommands, type UpdateLine } from "$lib/machines.svelte";
+  import { ADD_SERVER, SIGN_IN, isDesktop, machines, restartingOn, stateOf, updateCommands, type UpdateLine } from "$lib/machines.svelte";
   import { askRestart, blockedOn, machineName, reconnect, tryNow, updateMachine, whatRuns } from "$lib/reconnect.svelte";
   import { hostOf } from "$lib/remote.svelte";
   import { CHORD } from "$lib/remotePath";
@@ -827,7 +827,7 @@
             </div>
             <div class="inset" data-testid="machine-inset">
               <span
-                >It was signed out or removed. Run <code>chord-remote sign-in</code> there to open it again, or close {names.length ===
+                >It was signed out or removed. Run <code>{SIGN_IN}</code> there to open it again, or just <code>chord-remote sign-in</code> if Homebrew installed it. Or close {names.length ===
                 1
                   ? names[0]
                   : "its projects"} in the sessions pane.</span
@@ -903,7 +903,8 @@
           {#if adding}
             <div class="s-inset" {@attach fromAction(revealInstructions)} data-testid="add-instructions">
               <p><b>Computer</b> Sign in to the same Chord account on the other computer.</p>
-              <p class="alone"><b>Server</b> Run <code>chord-remote sign-in</code> on the server.</p>
+              <p><b>Server</b> Run this on the server. It installs Chord there and signs in:</p>
+              <UpdateCommand commands={ADD_SERVER} testid="add-server-command" />
             </div>
             {#if overview.keys === "held"}
               <AccountAddPhone />

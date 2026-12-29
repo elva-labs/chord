@@ -981,7 +981,7 @@ Your other machines lists computers and phones. A green dot marks a reachable co
 
 [Rename](../remote.md#a-machines-name) changes the name across the account. Remove asks first. Cancel takes the focus and Escape returns to Remove. Confirming signs the device out and closes its connections. It keeps what it downloaded. This computer has no Remove. When a removal could not be signed, a line names the devices removed, says that other machines learn of it only through the account and offers to make a new account key.
 
-Choose **Add a computer, server or phone…** for instructions. Sign in to the same Chord account on a computer or run [`chord-remote sign-in`](../remote.md#signing-it-in) on a server. The status bar's account mark leads to Chord account for both computer and phone requests.
+Choose **Add a computer, server or phone…** for instructions. Sign in to the same Chord account on a computer. For a server there is one command to copy, which [installs Chord there and signs it in](../remote.md#setting-up-a-server). The status bar's account mark leads to Chord account for both computer and phone requests.
 
 ### Adding a phone
 

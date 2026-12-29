@@ -19,7 +19,8 @@ one here; the work happens on the machine the path names.
 curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | sh
 ```
 
-puts the build for the machine under `~/.chord/bin`. With Homebrew on the
+puts the build for the machine under `~/.chord/bin`, and leaves the PATH as it
+is, so the program is run by its whole path. With Homebrew on the
 machine, `brew install elva-labs/elva/chord-remote` does the same into its own
 bin, and `brew upgrade` keeps it current. Each release carries the builds as
 assets, for Linux x86_64 and aarch64 and both macOS architectures.
@@ -27,8 +28,11 @@ assets, for Linux x86_64 and aarch64 and both macOS architectures.
 ### Signing it in
 
 ```
-chord-remote sign-in
+~/.chord/bin/chord-remote sign-in
 ```
+
+A Homebrew install is run by its name alone, as the commands below are written.
+Your machines in Settings gives installing and signing in as one command to copy.
 
 `chord-remote sign-in` signs the machine in with a device code: it prints a
 page to open in a browser on any computer and a code to enter there, waits for

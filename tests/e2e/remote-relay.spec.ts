@@ -57,7 +57,9 @@ test.describe("opening one of the account's machines", () => {
   test("says how to sign another machine in where the account has no other", async ({ page }) => {
     await open(page, { relay: { state: "connected" }, machines: [] });
     await expect(page.getByTestId("remote-none")).toContainText("No other machine is signed in to your Chord account.");
-    await expect(page.getByTestId("remote-none")).toContainText("chord-remote sign-in");
+    await expect(page.getByTestId("add-server-command").locator("code")).toHaveText(
+      "curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | sh && ~/.chord/bin/chord-remote sign-in",
+    );
     await expect(page.getByTestId("remote-account")).toHaveCount(0);
   });
 
