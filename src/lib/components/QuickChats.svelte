@@ -334,7 +334,7 @@
       </button>
       <button class="head-action" data-testid="quick-chat-new" aria-label="New chat" title="New chat" onclick={fresh}><Icon name="plus" size={14}/></button>
       {#if !list}<button class="head-action" aria-label="Open in the middle" title="Open in the middle" onclick={middle}><Icon name="expand" size={14}/></button>{/if}
-      <button class="head-action" aria-label="Put away" title="Put away" onclick={close}><Icon name="x" size={14}/></button>
+      <button class="head-action" aria-label="Close" title="Close" onclick={close}><Icon name="x" size={14}/></button>
     </header>
     {#if list}
       <div class="history">
