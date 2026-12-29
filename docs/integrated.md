@@ -593,41 +593,39 @@ plain words, Codex's untrusted policy with a workspace-write sandbox as Ask
 first, and once another is chosen it comes back only in a new
 session.
 
-Beside its mode, whichever it is, a session can read only: as the agent it
-works as sets it, as its team's run holds it, or as the user turns it on
-with the switch at the foot of the [mode
-menu](reference/sessions.md#sessions-in-chord). Neither changes the other.
-The agent is told it reads only and is to change no files, by editing them
-or by a command it runs, and Claude Code is refused its own tools that
-change files, Edit, Write, MultiEdit and NotebookEdit, whatever
-the mode allows. A command it runs is left to the mode, as are the tools
-that watch, read or stop a command running in the background, its tools
-that only read, a subagent, whose own calls are held to the same, and Chord's own tools that change no file of the project and reach nothing
-outside Chord, such as notes, note, sessions, read, wait and
-selection, and the tools of a [team's run](teams.md#the-runs-tools), plan,
-gate_add, keep, hand_over, verdict and gates. A session that leads a team's run while agents
-are switched on also has start left to the mode, since the run starts only
-its team's agents, and send and stop where the session they name is a
-member of its run. Any other tool is put to the user whatever the mode or
-the allow rules say, and the ask says the session reads only and that
-allowing it lets the session change files. That covers a server's tool,
-Chord's browser tools that read a page, start, send and stop in a
-session that leads no run, and a lead's send or stop to a session outside
-its run, or one whose id it names too little of to tell from another
-member's. Codex runs
-each turn in its read-only sandbox, in which a command that only reads
-runs as it would, and its asks to change files are turned down without
-asking the user. A command it asks to run outside the sandbox is the
-mode's to answer, as with reading only off, and approving it lets the
-command run outside the sandbox, where it can change files. An ask to
-widen the sandbox, and a server's tool other than Chord's own that
-change no file and reach nothing outside it, reach the user saying the
-session reads only. A Codex lead of a team's run is not asked before the
-start, send and stop its run leaves to it, on the conditions [what a run
-holds](teams.md#what-a-run-holds) gives. Reading only can be turned on and off while the session runs, and
-the window hears which. Turned by hand, it stays so when the session goes
-on with no agent, and an agent picked then decides it again. In the lead of a team's run that holds it to
-reading only, Chord refuses to turn it off until the run ends.
+Beside its mode, whichever it is, a session can read only: as the agent it works
+as sets it, as its team's run holds it, or as the user turns it on with the
+switch at the foot of the [mode menu](reference/sessions.md#sessions-in-chord).
+Neither changes the other. The agent is told it reads only and is to change no
+files, by editing them or by a command it runs, and Claude Code is refused its
+own tools that change files, Edit, Write, MultiEdit and NotebookEdit, whatever
+the mode allows. A command it runs is left to the mode, as are the tools that
+watch, read or stop a command running in the background, its tools that only
+read, a subagent, whose own calls are held to the same, and Chord's own tools
+that change no file of the project and reach nothing outside Chord, such as
+notes, note, sessions, read, wait and selection, and the tools of a [team's
+run](teams.md#the-runs-tools), `plan`, `gate_add`, `keep`, `hand_over`,
+`verdict` and `gates`. A session that leads a team's run while agents are
+switched on also has start left to the mode, since the run starts only its
+team's agents, and send and stop where the session they name is a member of its
+run. Any other tool is put to the user whatever the mode or the allow rules say,
+and the ask says the session reads only and that allowing it lets the session
+change files. That covers a server's tool, Chord's browser tools that read a
+page, start, send and stop in a session that leads no run, and a lead's send or
+stop to a session outside its run, or one whose id it names too little of to
+tell from another member's. Codex runs each turn in its read-only sandbox, in
+which a command that only reads runs as it would, and its asks to change files
+are turned down without asking the user. A command it asks to run outside the
+sandbox is the mode's to answer, as with reading only off, and approving it lets
+the command run outside the sandbox, where it can change files. An ask to widen
+the sandbox, and a server's tool other than Chord's own that change no file and
+reach nothing outside it, reach the user saying the session reads only. A Codex
+lead of a team's run is not asked before the start, send and stop its run leaves
+to it, on the conditions [what a run holds](teams.md#what-a-run-holds) gives.
+Reading only can be turned on and off while the session runs, and the window
+hears which. Turned by hand, it stays so when the session goes on with no agent,
+and an agent picked then decides it again. In the lead of a team's run that
+holds it to reading only, Chord refuses to turn it off until the run ends.
 
 What reading only comes to depends on the mode beside it. In Claude
 Code's Bypass permissions the edit tools are still refused, but every
@@ -635,13 +633,13 @@ command runs, so only what the agent is told keeps one from changing
 files. In Codex's Full access, reading only keeps the read-only sandbox
 but uses the on-request policy, with the user answering. A command that
 needs more permission asks; a file change is refused. The mode stays
-Full access, and its chip says Reads only. A gate's waiver changes no
-reading role. In Auto review the questions come to the user rather than
-to Codex's reviewer. Antigravity CLI reads only by its Plan mode: it
-works in Plan meanwhile, and goes back to the mode chosen once reading
-only ends. A harness added by a [manifest](manifests.md) is held by the
-mode its manifest names for it, else by turning down each edit it asks
-about, which holds only in a mode that asks before one.
+Full access, and its chip says Reads only. Waiving an approval changes
+no reading role. In Auto review the questions come to the user rather
+than to Codex's reviewer. Antigravity CLI reads only by its Plan mode:
+it works in Plan meanwhile, and goes back to the mode chosen once
+reading only ends. A harness added by a [manifest](manifests.md) is held
+by the mode its manifest names for it, else by turning down each edit it
+asks about, which holds only in a mode that asks before one.
 
 In a Claude Code or Codex session in Chord, Chord's own tools that only
 change what the viewer shows, show, diff and present, and a plugin's tool
@@ -976,9 +974,9 @@ is at most 90% of the limit.
 
 A command awaiting approval shows the entire proposal, the reason,
 project and branch when known. The card offers the agent's one-time
-answers. A team gate that holds a push or pull request takes precedence
-over every mode. Chord refuses it and shows the reason without offering
-approval.
+answers. A team's approval that holds a push or pull request takes
+precedence over every mode. Chord refuses the command and shows the
+reason without offering to allow it.
 
 #### The reviewer in Auto
 
@@ -994,10 +992,10 @@ the order and what goes to each account. No model is recommended yet,
 so Automatic uses rules alone.
 
 Without a reviewer, Auto asks you about every command the rules cannot
-settle. Auto consults a reviewer only when the rules found no
-known risk and something they could not verify. Publishing, network access,
-secrets, paths outside the project and other known risks always come to
-you, and a team gate still refuses what it holds.
+settle. Auto consults a reviewer only when the rules found no known risk
+and something they could not verify. Publishing, network access, secrets,
+paths outside the project and other known risks always come to you, and a
+team's approval still refuses what it holds.
 
 On Windows, a command line comes to you, not to the reviewer. The agent does
 not say which shell reads it, and that can change what it does.
@@ -1036,13 +1034,13 @@ seen. The files a script imports are not followed: one of them can change
 while the review runs, or do what the command does not show.
 
 The reviewer can allow the command once or leave it to you with a reason.
-Before Chord passes on an allow, it checks the rules, the gate, the mode and
-the command again. A new message, a change of mode or a changed command
-has the request judged afresh, and stopping the turn ends the review.
-Choosing another reviewer or changing hosted permissions or their order
-ends the review. Restoring the previous choice does not bring its answer
-back. A change to the reviewer's login, settings, address or program also
-voids the answer.
+Before Chord passes on an allow, it checks the rules, the team's approvals,
+the mode and the command again. A new message, a change of mode or a changed
+command has the request judged afresh, and stopping the turn ends the
+review. Choosing another reviewer or changing hosted permissions or their
+order ends the review. Restoring the previous choice does not bring its
+answer back. A change to the reviewer's login, settings, address or program
+also voids the answer.
 
 Automatic checks the session's choice again just before sending. Once
 sent, the command stays with that reviewer. Losing permission or reaching
@@ -1595,22 +1593,21 @@ events, counted from 1:
   describes: the limit window that was used up, where it is one told
   apart, and when it starts over, where the harness says. It comes just
   before the turn's end, and for no turn that ended any other way.
-- **notice**: something the harness says that is neither an error nor part
-  of a turn, such as that it fell back to another model, as information or
-  as a warning. An outage of Automatic carries a unique `reviewerOutage`
-  id. The window uses it to offer Review settings and remember dismissal.
-  Claude Code ends some notices with a pointer to a key of
-  its terminal, such as "· ctrl+o for history", which the window does not
-  have, and Chord drops it; it leaves what a hook wrote as written. When
-  the main agent's Stop hook keeps it from stopping or fails, the notice
-  says what the hook said, without its colour codes and cut to its first
-  three lines: as information when it sent the agent back to work, as a
-  warning when it failed. A check of the session's goal that sent the
-  agent on is a goal line instead, left out of the notice. A subagent's Stop hook is not told apart from
-  the main agent's in what the harness writes, so its notice says only
-  that a stop hook reported a problem. When Chord's own hold sent a team's
-  lead back, the notice says so in Chord's words, with the gate that
-  holds, and with what another stop hook said in the same stop.
+- **notice**: something the harness says that is neither an error nor part of a
+  turn, such as that it fell back to another model, as information or as a
+  warning. An outage of Automatic carries a unique `reviewerOutage` id. The
+  window uses it to offer Review settings and remember dismissal. Claude Code
+  ends some notices with a pointer to a key of its terminal, such as "· ctrl+o
+  for history", which the window does not have, and Chord drops it; it leaves
+  what a hook wrote as written. When the main agent's Stop hook keeps it from
+  stopping or fails, the notice says what the hook said, without its colour
+  codes and cut to its first three lines: as information when it sent the agent
+  back to work, as a warning when it failed. A check of the session's goal that
+  sent the agent on is a goal line instead, left out of the notice. A subagent's
+  Stop hook is not told apart from the main agent's in what the harness writes,
+  so its notice says only that a stop hook reported a problem. When Chord's own
+  hold sent a team's lead back, the notice says so in Chord's words, with the
+  approval that holds, and with what another stop hook said in the same stop.
 - **retrying**: a request to the model failed and the harness tries again;
   the turn goes on.
 - **skipped**: streamed pieces left out because the window or its
@@ -2229,8 +2226,8 @@ window has that one, and its chip says so.
 The chip is there for Claude Code and Codex conversations whose account's
 figures hold a session window. An account metered some other way has no
 such window and is offered nothing. Terminal sessions are not offered it.
-A reviewer whose gate owns continuation on a fallback does not also resume
-its limited conversation.
+A reviewer whose approval goes on with a fallback does not also resume its
+limited conversation.
 
 Only the harness's own word is taken that the limit ended a turn. Claude
 Code names a request that the account's usage limit refused with a kind

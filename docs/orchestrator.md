@@ -1047,29 +1047,26 @@ The [settings](reference/settings.md#sessions) list these answers and let
 you remove one.
 
 The question docks over the caller's composer while the conversation of a caller
-that runs in Chord is on screen. Otherwise it stands over the window,
-centred above the composer and dock of the conversation on screen so that
-it covers neither, or low in the middle of the window while no conversation
-is on screen. A round of
-review past a workflow's limit is asked about every time, in the starter's
-own project too, however the project was allowed. It says who wants another
-round of which review, then the project the round runs in, and names the
-work by the names the user sees, "Review has run twice on Fix the cache, as
-many times as the workflow allows. Allow another round?", with Allow one
-more or Stop here. For a caller that runs
-in Chord, the round docks over its composer while its conversation is on
-screen, with the same two choices taken as the dock takes any request (see
-[sessions](reference/sessions.md#sessions-in-chord)), so it never covers the
-header that says where the run stands; anywhere else it stands over the
-window as above, and it moves into the dock once the caller is on
-screen. A team gate that waits for you also asks each time.
-A start under another account needs its own answer. Where the account
-keeps no directory for a harness, an answer for that harness applies
-to it alone. A refusal is an answer the agent
-reads, not an error. Bringing back a session it already started is never
-asked about: the consent was given when the session was, and the resumed
-session is that one going on. A start an agent Chord did not start
-asks for is asked about every time, with Allow once or Don't allow, as under [who is
+that runs in Chord is on screen. Otherwise it stands over the window, centred
+above the composer and dock of the conversation on screen so that it covers
+neither, or low in the middle of the window while no conversation is on screen.
+A round of review past a workflow's limit is asked about every time, in the
+starter's own project too, however the project was allowed. It says who wants
+another round of which review, then the project the round runs in, and names the
+work by the names the user sees, "Review has run twice on Fix the cache, as many
+times as the workflow allows. Allow another round?", with Allow one more or Stop
+here. For a caller that runs in Chord, the round docks over its composer while
+its conversation is on screen, with the same two choices taken as the dock takes
+any request (see [sessions](reference/sessions.md#sessions-in-chord)), so it
+never covers the header that says where the run stands; anywhere else it stands
+over the window as above, and it moves into the dock once the caller is on
+screen. A team's approval that waits for you also asks each time. A start under
+another account needs its own answer. Where the account keeps no directory for a
+harness, an answer for that harness applies to it alone. A refusal is an answer
+the agent reads, not an error. Bringing back a session it already started is
+never asked about: the consent was given when the session was, and the resumed
+session is that one going on. A start an agent Chord did not start asks for is
+asked about every time, with Allow once or Don't allow, as under [who is
 calling](#who-is-calling).
 
 Once there are accounts to tell apart, the question names the account the
@@ -1336,8 +1333,8 @@ sessions you can open, type in and take over at any point.
 
 ## Reviewer takeover
 
-Team gate reviewers can continue on a saved fallback after a harness reports
+A team's approvers can continue on a saved fallback after a harness reports
 an exhausted usage limit. This uses the same review round and scope. The
 lead hears the replacement identity and the usage-limit reason through its
-tool news. The full rules and pending reset behavior are in
-[reviewer usage limits](teams.md#reviewer-usage-limits).
+tool news. The full rules and pending reset behavior are in [reviewer usage
+limits](teams.md#reviewer-usage-limits).
