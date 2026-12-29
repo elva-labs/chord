@@ -1,4 +1,5 @@
 import { core, type MachineChanges, type MachineList } from "$lib/core";
+import { hostFor } from "$lib/machineGroups";
 import { lastSegment } from "$lib/paths";
 
 let ready = $state(false);
@@ -23,6 +24,13 @@ export const machineLists = {
   get ready() { return ready; },
   get machines() { return joined; },
 };
+
+/** The account can confirm a return before the host drops its row.
+    A later listing of that token on the host stands on its own. */
+export function forgetReturned(host: string, token: string) {
+  const machine = current.find(one => hostFor(one) === host);
+  if (machine) machine.rows = machine.rows.filter(row => row.token !== token);
+}
 
 function apply(change: MachineChanges) {
   const machines = new Map(current.map(m => [m.device, m]));

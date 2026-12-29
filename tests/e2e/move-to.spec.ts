@@ -274,6 +274,93 @@ test("All selects the destination once and keeps it selected until Undo", async 
   expect(await calls(page, "sentBack")).toEqual([["sentBack", HOST, token, (await calls(page, "sessionHold")).map(([, , request]) => (request as { claim: string }).claim)[0]]]);
 });
 
+test("Undo on Juniper brings the live draft and the next send back here", async ({ page }) => {
+  const token = await setup(page);
+  const here = chip(page, /^This (Mac|PC|computer)$/);
+  await here.click();
+  await moveToJuniper(page);
+  await expect(chip(page, "Juniper")).toHaveAttribute("aria-pressed", "true");
+  await expect(destination(page)).toBeVisible();
+  await expect(page.getByTestId("elsewhere-machine")).toHaveText("Juniper");
+  // The account can report the return before Juniper updates its list.
+  await listMachines(page, [listed(token, ASKED, "m-juniper", "Juniper")], IDENTITY, "harbor-map");
+  await chip(page, "Juniper").click();
+  const draft = "Search by dock too";
+  await composer(page).fill(draft);
+
+  // Juniper gives it back. This window hears only the account's new home.
+  await page.evaluate(() => {
+    const w = window as unknown as { __setAccountOverview(input: object): void };
+    w.__setAccountOverview({ signedIn: true, login: "ada", keys: "held", sync: { state: "running" }, movedAway: [] });
+  });
+  await expect(page.getByTestId("elsewhere-machine")).toHaveCount(0);
+  await expect(here).toHaveAttribute("aria-pressed", "true");
+  await chip(page, "All").click();
+  await expect(page.locator(".session.on").getByTestId("session-row")).toContainText(ASKED);
+  await expect(row(page).or(page.getByTestId("elsewhere-row").filter({ hasText: ASKED }))).toHaveCount(1);
+  await expect(composer(page)).toHaveValue(draft);
+  expect(await calls(page, "sentBack")).toEqual([]);
+  await composer(page).press("Enter");
+  await expect.poll(() => page.evaluate(() => {
+    const { calls } = (window as unknown as { __integrated: FakeIntegrated }).__integrated;
+    return calls.filter(call => call.method === "send").map(send => {
+      const start = calls.find(call => call.method === "start" && call.id === send.id);
+      return start?.method === "start" && [send.text, start.options.project, start.options.token];
+    });
+  })).toEqual([[ASKED, HARBOR, token], [draft, HARBOR, token]]);
+});
+
+async function givenBack(page: Page) {
+  await page.evaluate(() => {
+    const w = window as unknown as { __setAccountOverview(input: object): void };
+    w.__setAccountOverview({ signedIn: true, login: "ada", keys: "held", sync: { state: "running" }, movedAway: [] });
+  });
+  await expect(page.getByTestId("elsewhere-machine")).toHaveCount(0);
+}
+
+for (const when of ["before", "after"]) {
+  test(`a message refused ${when} Juniper gives the session back returns ahead of the draft`, async ({ page }) => {
+    await setup(page);
+    await moveToJuniper(page);
+    await expect(page.getByTestId("elsewhere-machine")).toHaveText("Juniper");
+    await agent(page, fake => {
+      fake.send = () => new Promise((_, reject) => {
+        Object.assign(window, { refuse: () => reject(new Error("no such session")) });
+      });
+    }, null);
+    await composer(page).fill("Find the dock");
+    await composer(page).press("Enter");
+    await page.waitForFunction(() => "refuse" in window);
+    const refuse = () => page.evaluate(() => (window as unknown as { refuse(): void }).refuse());
+    if (when === "before") {
+      await refuse();
+      await expect(page.getByTestId("put-back")).toBeVisible();
+    }
+    await composer(page).fill("And the berth");
+    await givenBack(page);
+    if (when === "after") {
+      await expect(composer(page)).toHaveValue("And the berth");
+      await refuse();
+    }
+    await expect(composer(page)).toHaveValue("Find the dock\n\nAnd the berth");
+  });
+}
+
+test("a refused command comes back after the draft so the draft stays out of the command", async ({ page }) => {
+  await setup(page);
+  await moveToJuniper(page);
+  await expect(page.getByTestId("elsewhere-machine")).toHaveText("Juniper");
+  await agent(page, fake => {
+    fake.run = () => { throw new Error("no such session"); };
+  }, null);
+  await composer(page).fill("!pwd");
+  await composer(page).press("Enter");
+  await expect(page.getByTestId("put-back-command")).toBeVisible();
+  await composer(page).fill("And the berth");
+  await givenBack(page);
+  await expect(composer(page)).toHaveValue("And the berth\n\n!pwd");
+});
+
 test("its first message there ends Undo, and it opens there again from its row", async ({ page }) => {
   await setup(page);
   await moveToJuniper(page);
@@ -792,6 +879,29 @@ test("typing survives the machine sleeping and waking after a move", async ({ pa
   await expect.poll(() => page.evaluate(() =>
     (window as unknown as { __integrated: FakeIntegrated }).__integrated.calls.filter(c => c.method === "send"),
   )).toMatchObject([{ text: ASKED }, { text: "Finish this later", id: expect.stringMatching(/^chord:\/\/m-juniper#/) }]);
+});
+
+test("a reload finds a session Juniper has already given back", async ({ page }) => {
+  const token = await setup(page);
+  await moveToJuniper(page);
+  await expect(destination(page)).toBeVisible();
+  await page.waitForFunction(token => {
+    const rows = JSON.parse(localStorage.getItem("chord.open")!).open;
+    return rows.filter((s: { token: string }) => s.token === token).length === 2 &&
+      JSON.parse(localStorage.getItem("chord.sent")!)[token]?.at != null;
+  }, token);
+  await page.addInitScript(() => {
+    const w = window as unknown as { __setAccountOverview(input: object): void };
+    w.__setAccountOverview({ signedIn: true, login: "ada", keys: "held", sync: { state: "running" }, movedAway: [] });
+  });
+  await page.reload();
+  await expect(page.locator(".session.on").getByTestId("session-row")).toContainText(ASKED);
+  await expect(page.getByTestId("session-row")).toHaveCount(1);
+  await composer(page).fill("After reloading");
+  await composer(page).press("Enter");
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { __integrated: FakeIntegrated }).__integrated.calls.filter(c => c.method === "send"),
+  )).toMatchObject([{ text: "After reloading", id: expect.stringMatching(/^int-/) }]);
 });
 
 test("after a restart the sleeping home opens live when it wakes", async ({ page }) => {

@@ -15,7 +15,10 @@ import { chordAccount } from "$lib/chordAccount.svelte";
 import { followContinuing, nextMoveQuestion, dismissMove, answerMove, cancelMove, continuing, moveHere, moveNow, onItsWay, onResumeRun, refreshArrived, resetContinuing, stayHere } from "$lib/continuing.svelte";
 import { elsewhere, closeElsewhere, isHosted, projectShowing, rowParts } from "$lib/elsewhere.svelte";
 import { harnesses } from "$lib/harness.svelte";
-import { bringUnsent, linkFor } from "$lib/integrated.svelte";
+import { bringUnsent, linkFor, resetIntegrated, run, send } from "$lib/integrated.svelte";
+import { outgoing } from "$lib/mention";
+import { mentionedIn } from "$lib/mentioned.svelte";
+import { sentBy, WORKBENCH } from "$lib/senders.svelte";
 import { relay } from "$lib/relay.svelte";
 import { reopen } from "$lib/reopen.svelte";
 import { askTargets, followSent, moveTo, opensThere, resetSending, sending, sendingAway, sentOf, targetsFor, undoSent, wentOnThere } from "$lib/sending.svelte";
@@ -100,13 +103,15 @@ const fake = {
   accountStayHere: async () => {},
   accountContinueChecks: async () => ({ ...checks(), project: PROJECT }),
   onAccountContinueProgress: async () => () => {},
-  accountMovedHere: async () => listed,
+  accountMovedHere: vi.fn(async () => listed),
   accountContinue: async () => ({
     outcome: "continued", token, harness: "claude-code", harnessAccount: null, placed: { conversation: {}, session: "new", receipt: {} },
     folder: PROJECT, project: PROJECT, checkout: PROJECT, worktree: false, branch: null, head: null, kept: null, machineId: "m2",
     machine: "Juniper", unpushed: 0, changed: 0, workAt: null, leftOut: [], leftOutMore: 0, workNotCarried: null, fromPlatform: "macos", projectRootThere: null,
   }),
   integratedStop: vi.fn(async () => {}),
+  integratedSend: vi.fn(async () => {}),
+  integratedRun: vi.fn(async () => {}),
   setWindowTitle: async () => {},
 };
 
@@ -129,6 +134,7 @@ beforeEach(() => {
   localStorage.clear();
   resetContinuing();
   resetSending();
+  resetIntegrated();
   resetSessions();
   closeElsewhere();
   harnesses.integrable = ["claude-code"];
@@ -590,19 +596,267 @@ describe("a session that went", () => {
     expect(opensThere(row)?.machineId).toBe("m3");
   });
 
-  it("comes back with Undo, once the account lists it here", async () => {
-    const live = create("chord://m2/u/jo/chord", "conv", "claude-code", null, null, null, null, undefined, "integrated");
-    live.token = token;
-    sessions.active = live.key;
-    const undone = undoSent(token);
-    expect(move()).toMatchObject({ phase: "moving", late: true });
-    await settled();
-    await undone;
-    expect(fake.sessionMoveBack).toHaveBeenCalledWith("chord://m2", token, claimed()[0].claim);
-    expect(sessions.all.map((one) => one.key)).toEqual([row.key]);
-    expect(sessions.active).toBe(row.key);
-    expect(resumed).toHaveBeenCalledWith(row.key);
-    expect([move(), sentOf(token)]).toEqual([undefined, null]);
+  it.each(["before startup", "before the rows"])("follows a return known %s", async (when) => {
+    const before = chordAccount.overview;
+    const restored = when === "before startup";
+    if (!restored) resetSending();
+    chordAccount.overview = { ...before, loaded: false, signedIn: false, movedAway: [] };
+    const stop = followSent();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      chordAccount.overview = {
+        ...before, loaded: true, signedIn: true, sync: { state: "running" }, movedAway: restored ? [] : [away()],
+      };
+      await vi.advanceTimersByTimeAsync(0);
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resumed).not.toHaveBeenCalled();
+      const live = create("chord://m2/u/jo/chord", "conv", "claude-code", null, null, null, null, undefined, "integrated");
+      live.token = token;
+      sessions.active = live.key;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sessions.all.map(one => one.key)).toEqual([row.key]);
+      expect(sessions.active).toBe(row.key);
+      expect(resumed).toHaveBeenCalledExactlyOnceWith(row.key);
+    } finally {
+      stop();
+      chordAccount.overview = before;
+    }
+  });
+
+  describe("with the session open live on Juniper", () => {
+    let live: Session;
+    beforeEach(async () => {
+      live = create("chord://m2/u/jo/chord", "conv", "claude-code", null, null, null, null, undefined, "integrated");
+      live.token = token;
+      sessions.active = live.key;
+      linkFor(live.key).draft = "still writing";
+      const before = chordAccount.overview;
+      chordAccount.overview = { ...before, signedIn: true, sync: { state: "running" } };
+      const stop = followSent();
+      await vi.advanceTimersByTimeAsync(0);
+      return () => {
+        stop();
+        chordAccount.overview = before;
+      };
+    });
+
+    it.each([true, false])("follows Undo on Juniper with the session in front (%s)", async (shown) => {
+      const other = create(PROJECT, "other", "claude-code");
+      sessions.active = shown ? live.key : other.key;
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sessions.all.filter(one => one.token === token)).toEqual([row]);
+      expect(sessions.active).toBe(shown ? row.key : other.key);
+      expect(linkFor(row.key).draft).toBe("still writing");
+      expect(sending.sent[token]).toBeUndefined();
+      expect(resumed).toHaveBeenCalledExactlyOnceWith(row.key);
+      expect(fake.sessionMoveBack).not.toHaveBeenCalled();
+    });
+
+    it("keeps the live draft when the account leaves the session on Juniper", async () => {
+      chordAccount.overview.moving = [token];
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resumed).not.toHaveBeenCalled();
+      chordAccount.overview.moving = [];
+      chordAccount.overview.movedAway = [away()];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sessions.active).toBe(live.key);
+      expect(linkFor(live.key).draft).toBe("still writing");
+      expect(resumed).not.toHaveBeenCalled();
+    });
+
+    it("waits for sync before treating a missing move as a return", async () => {
+      chordAccount.overview.sync = { state: "off" };
+      chordAccount.overview.movedAway = [];
+      await settled();
+      expect(fake.accountMovedHere).not.toHaveBeenCalled();
+      expect(sessions.active).toBe(live.key);
+      expect(resumed).not.toHaveBeenCalled();
+      chordAccount.overview.sync = { state: "running" };
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resumed).toHaveBeenCalledExactlyOnceWith(row.key);
+    });
+
+    it("retries a failed arrival check without waiting for another overview", async () => {
+      fake.accountMovedHere.mockRejectedValueOnce(new Error("unavailable"));
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.accountMovedHere).toHaveBeenCalledOnce();
+      expect(sessions.active).toBe(live.key);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(resumed).toHaveBeenCalledExactlyOnceWith(row.key);
+      expect(linkFor(row.key).draft).toBe("still writing");
+      await settled();
+      expect(fake.accountMovedHere).toHaveBeenCalledTimes(2);
+    });
+
+    it("stops retrying when the account lists the move again", async () => {
+      const error = new Error("unavailable");
+      fake.accountMovedHere.mockRejectedValueOnce(error).mockRejectedValueOnce(error);
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(fake.accountMovedHere).toHaveBeenCalledTimes(2);
+      chordAccount.overview.movedAway = [away()];
+      await settled();
+      expect(fake.accountMovedHere).toHaveBeenCalledTimes(2);
+      expect(sessions.active).toBe(live.key);
+      expect(resumed).not.toHaveBeenCalled();
+    });
+
+    it("ignores a late answer after the account names another home", async () => {
+      const read = Promise.withResolvers<MovedHere[]>();
+      fake.accountMovedHere.mockReturnValueOnce(read.promise);
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.accountMovedHere).toHaveBeenCalledOnce();
+      chordAccount.overview.movedAway = [away({ machineId: "m3", machine: "Elm" })];
+      await vi.advanceTimersByTimeAsync(0);
+      read.resolve([]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sessions.active).toBe(live.key);
+      expect(linkFor(live.key).draft).toBe("still writing");
+      expect(resumed).not.toHaveBeenCalled();
+    });
+
+    it("does not pull a new live view home while the next departure waits to be listed", async () => {
+      close(live.key);
+      await vi.advanceTimersByTimeAsync(0);
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      fake.sessionHold.mockImplementationOnce(async () => ({ state: "held" }))
+        .mockImplementationOnce(async () => ({ state: "moved" }));
+      const next = moveTo(token, "d2");
+      await settled();
+      expect(await next).toBe(true);
+      expect(sending.sent[token].at).toBeNull();
+      const opened = create(live.project, "conv", "claude-code", null, null, null, null, undefined, "integrated");
+      opened.token = token;
+      sessions.active = opened.key;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sessions.active).toBe(opened.key);
+      expect(resumed).not.toHaveBeenCalled();
+
+      chordAccount.overview.movedAway = [away({ at: T0 + 500 })];
+      await vi.advanceTimersByTimeAsync(0);
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resumed).toHaveBeenCalledExactlyOnceWith(row.key);
+    });
+
+    it("forgets a pending return when its live row closes", async () => {
+      fake.accountMovedHere.mockRejectedValueOnce(new Error("unavailable"));
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      close(live.key);
+      await vi.advanceTimersByTimeAsync(0);
+      const opened = create(live.project, "conv", "claude-code", null, null, null, null, undefined, "integrated");
+      opened.token = token;
+      sessions.active = opened.key;
+      await settled();
+      expect(fake.accountMovedHere).toHaveBeenCalledOnce();
+      expect(sessions.active).toBe(opened.key);
+      expect(resumed).not.toHaveBeenCalled();
+    });
+
+    it("leaves a fresh transfer to open the placed conversation", async () => {
+      listed = [{ token, here: true } as MovedHere];
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resumed).not.toHaveBeenCalled();
+      expect(linkFor(live.key).draft).toBe("still writing");
+    });
+
+    it.each(["here", "Juniper"])("recovers refused messages ahead of the draft on Undo from %s", async (from) => {
+      const { conversation } = linkFor(live.key);
+      const image = (data: string) => ({ mediaType: "image/png", data });
+      const first = outgoing("Check @a.ts", ["a.ts"], ["notes.md"]);
+      mentionedIn("first", first.mentions);
+      conversation.sending("first", first.text, [image("AAAA")]);
+      conversation.sending("other", "Not mine");
+      sentBy("other", WORKBENCH);
+      conversation.sending("second", "Then test", [image("BBBB")]);
+      for (const id of ["second", "other", "first"]) conversation.sendFailed(id, "no such session");
+      linkFor(live.key).images = [image("CCCC")];
+      if (from === "here") await undoSent(token);
+      else chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      const { draft, mentions, images } = linkFor(row.key);
+      expect({ draft, mentions, images }).toEqual({
+        draft: "Check @a.ts\n\n@notes.md\n\nThen test\n\nstill writing",
+        mentions: ["a.ts", "notes.md"],
+        images: [image("AAAA"), image("BBBB"), image("CCCC")],
+      });
+    });
+
+    it.each(["accepted", "refused"])("settles a send %s after the live row closes", async (answer) => {
+      const result = Promise.withResolvers<void>();
+      fake.integratedSend.mockReturnValueOnce(result.promise);
+      linkFor(live.key).handle = "remote";
+      const image = { mediaType: "image/png", data: "AAAA" };
+      const first = outgoing("Check @a.ts", ["a.ts"], []);
+      const id = send(live.key, first.text, [image], null, first.mentions)!;
+      expect(fake.integratedSend).toHaveBeenCalledOnce();
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sessions.all.map(one => one.key)).toEqual([row.key]);
+      const home = linkFor(row.key);
+      expect(home.draft).toBe("still writing");
+      home.draft = "edited here";
+      if (answer === "refused") result.reject(new Error("no such session"));
+      else result.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(home.draft).toBe(answer === "refused" ? "Check @a.ts\n\nedited here" : "edited here");
+      expect(home.images).toEqual(answer === "refused" ? [image] : []);
+      expect(home.mentions).toEqual(answer === "refused" ? ["a.ts"] : []);
+      expect(home.conversation.messages[id]).toBeUndefined();
+      expect(fake.integratedSend).toHaveBeenCalledOnce();
+    });
+
+    it("restores late refusals in send order even when the first reply arrives first", async () => {
+      const first = Promise.withResolvers<void>();
+      const second = Promise.withResolvers<void>();
+      fake.integratedSend.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      linkFor(live.key).handle = "remote";
+      send(live.key, "First");
+      send(live.key, "Second");
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      first.reject(new Error("no such session"));
+      await vi.advanceTimersByTimeAsync(0);
+      second.reject(new Error("no such session"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(linkFor(row.key).draft).toBe("First\n\nSecond\n\nstill writing");
+    });
+
+    it.each(["before", "after"])("recovers a command refused %s the return without running it again", async (when) => {
+      const result = Promise.withResolvers<void>();
+      fake.integratedRun.mockReturnValueOnce(result.promise);
+      linkFor(live.key).handle = "remote";
+      run(live.key, "pwd");
+      run(live.key, "ls");
+      if (when === "before") result.reject(new Error("no such session"));
+      await vi.advanceTimersByTimeAsync(0);
+      chordAccount.overview.movedAway = [];
+      await vi.advanceTimersByTimeAsync(0);
+      if (when === "after") result.reject(new Error("no such session"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(linkFor(row.key).draft).toBe("still writing\n\n!pwd");
+      expect(fake.integratedRun).toHaveBeenCalledTimes(2);
+    });
+
+    it("resumes only once when this window starts Undo", async () => {
+      const undone = undoSent(token);
+      expect(move()).toMatchObject({ phase: "moving", late: true });
+      await settled();
+      await undone;
+      expect(fake.sessionMoveBack).toHaveBeenCalledWith("chord://m2", token, claimed()[0].claim);
+      expect(sessions.all.map((one) => one.key)).toEqual([row.key]);
+      expect(sessions.active).toBe(row.key);
+      expect(resumed).toHaveBeenCalledExactlyOnceWith(row.key);
+      expect([move(), sentOf(token)]).toEqual([undefined, null]);
+    });
   });
 
   it("asks again until the account answers, and says what stays there", async () => {

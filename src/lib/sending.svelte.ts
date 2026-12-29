@@ -29,6 +29,7 @@ import {
   moving,
   nameOf,
   onScreen,
+  restoreFailed,
   resumeRow,
   rowHere,
   thereOf,
@@ -38,15 +39,15 @@ import {
 } from "$lib/continuing.svelte";
 import { core, type ContinueChecks, type ContinueOutcome, type ElsewhereSession, type MovedBack, type RelayMachine, type TakenIn } from "$lib/core";
 import { clock, closeElsewhere, leaveHosted } from "$lib/elsewhere.svelte";
-import { movedAwayOf } from "$lib/movedAway.svelte";
+import { movedAwayOf, movingHere } from "$lib/movedAway.svelte";
 import { cannotTake, questionOf, type Question } from "$lib/moveWords";
 import { openOnOf } from "$lib/openable";
 import { apart, atStart, readRelay, relay } from "$lib/relay.svelte";
 import { harnessLabel } from "$lib/harness.svelte";
-import { machineLists } from "$lib/machineLists.svelte";
+import { forgetReturned, machineLists } from "$lib/machineLists.svelte";
 import { destinationHint, cloneHint, identityOf, prepareProject, projectAt } from "$lib/sessionProject.svelte";
 import { hostOf, pathOn } from "$lib/remotePath";
-import { byKey, close, isLive, lastActive, leftToStart, sessions, wake, type Session } from "$lib/sessions.svelte";
+import { byKey, closeHere, isLive, lastActive, leftToStart, sessions, wake, type Session } from "$lib/sessions.svelte";
 import { askedWhere, checkSource, endHold, HoldFailure, holdOn } from "$lib/sourceHold.svelte";
 import { goTo } from "$lib/workspace.svelte";
 
@@ -106,11 +107,75 @@ export function sentOf(token: string): Sent | null {
   return one !== undefined && moved !== null && (one.at === null || one.at === moved.at) ? one : null;
 }
 
-/** Ties what is kept of a session that went to its move once the overview
-    lists it, so that no later move is taken for it. Answers the way to
-    stop. */
+/** Follows the account's record of moves away and back. Answers the way
+    to stop. */
 export function followSent(): () => void {
   return $effect.root(() => {
+    // Undo on the other computer reaches this window through the account.
+    // A saved move with a date was already confirmed before this window
+    // opened. Its return may be in the first overview we hear.
+    const away = new Map<string, { at: number; live?: string }>();
+    for (const [token, sent] of Object.entries(sending.sent)) {
+      if (sent?.at != null) away.set(token, { at: sent.at });
+    }
+    $effect(() => {
+      const { loaded, signedIn, sync, movedAway } = chordAccount.overview;
+      if (!signedIn) {
+        if (loaded) away.clear();
+        return;
+      }
+      if (!movedAway || sync.state !== "running") return;
+      const back = new Set(away.keys());
+      for (const move of movedAway) {
+        const { token, at } = move;
+        back.delete(token);
+        if (move.stage !== "done" || move.deleted) {
+          away.delete(token);
+          continue;
+        }
+        const last = away.get(token);
+        const live = liveThere(token)?.key ?? (last?.at === at ? last.live : undefined);
+        away.set(token, { at, live });
+      }
+      for (const token of back) {
+        // The projects reopen separately. Wait for the first live row,
+        // but never apply its return to a later row with the same token.
+        const move = away.get(token)!;
+        const live = liveThere(token)?.key;
+        if (moving(token) || sending.sent[token]?.at === null || (move.live && move.live !== live)) {
+          away.delete(token);
+          back.delete(token);
+          continue;
+        }
+        move.live = live;
+        if (movingHere(token) || !rowHere(token) || !live) back.delete(token);
+      }
+      if (!back.size) return;
+      // A new transfer also clears the old home. Its arrival opens the
+      // placed conversation instead of resuming the copy kept here.
+      let current = true;
+      let retry: ReturnType<typeof setTimeout>;
+      let tries = 0;
+      function checkArrivals() {
+        void core().accountMovedHere().then((arrivals) => {
+          if (!current) return;
+          for (const token of back) {
+            away.delete(token);
+            if (!arrivals.some((one) => one.token === token && one.here !== false)) comesBack(token);
+          }
+        }, () => {
+          if (!current) return;
+          const seconds = ASK_AGAIN[Math.min(tries++, ASK_AGAIN.length - 1)];
+          retry = setTimeout(checkArrivals, seconds * 1000);
+        });
+      }
+      checkArrivals();
+      return () => {
+        current = false;
+        clearTimeout(retry);
+      };
+    });
+    // Tie the saved line to the move once the overview lists it.
     $effect(() => {
       for (const { token, at } of chordAccount.overview.movedAway ?? []) {
         const one = sending.sent[token];
@@ -663,22 +728,28 @@ export async function undoSent(token: string): Promise<void> {
   }
   const said = backWords(name, back);
   if (back.machine === null) await until(() => movedAwayOf(token) === null, 60_000);
-  if (movedAwayOf(token) === null) {
-    delete sending.sent[token];
-    save();
-    comesBack(token);
-  } else wentOnThere(token);
+  if (movedAwayOf(token) === null) comesBack(token);
+  else wentOnThere(token);
   if (said === null) delete continuing.moves[token];
   else failed(said, back.left === null ? null : `What stays: ${back.left}`);
 }
 
+const liveThere = (token: string) =>
+  sessions.all.find((one) => one.token === token && hostOf(one.project) !== null);
+
 /** Puts the row the session had here in place of the one open live there. */
 function comesBack(token: string) {
+  delete sending.sent[token];
+  save();
   const shown = onScreen(token);
-  const live = sessions.all.find((one) => one.token === token && hostOf(one.project) !== null);
+  const live = liveThere(token);
   const row = rowHere(token);
-  if (live !== undefined && row !== undefined) moveDrafts([live.key], row.key);
-  if (live !== undefined) close(live.key);
+  if (live !== undefined && row !== undefined) {
+    restoreFailed(live.key, row.key);
+    moveDrafts([live.key], row.key);
+    forgetReturned(hostOf(live.project)!, token);
+  }
+  if (live !== undefined) closeHere(live.key);
   if (row !== undefined && shown) {
     closeElsewhere();
     goTo(row.key);

@@ -3955,10 +3955,16 @@ Undo names the move it is for. One that reaches the other machine late, when
 the session has moved there again since, leaves the newer move alone. When
 no answer to Undo comes back, Chord asks the account itself where the
 session is, not what this machine last read of it, and until the account
-answers the line goes on saying that it moves. A session
-that did come back goes on here. For one that did not, as when the other
-machine cannot be reached, the line says that it is still there. Move here
-can bring it back once the other computer is reachable.
+answers the line goes on saying that it moves. When the session comes
+back, Undo on either computer returns the live view to the original row
+with its unsent draft. Messages refused during the return go back into the
+composer in the order sent, ahead of the draft, with their pictures and
+file mentions. A refused shell command goes after the draft with its
+`!` so the draft does not become part of the command. A different session
+on screen stays there.
+When the session stays on the other computer, the line says so and the
+live view stays open there. Move here can bring it back once the other
+computer is reachable.
 
 ### Holding a session for a move
 

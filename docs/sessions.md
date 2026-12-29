@@ -160,7 +160,8 @@ session, even after a restart. Removing that row leaves the session
 running on the other computer. You can keep typing during a brief
 reconnect. While the machine sleeps, you can read the last copy and
 see your draft. The session turns live again when the machine returns.
-Undo brings it back until your first message there.
+Until your first message there, Undo on either computer brings the
+session back with your unsent draft.
 See [moving a session to another machine](reference/sessions.md#moving-a-session-to-another-machine).
 
 In either direction, notes travel with the session when both machines
