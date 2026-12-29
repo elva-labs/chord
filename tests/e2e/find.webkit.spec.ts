@@ -608,3 +608,28 @@ test.describe("find in a long conversation", () => {
     await expect(page.getByText("Reply 1.", { exact: true })).toBeInViewport();
   });
 });
+
+test("with the settings open, no key reaches the conversation or the panes behind them", async ({ page }) => {
+  await openIntegrated(page);
+  const changes = page.locator("section[data-pane='changes']");
+  await expect(changes).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+,");
+  const settings = page.getByTestId("settings");
+  await expect(settings).toBeVisible();
+  await findChord(page);
+  await page.keyboard.type("cache");
+  await expect(page.getByTestId("conversation-find-bar")).toHaveCount(0);
+  // The panes stay as they are, and the keyboard stays in the dialog.
+  await page.keyboard.press("ControlOrMeta+\\");
+  await page.keyboard.press("ControlOrMeta+j");
+  await page.keyboard.press("ControlOrMeta+2");
+  await expect(changes).toBeVisible();
+  await expect(page.getByTestId("terminal-slot")).toBeHidden();
+  expect(await settings.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  // Closing what is in front is the dialog.
+  await page.keyboard.press("ControlOrMeta+w");
+  await expect(settings).toHaveCount(0);
+  await expect(page.getByTestId("composer-input")).toHaveValue("");
+  await findChord(page);
+  await expect(page.getByTestId("conversation-find-bar")).toBeVisible();
+});

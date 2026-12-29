@@ -99,3 +99,8 @@ body {
 :root[data-platform="iphone"][data-background][data-cards] {
   --card-cast: 0 0 0 0.5px var(--tint-line-strong), 0 2px 8px rgb(0 0 0 / 0.08);
 }
+
+/* The digit that picks an answer, shown only while a keyboard is connected. */
+:root:not([data-keys]) [data-ask-key] {
+  display: none;
+}

@@ -3,7 +3,7 @@ import Locked from "../../src/pages/Locked.svelte";
 import NoScreenLock from "../../src/pages/NoScreenLock.svelte";
 import Welcome from "../../src/pages/Welcome.svelte";
 import { pairing, resetPairing } from "../../src/pairing.svelte";
-import { offers, searchTyping, platform, platformWords, stampPlatform } from "../../src/platform";
+import { followKeys, offers, searchTyping, platform, platformWords, stampPlatform } from "../../src/platform";
 
 const root = document.documentElement;
 
@@ -97,5 +97,26 @@ describe("what is offered", () => {
     expect(screen.getByTestId("scan")).toHaveClass("pri");
     expect(screen.getByTestId("type-code")).not.toHaveClass("pri");
     expect(screen.getByTestId("welcome-steps")).toHaveTextContent("Scan the code it shows, or type the short code under it.");
+  });
+});
+
+describe("a connected keyboard", () => {
+  it("is known by a key pressed outside a field, until the app is away", () => {
+    const stop = followKeys();
+    const field = document.createElement("textarea");
+    document.body.append(field);
+    const press = (on: Element) => on.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+    press(field);
+    expect(root.dataset.keys).toBeUndefined();
+    press(document.body);
+    expect(root.dataset.keys).toBe("");
+    const seen = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(root.dataset.keys).toBeUndefined();
+    seen.mockRestore();
+    stop();
+    press(document.body);
+    expect(root.dataset.keys).toBeUndefined();
+    field.remove();
   });
 });

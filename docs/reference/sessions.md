@@ -523,7 +523,8 @@ behind it, and a row older than 14 days that still shows, because it is
 unread or running, is yellow too. It is the accent while the session waits
 for you, it breathes while the agent works, and it is a quiet grey once the
 session is done or has ended; only a session asking for a permission has a
-ring. These states win over the colour of the age. The yellow is the
+ring, and a team's lead while an approval of its run waits for you. These
+states win over the colour of the age. The yellow is the
 terminal's, so a theme that sets its yellow sets this dot too. In the amber
 palette, whose accent is a yellow, it is a lemon instead, so it is never
 taken for an unread session. A row's first line is its name and, at the end,
@@ -1286,7 +1287,10 @@ each tool call with what it did to what, its input, a command's output as it
 came, the files it changed as diffs, and a subagent's own run under the call
 that started it. The changes pane stays the place to review changes. While a
 turn runs, a line at its foot says what the agent is doing now: running a
-command, reading a file, thinking, waiting for an answer. Chord's own
+command, reading a file, thinking, waiting for an answer. The time a stretch
+of work counts stands still while the agent waits for your answer, and leaves
+the wait out afterwards. A window that opens or reloads after the answer does
+not know of the wait and counts it. Chord's own
 tools are worded for a person, by the session's name in the sessions list
 where a call names one, between quotes: starting a session, writing to it,
 reading what it did, and the same in the past tense once the call is done,
@@ -3429,7 +3433,8 @@ Shift+Cmd+C, or Ctrl+Shift+M off macOS, shows the window, focuses it from beside
 
 ### A chat on screen
 
-A chat on screen is its conversation alone. The changes pane and the
+A chat on screen is its conversation alone. Before anything is said, its
+first line names the harness and says that it is outside any project. The changes pane and the
 terminal panel stay away, except that the right side opens while the agent
 presents or shows something; asking for the terminal says that a chat has
 none. The header shows the chat's mark and its name, with no model. The

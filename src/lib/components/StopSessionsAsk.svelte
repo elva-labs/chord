@@ -10,6 +10,7 @@
   import { coversBrowser } from "$lib/browser.svelte";
   import { reconnect, stopQuestion, stopSessions } from "$lib/reconnect.svelte";
   import { tabWithin } from "$lib/tabStops";
+  import { windowDialog } from "$lib/windowDialogs.svelte";
 
   let asked = $derived(reconnect.stopping === null ? null : stopQuestion(reconnect.stopping));
 
@@ -41,13 +42,17 @@
     if (event.key !== "Escape") return;
     event.preventDefault();
     event.stopPropagation();
+    cancel();
+  }
+
+  function cancel() {
     void stopSessions(false);
   }
 </script>
 
 {#if asked !== null}
   <div class="scrim" aria-hidden="true"></div>
-  <div class="stop" data-card {@attach fromAction(coversBrowser)} {@attach fromAction(cancelFirst)} data-testid="stop-sessions-ask">
+  <div class="stop" data-card {@attach windowDialog(cancel)} {@attach fromAction(coversBrowser)} {@attach fromAction(cancelFirst)} data-testid="stop-sessions-ask">
     <AskCard
       variant="sheet"
       role="alertdialog"

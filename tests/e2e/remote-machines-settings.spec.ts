@@ -167,7 +167,7 @@ test.describe("the account's machines in Settings", () => {
     const gone = page.locator(`[data-testid="machine-row"][data-host="chord://m-pi"]`);
     await expect(gone.getByTestId("machine-state")).toHaveText("Signed out");
     await expect(gone.getByTestId("machine-line")).toHaveText("No longer in your account · the project garden here is on it");
-    await expect(gone.getByTestId("machine-inset")).toContainText("chord-remote sign-in");
+    await expect(gone.getByTestId("machine-inset")).toContainText("Run ~/.chord/bin/chord-remote sign-in there");
   });
 
   test("says why when the relay is not on for the account, and lists what arrives once it is", async ({ page }) => {
@@ -501,7 +501,11 @@ test("the second computer prompts once and its live activity reaches Settings at
   await expect(page.getByTestId("host-open")).toHaveAttribute("aria-checked", "false");
   await expect(row(page, "d-lab").getByTestId("machine-line")).toHaveText("Linux · 2 sessions working, 1 needs you · Chord 1.0.0");
   await page.getByTestId("add-device").click();
-  await expect(page.getByTestId("add-instructions")).toContainText("chord-remote sign-in");
+  // One command puts Chord on a server and signs it in, by its whole path.
+  await expect(page.getByTestId("add-server-command").locator("code")).toHaveText(
+    "curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | CHORD_VERSION=v1.0.0-test sh && ~/.chord/bin/chord-remote sign-in",
+  );
+  await expect(page.getByTestId("add-server-command").getByRole("button", { name: "Copy the command" })).toBeVisible();
   await expect(page.getByTestId("phone-start")).toBeVisible();
   const scroll = page.getByTestId("settings-scroll");
   expect(await scroll.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);

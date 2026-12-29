@@ -20,6 +20,7 @@
  * stops and never reach what is under it, and so they do in a question
  * put in a strip, which holds the keyboard while it is up.
  */
+import { isDrawn } from "$lib/drawn";
 
 /** The controls WebKit passes over unless they carry a tab index. Text
     fields are always stops, so they are left as they are. */
@@ -226,7 +227,7 @@ function nextStop(stops: HTMLElement[], from: Element, back: boolean): HTMLEleme
 /** Tab and Shift+Tab: kept inside the dialog or palette that is up, past
     its last stop round to its first and back. */
 function onTab(e: KeyboardEvent) {
-  const modals = [...document.querySelectorAll<HTMLElement>('[aria-modal="true"]')];
+  const modals = [...document.querySelectorAll<HTMLElement>('[aria-modal="true"]')].filter(isDrawn);
   const active = document.activeElement;
   const modal = modals.findLast((candidate) => candidate.contains(active)) ?? modals.at(-1) ?? null;
   if (modal !== null) {
