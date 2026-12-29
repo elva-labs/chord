@@ -96,6 +96,16 @@ impl Records for ClaudeCodeRecords {
         given_name(&ctx.dir, session)
     }
 
+    fn command_file(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+    ) -> Option<std::path::PathBuf> {
+        crate::claude_history::find(&ctx.dir, project, cwd, session)
+    }
+
     /// Read from the session's transcript in the project, or in the folder
     /// under it the session ran in. A conversation held at the point it
     /// went back to reads as far as that point.

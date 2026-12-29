@@ -147,6 +147,19 @@ impl Sessions {
             .collect()
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) fn wait_until_gone(&self, id: &str) {
+        let (sessions, _) = self
+            .gone
+            .wait_timeout_while(
+                self.inner.lock().expect("sessions lock"),
+                Duration::from_secs(30),
+                |sessions| sessions.contains_key(id),
+            )
+            .expect("sessions lock");
+        assert!(!sessions.contains_key(id), "terminal {id} did not exit");
+    }
+
     /// The ids of every pty here.
     pub fn ids(&self) -> Vec<String> {
         self.inner
