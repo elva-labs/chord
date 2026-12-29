@@ -316,12 +316,14 @@ impl Inner {
             let rows = slot.held.rows.clone();
             let before = slot.moves.entries.clone();
             let entries = &mut slot.moves.entries;
-            // A deleted home stays listed until the user reclaims it.
+            // A deleted home stays listed until the user reclaims it,
+            // even before the window reports its rows on startup.
             entries.retain(|token, _| {
                 away.iter().any(|one| &one.token == token)
                     || (!home.contains(token)
-                        && marks.iter().any(|m| m.deleted && &m.token == token))
-                    || (!home.contains(token) && rows.iter().any(|row| &row.token == token))
+                        && (marks.iter().any(|m| m.deleted && &m.token == token)
+                            || rows.iter().any(|row| &row.token == token)
+                            || engine.home_deleted(token)))
             });
             // Undo restores the requests kept on departure.
             for token in before.keys().filter(|token| home.contains(token)) {

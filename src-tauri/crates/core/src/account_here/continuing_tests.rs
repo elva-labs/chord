@@ -6211,6 +6211,34 @@ mod departures {
     }
 
     #[test]
+    fn a_deleted_home_stays_away_on_restart_before_the_window_reports_rows() {
+        let two = Two::new("deleted-before-rows");
+        two.publish(true);
+        let source = two.source();
+        source.inner().slot().held.rows =
+            vec![crate::account_here::SessionRow::from(&two.moving_row())];
+        assert!(matches!(two.take_here(None), ContinueOutcome::Continued(_)));
+        two.a.pull(T0 + 62_000).unwrap();
+        pass(&source);
+        two.here.sessions_gone(vec![TOKEN.into()]).unwrap();
+        until("home deleted", || {
+            two.engine()
+                .folder()
+                .peek()
+                .unwrap()
+                .archived_homes
+                .is_empty()
+        });
+        two.a.pull(T0 + 65_000).unwrap();
+        assert!(source.moved_away(TOKEN).unwrap().deleted);
+
+        let restarted = two.source();
+        assert!(restarted.inner().slot().held.rows.is_empty());
+        pass(&restarted);
+        assert!(restarted.moved_away(TOKEN).is_some_and(|view| view.deleted));
+    }
+
+    #[test]
     fn a_return_wakes_the_account_watch_without_another_departure() {
         let (two, source) = gone("return-wakes-watch");
         pass(&source);
