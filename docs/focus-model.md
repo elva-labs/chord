@@ -36,7 +36,7 @@ may hold <kbd>Ctrl</kbd> on macOS too. The default preset:
 | <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>A</kbd>                              | Changed files or all files                                  |
 | <kbd>Cmd</kbd><kbd>F</kbd>                                              | Filter files, when a list pane has focus; find in the file, when the editor has it; find in the conversation, in an in-Chord session's pane |
 | <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>F</kbd>                              | Search in files                                             |
-| <kbd>Cmd</kbd><kbd>N</kbd>                                              | A new untitled file in the editor, from either mode         |
+| <kbd>Cmd</kbd><kbd>N</kbd>                                              | In agent mode, a new session in the project on screen; in the editor, a new untitled file |
 | <kbd>Alt</kbd><kbd>Cmd</kbd><kbd>N</kbd>                                | A new file in the tree, in editor mode                      |
 | <kbd>Cmd</kbd><kbd>S</kbd>                                              | Save the file in front, in editor mode                      |
 | <kbd>Cmd</kbd><kbd>W</kbd>                                              | Close what is in front: see [closing](#closing-what-is-in-front) |
@@ -55,6 +55,13 @@ emulator, and cycling the theme is
 for a new shell and the theme on <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>T</kbd>
 is read with the theme on <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>D</kbd> and the
 new shell on <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>T</kbd>.
+
+A new session and a new untitled file are the only two actions that may have
+one shortcut. The mode of the window decides which of them it is. Give either
+another shortcut in the settings and both work in both modes. A stored table
+with no shortcut for a new session keeps every shortcut it has: a new session
+is given <kbd>Cmd</kbd><kbd>N</kbd>, or, where another action has that,
+<kbd>Cmd</kbd><kbd>N</kbd> with <kbd>Shift</kbd> or <kbd>Alt</kbd> added.
 
 Unbound <kbd>Cmd</kbd> shortcuts pass through rather than being swallowed.
 
@@ -142,10 +149,28 @@ the same entry while sessions change state and move under it.
 projects. A session matches on its name or on the label of its project.
 With several computers, both palettes find sessions across them as you
 type. A tag names the computer for a session elsewhere.
-Sessions are listed by their latest change, the latest first, each with a
-dot for its state, its project and the time since it was last active. With nothing typed the
-cursor starts on the first session that is not the one on screen, so Enter
-goes to the previous one. Every open project is listed, with how many of the
+Each session has a dot for its state, its project and the time since it was
+last active. With nothing typed, the sessions stand under Last seen in the
+order they were last on screen, the latest first and without the one on
+screen, so <kbd>Enter</kbd> goes back to the previous one, whatever the agents
+have done since. The order is kept over a restart. The sessions that have not
+been on screen follow under Not opened yet, one that asks first and then by
+their latest change. What counts as on screen:
+
+- A chat opened in the main window counts as a session does, and stands among
+  them. The other chats have a heading of their own.
+- A session only passed with <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>↓</kbd> or
+  <kbd>↑</kbd> does not count. The one the stepping stops at does, after a
+  second on screen or as soon as another is opened.
+- A session put away in Earlier or stopped is passed over until it is opened
+  again. Typing finds it. One put away while it is on screen counts again once
+  you write in it or answer what it asks there. One the sessions list shows
+  [out of Earlier](reference/sessions.md#what-a-row-says) without it being
+  opened stands under Not opened yet: it is active again, asks or is unread,
+  or one it started runs, asks or is unread.
+
+Once something is typed, the sessions that match stand under one heading in
+the same order, with the one on screen last. Every open project is listed, with how many of the
 sessions the sessions pane draws under it are live, or the time since it was
 last used, the most recently used
 first. Once something is typed, the past sessions of the open projects that
@@ -199,17 +224,25 @@ the plugin, which opens its page, an address or a new session's card; when
 the plugin is not running or does not answer, the status bar says so.
 
 **A new session** is asked for in the same field. It is the one way a session
-is started: the + in the sessions pane, a project's New session, the agent
-pane's button and the commands all open it here. First the project, unless
-it is known or only one is open: the one on screen above the others, then by
+is started: <kbd>Cmd</kbd><kbd>N</kbd> in agent mode, the + in the sessions
+pane, a project's New session, the agent pane's button and the commands all
+open it here. <kbd>Cmd</kbd><kbd>N</kbd> and the + take the project on
+screen, and <kbd>Backspace</kbd> takes it out to pick another. With no
+project on screen, or the orchestrator's folder or a chat there, the project
+is asked first, unless only one is open: the one on screen above the others, then by
 when they were last used. With the project known, one line reads `New
-session` with what it starts on, such as `Claude Code · Work`, and
-<kbd>Enter</kbd> starts it: the project's account and its workflow, else the
-harness last started in it. Under it, where there is anything to choose,
+session` with what it starts on and how it runs, such as `Claude Code · in
+Chord`, or with accounts `Work account · Claude Code · in a terminal · Work
+login`, and <kbd>Enter</kbd> starts it: the project's account and its
+workflow, else the harness last started in it, the way last picked for it
+there or else the way its [setting](reference/settings.md#sessions) says. Under it, where there is anything to choose,
 Change asks the rest a step at a time. Typing on the line lists everything
-Change would ask, narrowed by what is typed: the harnesses, with the
-workflows while agents and teams are off, then the accounts, each under its
-heading. <kbd>Enter</kbd> on one starts the
+Change would ask, narrowed by what is typed: the harnesses, each in the ways
+it runs, with the workflows while agents and teams are off, then the
+accounts, each under its heading. With a harness's name typed the cursor is
+on the way it would start, and with a way typed, such as `term`, on the
+harness in use; it leaves that harness only for one whose name begins with
+what is typed. <kbd>Enter</kbd> on one starts the
 session with that one answer changed, so `cod` and <kbd>Enter</kbd> start
 Codex under the account the line named. With nothing to choose, the line
 takes no text.
@@ -217,16 +250,20 @@ takes no text.
 While [agents](reference/settings.md#agents) are on, a session in Chord also
 works as an agent, or leads a team. Under Change a row, As, names the agent:
 `No agent`, or the one last picked in the project, marked `last picked`,
-which the line names too, before the account, as in `Claude Code · Reviewer ·
-Work`. <kbd>Enter</kbd> on As asks which, under `As which agent`: No agent
+which the line names too, as in `Claude Code · in Chord · Reviewer`.
+<kbd>Enter</kbd> on As asks which, under `As which agent`: No agent
 and each agent under Agents, with a lock on each that reads only, then each
 team under Teams with its members. The cursor starts on the agent the row
 named, and <kbd>Enter</kbd> starts the session as the one picked, on the
 harness and the account the line named; <kbd>Backspace</kbd> on an empty
 field goes back to the line. Typing on the line lists the agents too, under
-`As which agent`, and the teams under `Leading which team`. A session that
-runs in a terminal or follows a workflow works as none: the row is dimmed,
-says why, and the cursor passes over it, and typing finds no agent or team.
+`As which agent`, and the teams under `Leading which team`. Agents and teams
+do not run in a terminal. Where the line starts a terminal, As still offers
+them, and each says that it starts in Chord, this time only; the project's
+next session starts in a terminal again, as no agent. A session that follows
+a workflow, or whose harness runs only in a terminal, works as none: the row
+is dimmed, says why, and the cursor passes over it, and typing finds no agent
+or team.
 In a project that follows a workflow the line starts the workflow, so As is
 dimmed there with `under a workflow`; a harness picked through Change or
 typed on the line leaves the workflow, and that session is asked its agent
@@ -235,17 +272,30 @@ different project is on screen, the project on screen is the starter's, as
 [sessions](reference/sessions.md) describes, both here and for the command that starts
 a session in the project on screen. Change asks the account, when accounts are named in the
 [settings](reference/settings.md#accounts), with the project's own under the cursor;
-then how it runs, when there is a workflow or more than one harness to pick
-between: with agents and teams off, the workflows under one heading, offered once a workflow has been
+then how it runs, when there is a workflow, more than one harness or more than
+one way to pick between: with agents and teams off, the workflows under one heading, offered once a workflow has been
 turned on for new sessions or for a project, the project's own first and
 marked as the project's workflow or the default, each with the models it
 runs on, and under another the harnesses to run alone, with no workflow. With
 them on, only the harnesses to run alone, so in a project that follows a
 workflow, going through Change leaves the workflow, while an account typed
 on the line keeps it. The cursor starts on the project's workflow where one
-is offered, else on the harness last started in the project. Last, for a
-session in Chord while agents are on, comes the agent it works as, as on the
-As row. A step with nothing to choose is not asked. Each
+is offered, else on the harness last started in the project.
+
+A harness that runs both ways has two rows there, in a terminal and then in
+Chord, always in that order, each with what it gives. The cursor starts on
+the way in use, so <kbd>Enter</kbd> straight away keeps it, whether the list
+is opened by key or by mouse, after the account or by stepping back to it.
+Its row says why it is the one, `your setting` or `last picked`, and goes on
+saying so once the cursor moves. A pointer at rest where the list comes up
+moves no cursor, and the second click of a double click picks nothing. Until
+the cursor is moved it follows the way in use, as when the setting is switched
+while the list is open. Typing narrows the rows as it does on the line. A way
+picked is kept for that harness in the project, until the harness's setting is
+switched. Change does not ask the agent: a session it starts in Chord works as
+the agent the line named.
+
+A step with nothing to choose is not asked. Each
 answer stays in the field as a chip, and <kbd>Backspace</kbd> on an empty
 field takes the last one back, one step to a press however long the key is
 held; with none taken it goes back to the line of defaults, and from that
@@ -260,8 +310,9 @@ agent; with text in the field they move the caret in it.
 
 <kbd>Escape</kbd> puts the palette away from any step, and so does the shortcut
 of the list that is up: <kbd>Cmd</kbd><kbd>P</kbd> for go to,
-<kbd>Shift</kbd><kbd>Cmd</kbd><kbd>P</kbd> for the commands and a new session.
-The other shortcut switches to its list. The keyboard goes back where it was.
+<kbd>Shift</kbd><kbd>Cmd</kbd><kbd>P</kbd> for the commands and a new session,
+and <kbd>Cmd</kbd><kbd>N</kbd> in agent mode for a new session. The other
+shortcuts switch to their lists. Holding one down opens its list once. The keyboard goes back where it was.
 While the palette is up it has the keyboard and no other shortcut reaches past
 it, except that Settings opened from the app's menu puts the palette away
 first.
@@ -272,7 +323,7 @@ where the dialog has it. Only the shortcuts that close what is in front, open
 the settings and change the theme still do something, and the settings open
 only over an agent's question, not under another dialog. The path asked for
 before a new file is saved keeps the shortcuts in the same way while it has the
-keyboard. A new shell, a new untitled file and the shortcut to the status bar
+keyboard. A new session, a new shell, a new untitled file and the shortcut to the status bar
 do nothing either while a question in a strip holds the keyboard.
 Answering the question gives the keyboard back to
 the pane that has the focus.
@@ -653,8 +704,9 @@ one is open. The machine row is one stop after the new-session button.
 Left and Right walk the buttons. Enter picks a computer or opens the
 menu of those that did not fit. <kbd>Delete</kbd> closes the project under the cursor, and
 moves the session under it into its project's Earlier fold, as the row's ×
-does; on a chat it closes the chat. A session another session started is
-left alone: only its own × or its starter's board stops it. The menu key, or <kbd>Shift</kbd><kbd>F10</kbd>,
+does. A finished session another one started moves to Done under its
+starter. A row with no × is left alone. On the line a moved row leaves,
+<kbd>Enter</kbd> is Undo and <kbd>Delete</kbd> steps to the next row that has ×. The menu key, or <kbd>Shift</kbd><kbd>F10</kbd>,
 opens the menu of the session under the cursor, as a right click on its row
 does.
 
@@ -713,12 +765,14 @@ only in editor mode; outside it it reaches the menu as from anywhere else.
 Close closes the tab in front from anywhere in editor mode, as
 [closing what is in front](#closing-what-is-in-front) says.
 
-A new untitled file, <kbd>Cmd</kbd><kbd>N</kbd>, is the app's in either
-mode and from anywhere on macOS, a terminal included, since a terminal has
-no use for Cmd. On Windows and Linux a terminal keeps
+<kbd>Cmd</kbd><kbd>N</kbd> starts an untitled file in the editor and a
+session in agent mode. It is the app's from anywhere on macOS, a terminal
+included, since a terminal has no use for Cmd. On Windows and Linux a terminal keeps
 <kbd>Ctrl</kbd><kbd>N</kbd>, the shell's next line of history, and the
-shortcut is the app's everywhere else: the editor, the tree, the lists and an
-in-Chord session's composer.
+shortcut is the app's everywhere else: the editor, the tree, the lists, the
+palette and an in-Chord session's composer. The settings say so beside the
+two actions. One with <kbd>Shift</kbd> or <kbd>Alt</kbd> added works from a
+terminal too.
 
 <kbd>Esc</kbd> in the tree, the sessions pane or an in-Chord session's
 composer with no turn running hands the keyboard back to the editor, where

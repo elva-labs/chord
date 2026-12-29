@@ -383,7 +383,7 @@ for (const scheme of ["light", "dark"] as const) {
     await row.focus();
     await page.keyboard.press("Shift+F10");
     await expect(page.getByTestId("session-menu")).toBeVisible();
-    await expect(page.getByTestId("session-menu").getByRole("button")).toHaveText(["Open", "Mark as unread", "Stop"]);
+    await expect(page.getByTestId("session-menu").getByRole("button")).toHaveText(["Open", "Mark as unread", "Stop the turn"]);
     await shoot(page, `row-menu-${scheme}`);
     await page.getByTestId("mark-unread").click();
     await expect(page.getByTestId("session-menu")).toHaveCount(0);

@@ -321,14 +321,18 @@ tools they bring the agent, is in [hooks](../hooks.md).
 ## Sessions
 
 How each harness's sessions run: in a terminal, the harness's own
-interface, or in Chord, the conversation drawn by the window, a terminal to
-begin with. A harness the core says it can drive in messages offers the
+interface, or in Chord, the conversation drawn by the window. A new install
+begins with every harness that can in Chord, written down at its first launch.
+An install that was used before the choice was written, its welcome gone
+through or a session kept, begins with a terminal. A harness the core says it can drive in messages offers the
 choice, and the tab says a harness that runs only in a terminal does. A
 session that follows a workflow runs the way its orchestrator's harness is
 set, as any other does. A change moves the sessions already open as well, each
 once it is at rest and opened, as [sessions](sessions.md#when-the-setting-is-switched)
 describes, and the tab says so under the choice. A single new session can be
-started the other way from a project's ⋯ menu or the palette. What an
+started the other way under Change, as [the palettes](../focus-model.md#the-palettes)
+describes, and the project's next ones start that way until this choice is
+switched. What an
 in-Chord session is like is in
 [sessions](sessions.md#sessions-in-chord), and the mode it starts in,
 which is the one the harness's own settings name as for a terminal session,
@@ -969,7 +973,7 @@ Your data, the tab's last group, exports and deletes the account. Export my data
 
 A change made on another machine to an agent, a team, a workflow, the hooks or the plugins waits for a yes before it is used here. Each waits as a row that Look opens to the change itself, with the answer to use it here and the answer to keep this machine's. An answered row says what was kept and offers Undo, which puts the change back to wait, until Settings closes. Once per new change, an offer over the session says what waits and from which machine. A theme, style sheet, agent, team, workflow or harness manifest that is gone from the account without a deletion this machine can check stays here and joins the same list, with Remove here too and Write it back. Remove here too asks in the row before removing the copy from this machine.
 
-Signing in on a machine that has settings of its own, when the account has others, opens a dialog once: which settings go on, the account's or this machine's, and for each name both sides use for different things, which to keep, or both, with this machine's copy renamed after the machine. Each copy of an agent, team or workflow shows as a few lines: an agent's description, a workflow's starting model and steps, a team's lead, who plans and who builds, its members and its gates. When those lines show every way the two copies differ, keeping the account's copy, or both, counts as approving the account's copy, so it is not asked about again until it changes. When a copy runs past the lines shown, or differs in something they leave out, such as an agent's model or whether it only reads, the account's copy waits for your approval with the other changes. So does the account's copy when keeping both could not rename this machine's.
+Signing in on a machine that has settings of its own, when the account has others, opens a dialog once: which settings go on, the account's or this machine's, and for each name both sides use for different things, which to keep, or both, with this machine's copy renamed after the machine. Each copy of an agent, team or workflow shows as a few lines: an agent's description, a workflow's starting model and steps, a team's lead, who plans and who builds, its members and its gates. When those lines show every way the two copies differ, keeping the account's copy, or both, counts as approving the account's copy, so it is not asked about again until it changes. When a copy runs past the lines shown, or differs in something they leave out, such as an agent's model or whether it only reads, the account's copy waits for your approval with the other changes. So does the account's copy when keeping both could not rename this machine's. A new install where nobody has changed a setting takes the account's without the dialog, unless a style sheet, a plugin or a harness manifest on it differs from the account's.
 
 The mark at the right end of the status bar is a person in outline signed out, the account's picture signed in, greyed while offline, and a plain disc until the app has read the keychain. It has words beside it only while sync is not happening or something waits: Offline, Sign in again, a count of changes to approve, Update to sync, Choose to sync, Not set up, Save your key, A machine asks to join. The count stays beside any other words until nothing waits. A turning ring shows while it syncs. Its popover names the account and where the sync stands, with the way out of a state that has one, and leads to the Chord account tab.
 

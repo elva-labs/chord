@@ -1,8 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
-import { NO_WORKFLOW, PROJECT, installFakeCore, startNew } from "./fake";
+import { NO_WORKFLOW, PROJECT, installFakeCore, startNew, startWith } from "./fake";
 
 /**
- * Make inactive stands in the menu of every project in the list. A session
+ * Move to Inactive stands in the menu of every project in the list. A session
  * at rest does not hold the project, whether it stands in the list or in
  * Earlier, and runs on under Inactive. While one works, waits for an answer
  * or is unread, the item is disabled and says which; a session that does
@@ -47,6 +47,8 @@ test("an idle session moved into Earlier does not keep the project from being ma
   const row = page.locator("[data-row^='session:']");
   await row.hover();
   await row.getByTestId("close-session").click();
+  // The line it leaves goes once the pointer is off the list.
+  await page.mouse.move(1000, 400);
   await expect(page.getByTestId("earlier-fold")).toBeVisible();
 
   await openMenu(page);
@@ -79,7 +81,7 @@ test("a session at work, waiting for an answer or unread holds the project and t
   await openMenu(page);
   await expect(item).toBeDisabled();
   await expect(reason).toHaveText("A session is working");
-  await expect(item).toHaveAccessibleName("Make inactive");
+  await expect(item).toHaveAccessibleName("Move to Inactive");
   await expect(item).toHaveAccessibleDescription("A session is working");
   await closeMenu(page);
 
@@ -97,11 +99,11 @@ test("a session unread holds the project", async ({ page }) => {
   // ends its turn unseen.
   await agent(page, `f.startTurn("${H}");`);
   await head(page, "other").hover();
-  await page.locator("[data-row='project:" + OTHER + "']").getByTestId("project-more").click();
-  await page.getByTestId("project-menu-other").click();
+  await page.locator("[data-row='project:" + OTHER + "']").getByTestId("project-new-session").click();
+  await startWith(page, "Claude Code");
   await expect(page.locator("section[data-pane='agent'] .xterm")).toBeVisible();
   await agent(page, `f.turn("${H}", "Done.");`);
-  await expect(page.locator("[data-row^='session:'] .dot").first()).toHaveClass(/unread/);
+  await expect(page.locator("[data-row^='session:'] .dot.unread")).toHaveCount(1);
   await head(page, "demo").click({ button: "right" });
   await expect(page.getByTestId("project-menu-inactive")).toBeDisabled();
   await expect(page.getByTestId("project-menu-inactive-detail")).toHaveText("A session is unread");
@@ -190,7 +192,7 @@ for (const appearance of ["light", "dark"] as const) {
     await openMenu(page);
     await expect(page.getByTestId("project-menu-inactive")).toBeEnabled();
     await expect(menu).toHaveCSS("opacity", "1");
-    await expect(page.getByTestId("project-menu-other")).toBeEnabled();
+    await expect(page.getByTestId("project-menu-new")).toBeEnabled();
     if (dir) await menu.screenshot({ path: `${dir}/make-inactive-enabled-${appearance}.png` });
     await closeMenu(page);
 

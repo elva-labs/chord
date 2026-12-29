@@ -19,6 +19,7 @@
  * which the next new session there starts as.
  */
 
+import { windowStorage } from "$lib/windowStorage";
 import type { HarnessId } from "$lib/core";
 import { agentNote, agentNoteReadsOnly } from "$lib/instructions";
 
@@ -101,7 +102,7 @@ function read(): Map<string, SessionAgent> {
   if (byId !== null) return byId;
   byId = new Map();
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = windowStorage.getItem(KEY);
     const stored: unknown = raw === null ? null : JSON.parse(raw);
     if (Array.isArray(stored))
       for (const entry of stored)
@@ -115,7 +116,7 @@ function read(): Map<string, SessionAgent> {
 function write(kept: Map<string, SessionAgent>) {
   while (kept.size > MOST) kept.delete(kept.keys().next().value as string);
   try {
-    localStorage.setItem(KEY, JSON.stringify([...kept]));
+    windowStorage.setItem(KEY, JSON.stringify([...kept]));
   } catch {
     // Non-fatal: the agents do not outlast the window.
   }
@@ -244,7 +245,7 @@ export function forgetAgentRow(key: string) {
     picked on purpose. A purpose with no entry was never picked for. */
 function readLast(): Partial<Record<AgentPurpose, string | null>> {
   try {
-    const raw = localStorage.getItem(LAST_KEY);
+    const raw = windowStorage.getItem(LAST_KEY);
     const stored: unknown = raw === null ? null : JSON.parse(raw);
     if (typeof stored !== "object" || stored === null || Array.isArray(stored)) return {};
     return Object.fromEntries(Object.entries(stored).filter(([, key]) => typeof key === "string" || key === null));
@@ -269,7 +270,7 @@ export function keepLastAgent(purpose: AgentPurpose, key: string | null) {
   const last = readLast();
   last[purpose] = key;
   try {
-    localStorage.setItem(LAST_KEY, JSON.stringify(last));
+    windowStorage.setItem(LAST_KEY, JSON.stringify(last));
   } catch {
     // Non-fatal: the pick does not outlast the window.
   }
@@ -287,16 +288,21 @@ export function pickAgentIn(project: string, key: string | null) {
   if ((picked.byProject[project] ?? null) === key) return;
   picked.byProject[project] = key;
   try {
-    localStorage.setItem(PICKED_KEY, JSON.stringify(picked.byProject));
+    windowStorage.setItem(PICKED_KEY, JSON.stringify(picked.byProject));
   } catch {
     // Non-fatal: the pick does not survive a restart.
   }
 }
 
+/** The projects an agent was picked in for a new session. */
+export function projectsPickedIn(): string[] {
+  return Object.keys(picked.byProject);
+}
+
 /** The picks kept from the last run. One that does not read is dropped. */
 export function loadPickedAgents() {
   try {
-    const raw = localStorage.getItem(PICKED_KEY);
+    const raw = windowStorage.getItem(PICKED_KEY);
     if (raw === null) return;
     const stored: unknown = JSON.parse(raw);
     if (typeof stored !== "object" || stored === null || Array.isArray(stored)) return;

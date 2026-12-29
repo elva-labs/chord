@@ -39,6 +39,9 @@ const row = (page: Page, dormant: boolean) =>
     .locator("[data-row^='session:']")
     .filter({ has: page.locator(dormant ? ".dot.dormant" : ".dot:not(.dormant)") });
 
+/** Takes the pointer off the list, where the line a moved row leaves goes. */
+const leaveList = (page: Page) => page.mouse.move(1000, 400);
+
 /** Whether the row stands under the Earlier fold, drawn below it. */
 async function underEarlier(page: Page, target: ReturnType<typeof row>) {
   const fold = page.getByTestId("earlier-fold");
@@ -60,6 +63,7 @@ test("the × moves a row into Earlier, and a reload keeps it there", async ({ pa
   await expect(x).toHaveAttribute("title", "Move to Earlier");
   await expect(x).toHaveAttribute("aria-label", /^Move .* to Earlier$/);
   await x.click();
+  await leaveList(page);
 
   const fold = page.getByTestId("earlier-fold");
   await expect(fold).toHaveText("Earlier · 1");
@@ -88,6 +92,7 @@ test("a folded project's dot is grey once all its sessions are in Earlier", asyn
     const first = page.locator("[data-row^='session:']").first();
     await first.hover();
     await first.getByTestId("close-session").click();
+    await leaveList(page);
     await expect(page.locator("[data-row^='session:']")).toHaveCount(left);
     await project.getByTestId("project-fold").click();
     await expect(dot).toHaveClass(colour);
@@ -100,6 +105,7 @@ test("the × moves a running session into Earlier without stopping it", async ({
   const live = row(page, false);
   await live.hover();
   await live.getByTestId("close-session").click();
+  await leaveList(page);
   await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 1");
   expect(await underEarlier(page, live)).toBe(true);
   await expect(live.locator(".dot.live")).toHaveCount(1);
@@ -115,6 +121,7 @@ test("the × moves a running session whose starter is gone into Earlier", async 
   const live = row(page, false);
   await live.hover();
   await live.getByTestId("close-session").click();
+  await leaveList(page);
   await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 1");
   expect(await underEarlier(page, live)).toBe(true);
   expect(await killed(page)).toEqual([]);

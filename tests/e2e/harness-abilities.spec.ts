@@ -71,7 +71,7 @@ test("an Antigravity CLI conversation offers what it can do, and Claude Code bes
 }) => {
   await open(page);
   await page.getByTestId("start-agent").click();
-  await startWith(page, "Antigravity CLI", "No agent");
+  await startWith(page, "Antigravity CLI in Chord");
   await expect(shown(page, "composer-input")).toBeVisible();
   await talk(page, AGY);
   const field = shown(page, "composer-input");
@@ -135,7 +135,7 @@ test("an Antigravity CLI conversation offers what it can do, and Claude Code bes
 
   // Claude Code, given the same thread, offers every one of them.
   await page.locator(`[data-row="project:${PROJECT}"]`).getByTestId("project-new-session").click();
-  await startWith(page, "Claude Code", "No agent");
+  await startWith(page, "Claude Code in Chord");
   await expect(shown(page, "composer-input")).toBeVisible();
   await talk(page, CLAUDE);
   const claude = shown(page, "user-message").filter({ hasText: "Add a retry" });
@@ -187,7 +187,7 @@ test("the agent editor offers Antigravity CLI's models and their efforts once a 
   expect(await groups()).toEqual([{ label: "Claude", models: ["Fable", "Opus", "Sonnet", "Haiku"] }]);
 
   await page.getByTestId("start-agent").click();
-  await startWith(page, "Antigravity CLI", "No agent");
+  await startWith(page, "Antigravity CLI in Chord");
   await expect(shown(page, "model-chip")).toHaveText("Gemini 4 Neon");
   expect(await groups()).toEqual([
     { label: "Claude", models: ["Fable", "Opus", "Sonnet", "Haiku"] },

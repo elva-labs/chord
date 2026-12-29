@@ -180,13 +180,18 @@ request log, the record of what is on screen, the plugin sources with their
 clones and which of their plugins are on, the session list with kept names
 and session tokens for the machine, and one settings file for the machine
 with the user's own stylesheet beside it, all under the app's directory in
-the user's home. The window remembers the workspace, the layout, which
-sessions were open, what each session presented, and which words to the user
-were taken, all in the webview's local storage, keyed by the real project
-path, along with a copy of the settings and the session store to paint its
-first frame with and fall back to when a core has none.
+the user's home. The window remembers the workspace, the layout and the
+looks in the webview's local storage, along with a copy of the settings to
+paint its first frame with and fall back to when a core has none. What it
+remembers that grows with the user's sessions, such as which were open,
+their names, what each presented and what each started, is in a database of
+the core's, keyed by the real project path. The webview refuses every write
+past 5 MiB, so only a fixed list of small keys may stay in local storage
+and any other key goes to the core.
+[The window's records](release.md#the-windows-records) says how they get
+there.
 [Settings](reference/settings.md#where-they-are-kept) says how the file and that copy relate.
-The runs of teams and the notes of sessions are databases in the same
+The runs of teams, the notes of sessions and the window's records are databases in the same
 directory, and [the release doc](release.md#the-databases) says how their
 tables change from one version to the next.
 Hooks the user turns on are written into the project's own harness

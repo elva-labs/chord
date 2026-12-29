@@ -10,6 +10,7 @@
  * last quit.
  */
 
+import { windowStorage } from "$lib/windowStorage";
 import { core } from "$lib/core";
 import { forProject, historyFor } from "$lib/sessions.svelte";
 
@@ -18,7 +19,7 @@ const KEY = "chord.orchestratorFolder";
 
 function readClosed(): boolean {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = windowStorage.getItem(KEY);
     if (raw === null) return false;
     const parsed: unknown = JSON.parse(raw);
     return parsed !== null && typeof parsed === "object" && (parsed as { closed?: unknown }).closed === true;
@@ -85,7 +86,7 @@ export function folderToRead(): string | null {
 export function closeFolder() {
   orchestratorFolder.closed = true;
   try {
-    localStorage.setItem(KEY, JSON.stringify({ closed: true }));
+    windowStorage.setItem(KEY, JSON.stringify({ closed: true }));
   } catch {
     // Non-fatal: the folder is listed again on the next start.
   }
@@ -96,7 +97,7 @@ export function closeFolder() {
 export function reopenFolder() {
   orchestratorFolder.closed = false;
   try {
-    localStorage.removeItem(KEY);
+    windowStorage.removeItem(KEY);
   } catch {
     // Non-fatal: the folder stays listed for this run.
   }

@@ -3,6 +3,7 @@ import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 import { heldHere } from "$lib/movedAway.svelte";
 import { allWhole, apart } from "$lib/historyImages";
 import { earlierIdChanged } from "$lib/earlier.svelte";
+import { usedOnScreen } from "$lib/seen.svelte";
 import { dropDraft, keepDraft, keptDraft } from "$lib/askDrafts";
 import type { QuestionDraft } from "$lib/requestAsk";
 import { lineBack, lineDelivered, takeLine } from "$lib/continuedLines";
@@ -162,6 +163,13 @@ import {
   movingBySetting,
   noted,
   onIntegratedClose,
+  onIntegratedStopFirst,
+  onResumed,
+  onStartedNew,
+  isStopping,
+  rowStarter,
+  runGone,
+  resumable,
   onIntegratedHalt,
   onSaid,
   onStartingAgain,
@@ -457,6 +465,10 @@ const early = new Map<string, { at: number; events: IntegratedEventBody[]; dropp
 /** Ids this window stopped, whose last events are let go. */
 const stopped = new Set<string>();
 
+/** Runs whose rows close once their stop is through, by the core's id, and
+    whether each has been heard to end. */
+const closingRuns = new Map<string, boolean>();
+
 /** Stops a run no row follows, letting its last events go. */
 export function letGo(handle: string) {
   stopped.add(handle);
@@ -602,6 +614,10 @@ export function heard(event: IntegratedEvent) {
     }
     return;
   }
+  if (body.type === "ended" && closingRuns.has(id)) {
+    closingRuns.set(id, true);
+    return;
+  }
   const key = byHandle.get(id);
   const link = key === undefined ? undefined : links.get(key);
   if (key === undefined || link === undefined) {
@@ -739,6 +755,14 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   const granting = body.type === "answered" && body.choice === "allowSession" ? grantOf(link, body.request) : null;
   if (body.type === "turnEnded" || body.type === "turnStarted" || body.type === "ended") clearStop(link);
   const ending = body.type === "turnEnded" ? link.conversation.turn : null;
+  // A message this window did not send is the user's from another device,
+  // where nothing says that another sent it. An answer says which computer
+  // gave it.
+  const usedElsewhere =
+    (body.type === "message" &&
+      link.conversation.messages[body.message] === undefined &&
+      senderOf({ id: body.message, sender: body.sender }) === null) ||
+    (body.type === "answered" && body.by !== undefined && body.inChat === undefined);
   link.conversation.apply(body);
   heardAnswer(link, body);
   // A turn started by a notification can take a user's message midway.
@@ -823,6 +847,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   if (body.type === "ended") compactedAtFigure.delete(key);
   const session = byKey(key);
   if (session === null) return;
+  if (usedElsewhere) usedOnScreen(session.token);
   if (body.type === "conversationPolicy" && body.policy.effective === "auto" && previousPolicy !== "auto")
     void restoreOutage(session.project, previousPolicy !== undefined);
   if (body.type === "notice" && body.reviewerOutage) void checkOutage(session.project);
@@ -1861,11 +1886,11 @@ function upAgain(link: Link, error: unknown = null) {
   link.restarting = false;
 }
 
-/** Whether a row takes a message now: its run is up, or starting again,
-    when the message waits for the new run. */
+/** Whether a row takes a message now: its run is up and not being
+    stopped, or starting again, when the message waits for the new run. */
 export function takesMessage(key: string): boolean {
   const link = links.get(key);
-  if (link === undefined) return false;
+  if (link === undefined || isStopping(key)) return false;
   return link.handle !== null || (link.restarting && byKey(key)?.status === "running");
 }
 
@@ -2658,7 +2683,7 @@ function takeDraft(key: string): Unsent {
 
 /** Adds `drafts` to what the row's composer holds, still not sent. */
 function putDraft(key: string, drafts: Unsent[]) {
-  const all = drafts.filter((one) => one.draft !== "" || one.images.length > 0 || one.mentions.length > 0 || one.files.length > 0);
+  const all = drafts.filter((one) => !holdsNothing(one));
   if (all.length === 0) return;
   const link = linkFor(key);
   const files = [...link.files, ...all.flatMap((one) => one.files)];
@@ -2767,6 +2792,7 @@ export function send(
   if (heldHere(session) !== null) return null;
   if (words.trim() === "" && images.length === 0) return null;
   spokeTo(session.token);
+  if (from === null) usedOnScreen(session.token);
   // A message the harness runs as a command goes alone, as typed: nothing
   // joined ahead of it would leave it a command. What waits to go ahead of
   // a message waits on for the next one that is not a command.
@@ -3148,6 +3174,7 @@ export function run(key: string, text: string, offered = false): string | null {
   // The command and its output go into the conversation the agent reads.
   session.engaged = true;
   userWrote(key);
+  usedOnScreen(session.token);
   const done = core()
     .integratedRun(link.handle, id, line, offered)
     .catch((error) => {
@@ -4288,11 +4315,19 @@ export async function undoGoBack(key: string): Promise<string | null> {
 const markOf = (link: Link | undefined, request: string) =>
   link?.conversation.requests.find((known) => known.request === request)?.asked.mark;
 
+/** The user answered what the session waits on, which is use of it as
+    writing in it is. */
+function answeredHere(key: string) {
+  const session = byKey(key);
+  if (session !== null) usedOnScreen(session.token);
+}
+
 /** Answers a permission request with one of the choices it offered. */
 export function answer(key: string, request: string, choice: PermissionChoice, words?: string) {
   const link = links.get(key);
   if (link === undefined || link.handle === null) return;
   const mark = markOf(link, request);
+  answeredHere(key);
   link.conversation.answering(request, true);
   core()
     .integratedAnswer(link.handle, request, choice, words?.trim() ? words.trim() : undefined, mark)
@@ -4307,6 +4342,7 @@ export function openPage(key: string, request: string, page: string) {
   const handle = link?.handle ?? null;
   if (link === undefined || handle === null) return;
   const mark = markOf(link, request);
+  answeredHere(key);
   link.conversation.answering(request, true);
   core()
     .openUrl(page)
@@ -4401,6 +4437,7 @@ export function reply(key: string, request: string, answers: string[][] | null) 
   const link = links.get(key);
   if (link === undefined || link.handle === null) return;
   const mark = markOf(link, request);
+  answeredHere(key);
   link.conversation.answering(request, true);
   core()
     .integratedReply(link.handle, request, answers, mark)
@@ -4741,6 +4778,132 @@ async function stop(session: Session): Promise<void> {
 
 onIntegratedClose(stop);
 
+/** What was not sent when a session was stopped, by its project and
+    conversation, for the row that resumes it. One nothing was said to has
+    no conversation, so its words are kept by its row. */
+const unsentOf = new Map<string, Unsent>();
+/** The prompt its starter gave a started session that was stopped before it
+    took it, by row: it leads what `unsentOf` keeps, and is not the user's
+    to be handed in a new session. */
+const promptOf = new Map<string, string>();
+const unsentKey = (project: string, id: string) => JSON.stringify([project, id]);
+
+/** Takes what the user wrote and the agent never took off a row whose run
+    has stopped: the messages in `waiting` still not taken, in the order
+    they were sent, ahead of what the composer holds. */
+function takeWaiting(session: Session, link: Link, waiting: string[]): Unsent {
+  const { conversation } = link;
+  for (const id of [...waiting].reverse()) {
+    const said = conversation.messages[id];
+    if (said !== undefined && said.state !== "taken") restoreWords(link, said);
+  }
+  for (const id of conversation.order) {
+    const command = conversation.commands[id];
+    if (command?.state === "unsent") appendCommand(link, command);
+  }
+  const before = takeUnsent(session, link, new Error("The session was stopped."));
+  link.draft = [...before, link.draft].filter((words) => words.trim() !== "").join("\n\n");
+  return takeDraft(session.key);
+}
+
+/** Has the core stop the row's run before the row closes. False when the
+    run goes on. What was not sent is kept for the row that resumes the
+    conversation. */
+async function stopFirst(session: Session): Promise<boolean> {
+  const link = links.get(session.key);
+  if (link === undefined) return true;
+  const waitingNow = () => link.conversation.order.filter((id) => {
+    const said = link.conversation.messages[id];
+    return (
+      said !== undefined && senderOf(said) === null && here(said.by) &&
+      (said.state === "sending" || said.state === "sent" || waitsForTurn(said))
+    );
+  });
+  // Read before the stop, whose end settles them, and after it for one
+  // that came in between.
+  const before = waitingNow();
+  const handle = link.handle;
+  if (handle !== null) {
+    closingRuns.set(handle, false);
+    let failed: unknown = null;
+    try {
+      await core().integratedStop(handle);
+    } catch (error) {
+      failed = error;
+    }
+    const ended = closingRuns.get(handle) === true;
+    closingRuns.delete(handle);
+    if (failed !== null && !ended && !runGone(failed)) return false;
+    if (failed === null && !ended) stopped.add(handle);
+    byHandle.delete(handle);
+    link.handle = null;
+  }
+  const both = new Set([...before, ...waitingNow()]);
+  const given = rowStarter(session) !== null && !link.prompted ? session.prompt : null;
+  const unsent = takeWaiting(session, link, link.conversation.order.filter((id) => both.has(id)));
+  if (holdsNothing(unsent)) return true;
+  if (given !== null && !resumable(session)) promptOf.set(session.key, given);
+  unsentOf.set(resumable(session) ? unsentKey(session.project, session.id!) : session.key, unsent);
+  return true;
+}
+
+function holdsNothing(one: Unsent): boolean {
+  return one.draft === "" && one.images.length === 0 && one.mentions.length === 0 && one.files.length === 0;
+}
+
+/** Whether a stopped row nothing was said to left words that were not
+    sent. */
+export function leftUnsent(key: string): boolean {
+  return unsentOf.has(key);
+}
+
+/** Puts them in the composer of the row `to`. */
+export function takeLeftUnsent(from: string, to: string) {
+  const unsent = unsentOf.get(from);
+  if (unsent === undefined) return;
+  unsentOf.delete(from);
+  promptOf.delete(from);
+  putDraft(to, [unsent]);
+}
+
+/** What was left by stopped rows nothing was said to that no line can
+    resume any more, by project, for the next new session there. */
+const forNext = new Map<string, Unsent[]>();
+
+/** Keeps the words such a row left for the next new session the user
+    starts in its project. */
+export function keepForNext(key: string, project: string) {
+  const unsent = unsentOf.get(key);
+  if (unsent === undefined) return;
+  unsentOf.delete(key);
+  const given = promptOf.get(key);
+  promptOf.delete(key);
+  if (given !== undefined && unsent.draft.startsWith(given)) unsent.draft = unsent.draft.slice(given.length).trimStart();
+  if (holdsNothing(unsent)) return;
+  forNext.set(project, [...(forNext.get(project) ?? []), unsent]);
+}
+
+onStartedNew((session) => {
+  // A terminal has no composer to put them in.
+  if (session.kind !== "integrated") return;
+  const kept = forNext.get(session.project);
+  if (kept === undefined) return;
+  forNext.delete(session.project);
+  putDraft(session.key, kept);
+});
+
+onIntegratedStopFirst(stopFirst);
+
+// The row that resumes a stopped conversation has what was being written.
+onResumed((session, id) => {
+  if (session.kind !== "integrated") return;
+  const key = unsentKey(session.project, id);
+  const unsent = unsentOf.get(key);
+  if (unsent === undefined) return;
+  unsentOf.delete(key);
+  putDraft(session.key, [unsent]);
+});
+
 /** The row's agent is stopped and the row kept: its run ends as any run
     does, its end told by the core. */
 function halt(session: Session) {
@@ -4787,6 +4950,9 @@ export function resetIntegrated(time: () => number = Date.now) {
   byHandle.clear();
   kept.clear();
   early.clear();
+  closingRuns.clear();
+  unsentOf.clear();
+  promptOf.clear();
   stopped.clear();
   ending.clear();
   notes.clear();

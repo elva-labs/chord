@@ -183,7 +183,9 @@ doing or waiting for now; each message in it, and each that waits for the
 turn, is said to be the user's or the session's that sent it. A message one
 session sends another shows in that session's thread under the sender's
 name, never as the user's. `stop`
-stops a session and takes it off the caller's list. The [past sessions
+stops a session and takes it off the caller's list. When the stop fails, or
+the session's machine is out of reach, the answer is an error that says so,
+and the session goes on and stays on the list. The [past sessions
 dialog](reference/sessions.md#past-sessions) can still find its transcript.
 A finished session needs no stop. See [when the work is over](#when-the-work-is-over).
 Use `stop` for work that is no longer wanted. A stop
@@ -885,8 +887,9 @@ a line. The cap and the one-level rule apply, and a session whose
 worktree has since been cleaned up, or whose project is no longer open,
 is refused with the reason. A session the orchestrator stopped itself is
 not offered back: the stop said it was done with. The record lives with
-the window's other memory, so a wiped local storage forgets it, which
-only means the orchestrator starts afresh.
+[the window's records](release.md#the-windows-records). If those are lost, it
+comes back from the session store, which marks the sessions that are still
+their starters'.
 
 A session from before there were tokens has its list under its id. When it
 is given a token, the list moves there. What it started is joined to the
@@ -1286,7 +1289,7 @@ the pane looks the same after a restart.
 A session that started sessions has the board for them in a section at
 the foot of its changes pane, under the tree and beside Processes and
 Browser, headed Sessions it started with how many (see
-[layout](reference/layout.md#under-the-tree)): stop one or all, send one a line, take
+[layout](reference/layout.md#under-the-tree)): stop one or all, put away one that is finished, send one a line, take
 back an answer for the project, and clean up the worktrees
 its starts left behind. It is there while the session on
 screen has sessions it started or worktrees they left behind. Each row
@@ -1295,8 +1298,15 @@ written out, cut to what the row holds, and under it its step and round
 where it runs for one, in the words of the run's chip and the rail, the
 project when it is not its starter's, its worktree, what it is doing and
 how long since that changed. The row's own buttons send it a line, typed
-into its terminal or sent as your message to an in-Chord session, or
-stop it, and a click or Enter goes to it. Under the rows, each project you
+into its terminal or sent as your message to an in-Chord session. Stop, or
+Delete on the row, asks under it before stopping it, and a line half written
+to the session stays until you confirm. The row says Stopping until the stop
+is answered. When the stop fails, the row stays and says so. What you had
+written to a stopped session is kept as [closing a
+session](reference/sessions.md#closing-a-session) describes. A row whose
+session is finished has ×, which moves it to Done as in the sessions pane, and
+off the section; Delete does the same there. While a finished session still
+runs, Stop stands beside its ×, unless the column is too narrow for both. A click or Enter on a row goes to its session. Under the rows, each project you
 allowed starts in has a × to remove all answers from the current project
 to that one, across accounts. Clean up counts the worktrees the session's
 own starts left behind. It skips worktrees you or another session made. Stop all
@@ -1312,8 +1322,10 @@ instead, and each row has the dot it has in the sessions pane.
 ![A session on screen with the sessions it started on the rail under it, and the board at the foot of the changes pane with a row for each, its step, what it is doing, and the project it may start in.](orchestrator-board.png)
 
 The sessions it started keep out of the keyboard's way too: Delete on one
-of them in the sessions pane does nothing. Its own × stops it, Delete on its
-row in the section asks first, and Stop all on the board stops every one.
+at work in the sessions pane does nothing, and moves a finished one to
+Done. Stop session in its row's menu stops it, Stop on its row in the
+section asks first, and Stop all on the board stops every one
+listed there.
 
 ## Where the work happens
 

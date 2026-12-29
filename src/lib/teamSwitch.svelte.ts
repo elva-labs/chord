@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { core, type RunState, type Team } from "$lib/core";
 import { holds } from "$lib/runSteps";
 
@@ -40,7 +41,7 @@ export interface TakenUp {
 function read(): Record<string, TakenUp> {
   const out: Record<string, TakenUp> = {};
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = windowStorage.getItem(KEY);
     const kept: unknown = raw === null ? null : JSON.parse(raw);
     if (kept === null || typeof kept !== "object") return out;
     for (const [token, one] of Object.entries(kept as Record<string, unknown>)) {
@@ -65,7 +66,7 @@ function save() {
     .sort(([, a], [, b]) => b.at - a.at)
     .slice(0, MOST);
   try {
-    localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(newest)));
+    windowStorage.setItem(KEY, JSON.stringify(Object.fromEntries(newest)));
   } catch {
     // Non-fatal: what was taken up is known while the window lasts.
   }
@@ -166,7 +167,7 @@ export interface TeamLine {
 function readLines(): Record<string, TeamLine[]> {
   const out: Record<string, TeamLine[]> = {};
   try {
-    const raw = localStorage.getItem(LINES_KEY);
+    const raw = windowStorage.getItem(LINES_KEY);
     const kept: unknown = raw === null ? null : JSON.parse(raw);
     if (kept === null || typeof kept !== "object") return out;
     for (const [token, lines] of Object.entries(kept as Record<string, unknown>)) {
@@ -201,7 +202,7 @@ export function keepTeamLine(token: string, line: TeamLine) {
     .slice(0, MOST);
   teamLines = Object.fromEntries(newest);
   try {
-    localStorage.setItem(LINES_KEY, JSON.stringify(teamLines));
+    windowStorage.setItem(LINES_KEY, JSON.stringify(teamLines));
   } catch {
     // Non-fatal: the line is drawn while the window lasts.
   }
@@ -212,7 +213,7 @@ const OWED_KEY = "chord.teamLineOwed";
 function readOwed(): Record<string, TeamLine> {
   const out: Record<string, TeamLine> = {};
   try {
-    const raw = localStorage.getItem(OWED_KEY);
+    const raw = windowStorage.getItem(OWED_KEY);
     const kept: unknown = raw === null ? null : JSON.parse(raw);
     if (kept === null || typeof kept !== "object") return out;
     for (const [token, line] of Object.entries(kept as Record<string, unknown>)) {
@@ -237,7 +238,7 @@ function saveOwed() {
     .slice(0, MOST);
   owed = Object.fromEntries(newest);
   try {
-    localStorage.setItem(OWED_KEY, JSON.stringify(owed));
+    windowStorage.setItem(OWED_KEY, JSON.stringify(owed));
   } catch {
     // Non-fatal: the line is kept while the window lasts.
   }

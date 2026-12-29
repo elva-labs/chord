@@ -38,6 +38,7 @@
  * per piece of work, up to the most the review sends the work back.
  */
 
+import { recordsUnread, windowStorage } from "$lib/windowStorage";
 import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 import { resolveChoices, sharesLogin, loginCount, loginLabel, savedLogin } from "$lib/logins.svelte";
 import {
@@ -87,6 +88,7 @@ import {
 import { decided, dueToResume } from "$lib/reopen.svelte";
 import { waitingFor } from "$lib/terminalWork.svelte";
 import { startup } from "$lib/startup.svelte";
+import { offFor } from "$lib/reconnect.svelte";
 import { seenOf } from "$lib/runs.svelte";
 import { holds as gateHolds } from "$lib/runSteps";
 import { HOLD } from "$lib/hold";
@@ -99,7 +101,7 @@ import {
   rowStarter,
   lastActive,
   close,
-  stopAndClose,
+  stopSession as stopRow,
   accountSettled,
   create,
   disown,
@@ -120,6 +122,12 @@ import {
   onDirected,
   onStartedHistory,
   localStarts,
+  localLinks,
+  isDetached,
+  isDetachedIn,
+  pastStarter,
+  sessionStoreRead,
+  standAlone,
   rememberStart,
   onForgotten,
   onMoved,
@@ -159,6 +167,7 @@ import {
   effortRunsAt,
   effortScale,
   handleOf,
+  keepForNext,
   runIdOf,
   waitsOn,
   linkOf,
@@ -348,20 +357,27 @@ export async function typeLine(
 /** Stops a session another session started, and files it away: it was
     never the user's own to come back to, and a row for every piece of
     work an orchestrator finished would bury the ones that are. The caller
-    is done with it, so it is not offered back to resume either. */
-export function stopStarted(key: string): void {
+    is done with it, so it is not offered back to resume either. False when
+    it did not stop: it goes on, and stays on its starter's list. */
+export async function stopStarted(key: string): Promise<boolean> {
   const session = byKey(key);
-  if (session === null) return;
+  if (session === null) return true;
+  // A machine out of reach cannot be asked.
+  if (isLive(session) && offFor(session.project) !== null) return false;
   const { project, id } = session;
   const owner = startedFor(key);
   // What the caller's reports said of it keeps its name.
   keepName(session);
-  stopAndClose(key);
+  if (!(await stopRow(key))) return false;
+  // Words the user wrote to one nothing was said to go to their next new
+  // session in the project, since no row resumes it.
+  keepForNext(key, project);
   // Stopped for good, it does not go on from its notes.
   forgetNotes([{ project, token: session.token }]);
-  if (id === null) return;
+  if (id === null) return true;
   if (owner === null) disown(project, id);
   else forget(owner, project, id);
+  return true;
 }
 
 /**
@@ -878,6 +894,8 @@ export interface Run {
 }
 
 const STARTED_KEY = "chord.started";
+/** The ids of the sessions still to come back to lists that were lost. */
+const AWAITED_KEY = "chord.startedAwaited";
 const RUNS_KEY = "chord.runs";
 const CARRIED_KEY = "chord.carried";
 const TREES_KEY = "chord.trees";
@@ -970,7 +988,7 @@ export function loadStarted() {
 
 function loadTrees() {
   try {
-    const raw = localStorage.getItem(TREES_KEY);
+    const raw = windowStorage.getItem(TREES_KEY);
     if (raw === null) return;
     const stored: unknown = JSON.parse(raw);
     if (!isRecord(stored)) return;
@@ -1001,7 +1019,7 @@ function saveTrees() {
       caller,
       list.map((tree) => ({ ...tree, path: pathOn(tree.path) })),
     ]);
-    localStorage.setItem(TREES_KEY, JSON.stringify(Object.fromEntries(stored)));
+    windowStorage.setItem(TREES_KEY, JSON.stringify(Object.fromEntries(stored)));
   } catch {
     // Non-fatal: the trees stay where they are, and no board offers them.
   }
@@ -1048,8 +1066,13 @@ export function treeRemoved(project: string, path: string) {
 }
 
 function loadStartedList() {
+  linksTaken = false;
+  awaited.clear();
   try {
-    const raw = localStorage.getItem(STARTED_KEY);
+    const raw = windowStorage.getItem(STARTED_KEY);
+    listsLost = raw === null;
+    const waiting: unknown = JSON.parse(windowStorage.getItem(AWAITED_KEY) ?? "[]");
+    if (Array.isArray(waiting)) for (const id of waiting) if (typeof id === "string") awaited.add(id);
     if (raw === null) return;
     const stored: unknown = JSON.parse(raw);
     if (typeof stored !== "object" || stored === null) return;
@@ -1069,9 +1092,129 @@ function loadStartedList() {
   }
 }
 
+/** Whether the lists were gone at this start, and whether the session
+    store's word on them has been taken. */
+let listsLost = false;
+let linksTaken = false;
+/** The sessions whose links the session store has and the lists lost, each
+    until its row or its project's history says where it ran. */
+const awaited = new SvelteSet<string>();
+
+function saveAwaited() {
+  try {
+    if (awaited.size === 0) windowStorage.removeItem(AWAITED_KEY);
+    else windowStorage.setItem(AWAITED_KEY, JSON.stringify([...awaited]));
+  } catch {
+    // Non-fatal: the ones still waited for are not brought back.
+  }
+}
+
+/** Takes the session store's word on the lists, once, as the store is first
+    read. A session it says was let go of or taken up leaves the lists, which
+    may be older. Lists that are gone are filled from the links it has. A
+    start it has no mark for is from a version that kept none, and is never
+    linked again: nothing tells it from one the user took up. A run that
+    could not read the lists leaves them and the marks as they are. */
+function takeLinks() {
+  if (linksTaken || !sessionStoreRead() || recordsUnread()) return;
+  linksTaken = true;
+  const links = localLinks();
+  dropFromLists((entry) =>
+    hostOf(entry.project) === null && (links.get(entry.id) === false || isDetachedIn(entry.project, entry.id)));
+  if (!listsLost) return;
+  const starts = localStarts();
+  for (const [id, linked] of links) if (linked && starts.get(id)) awaited.add(id);
+  if (awaited.size > 0) saveAwaited();
+}
+
+function dropFromLists(gone: (entry: Started) => boolean) {
+  let changed = false;
+  for (const [caller, list] of Object.entries(conductor.started)) {
+    const kept = list.filter((entry) => !gone(entry));
+    if (kept.length === list.length) continue;
+    changed = true;
+    if (kept.length === 0) delete conductor.started[caller];
+    else conductor.started[caller] = kept;
+  }
+  if (changed) saveStarted();
+}
+
+/** Puts the awaited sessions back on their starters' lists, each once its
+    open row or its project's history says where it ran. */
+function bringBackLinked() {
+  if (awaited.size === 0) return;
+  const rows = new Map(sessions.all.map((row) => [row.id, row]));
+  const histories = new Map<string, Map<string, (typeof sessions.history)[string][number]>>();
+  const back: { owner: string; entry: Started; at: number }[] = [];
+  const settled: string[] = [];
+  const starts = localStarts();
+  for (const id of awaited) {
+    const project = sessions.tokens[id]?.project;
+    const row = rows.get(id);
+    const history = project === undefined ? undefined : sessions.history[project];
+    if (project !== undefined && row === undefined && history === undefined) continue;
+    settled.push(id);
+    const owner = starts.get(id);
+    if (project === undefined || hostOf(project) !== null || !owner || owners.has(id) || isDetachedIn(project, id)) continue;
+    if (history !== undefined && !histories.has(project))
+      histories.set(project, new Map(history.map((entry) => [entry.id, entry])));
+    const past = histories.get(project)?.get(id);
+    const ran = row ?? past;
+    if (ran === undefined) continue;
+    const folder = row === undefined ? (past?.cwd ?? null) : row.startIn;
+    back.push({
+      owner,
+      at: past?.modified ?? Number.MAX_SAFE_INTEGER,
+      entry: {
+        id,
+        project,
+        worktree: folder === project ? null : folder,
+        agent: ran.agent,
+        name: sessions.names[id] ?? null,
+        account: ran.account ?? null,
+        ...(row === undefined ? { left: "done" as const } : {}),
+      },
+    });
+  }
+  if (settled.length === 0) return;
+  untrack(() => {
+    // The latest are last, and what a list has is later than what it lost.
+    back.sort((a, b) => a.at - b.at);
+    const lists = new Map<string, Started[]>();
+    for (const { owner, entry } of back) {
+      const list = lists.get(owner);
+      if (list === undefined) lists.set(owner, [entry]);
+      else list.push(entry);
+    }
+    for (const [owner, entries] of lists) conductor.started[owner] = [...entries, ...(conductor.started[owner] ?? [])];
+    for (const id of settled) awaited.delete(id);
+    if (lists.size > 0) saveStarted();
+    saveAwaited();
+  });
+}
+
+/** Marks each open row of a started conversation with no link to a starter
+    as the user's own, which the session store keeps after the row closes.
+    One on another machine leaves the lists by the mark its row left.
+    A run that could not read the lists cannot tell which those are. */
+function standAloneUnlinked() {
+  if (recordsUnread()) return;
+  dropFromLists((entry) => hostOf(entry.project) !== null && isDetachedIn(entry.project, entry.id));
+  const own = sessions.all.filter((row) => {
+    if (row.id === null || hostOf(row.project) !== null || rowStarter(row) !== null) return false;
+    return isDetached(row) ? row.detached !== true || owners.has(row.id) : pastStarter(row.project, row.id) !== null;
+  });
+  if (own.length === 0) return;
+  untrack(() => {
+    for (const row of own) standAlone(row);
+    const ids = new Set(own.map((row) => row.id));
+    dropFromLists((entry) => hostOf(entry.project) === null && ids.has(entry.id));
+  });
+}
+
 function loadRuns() {
   try {
-    const raw = localStorage.getItem(RUNS_KEY);
+    const raw = windowStorage.getItem(RUNS_KEY);
     if (raw === null) return;
     const stored: unknown = JSON.parse(raw);
     if (typeof stored !== "object" || stored === null) return;
@@ -1147,7 +1290,7 @@ function saveStarted() {
       caller,
       list.map((entry) => ({ ...entry, worktree: entry.worktree === null ? null : pathOn(entry.worktree) })),
     ]);
-    localStorage.setItem(STARTED_KEY, JSON.stringify(Object.fromEntries(stored)));
+    windowStorage.setItem(STARTED_KEY, JSON.stringify(Object.fromEntries(stored)));
   } catch {
     // Non-fatal: what was started does not survive a restart.
   }
@@ -1167,7 +1310,7 @@ function remember(caller: string, entry: Started) {
 
 function saveRuns() {
   try {
-    localStorage.setItem(RUNS_KEY, JSON.stringify(conductor.runs));
+    windowStorage.setItem(RUNS_KEY, JSON.stringify(conductor.runs));
   } catch {
     // Non-fatal: the places and rounds start afresh after a restart.
   }
@@ -1439,7 +1582,7 @@ export function carryOver(open: WasOpen[]) {
     }
   }
   try {
-    localStorage.setItem(CARRIED_KEY, JSON.stringify([...looked]));
+    windowStorage.setItem(CARRIED_KEY, JSON.stringify([...looked]));
   } catch {
     // Non-fatal: the folders are looked at again at the next start.
   }
@@ -1451,7 +1594,7 @@ export function carryOver(open: WasOpen[]) {
 /** The folders the carry-over has looked at. */
 function lookedAt(): Set<string> {
   try {
-    const raw = localStorage.getItem(CARRIED_KEY);
+    const raw = windowStorage.getItem(CARRIED_KEY);
     const stored: unknown = raw === null ? [] : JSON.parse(raw);
     return new Set(Array.isArray(stored) ? stored.filter((folder) => typeof folder === "string") : []);
   } catch {
@@ -1653,7 +1796,7 @@ function saveLater() {
         ...$state.snapshot(one),
         ...(one.outcome === null ? { asking: onUser.has(one.call) } : {}),
       }));
-    localStorage.setItem(LATER_KEY, JSON.stringify(kept));
+    windowStorage.setItem(LATER_KEY, JSON.stringify(kept));
   } catch {
     // Non-fatal: a window that comes back does not know of them.
   }
@@ -1664,7 +1807,7 @@ function saveLater() {
     not, that the window went first. A record that does not read is none. */
 function loadLater() {
   try {
-    const raw = localStorage.getItem(LATER_KEY);
+    const raw = windowStorage.getItem(LATER_KEY);
     if (raw === null) return;
     const stored: unknown = JSON.parse(raw);
     if (!isRecord(stored)) return;
@@ -2548,6 +2691,13 @@ export function watchStops(): () => void {
     $effect(forgetWoken);
     $effect(withdrawGone);
     $effect(planPutAways);
+    $effect(() => {
+      if (!sessionStoreRead()) return;
+      untrack(takeLinks);
+      if (!startup.settled) return;
+      bringBackLinked();
+      standAloneUnlinked();
+    });
     $effect(() => {
       if (!startup.settled) return;
       let stopped = false;
@@ -4729,7 +4879,8 @@ async function stopSession(request: Placed): Promise<Answered> {
     );
   }
   if (!mine(request, session)) return notMine(id);
-  stopStarted(session.key);
+  if (!(await stopStarted(session.key)))
+    return refused(`Session ${id} did not stop. It goes on as it was, and is still on your list.`);
   return said(`Stopped session ${id}. It is off your list now, and not offered to resume.`);
 }
 
@@ -5365,12 +5516,15 @@ function quotedLine(note: string | null): string | null {
 }
 
 /** The row's own link, else the caller remembered for this conversation
-    on the machine that runs it. The caller itself may be elsewhere. */
+    on the machine that runs it. The caller itself may be elsewhere. The
+    pane, the counts and the session tools all go by this for a session
+    whose starter is in this window. */
 export function startedFor(key: string | null): string | null {
   if (key === null) return null;
+  const row = byKey(key);
+  if (row !== null && isDetached(row)) return null;
   const direct = conductor.startedBy[key];
   if (direct !== undefined) return direct;
-  const row = byKey(key);
   if (!row?.id) return null;
   const known = owners.get(row.id);
   return known && hostOf(known.entry.project) === hostOf(row.project) ? known.owner : null;
@@ -5396,6 +5550,18 @@ export function desktopStarters(): Record<string, string> {
       starts.set(id, sharedStarter(owner));
   }
   return Object.fromEntries(starts);
+}
+
+/** Of the local desktop's starts, which are still their starters': false
+    for one that was stopped, let go of or taken up by the user. The session
+    store keeps this beside the starts, where it outlives the lists. */
+export function desktopLinks(starts = desktopStarters()): Record<string, boolean> {
+  untrack(takeLinks);
+  const unread = recordsUnread();
+  const links = localLinks();
+  return Object.fromEntries(Object.keys(starts).map((id) => [
+    id, owners.has(id) || awaited.has(id) || (unread && links.get(id) === true),
+  ]));
 }
 
 /** A fresh run may have left no transcript. Its earlier conversations
@@ -5584,9 +5750,9 @@ export function startedBy(sessionId: string): Session[] {
   );
 }
 
-/** Closes every session a session started. */
-export function stopAll(sessionId: string) {
-  for (const session of startedBy(sessionId)) stopStarted(session.key);
+/** Stops every session a session started. */
+export async function stopAll(sessionId: string): Promise<void> {
+  await Promise.all(startedBy(sessionId).map((session) => stopStarted(session.key)));
 }
 
 /**
@@ -6331,6 +6497,8 @@ export function resetConductor() {
   for (const key of Object.keys(conductor.startedBy))
     delete conductor.startedBy[key];
   conductor.started = {};
+  awaited.clear();
+  listsLost = linksTaken = false;
   conductor.trees = {};
   conductor.places = {};
   conductor.runs = {};

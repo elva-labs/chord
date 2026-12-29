@@ -155,6 +155,10 @@ pub trait Local: Send + Sync {
     /// The settings as they are: the defaults, not stored, when there is
     /// no file, and unreadable when the file cannot be read.
     fn read(&self) -> settings::Stored;
+    /// Whether the settings are only what a new install wrote by itself.
+    fn untouched(&self) -> bool {
+        false
+    }
     /// Lays a change made from the settings as they are over them, with no
     /// other change between, telling the change whether they are the
     /// file's; see [`settings::Store::update`].
@@ -204,6 +208,10 @@ impl Local for settings::Store {
     }
     fn read(&self) -> settings::Stored {
         self.load()
+    }
+
+    fn untouched(&self) -> bool {
+        self.untouched()
     }
 
     fn update(

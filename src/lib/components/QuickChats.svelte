@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { windowStorage } from "$lib/windowStorage";
   import { accountOf, accountLabel } from "$lib/accounts.svelte";
   import { chordFor, describe, keys as keySettings } from "$lib/keys.svelte";
   import { installed } from "$lib/harness.svelte";
@@ -38,7 +39,7 @@
   let height = $state(520);
   let askingHeight = $state(0);
   function saveGeometry() {
-    try { localStorage.setItem("chord.quickChatGeometry", JSON.stringify({ left, bottom: movedBottom, width, height, moved })); }
+    try { windowStorage.setItem("chord.quickChatGeometry", JSON.stringify({ left, bottom: movedBottom, width, height, moved })); }
     catch { /* Geometry remains for this window. */ }
   }
   function capturePointer(e: PointerEvent, move: (event: PointerEvent) => boolean, target = e.currentTarget as HTMLElement) {
@@ -143,7 +144,7 @@
   }
   onMount(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem("chord.quickChatGeometry") ?? "null");
+      const saved = JSON.parse(windowStorage.getItem("chord.quickChatGeometry") ?? "null");
       if (saved && [saved.left, saved.bottom, saved.width, saved.height].every(Number.isFinite)) {
         left = Math.max(8, saved.left); movedBottom = Math.max(8, saved.bottom);
         width = Math.max(340, saved.width); height = Math.max(360, saved.height); moved = saved.moved === true;
@@ -334,7 +335,7 @@
       </button>
       <button class="head-action" data-testid="quick-chat-new" aria-label="New chat" title="New chat" onclick={fresh}><Icon name="plus" size={14}/></button>
       {#if !list}<button class="head-action" aria-label="Open in the middle" title="Open in the middle" onclick={middle}><Icon name="expand" size={14}/></button>{/if}
-      <button class="head-action" aria-label="Put away" title="Put away" onclick={close}><Icon name="x" size={14}/></button>
+      <button class="head-action" aria-label="Close" title="Close" onclick={close}><Icon name="x" size={14}/></button>
     </header>
     {#if list}
       <div class="history">

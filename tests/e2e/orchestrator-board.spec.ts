@@ -517,11 +517,186 @@ test.describe("the board for any session", () => {
     // The keyboard is back on the tree, whose cursor walks the section.
     await expect(page.getByTestId("file-tree")).toBeFocused();
 
-    // × on the first row stops that one, and the other stays.
+    // Stop on the first row asks, then stops that one, and the other stays.
     await boardRow(page, "Fix the cache").hover();
     await boardRow(page, "Fix the cache").getByTestId("board-stop").click();
+    await page.getByTestId("board-stop-ask-confirm").click();
     await expect(boardRows(page)).toHaveCount(1);
     await expect(boardRows(page).first()).toContainText("Bump the client");
+  });
+
+  test("has no × at work: Stop asks first, and × on one that ended moves it to Done", async ({ page }) => {
+    const killed = () => page.evaluate(() => (window as unknown as { __killed?: string[] }).__killed ?? []);
+    await begin(page);
+    await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
+    await startOne(page, { prompt: "Bump the client", name: "Bump the client" });
+    await event(page, "session-2", "prompt");
+    await toBoard(page);
+    const row = boardRow(page, "Fix the cache");
+    await row.hover();
+    await expect(row.getByRole("button", { name: /×/ })).toHaveCount(0);
+    await expect(row.getByTestId("board-done")).toHaveCount(0);
+    await expect(row.getByTestId("board-stop")).toHaveText("Stop");
+    await row.getByTestId("board-stop").click();
+    await expect(row.getByTestId("board-stop-ask")).toContainText("Stop “Fix the cache”?");
+    expect(await killed()).toEqual([]);
+    await page.getByTestId("board-stop-ask-cancel").click();
+    await expect(boardRows(page)).toHaveCount(2);
+    expect(await killed()).toEqual([]);
+
+    await page.evaluate(() => (window as unknown as { __endPty: (event: unknown) => void }).__endPty({ id: "pty-2", code: 0 }));
+    await expect(row.getByTestId("board-stop")).toHaveCount(0);
+    await row.hover();
+    await row.getByTestId("board-done").click();
+    await expect(boardRows(page)).toHaveCount(1);
+    await expect(page.getByTestId("finished-fold")).toHaveText("Done · 1");
+    expect(await killed()).toEqual([]);
+  });
+
+  /** A starter with an in-Chord session it started for each name, with half
+      a thought in its composer. */
+  async function halfThoughts(page: Page, names: string[]) {
+    calls = 0;
+    await installFakeCore(page, {
+      settings: { agentsOn: false, integrated: ["claude-code"] },
+      transcripts: names.map((title, at) => ({ id: `integrated-session-${at + 2}`, title, modified: Math.floor(Date.now() / 1000), size: 100 })),
+    });
+    await page.goto("/");
+    await page.getByTestId("start-agent").click();
+    await startNew(page);
+    await expect(activeComposer(page)).toBeEnabled();
+    for (const [at, name] of names.entries()) {
+      await page.evaluate(
+        ({ project, name, id }) =>
+          (window as unknown as { __conductRequest: (call: unknown) => void }).__conductRequest({
+            id, tool: "start", arguments: { project, prompt: name, name }, cwd: project, session: "integrated-session-1",
+          }),
+        { project: PROJECT, name, id: `h-${at}` },
+      );
+      await expect.poll(() => answerTo(page, `h-${at}`)).not.toBeNull();
+      await page.getByTestId("started-session").filter({ hasText: name }).click();
+      await activeComposer(page).fill(`half a thought for ${name}`);
+    }
+    await toBoard(page);
+    await expect(boardRows(page)).toHaveCount(names.length);
+  }
+
+  const activeComposer = (page: Page) => page.locator("[data-testid='conversation'].active").getByTestId("composer-input");
+
+  /** Has each stop fail, or wait for `__letStop`. */
+  const stops = (page: Page, how: "fail" | "wait") =>
+    page.evaluate((how) => {
+      type Stop = (id: string) => unknown;
+      const win = window as unknown as { __integrated: { stop: Stop }; __stop?: Stop; __letStop: () => void };
+      const stop = (win.__stop ??= win.__integrated.stop.bind(win.__integrated));
+      const held = new Promise<void>((done) => (win.__letStop = done));
+      win.__integrated.stop = async (id: string) => {
+        if (how === "fail") throw "the machine did not answer";
+        await held;
+        return stop(id);
+      };
+    }, how);
+
+  test("Stop, Stop all and the starter's own stop keep what was typed to a session", async ({ page }) => {
+    const names = ["Fix the cache", "Bump the client", "Write the docs"];
+    await halfThoughts(page, names);
+    await boardRow(page, names[0]).hover();
+    await boardRow(page, names[0]).getByTestId("board-stop").click();
+    await page.getByTestId("board-stop-ask-confirm").click();
+    await expect(boardRows(page)).toHaveCount(2);
+
+    await page.evaluate(
+      ({ project }) =>
+        (window as unknown as { __conductRequest: (call: unknown) => void }).__conductRequest({
+          id: "own-stop", tool: "stop", arguments: { session: "integrated-session-3" }, cwd: project, session: "integrated-session-1",
+        }),
+      { project: PROJECT },
+    );
+    await expect(boardRows(page)).toHaveCount(1);
+
+    await page.getByTestId("board-stop-all").click();
+    await page.getByTestId("board-stop-all-ask-confirm").click();
+    await expect(section(page)).toHaveCount(0);
+    // The section goes with its rows, and the keyboard stays in the pane.
+    await expect(page.getByTestId("file-tree")).toBeFocused();
+
+    for (const name of names) {
+      await page.getByTestId("project-more").first().click();
+      await page.getByTestId("project-menu-past").click();
+      await page.getByTestId("resume-filter").fill(name);
+      await page.getByTestId("resume-row").filter({ hasText: name }).click();
+      await expect(activeComposer(page)).toHaveValue(`half a thought for ${name}`);
+    }
+  });
+
+  test("a stop that fails leaves the row, which says so, and it says Stopping meanwhile", async ({ page }) => {
+    await halfThoughts(page, ["Fix the cache", "Bump the client"]);
+    await stops(page, "fail");
+    const row = boardRow(page, "Fix the cache");
+    await row.hover();
+    await row.getByTestId("board-stop").click();
+    await page.getByTestId("board-stop-ask-confirm").click();
+    await expect(row.getByRole("alert")).toHaveText("It did not stop. It goes on as it was.");
+    await expect(boardRows(page)).toHaveCount(2);
+    await expect(page.getByTestId("started-session")).toHaveCount(2);
+
+    await stops(page, "wait");
+    await row.hover();
+    await row.getByTestId("board-stop").click();
+    await page.getByTestId("board-stop-ask-confirm").click();
+    await expect(row.getByRole("alert")).toHaveCount(0);
+    await expect(row.getByTestId("board-detail")).toContainText("Stopping");
+    await expect(row.getByTestId("board-stop")).toHaveCount(0);
+    await expect(row.getByTestId("board-send")).toBeDisabled();
+    await expect(page.locator(SESSIONS).getByTestId("session-stopping")).toHaveText("Stopping");
+    await page.evaluate(() => (window as unknown as { __letStop: () => void }).__letStop());
+    await expect(boardRows(page)).toHaveCount(1);
+  });
+
+  test("keeps a line half written to a session until its stop is confirmed", async ({ page }) => {
+    await begin(page);
+    await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
+    await event(page, "session-2", "prompt");
+    await toBoard(page);
+    const row = boardRow(page, "Fix the cache");
+    const field = row.getByTestId("board-send-field");
+    await row.hover();
+    await row.getByTestId("board-send").click();
+    await field.fill("run the unit");
+    await row.getByTestId("board-stop").click();
+    await page.getByTestId("board-stop-ask-cancel").click();
+    await expect(field).toHaveValue("run the unit");
+    await expect(field).toBeFocused();
+    await page.getByTestId("board-stop-all").click();
+    await page.getByTestId("board-stop-all-ask-cancel").click();
+    await expect(field).toHaveValue("run the unit");
+    await row.getByTestId("board-stop").click();
+    await page.getByTestId("board-stop-ask-confirm").click();
+    await expect(field).toHaveCount(0);
+  });
+
+  test("a finished session still running has × beside Stop, and × alone where both do not fit", async ({ page }) => {
+    await begin(page);
+    await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache" });
+    await event(page, "session-2", "prompt");
+    await toBoard(page);
+    const row = boardRow(page, "Fix the cache");
+    await row.hover();
+    await expect(row.getByTestId("board-done")).toHaveCount(0);
+    await event(page, "session-2", "stop");
+    await expect(row.getByTestId("board-done")).toBeVisible();
+    await expect(row.getByTestId("board-stop")).toBeVisible();
+    // Beside both there is still room for the name.
+    const name = (await row.getByTestId("board-name").boundingBox())!;
+    expect((await row.getByTestId("board-send").boundingBox())!.x - name.x).toBeGreaterThan(40);
+
+    // How narrow the column gets depends on who draws the window's buttons.
+    await page.getByTestId("board-section").evaluate((node) => (node.style.width = "210px"));
+    await row.hover();
+    await expect(row.getByTestId("board-stop")).toBeHidden();
+    await row.getByTestId("board-done").click();
+    await expect(page.getByTestId("finished-fold")).toHaveText("Done · 1");
+    expect(await page.evaluate(() => (window as unknown as { __killed?: string[] }).__killed ?? [])).toEqual([]);
   });
 
   test("sends an integrated session the line as your message", async ({ page }) => {
@@ -657,6 +832,7 @@ test.describe("the board for any session", () => {
     await toBoard(page);
     await boardRow(page, "Fix the cache").hover();
     await boardRow(page, "Fix the cache").getByTestId("board-stop").click();
+    await page.getByTestId("board-stop-ask-confirm").click();
     await expect(page.getByTestId("board-trees")).toContainText("1 worktree left behind");
     await expect(page.getByTestId("board-clean")).toBeEnabled();
 
@@ -684,6 +860,7 @@ test.describe("the board for any session", () => {
     await toBoard(page);
     await boardRow(page, "Old fix").hover();
     await boardRow(page, "Old fix").getByTestId("board-stop").click();
+    await page.getByTestId("board-stop-ask-confirm").click();
     await expect(page.getByTestId("board-trees")).toContainText("1 worktree left behind");
     const tree = page.getByTestId("file-tree");
     await tree.focus();

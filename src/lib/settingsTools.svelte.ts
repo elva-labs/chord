@@ -353,7 +353,7 @@ export function describeSettings(): string {
     `interfaceFont: ${theme.sans} (one of ${names(INTERFACE_FONTS)})`,
     `keyPreset: ${keys.preset} (one of ${Object.keys(PRESETS).join(", ")}; custom once a shortcut differs from both)`,
     "",
-    "keys, by action: the shortcut, then what the action does. The platform modifier, Cmd on macOS and Ctrl elsewhere, is part of every shortcut and is not written. c and r without shift stay with the agent. A shortcut of two steps is written with a space between them, its first step naming its modifier, such as ctrl+x s. The second step holds the modifier only when it is written on it too, and on macOS a first step may hold Ctrl in place of Cmd.",
+    "keys, by action: the shortcut, then what the action does. The platform modifier, Cmd on macOS and Ctrl elsewhere, is part of every shortcut and is not written. c and r without shift stay with the agent. A shortcut of two steps is written with a space between them, its first step naming its modifier, such as ctrl+x s. The second step holds the modifier only when it is written on it too, and on macOS a first step may hold Ctrl in place of Cmd. No two actions may have the same shortcut but session.new and file.untitled: on one shortcut, it is the first beside the agent and the second in the editor.",
     ...ACTIONS.map(
       ({ key, label }) => `  ${key}: ${chordText(keys.bindings[key])}  (${label})`,
     ),

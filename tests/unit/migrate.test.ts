@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { migrateStorage } from "$lib/migrate";
 
 const ON_CHORD = async () => "/home/ada/.chord/orchestrator";
@@ -68,6 +68,28 @@ describe("the window's storage under the earlier name", () => {
     expect(JSON.parse(localStorage.getItem("chord.open")!)).toEqual(["/home/ada/.chord/orchestrator"]);
     expect(localStorage.getItem("chord.orchestratorFolder")).toBe("/home/ada/.chord/orchestrator");
     expect(storedUnder("workbench.")).toEqual([]);
+  });
+
+  it.each([true, false])("starts with a storage too full for two copies of a key (moved: %s)", async (moved) => {
+    localStorage.clear();
+    const names = "x".repeat(500);
+    localStorage.setItem("workbench.names", names);
+    localStorage.setItem("workbench.theme", "dark");
+    const set = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, text: string) {
+      const others = Object.keys(this).filter((one) => one !== key);
+      if (others.reduce((sum, one) => sum + one.length + this.getItem(one)!.length, key.length + text.length) > 600)
+        throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      set.call(this, key, text);
+    });
+    try {
+      await migrateStorage(localStorage, moved ? ON_CHORD : ON_OLD);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(localStorage.getItem("chord.theme")).toBe("dark");
+    expect(localStorage.getItem(moved ? "chord.names" : "workbench.names")).toBe(names);
+    expect(localStorage.getItem(moved ? "workbench.names" : "chord.names")).toBeNull();
   });
 
   it("keeps the old keys when the core cannot say where it is", async () => {
