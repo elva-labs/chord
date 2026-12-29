@@ -3513,7 +3513,7 @@ impl Driver for Stream {
     /// message, with no turn of its own; one the agent offered asks the
     /// agent for a turn, after any that runs, with a caveat that says to go
     /// on from it.
-    fn ran(&mut self, command: &str, ran: &Ran) -> Result<String, String> {
+    fn ran(&mut self, command: &str, ran: &Ran) -> Result<Option<String>, String> {
         let caveat = if ran.offered {
             OFFERED_CAVEAT
         } else {
@@ -3542,7 +3542,7 @@ impl Driver for Stream {
             self.quiet.insert(command.to_string());
             line["shouldQuery"] = json!(false);
         }
-        Ok(line.to_string())
+        Ok(Some(line.to_string()))
     }
 
     fn recording(&self) -> bool {
@@ -4078,6 +4078,7 @@ mod tests {
                     offered: false,
                 },
             )
+            .unwrap()
             .unwrap();
         serde_json::from_str(&line).unwrap()
     }
@@ -4135,6 +4136,7 @@ mod tests {
                     offered: true,
                 },
             )
+            .unwrap()
             .unwrap();
         serde_json::from_str(&line).unwrap()
     }
@@ -4213,6 +4215,7 @@ mod tests {
                     offered: false,
                 },
             )
+            .unwrap()
             .unwrap();
         let line: Value = serde_json::from_str(&line).unwrap();
         assert!(line["message"]["content"].as_str().unwrap().contains(

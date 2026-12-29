@@ -1867,7 +1867,7 @@ impl Reader {
             items: self.items,
             cut: false,
         };
-        keep_within(&mut history);
+        history.keep_within();
         history
     }
 }
@@ -2035,54 +2035,6 @@ fn unescape(text: &str) -> String {
     text.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&amp;", "&")
-}
-
-/// Leaves out the first turns of a history longer than it may hold, so
-/// that what is left starts where a turn does. The last turn is kept
-/// whatever its size, each of its items being cut down already.
-pub(crate) fn keep_within(history: &mut History) {
-    // How much the items before each one take.
-    let mut before = Vec::with_capacity(history.items.len() + 1);
-    let mut total = 0;
-    for said in &history.items {
-        before.push(total);
-        total += said.size();
-    }
-    if total <= History::KEEP {
-        return;
-    }
-    // Where a turn starts: at the message it answers, or at its start.
-    let starts: Vec<usize> = history
-        .items
-        .iter()
-        .enumerate()
-        .filter(|(_, said)| matches!(said.event, Event::TurnStarted { .. }))
-        .map(|(at, _)| {
-            let message = at > 0
-                && matches!(
-                    history.items[at - 1].event,
-                    Event::Message {
-                        state: MessageState::Sent,
-                        ..
-                    }
-                );
-            if message {
-                at - 1
-            } else {
-                at
-            }
-        })
-        .collect();
-    let from = starts
-        .iter()
-        .copied()
-        .find(|&start| total - before[start] <= History::KEEP)
-        .or_else(|| starts.last().copied())
-        .unwrap_or(0);
-    if from > 0 {
-        history.items.drain(..from);
-        history.cut = true;
-    }
 }
 
 /// When the file was last written, in milliseconds since the epoch.

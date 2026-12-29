@@ -99,6 +99,7 @@ export async function holdOn(
   cancelled: () => boolean,
   takesMessages = false,
   takesNotes?: boolean,
+  takesCommandResults = false,
 ): Promise<string | undefined> {
   sources[token] = {
     host,
@@ -117,7 +118,7 @@ export async function holdOn(
     let result;
     try {
       result = await core().sessionHold(host, { ...named(token, source), now: source.now,
-        reportsFailure: true, takesNotes: target === undefined ? switches.notes : takesNotes });
+        reportsFailure: true, takesCommandResults: target === undefined || takesCommandResults, takesNotes: target === undefined ? switches.notes : takesNotes });
     } catch (error) {
       // A lost poll can be retried under the same claim.
       const errors = uploading ? ++uploadErrors : ++failed;

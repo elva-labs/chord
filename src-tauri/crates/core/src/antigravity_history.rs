@@ -36,7 +36,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use crate::claude_history::{
-    keep_within, last_exchanges, lines, millis, Quoted, Span, Standing, HEAD_KEEP, TAIL_KEEP,
+    last_exchanges, lines, millis, Quoted, Span, Standing, HEAD_KEEP, TAIL_KEEP,
 };
 use crate::integrated::{Event, History, MessageState, NoticeLevel, Outcome, Said, ToolKind};
 
@@ -328,7 +328,7 @@ impl Reader {
         self.items.push(Said {
             at: self.at,
             model: None,
-            event: History::kept(event),
+            event: crate::acp::commands::keep(event),
         });
     }
 
@@ -532,29 +532,23 @@ impl Reader {
         if self.cut.is_empty() {
             return;
         }
-        let mut whole: HashMap<(u64, String, String), String> = HashMap::new();
-        lines(full, None, |line| {
-            let Ok(step) = serde_json::from_slice::<Value>(line) else {
-                return;
-            };
-            let (Some(index), Some(kind)) = (step["step_index"].as_u64(), step["type"].as_str())
-            else {
-                return;
-            };
-            let created_at = step["created_at"].as_str().unwrap_or_default();
-            if self.cut.iter().any(|(cut, cut_kind, cut_at, _)| {
-                *cut == index && cut_kind == kind && cut_at == created_at
-            }) {
-                if let Some(content) = step["content"].as_str() {
-                    whole.insert(
-                        (index, kind.to_string(), created_at.to_string()),
-                        content.to_string(),
-                    );
-                }
-            }
-        });
-        for (index, kind, created_at, at) in std::mem::take(&mut self.cut) {
+        let whole = whole_steps(full, &self.cut);
+        // Insert notices from the end so earlier item indices stay valid.
+        for (index, kind, created_at, at) in std::mem::take(&mut self.cut).into_iter().rev() {
             let Some(content) = whole.get(&(index, kind, created_at)) else {
+                let item = &self.items[at];
+                if matches!(&item.event, Event::Message { text: Some(text), .. } if crate::acp::commands::headed(text))
+                {
+                    self.items.insert(at, Said {
+                        at: item.at,
+                        model: None,
+                        event: Event::Notice {
+                            level: NoticeLevel::Warning,
+                            message: "The agent’s transcript cut this message short. Only the available text is shown.".into(),
+                            reviewer_outage: None,
+                        },
+                    });
+                }
                 continue;
             };
             let said = &mut self.items[at];
@@ -571,7 +565,7 @@ impl Reader {
                 }
                 _ => continue,
             }
-            said.event = History::kept(said.event.clone());
+            said.event = crate::acp::commands::keep(said.event.clone());
         }
     }
 
@@ -594,10 +588,10 @@ impl Reader {
             }
         }
         let mut history = History {
-            items: self.items,
+            items: crate::acp::commands::restore(self.items),
             cut,
         };
-        keep_within(&mut history);
+        history.keep_within();
         if self.broken > 0 {
             let lines = if self.broken == 1 { "line" } else { "lines" };
             history.items.insert(
@@ -746,21 +740,81 @@ fn said_in(step: &Value) -> Option<Quoted> {
     }
     let content = step["content"].as_str()?;
     let (user, text) = match step["type"].as_str()? {
-        "USER_INPUT" => (true, request(content)),
+        "USER_INPUT" => (
+            true,
+            crate::acp::commands::read(&request(content)).1.to_owned(),
+        ),
         "PLANNER_RESPONSE" => (false, content.trim().to_string()),
         _ => return None,
     };
     (!text.is_empty()).then_some(Quoted { user, text })
 }
 
-fn said(path: &Path, span: Span) -> Vec<Quoted> {
-    let mut said = Vec::new();
-    lines(path, Some(span), |line| {
-        if let Ok(step) = serde_json::from_slice::<Value>(line) {
-            said.extend(said_in(&step));
+fn whole_steps(
+    full: &Path,
+    cut: &[(u64, String, String, usize)],
+) -> HashMap<(u64, String, String), String> {
+    let mut whole: HashMap<(u64, String, String), String> = HashMap::new();
+    lines(full, None, |line| {
+        let Ok(step) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        let (Some(index), Some(kind)) = (step["step_index"].as_u64(), step["type"].as_str()) else {
+            return;
+        };
+        let created_at = step["created_at"].as_str().unwrap_or_default();
+        if cut.iter().any(|(cut, cut_kind, cut_at, _)| {
+            *cut == index && cut_kind == kind && cut_at == created_at
+        }) {
+            if let Some(content) = step["content"].as_str() {
+                whole.insert(
+                    (index, kind.to_string(), created_at.to_string()),
+                    content.to_string(),
+                );
+            }
         }
     });
-    said
+    whole
+}
+
+fn said(path: &Path, span: Span) -> Vec<Quoted> {
+    let mut said = Vec::new();
+    let mut cut = Vec::new();
+    lines(path, Some(span), |line| {
+        let Ok(step) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        if step["type"] == "USER_INPUT"
+            && !failed(&step)
+            && step["truncated_fields"]
+                .as_array()
+                .is_some_and(|fields| fields.iter().any(|f| f == "content"))
+            && crate::acp::commands::headed(&request(step["content"].as_str().unwrap_or_default()))
+        {
+            if let Some(index) = step["step_index"].as_u64() {
+                cut.push((
+                    index,
+                    "USER_INPUT".into(),
+                    step["created_at"].as_str().unwrap_or_default().into(),
+                    said.len(),
+                ));
+                // Keep the readable words when the full transcript is absent.
+                said.push(said_in(&step));
+                return;
+            }
+        }
+        said.push(said_in(&step));
+    });
+    if !cut.is_empty() {
+        let whole = whole_steps(&path.with_file_name(FULL), &cut);
+        for (index, kind, time, at) in cut {
+            if let Some(content) = whole.get(&(index, kind, time)) {
+                let text = crate::acp::commands::read(&request(content)).1.to_owned();
+                said[at] = (!text.is_empty()).then_some(Quoted { user: true, text });
+            }
+        }
+    }
+    said.into_iter().flatten().collect()
 }
 
 /// The last `most` messages of the user's, each with the model's words

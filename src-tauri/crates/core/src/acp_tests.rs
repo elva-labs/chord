@@ -108,6 +108,160 @@ fn in_turn() -> AcpDriver {
     driver
 }
 
+fn command_result(offered: bool) -> crate::integrated::Ran<'static> {
+    crate::integrated::Ran {
+        text: "check-build",
+        stdout: "checking",
+        stderr: "build failed",
+        exit_code: Some(17),
+        offered,
+    }
+}
+
+#[test]
+fn a_typed_command_goes_before_the_next_message_without_starting_a_turn() {
+    let mut driver = driver();
+    open(&mut driver);
+    assert!(driver.ran("c1", &command_result(false)).unwrap().is_none());
+    assert!(driver.command_turn(None).is_none());
+    assert!(driver.message("empty", "", &[]).is_err());
+    assert!(driver.turn.is_none());
+    let line = driver.message("m1", "what happened?", &[]).unwrap();
+    let request: Value = serde_json::from_str(&line).unwrap();
+    let prompt = &request["params"]["prompt"];
+    let record = prompt[0]["text"].as_str().unwrap();
+    for part in ["check-build", "checking", "build failed", "17"] {
+        assert!(record.contains(part), "{record}");
+    }
+    assert_eq!(prompt[1]["text"], "what happened?");
+    driver.read(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#);
+    assert!(!driver.pending_commands());
+    assert!(!driver
+        .message("m2", "again", &[])
+        .unwrap()
+        .contains("check-build"));
+}
+
+#[test]
+fn an_offered_result_starts_one_turn_and_keeps_typed_results_for_the_user() {
+    let mut driver = driver();
+    open(&mut driver);
+    driver.ran("typed", &command_result(false)).unwrap();
+    driver.ran("offered", &command_result(true)).unwrap();
+    let (line, events) = driver.command_turn(None).unwrap();
+    assert!(matches!(&events[..], [Event::TurnStarted { messages }] if messages.is_empty()));
+    let request: Value = serde_json::from_str(&line).unwrap();
+    let prompt = &request["params"]["prompt"];
+    assert_eq!(prompt.as_array().unwrap().len(), 1);
+    let text = prompt[0]["text"].as_str().unwrap();
+    assert!(text.starts_with("From Chord, not the user"));
+    assert!(text.contains("Go on") && text.contains("offered") && !text.contains("typed"));
+    let refused =
+        driver.read(r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"busy"}}"#);
+    assert!(refused.events.iter().any(|e| matches!(
+        e,
+        Event::Notice {
+            level: NoticeLevel::Warning,
+            ..
+        }
+    )));
+    assert!(refused.events.iter().any(|e| matches!(
+        e,
+        Event::TurnEnded {
+            outcome: Outcome::Failed,
+            ..
+        }
+    )));
+    assert!(driver.command_turn(None).is_none());
+    let line = driver.message("m1", "tell me", &[]).unwrap();
+    assert!(line.contains("typed") && !line.contains("offered"));
+}
+
+#[test]
+fn typed_results_go_before_a_steered_message_only_once() {
+    let mut driver = in_turn();
+    driver.ran("c1", &command_result(false)).unwrap();
+    driver.ran("c2", &command_result(false)).unwrap();
+    let line = driver.steer("m2", "and this", &[]).unwrap();
+    let request: Value = serde_json::from_str(&line).unwrap();
+    let prompt = &request["params"]["prompt"];
+    assert!(prompt[0]["text"].as_str().unwrap().contains("c1"));
+    assert!(prompt[1]["text"].as_str().unwrap().contains("c2"));
+    assert_eq!(prompt[2]["text"], "and this");
+    driver.read(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#);
+    assert!(!driver.pending_commands());
+    assert!(!driver
+        .steer("m3", "next", &[])
+        .unwrap()
+        .contains("check-build"));
+}
+
+#[test]
+fn replay_draws_the_commands_and_only_the_users_own_words() {
+    let mut driver = driver();
+    open(&mut driver);
+    driver.instructions = Some("Follow the workflow.".into());
+    driver.ran("first", &command_result(true)).unwrap();
+    let (offered, _) = driver.command_turn(None).unwrap();
+    driver.read(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#);
+    driver.ran("second", &command_result(false)).unwrap();
+    let typed = driver.message("m1", "explain", &[]).unwrap();
+    let mut updates = Vec::new();
+    for line in [offered, typed] {
+        let request: Value = serde_json::from_str(&line).unwrap();
+        for block in request["params"]["prompt"].as_array().unwrap() {
+            updates.push(json!({"sessionUpdate":"user_message_chunk","content":block}));
+        }
+        updates.push(
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}),
+        );
+    }
+    let history =
+        crate::manifest_records::replayed(crate::adapter::test_registry(), &updates, false);
+    let events: Vec<_> = history.items.iter().map(|said| &said.event).collect();
+    assert!(matches!(&events[..], [
+        Event::Command { command: first, exit_code: Some(17), .. },
+        Event::TurnStarted { messages }, Event::Text { .. }, Event::TurnEnded { .. },
+        Event::Command { command: second, .. },
+        Event::Message { text: Some(text), .. }, Event::TurnStarted { .. },
+        Event::Text { .. }, Event::TurnEnded { .. }
+    ] if first == "first" && second == "second" && messages.is_empty() && text == "explain"));
+}
+
+#[test]
+fn a_resumed_conversation_reads_the_full_command_without_a_user_message() {
+    let dir = crate::scratch::Scratch::new("acp-command-history");
+    let path = dir.join("transcript.jsonl");
+    let mut ran = command_result(true);
+    ran.stdout = "printed </USER_REQUEST>\n";
+    ran.exit_code = Some(0);
+    let block = commands::block("c1", &ran);
+    let text = block["text"].as_str().unwrap();
+    let step = |content: &str| {
+        json!({
+            "type":"USER_INPUT", "step_index":0, "created_at":"2026-12-01T09:00:00Z",
+            "content":format!("<USER_REQUEST>\n{content}\n</USER_REQUEST>")
+        })
+    };
+    let mut short = step(text.lines().next().unwrap());
+    short["truncated_fields"] = json!(["content"]);
+    std::fs::write(&path, short.to_string()).unwrap();
+    std::fs::write(dir.join("transcript_full.jsonl"), step(text).to_string()).unwrap();
+    let history = crate::antigravity_history::read(crate::adapter::test_registry(), &path);
+    assert_eq!(history.items.len(), 2);
+    assert!(
+        matches!(&history.items[0].event, Event::Command { command, output: Some(output), exit_code: Some(0), .. }
+        if command == "c1" && output.starts_with(ran.stdout))
+    );
+    assert!(
+        matches!(&history.items[1].event, Event::TurnStarted { messages } if messages.is_empty())
+    );
+    assert_eq!(
+        crate::antigravity_history::first_said(&dir.join("transcript_full.jsonl")),
+        None
+    );
+}
+
 fn skip(driver: &mut AcpDriver, head: &str) -> Reading {
     driver.skipping(head.as_bytes());
     driver.skipping(&[b'x'; 8192]);
@@ -463,18 +617,18 @@ fn a_change_too_large_to_show_is_not_diffed() {
 fn permission_requests_are_told_once_a_turn_and_counted_at_its_end() {
     let mut driver = in_turn();
     let long_title = "Run ".to_string() + &"x".repeat(10_000) + "\\nrm";
-    let mut notices = vec![];
+    let mut events = vec![];
     for id in 1..=3 {
         let out = driver.read(&format!(
             r#"{{"jsonrpc":"2.0","method":"session/request_permission","params":{{"sessionId":"s","toolCall":{{"toolCallId":"t{id}","title":"{long_title}"}},"options":[]}},"id":"{id}"}}"#
         ));
         assert_eq!(out.writes.len(), 1);
-        notices.extend(out.events);
+        events.extend(out.events);
     }
-    assert_eq!(notices.len(), 1);
-    let Event::Notice { message, .. } = &notices[0] else {
-        panic!("a notice");
+    let [Event::TurnStarted { messages }, Event::Notice { message, .. }] = &events[..] else {
+        panic!("expected a turn start and a single notice, got {events:?}");
     };
+    assert_eq!(messages, &["m1"]);
     assert!(message.len() < 400 && !message.contains('\n'), "{message}");
     let out = driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#);
     assert!(out.events.iter().any(|event| matches!(
@@ -736,7 +890,7 @@ fn a_push_the_run_holds_is_refused_and_the_user_told_why() {
         json!({"outcome": {"outcome": "selected", "optionId": "deny"}})
     );
     assert!(
-        matches!(&out.events[..], [Event::Notice { message, .. }] if message.starts_with("Handing over is held: ")),
+        matches!(&out.events[..], [Event::TurnStarted { .. }, Event::Notice { message, .. }] if message.starts_with("Handing over is held: ")),
         "{:?}",
         out.events
     );
@@ -3687,6 +3841,393 @@ fn settling_a_changed_approval_returns_the_denial_and_reason_together() {
     assert!(line.contains("\"no\""));
     assert!(why.unwrap().contains("changed"));
     assert!(d.asked.is_empty());
+}
+
+#[test]
+fn words_after_a_command_heading_stay_the_users() {
+    let typed = commands::block("c", &command_result(false))["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let head = typed.split_once('{').unwrap().0.to_owned();
+    let said = format!("{head}why does Chord write this?");
+    let updates = [
+        json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":said}}),
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}),
+    ];
+    let h = crate::manifest_records::replayed(crate::adapter::test_registry(), &updates, false);
+    assert!(matches!(&h.items[0].event, Event::Message { text: Some(text), .. } if text == &said));
+    let dir = crate::scratch::Scratch::new("acp-quoted-heading");
+    let path = dir.join("transcript.jsonl");
+    for words in [
+        said.clone(),
+        format!("{}notes\n{said}", commands::INSTRUCTIONS),
+        format!("{head}{{broken"),
+    ] {
+        let step = json!({"type":"USER_INPUT","step_index":0,"content":words});
+        std::fs::write(&path, step.to_string() + "\n").unwrap();
+        assert_eq!(
+            crate::antigravity_history::first_said(&path).as_ref(),
+            Some(&words)
+        );
+        assert_eq!(
+            crate::antigravity_history::last_said(&path, 3)[0].text,
+            words
+        );
+        let history = crate::antigravity_history::test_read(&path);
+        assert!(
+            matches!(&history.items[0].event, Event::Message { text: Some(text), .. } if text == &words)
+        );
+    }
+}
+
+#[test]
+fn a_cut_command_does_not_hide_the_users_first_or_last_words() {
+    let dir = crate::scratch::Scratch::new("probe-cut");
+    let path = dir.join("transcript.jsonl");
+    let out = "x".repeat(20_000);
+    let mut ran = command_result(false);
+    ran.stdout = &out;
+    let text = commands::block("c1", &ran)["text"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+        + "\nfix the importer";
+    let step = |c: &str| json!({"type":"USER_INPUT","step_index":0,"created_at":"2026-12-01T09:00:00Z","content":format!("<USER_REQUEST>\n{c}\n</USER_REQUEST>")});
+    let mut short = step(&text[..4000]);
+    short["truncated_fields"] = json!(["content"]);
+    std::fs::write(&path, short.to_string() + "\n").unwrap();
+    let partial = crate::antigravity_history::test_read(&path);
+    assert!(matches!(
+        partial.items[0].event,
+        Event::Notice {
+            level: NoticeLevel::Warning,
+            ..
+        }
+    ));
+    assert!(
+        matches!(&partial.items[1].event, Event::Message { text: Some(words), .. } if words == &text[..4000])
+    );
+    assert_eq!(
+        crate::antigravity_history::first_said(&path).as_deref(),
+        Some(&text[..4000])
+    );
+    std::fs::write(
+        dir.join("transcript_full.jsonl"),
+        step(&text).to_string() + "\n",
+    )
+    .unwrap();
+    assert_eq!(
+        crate::antigravity_history::first_said(&path).as_deref(),
+        Some("fix the importer")
+    );
+    let last = crate::antigravity_history::last_said(&path, 3);
+    assert_eq!(last[0].text, "fix the importer");
+}
+
+#[test]
+fn an_aborting_agent_takes_the_offered_result_with_the_message_sent_now() {
+    let mut driver = driver_on(&ABORTS);
+    open(&mut driver);
+    driver.message("m1", "hello", &[]).unwrap();
+    driver.ran("c1", &command_result(true)).unwrap();
+    driver.steer("m2", "and this", &[]).unwrap();
+    let out = driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"cancelled"},"id":3}"#);
+    assert_eq!(out.unsteered, [("m2".into(), None)]);
+    assert!(driver.command_turn(Some("m2")).is_none());
+    let line = driver.message("m2", "and this", &[]).unwrap();
+    let req: Value = serde_json::from_str(&line).unwrap();
+    assert!(req["params"]["prompt"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("check-build"));
+    assert_eq!(req["params"]["prompt"][1]["text"], "and this");
+}
+
+#[test]
+fn a_refused_steer_returns_the_result_with_the_message() {
+    let home = crate::scratch::Scratch::new("acp-refused-steer");
+    let env = HashMap::new();
+    let mut launch = launch(&env);
+    launch.home = Some(&home);
+    let mut driver = AcpDriver::new(&ANTIGRAVITY, &launch);
+    open(&mut driver);
+    driver.message("m1", "hello", &[]).unwrap();
+    driver.ran("c1", &command_result(false)).unwrap();
+    driver.steer("m2", "and this", &[]).unwrap();
+    driver.before_prompt().unwrap()(&mut Vec::new()).unwrap();
+    let out = driver.read(r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32603,"message":"busy"}}"#);
+    assert_eq!(out.unsteered[0].0, "m2");
+    assert!(driver.command_queue().unwrap()[0]["warning"].is_null());
+    driver.read(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#);
+    assert!(driver
+        .message("m2", "and this", &[])
+        .unwrap()
+        .contains("check-build"));
+    driver.before_prompt().unwrap()(&mut Vec::new()).unwrap();
+    driver.read(r#"{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}"#);
+    assert!(driver.command_queue().unwrap().is_empty());
+}
+
+#[test]
+fn a_listed_command_goes_alone_and_leaves_the_result_for_the_next_message() {
+    let mut driver = driver();
+    open(&mut driver);
+    driver.commands = commands(&json!([{"name":"review"}]));
+    driver.ran("c1", &command_result(false)).unwrap();
+    driver.instructions = Some("Workflow".into());
+    let line = driver.message("m1", "/review changes", &[]).unwrap();
+    let req: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(
+        req["params"]["prompt"],
+        json!([{"type":"text","text":"/review changes"}])
+    );
+    driver.read(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#);
+    let steered = driver.message("m2", "explain", &[]).unwrap();
+    assert!(steered.contains("check-build") && steered.contains("Workflow"));
+    driver.ran("c2", &command_result(false)).unwrap();
+    let slash = driver.steer("m3", "/review", &[]).unwrap();
+    assert!(!slash.contains("check-build"));
+    assert!(driver
+        .steer("m4", "go on", &[])
+        .unwrap()
+        .contains("check-build"));
+}
+
+#[test]
+fn a_mode_refusal_is_not_hidden_by_a_waiting_command() {
+    let mut driver = in_turn();
+    driver.ran("c1", &command_result(true)).unwrap();
+    driver.unheld = true;
+    driver.read(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#);
+    assert!(!driver.recording());
+    assert!(driver
+        .message("m2", "and this", &[])
+        .unwrap_err()
+        .contains("reading only"));
+}
+
+#[test]
+fn only_unwritten_results_are_sent_after_a_crash() {
+    let home = crate::scratch::Scratch::new("commands-crash");
+    let env = HashMap::new();
+    let fresh = || {
+        let mut launch = launch(&env);
+        launch.home = Some(&home);
+        let mut driver = AcpDriver::new(&ANTIGRAVITY, &launch);
+        open(&mut driver);
+        driver
+    };
+    let mut first = fresh();
+    first.ran("c1", &command_result(true)).unwrap();
+    first.command_turn(None).unwrap();
+    drop(first);
+    let mut second = fresh();
+    assert!(second.command_turn(None).unwrap().0.contains("check-build"));
+    let mut broken = &mut [][..];
+    assert!(second.before_prompt().unwrap()(&mut broken).is_err());
+    drop(second);
+    let mut retry = fresh();
+    assert!(retry.command_turn(None).is_some());
+    retry.before_prompt().unwrap()(&mut Vec::new()).unwrap();
+    drop(retry);
+    let mut third = fresh();
+    assert!(third.command_turn(None).is_none());
+    let history = results::with_history(
+        &results::file(&home, ANTIGRAVITY.name, "s"),
+        Ok(Default::default()),
+    )
+    .unwrap();
+    assert!(matches!(history.items[0].event, Event::Command { .. }));
+    assert!(matches!(
+        history.items[1].event,
+        Event::Notice {
+            level: NoticeLevel::Warning,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn an_agent_answering_the_prompt_confirms_receipt_before_the_turn_ends() {
+    let mut driver = driver();
+    open(&mut driver);
+    driver.ran("c1", &command_result(true)).unwrap();
+    driver.command_turn(None).unwrap();
+    update(
+        &mut driver,
+        r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"I see it"}}"#,
+    );
+    assert!(!driver.pending_commands());
+    let out = driver.read(r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"late"}}"#);
+    assert!(!out.events.iter().any(|e| matches!(e, Event::Notice { .. })));
+}
+
+fn saved_driver(home: &Path) -> AcpDriver {
+    let env = HashMap::new();
+    let mut launch = launch(&env);
+    launch.home = Some(home);
+    let mut driver = AcpDriver::new(&ANTIGRAVITY, &launch);
+    open(&mut driver);
+    driver
+}
+
+#[test]
+fn an_open_prompt_does_not_warn_and_transcript_receipt_clears_the_reservation() {
+    let home = crate::scratch::Scratch::new("acp-receipt");
+    let path = results::file(&home, ANTIGRAVITY.name, "s");
+    let mut driver = saved_driver(&home);
+    driver.ran("c1", &command_result(false)).unwrap();
+    let line = driver.message("m1", "explain", &[]).unwrap();
+    driver.before_prompt().unwrap()(&mut Vec::new()).unwrap();
+    let now = results::with_history(&path, Ok(Default::default())).unwrap();
+    assert_eq!(now.items.len(), 1);
+    assert!(matches!(now.items[0].event, Event::Command { .. }));
+    drop(driver);
+
+    let req: Value = serde_json::from_str(&line).unwrap();
+    let updates =
+        [json!({"sessionUpdate":"user_message_chunk","content":req["params"]["prompt"][0]})];
+    let own = crate::manifest_records::replayed(crate::adapter::test_registry(), &updates, false);
+    let history = results::with_history(&path, Ok(own)).unwrap();
+    assert_eq!(
+        history
+            .items
+            .iter()
+            .filter(|s| matches!(s.event, Event::Command { .. }))
+            .count(),
+        1
+    );
+    assert!(!history
+        .items
+        .iter()
+        .any(|s| matches!(s.event, Event::Notice { .. })));
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_warning_stands_by_its_command_until_the_conversation_moves_on_or_it_expires() {
+    use crate::integrated::{History, Said};
+    let home = crate::scratch::Scratch::new("acp-warning");
+    let path = results::file(&home, ANTIGRAVITY.name, "s");
+    let mut driver = saved_driver(&home);
+    driver.ran("c1", &command_result(true)).unwrap();
+    driver.command_turn(None).unwrap();
+    driver.before_prompt().unwrap()(&mut Vec::new()).unwrap();
+    drop(driver);
+    let mut entry = results::load(&path).unwrap().pop().unwrap();
+    let at = entry["at"].as_u64().unwrap();
+    let later = |event| Said {
+        at: at + 1,
+        model: None,
+        event,
+    };
+    let history = |event| {
+        results::with_history(
+            &path,
+            Ok(History {
+                items: vec![later(event)],
+                cut: false,
+            }),
+        )
+        .unwrap()
+    };
+    let thread = history(Event::ReadsOnly { on: true });
+    assert!(matches!(thread.items[0].event, Event::Command { .. }));
+    assert!(matches!(thread.items[1].event, Event::Notice { .. }));
+    assert!(matches!(thread.items[2].event, Event::ReadsOnly { .. }));
+    assert_eq!(
+        history(Event::message("later", MessageState::Sent, None))
+            .items
+            .len(),
+        1
+    );
+    assert!(!path.exists());
+    results::import(&path, std::slice::from_ref(&entry)).unwrap();
+    let mut again = saved_driver(&home);
+    again.message("m2", "go on", &[]).unwrap();
+    again.read(r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#);
+    assert!(!path.exists());
+    entry["warnedAt"] = 1.into();
+    results::import(&path, &[entry]).unwrap();
+    assert!(results::load(&path).unwrap().is_empty());
+}
+
+#[test]
+fn unreadable_results_are_set_aside_once_and_the_next_command_goes() {
+    let home = crate::scratch::Scratch::new("acp-unreadable");
+    let path = results::file(&home, ANTIGRAVITY.name, "s");
+    let mut driver = saved_driver(&home);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "[{").unwrap();
+    driver.ran("c1", &command_result(false)).unwrap();
+    let history = || results::with_history(&path, Ok(Default::default())).unwrap();
+    let first = history();
+    assert!(first.items.iter().any(
+        |s| matches!(&s.event, Event::Notice {message,..} if message.contains("unreadable-"))
+    ));
+    assert!(!history()
+        .items
+        .iter()
+        .any(|s| matches!(s.event, Event::Notice { .. })));
+    let aside = std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .find(|f| f.file_name().to_string_lossy().contains("unreadable-"))
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(aside.path()).unwrap(), "[{");
+    assert!(driver
+        .message("m1", "explain", &[])
+        .unwrap()
+        .contains("check-build"));
+}
+
+#[test]
+fn the_oldest_output_is_replaced_in_the_file_thread_and_prompt() {
+    let home = crate::scratch::Scratch::new("acp-budget");
+    let path = results::file(&home, ANTIGRAVITY.name, "s");
+    let mut driver = saved_driver(&home);
+    let big = "\u{1b}[32mok\u{1b}[0m \"a\\b\"\n".repeat(1_200);
+    let mut ran = command_result(false);
+    ran.stdout = &big;
+    for n in 0..20 {
+        driver.ran(&format!("c{n}"), &ran).unwrap();
+    }
+    assert!(std::fs::metadata(&path).unwrap().len() <= results::KEEP as u64);
+    let history = results::with_history(&path, Ok(Default::default())).unwrap();
+    assert!(
+        matches!(&history.items[0].event, Event::Command { output: Some(out), .. } if out.contains("output was not kept"))
+    );
+    let req: Value = serde_json::from_str(&driver.message("m", "explain", &[]).unwrap()).unwrap();
+    let blocks = &req["params"]["prompt"];
+    assert!(blocks[0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("output was not kept"));
+    assert!(blocks[19]["text"].as_str().unwrap().contains("[32mok"));
+    assert_eq!(blocks[20]["text"], "explain");
+}
+
+#[test]
+fn a_late_tool_update_cannot_confirm_the_next_prompt_before_a_failed_write() {
+    let home = crate::scratch::Scratch::new("acp-late-result");
+    let mut driver = saved_driver(&home);
+    driver.message("m1", "hello", &[]).unwrap();
+    driver.ran("c1", &command_result(false)).unwrap();
+    driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"cancelled"},"id":3}"#);
+    driver.message("m2", "next", &[]).unwrap();
+    let before = driver.before_prompt().unwrap();
+    update(
+        &mut driver,
+        r#"{"sessionUpdate":"tool_call_update","toolCallId":"old","status":"failed"}"#,
+    );
+    assert!(driver.pending_commands());
+    assert!(before(&mut &mut [][..]).is_err());
+    drop(driver);
+    assert!(saved_driver(&home)
+        .message("m3", "retry", &[])
+        .unwrap()
+        .contains("check-build"));
 }
 
 #[test]
