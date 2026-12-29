@@ -1448,16 +1448,32 @@ the harness suggested for the session, which stay for the session alone.
 The offer says which rules it keeps in settings and which for the rest of
 the session. Always allow and
 Don't allow, and stop, which refuses it and stops the turn, wait behind
-More. The keys follow the order shown: 1 Allow once, 2 Allow for this
-session, 3 Don't allow, 4 Always allow and 5 Don't allow, and stop. A key
-for one behind More only opens More, leaving the keyboard where it was,
-and for half a second after the choices take no answer, so a key pressed
-again, held down or followed by Enter answers nothing; a held key answers
-once at most. More stays open where it was until it is pressed again. A
+More. Each answer has one number in every request: 1 Allow once, 2 Allow for
+this session, 3 Don't allow, 4 Always allow and 5 Don't allow, and stop. One
+a request does not offer leaves a gap, and its number answers nothing: the
+line under the choices says that it is not there and which number refuses.
+A number behind More opens More and marks that answer, the line says to
+press it again, and the second press takes it. The keyboard is on the card meanwhile, so only the number takes it. For half a
+second after the first the choices take no answer, so a key pressed again
+too soon answers nothing; a held key never answers.
+Less, last in the row, hides them again. The numbers count while the
+keyboard is anywhere on the card but in a field. A click on the card gives
+the keyboard to the card itself, drawn with a ring around it: the numbers
+count from there, and Space and Enter answer nothing until the arrows or Tab
+have moved to an answer. What the pointer passed over never decides what a
+key answers. The keyboard is on the card in every other case too: after a
+click on an answer, after a refusal with or without words, after Esc from the
+field for those words, and on a request that takes the place of one answered,
+withdrawn or replaced. A question to start a session, for one more round of
+review, to change a setting, to trust a folder or to open a page has the
+same numbers: 1 is its yes, 3 its no and 4 a yes that stands. A
 line under the choices says what the one in focus or under the pointer
 does. A question docks the same way with its options, answered by
 picking one where one is all it takes, with room for the user's own words
-where it takes them; a secret answer is typed hidden. The options' names
+where it takes them. A click on its card gives the card the keyboard in the
+same way, and where the card asks one question its options are picked by
+number from there; with several, a number counts only among the options that
+have the keyboard. A secret answer is typed hidden. The options' names
 and their descriptions stand in a column each, the same two for every
 question on the card, and in a narrow pane a description goes under its
 name. A question that may
@@ -1512,7 +1528,11 @@ that asked for it, or where no step is known in a note that says what it
 was for, as a question that settles itself does. When the dock goes by
 itself while it has the keyboard, the keyboard goes back to the composer;
 where another ask takes the place of the one answered or gone, the
-keyboard goes to its choices. A screen reader is told of each new ask
+keyboard goes to its card, one arrow away from its first choice. Esc in an
+ask put over the window gives the keyboard back to where it was and answers
+nothing. An answer to one gives the keyboard back to the pane in use, and one
+that goes by itself passes it to the card of the ask that takes its place, or
+back to that pane. A screen reader is told of each new ask
 once, politely, by who asks and what for, whether it is docked or put
 over the window.
 
@@ -1547,8 +1567,8 @@ arrives meanwhile waits behind it; the dock tells again whether the
 pointer is over it whenever what it shows changes, since a smaller request
 can leave the pointer outside without a move. A request that takes the
 place of another, because the one before was answered, withdrawn or put
-behind the session's own, or that comes within half a second of the dock
-emptying, takes no answer for half a second, its choices faded meanwhile
+behind the session's own, that comes to an empty dock, or that waited when
+its session came on screen, takes no answer for half a second, its choices faded meanwhile
 and whole again the moment they answer, so a click or a key meant for the
 one before never answers it. While an
 answer is on its way to the agent, the request stays with its choices

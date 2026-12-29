@@ -20,9 +20,10 @@
   import type { HarnessId } from "$lib/core";
   import { modelFromKey, modelKey, offeredHarnesses, offeredModels } from "$lib/models";
   import { kindFor } from "$lib/sessionKind.svelte";
+  import { ANSWER_KEY } from "$lib/thread";
   import { switches } from "$lib/switches.svelte";
   import AskCard from "$lib/components/AskCard.svelte";
-  import AskChoices, { type AskChoice } from "$lib/components/AskChoices.svelte";
+  import AskChoices, { type AskChoice, type AskNote } from "$lib/components/AskChoices.svelte";
   import Plain from "$lib/components/conversation/Plain.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
 
@@ -65,6 +66,8 @@
   }: Props = $props();
 
   let pointed = $state<string | null>(null);
+  /** What the choices say of the digit last pressed. */
+  let note = $state<AskNote | null>(null);
 
   function run(choice: Choice) {
     if (!armed) return;
@@ -75,13 +78,13 @@
   let choices = $derived<AskChoice[]>(
     ask.trust
       ? [
-          { id: "trust", label: "Trust", testid: "conduct-trust", key: 1, primary: true, run: () => run("once") },
-          { id: "no", label: "Don't trust", testid: "conduct-no", key: 2, run: () => run("no") },
+          { id: "trust", label: "Trust", testid: "conduct-trust", key: ANSWER_KEY.allow, primary: true, run: () => run("once") },
+          { id: "no", label: "Don't trust", testid: "conduct-no", key: ANSWER_KEY.deny, run: () => run("no") },
         ]
       : conductOffers(ask).map(({ choice, label }, index) => {
           const value = choice === "allowAlways" ? "allow" : choice === "deny" ? "no" : "once";
           const id = ask.round ? (value === "once" ? "round-allow" : "round-stop") : value;
-          return { id, label, testid: ask.round ? (value === "once" ? "conduct-allow-round" : "conduct-no") : `conduct-${value}`, key: value === "no" && ask.standing ? 3 : index + 1, primary: index === 0, run: () => run(value) };
+          return { id, label, testid: ask.round ? (value === "once" ? "conduct-allow-round" : "conduct-no") : `conduct-${value}`, key: ANSWER_KEY[choice], primary: index === 0, run: () => run(value) };
         }),
   );
 
@@ -215,9 +218,9 @@
     </div>
   {/if}
   {#snippet actions()}
-    <AskChoices {choices} {armed} bind:pointed describedby="{id}-means" />
+    <AskChoices {choices} {armed} bind:pointed bind:note describedby="{id}-means" />
   {/snippet}
-  {#snippet means()}<Plain text={said} />{/snippet}
+  {#snippet means()}<Plain text={note?.text ?? said} />{/snippet}
 </AskCard>
 
 {#snippet where()}<Plain text={conductPlace(ask)} />{#if ask.named !== null}{" "}<span data-testid="conduct-account">{accountWords(ask.named)}</span
