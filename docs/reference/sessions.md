@@ -3431,7 +3431,8 @@ Shift+Cmd+C, or Ctrl+Shift+M off macOS, shows the window, focuses it from beside
 
 ### A chat on screen
 
-A chat on screen is its conversation alone. The changes pane and the
+A chat on screen is its conversation alone. Before anything is said, its
+first line names the harness and says that it is outside any project. The changes pane and the
 terminal panel stay away, except that the right side opens while the agent
 presents or shows something; asking for the terminal says that a chat has
 none. The header shows the chat's mark and its name, with no model. The
