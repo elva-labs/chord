@@ -31,8 +31,10 @@ import {
 import { linkFor, send as sendIntegrated, takesMessage } from "$lib/integrated.svelte";
 import { lastSegment } from "$lib/paths";
 import { isChatsFolder } from "$lib/chats.svelte";
+import { inEarlier } from "$lib/earlier.svelte";
 import {
-  activeShown, everyPast, historyLabel, isLive, lastActive, mainOrActive, pastStarter,
+  restIsTold,
+  activeShown, everyPast, historyLabel, isLive, isStopping, knownActive, lastActive, mainOrActive, pastStarter,
   rowStarter, shownName, sessions, since, statusLabel, turnAt, type HistoryEntry, type Session,
 } from "$lib/sessions.svelte";
 import { shown } from "$lib/unseen";
@@ -140,13 +142,15 @@ export function conducting(session: Session): boolean {
 /** Whether a session has nothing more to do until it is told something: it
     is not running, or its last turn is over with nothing left in the
     background, no session of its own at work and no turn it goes on with
-    by itself. Where nothing says a turn ended, a running session is not
-    done. Whether it is unread has no say in it. */
+    by itself. One resumed that no turn has begun in since is at rest too.
+    Where nothing says a turn ended, a running session is not done. Whether it is unread has no say in it. */
 export function isDone(session: Session): boolean {
   if (isAsking(session)) return false;
   if (!isLive(session)) return true;
+  const untouched =
+    session.resumedFrom !== null && session.status === "running" && session.turns === 0 && session.prompt === null && restIsTold(session);
   return (
-    session.turnEnd !== null &&
+    (session.turnEnd !== null || untouched) &&
     session.background.length === 0 &&
     !session.working &&
     !summary(session).working &&
@@ -240,9 +244,10 @@ const finished = $derived.by(() => {
     groups.set(owner, rows);
   }
   for (const row of sessions.all) {
-    if (mainOrActive(row) || isAsking(row)) continue;
+    const away = isPutAway(row);
+    if (!away && (mainOrActive(row) || isAsking(row))) continue;
     const parent = parentOf(row);
-    if (parent && !isChatsFolder(parent.project)) continue;
+    if (!away && parent && !isChatsFolder(parent.project)) continue;
     const owner = rowStarter(row);
     if (owner) add(owner, {
       id: row.key, at: lastActive(row), get label() { return shownName(row); }, session: row,
@@ -263,6 +268,20 @@ const finished = $derived.by(() => {
 export function finishedBy(starter: Session | HistoryEntry): FinishedChild[] {
   const token = "key" in starter ? starter.token : sessions.tokens[starter.id]?.token;
   return token ? finished.get(token) ?? [] : [];
+}
+
+/** Whether a started session was put away under its starter's Done: it is
+    moved away, has nothing to do, and neither it nor a session it started
+    asks or is unread. */
+export function isPutAway(session: Session): boolean {
+  const asks = (row: Session) => row.unread || row.needs !== null || isAsking(row);
+  return (
+    inEarlier(session, knownActive(session) ?? 0) &&
+    parentOf(session) !== null &&
+    isDone(session) &&
+    !asks(session) &&
+    !childrenOf(session).some(asks)
+  );
 }
 
 /** The chat that started a session drawn in its own project, while the
@@ -425,10 +444,11 @@ export function startedRows(session: Session): Session[] {
 }
 
 /** The session whose section stands at the changes pane's foot: the one
-    on screen, while it has sessions it started or worktrees they left behind. */
+    on screen, while it has sessions it started that are not put away, or
+    worktrees they left behind. */
 export function boardOf(session: Session | null): Session | null {
   if (session === null) return null;
-  return startedRows(session).length > 0 || treesFor(session).length > 0 ? session : null;
+  return startedRows(session).some((row) => !isPutAway(row)) || treesFor(session).length > 0 ? session : null;
 }
 
 /** Whether the worktrees left behind are worth reading for a session: one
@@ -459,7 +479,7 @@ export function startedDetail(starter: Session, session: Session, now = Date.now
   if (session.project !== starter.project) parts.push(projectLabel(session.project));
   const folder = session.worktree ?? session.startIn;
   if (folder !== null && folder !== session.project) parts.push(`worktree ${lastSegment(folder)}`);
-  parts.push(`${startedState(session)}, ${since(activeShown(session, now), now)}`);
+  parts.push(isStopping(session.key) ? "Stopping" : `${startedState(session)}, ${since(activeShown(session, now), now)}`);
   return parts.join(" · ");
 }
 
@@ -488,6 +508,7 @@ export function quotedStarted(session: Session): string {
 /** Whether a line can be sent from the board: the session runs, with a
     terminal to type into or a conversation that takes a message. */
 export function canSend(session: Session): boolean {
+  if (isStopping(session.key)) return false;
   if (heldHere(session) !== null) return false;
   if (session.kind === "integrated") return takesMessage(session.key);
   return session.status === "running" && session.ptyId !== null;

@@ -1889,8 +1889,8 @@ test.describe("closing what the pane folds away or hangs under another", () => {
     await treeRow(page, "README.md").dblclick();
     await typeAtEnd(page, "mine");
 
-    await started.hover();
-    await started.getByTestId("close-session").click();
+    await started.getByTestId("started-session").click({ button: "right" });
+    await page.getByTestId("session-menu-stop").click();
     const strip = page.getByTestId("close-owner");
     await expect(strip).toContainText("Close release in demo with unsaved edits?");
     await expect(strip).toContainText("README.md");

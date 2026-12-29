@@ -3,22 +3,57 @@
  * sessions list and go to both ask here, so a row the list draws among the
  * active ones is one go to lists.
  *
- * One moved there stands out of it while it asks, is unread, or holds a
- * session it started that is live, asks or is unread, and goes back once
- * that is over unless it was active since the move.
+ * One moved there stands out of it while it or a session it started asks
+ * or is unread, and goes back once that is over unless it was active since
+ * the move. A session it started that only works does not hold it.
  */
 
 import { continuing } from "$lib/continuing.svelte";
-import { inEarlier } from "$lib/earlier.svelte";
+import { core } from "$lib/core";
+import { inEarlier, moveToEarlier, takeFromEarlier } from "$lib/earlier.svelte";
+import { waitsOn } from "$lib/integrated.svelte";
 import { activeAt, needs, running, type Listed } from "$lib/machineGroups";
 import { movedAwayOf, movedHost } from "$lib/movedAway.svelte";
-import { childrenOf, isAsking, parentOf } from "$lib/orchestrator.svelte";
+import { childrenOf, isAsking, isDone, isPutAway, parentOf } from "$lib/orchestrator.svelte";
 import { hostOf } from "$lib/remotePath";
-import { isLive, knownActive, removedHere, rowStarter, sessions, type Session } from "$lib/sessions.svelte";
+import { seenPlace } from "$lib/seen.svelte";
+import { isLive, isStopping, knownActive, readForNow, removedHere, rowStarter, sessions, type Session } from "$lib/sessions.svelte";
 
 /** Whether a session is unread or waits on the user. */
 export function asksForUser(session: Session): boolean {
   return session.unread || session.needs !== null || isAsking(session);
+}
+
+/** Whether a session waits on an answer from the user. */
+export function awaitsAnswer(session: Session): boolean {
+  return session.needs !== null || isAsking(session) || waitsOn(session) !== null;
+}
+
+/** Whether a session can be put in its starter's Done: it is finished,
+    running or not, and nothing of it waits on the user. */
+export function goesToDone(session: Session): boolean {
+  return (
+    parentOf(session) !== null && isDone(session) && !isStopping(session.key) &&
+    !awaitsAnswer(session) && !childrenOf(session).some(awaitsAnswer)
+  );
+}
+
+/** Puts a session away, in Earlier or under its starter's Done, and hands
+    back what brings it back just as it was. Doing so counts as having read
+    it, and the sessions it started with it. Nothing stops. */
+export function setAside(session: Session): () => void {
+  const seen = seenPlace(session.token);
+  const unread = [session, ...childrenOf(session)].filter((row) => row.unread).map((row) => ({ row, back: readForNow(row.key) }));
+  moveToEarlier(session);
+  return () => {
+    takeFromEarlier(session);
+    seen();
+    for (const { row, back } of unread) {
+      back();
+      // Its machine was told it was read.
+      if (hostOf(row.project)) void core().sessionsHeldUnread(row.project, row.token).catch(() => {});
+    }
+  };
 }
 
 /** A read failure stays listed but lets its row and starter fold. */
@@ -42,9 +77,10 @@ export function drawnHere(session: Session, everywhere: boolean, destinations: S
   return !removedHere(session) && !(everywhere && !hostOf(session.project) && destinations.has(session.token));
 }
 
-/** The sessions drawn under the one that started them. */
+/** The sessions drawn under the one that started them, without those put
+    away in its Done. */
 export function drawnUnder(starter: Session, everywhere: boolean, destinations: Set<string>): Session[] {
-  return childrenOf(starter).filter((session) => drawnHere(session, everywhere, destinations));
+  return childrenOf(starter).filter((session) => drawnHere(session, everywhere, destinations) && !isPutAway(session));
 }
 
 /** Whether a watched machine's session is drawn as the window's own row of
@@ -73,12 +109,14 @@ export function listedHoldsOne(item: Listed): boolean {
 export function standsInEarlier(session: Session, kids: Session[]): boolean {
   // One another session started, standing without its starter, folds while
   // it runs, as any other does.
-  return inEarlier(session, knownActive(session) ?? 0) && !asksForUser(session) && !holdsOne(kids);
+  return inEarlier(session, knownActive(session) ?? 0) && !asksForUser(session) && !kids.some(asksForUser);
 }
 
 /** The same of a session on another machine, with the window's own row of
-    it where it `held` one. */
+    it where it `held` one. What a live one asks counts before the
+    machine's list says it. */
 export function listedInEarlier(item: Listed, held: Session | undefined): boolean {
   const moved = item.row.earlier === true || (held !== undefined && inEarlier(held, activeAt(item.row)));
-  return moved && !needs(item.row) && !listedHoldsOne(item);
+  const asks = held !== undefined && isLive(held) && [held, ...childrenOf(held)].some(asksForUser);
+  return moved && !asks && !needs(item.row) && !item.children.some(({ row }) => needs(row));
 }
