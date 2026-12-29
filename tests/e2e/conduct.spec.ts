@@ -875,6 +875,25 @@ test.describe("what a starter is told", () => {
     expect((await answered(page, "l-2")).content).not.toContain("closed by the user");
   });
 
+  test("Resume in a stopped started session's place puts it back under its starter", async ({ page }) => {
+    await started(page, "s-1", "Fix the cache", "session-2");
+    await hook(page, { sessionId: "session-2", kind: "prompt" });
+    const kid = page.getByTestId("started-session");
+    const front = await page.locator(".session.on").getAttribute("data-row");
+    await kid.click({ button: "right" });
+    await page.getByTestId("session-menu-stop").click();
+    const line = page.locator(".session.kid").getByTestId("left-line");
+    await expect(line).toHaveText(/Stopped\s*Resume/);
+    await expect(kid).toHaveCount(0);
+    await page.getByTestId("left-line-back").click();
+    await expect(line).toHaveCount(0);
+    await expect(kid).toHaveCount(1);
+    await expect(page.locator(".session.on")).toHaveAttribute("data-row", front!);
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { __spawns: { session: string }[] }).__spawns.at(-1)!.session))
+      .toBe("session-2");
+  });
+
   // Recorded: sessions started with a name, closed by the user and resumed
   // by id were named by the first eight characters of their ids, on their
   // rows and by the sessions tool, once Claude Code titled the terminal with

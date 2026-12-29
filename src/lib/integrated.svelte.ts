@@ -165,6 +165,7 @@ import {
   onIntegratedStopFirst,
   onResumed,
   runGone,
+  resumable,
   onIntegratedHalt,
   onSaid,
   onStartingAgain,
@@ -2669,7 +2670,7 @@ function takeDraft(key: string): Unsent {
 
 /** Adds `drafts` to what the row's composer holds, still not sent. */
 function putDraft(key: string, drafts: Unsent[]) {
-  const all = drafts.filter((one) => one.draft !== "" || one.images.length > 0 || one.mentions.length > 0 || one.files.length > 0);
+  const all = drafts.filter((one) => !holdsNothing(one));
   if (all.length === 0) return;
   const link = linkFor(key);
   const files = [...link.files, ...all.flatMap((one) => one.files)];
@@ -4753,7 +4754,8 @@ async function stop(session: Session): Promise<void> {
 onIntegratedClose(stop);
 
 /** What was not sent when a session was stopped, by its project and
-    conversation, for the row that resumes it. */
+    conversation, for the row that resumes it. One nothing was said to has
+    no conversation, so its words are kept by its row. */
 const unsentOf = new Map<string, Unsent>();
 const unsentKey = (project: string, id: string) => JSON.stringify([project, id]);
 
@@ -4805,9 +4807,27 @@ async function stopFirst(session: Session): Promise<boolean> {
     link.handle = null;
   }
   const unsent = takeWaiting(session, link, waiting);
-  const id = session.id ?? session.resumedFrom;
-  if (id !== null) unsentOf.set(unsentKey(session.project, id), unsent);
+  if (holdsNothing(unsent)) return true;
+  unsentOf.set(resumable(session) ? unsentKey(session.project, session.id!) : session.key, unsent);
   return true;
+}
+
+function holdsNothing(one: Unsent): boolean {
+  return one.draft === "" && one.images.length === 0 && one.mentions.length === 0 && one.files.length === 0;
+}
+
+/** Whether a stopped row nothing was said to left words that were not
+    sent. */
+export function leftUnsent(key: string): boolean {
+  return unsentOf.has(key);
+}
+
+/** Puts them in the composer of the row `to`. */
+export function takeLeftUnsent(from: string, to: string) {
+  const unsent = unsentOf.get(from);
+  if (unsent === undefined) return;
+  unsentOf.delete(from);
+  putDraft(to, [unsent]);
 }
 
 onIntegratedStopFirst(stopFirst);

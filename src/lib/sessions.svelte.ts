@@ -2726,6 +2726,50 @@ export function create(
   return live;
 }
 
+/** Whether anything was said in a row's conversation, so there is one to
+    resume. */
+export function resumable(session: Session): boolean {
+  return session.id !== null && (session.kind === "integrated" ? saidIn(session) : saidInTerminal(session));
+}
+
+/** Puts a session started in the place of one that was stopped where that
+    one's row stood. What is on screen stays, unless `front` says it was the
+    one there. */
+function inPlaceOf(make: () => Session, at: number, front: boolean): Session {
+  const active = sessions.active;
+  const session = make();
+  placeAt(session.key, at);
+  if (!front) sessions.active = active;
+  return session;
+}
+
+/** Starts a session like one that was stopped before anything was said to
+    it, which left no conversation to resume. */
+export function startLike(stopped: Session, at: number, front: boolean): Session {
+  const { project, agent, startIn, model, account, workflow, kind } = stopped;
+  return inPlaceOf(() => create(project, null, agent, startIn, null, model, account, workflow, kind), at, front);
+}
+
+/** Goes on with a session that was stopped, run the way it ran, in the
+    place its row had among the rows. What is on screen stays, unless
+    `front` says it was the one there. */
+export function resumeStopped(stopped: Session, at: number, front: boolean): Session | null {
+  const { id } = stopped;
+  if (id === null) return null;
+  const project = stopped.project;
+  const entry = sessions.history[project]?.find((one) => one.id === id && one.agent === stopped.agent);
+  const session = inPlaceOf(() => openPast(
+    project,
+    entry ?? { id, title: null, modified: Math.floor(lastActive(stopped) / 1000), size: 0, agent: stopped.agent, account: stopped.account },
+    stopped.startIn,
+    stopped.kind,
+  ), at, front);
+  session.madeTree = stopped.madeTree;
+  // It hangs under its starter again if it did.
+  session.detached = stopped.detached;
+  return session;
+}
+
 /** A user opening an earlier transcript creates an independent row.
     Resuming a whole conversation in its existing row keeps its starter. */
 export function openPast(project: string, entry: HistoryEntry, startIn = entry.cwd ?? null, kind?: SessionKind): Session {
@@ -5162,6 +5206,30 @@ export function markRead(key: string) {
   if (session === null) return;
   read(session);
   if (atRest(session)) rested.add(key);
+}
+
+/** Marks a session read, and hands back what makes it wait for the user
+    again just as it did. */
+export function readForNow(key: string): () => void {
+  const session = byKey(key);
+  if (session === null) return () => {};
+  const { unread, note, notice, seenTurn, changedAt } = session;
+  const mark = marks.get(key);
+  const restored = restoredWaiting.get(key);
+  const held = markedOnScreen === key;
+  const wasRested = rested.has(key);
+  markRead(key);
+  return () => {
+    const row = byKey(key);
+    if (row === null) return;
+    Object.assign(row, { unread, note, notice, seenTurn, changedAt });
+    if (restored !== undefined) restoredWaiting.set(key, restored);
+    if (!wasRested) rested.delete(key);
+    if (held) markedOnScreen = key;
+    if (mark === undefined) return;
+    marks.set(key, mark);
+    marksChanged();
+  };
 }
 
 /** The line the row shows under the name, kept as its notice too. */

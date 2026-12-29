@@ -1413,6 +1413,8 @@ test.describe("working, and waiting for you", () => {
     await named(page, "session 1").click({ button: "right" });
     await page.getByTestId("session-menu-stop").click();
     await expect(rows(page)).toHaveCount(before - 1);
+    // The line it leaves goes once the pointer is off the list.
+    await page.mouse.move(1000, 400);
     // Closed, it can be resumed from Earlier, so it stays on the account.
     const gone = () => page.evaluate(() => (window as unknown as { __sessionsGone?: string[] }).__sessionsGone ?? []);
     expect(await gone()).toEqual([]);
@@ -1807,6 +1809,7 @@ test.describe("with codex installed too", () => {
 
     await rows(page).first().click({ button: "right" });
     await page.getByTestId("session-menu-stop").click();
+    await page.mouse.move(1000, 400);
     await expect(page.getByTestId("past-session")).toContainText(
       "Refactor billing",
     );

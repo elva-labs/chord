@@ -27,7 +27,9 @@ import {
   interrupt,
   lastWords,
   launch,
+  leftUnsent,
   linkFor,
+  takeLeftUnsent,
   listenIntegrated,
   startMode,
   readAgain,
@@ -91,6 +93,7 @@ import {
   close,
   create,
   openPast,
+  startLike,
   stopSession,
   isMine,
   loadRemembered,
@@ -4222,6 +4225,18 @@ describe("a session reopened the other way", () => {
     // Taken once: the next row that resumes it starts with an empty composer.
     const later = openPast(PROJECT, { id, title: "Go", modified: 1, size: 1, agent: "claude-code", account: null } as never, null, "integrated");
     expect(linkFor(later.key).draft).toBe("");
+  });
+
+  it("keeps the words written to a session nothing was said to, for the one started in its place", async () => {
+    const { key } = await started();
+    linkFor(key).draft = "Not sent yet";
+    const stopped = byKey(key)!;
+    expect(await stopSession(key)).toBe(true);
+    expect(leftUnsent(key)).toBe(true);
+    const again = startLike(stopped, 0, true);
+    takeLeftUnsent(key, again.key);
+    expect(linkFor(again.key).draft).toBe("Not sent yet");
+    expect(leftUnsent(key)).toBe(false);
   });
 
   it("stands as it was when its stop fails, still hearing the run, and closes when the run had gone", async () => {

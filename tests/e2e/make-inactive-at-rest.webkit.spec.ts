@@ -47,6 +47,8 @@ test("an idle session moved into Earlier does not keep the project from being ma
   const row = page.locator("[data-row^='session:']");
   await row.hover();
   await row.getByTestId("close-session").click();
+  // The line it leaves goes once the pointer is off the list.
+  await page.mouse.move(1000, 400);
   await expect(page.getByTestId("earlier-fold")).toBeVisible();
 
   await openMenu(page);
