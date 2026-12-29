@@ -196,3 +196,19 @@ it("offers what the computer has now after the page that first asked is gone", a
   await reads("npm start");
   expect(shown).toEqual(["npm start"]);
 });
+
+it("a slow answer to a run brings back nothing that was stopped meanwhile", async () => {
+  let answer = (_: PhoneCommandState) => {};
+  const { fake, store, sent, asked } = await ready();
+  fake.answerCall("phone_command_run", () => new Promise<PhoneCommandState>((resolve) => { answer = resolve; }));
+  const starting = store.start(fake.phone, ASK, false);
+  await vi.waitFor(() => expect(sent()).toHaveLength(1));
+  const { id } = store.runs[0];
+  store.heard(fake.phone, id, "running");
+  expect(store.runs).toMatchObject([{ id, phase: "taken" }]);
+  store.heard(fake.phone, id, "stopped");
+  answer({ state: "running", reason: null });
+  await starting;
+  expect(store.runs).toEqual([]);
+  expect(asked()).toEqual([]);
+});
