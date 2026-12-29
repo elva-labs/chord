@@ -326,7 +326,7 @@ impl Core {
         &self,
         device: String,
         request: Request,
-        created: Option<&project_jobs::Job>,
+        mut created: Option<&mut project_jobs::Job>,
     ) -> Result<Value, String> {
         let Request {
             id,
@@ -340,8 +340,7 @@ impl Core {
         }
         let now = super::now_secs();
         let home = self.home().ok_or("No home directory.")?;
-        let mut receipts = Receipts::open(home, now)?;
-        if let Some(answer) = receipts.lookup(&device, &id)? {
+        if let Some(answer) = Receipts::snapshot(home, now)?.lookup(&device, &id)? {
             return Ok(answer);
         }
         let folder = if created.is_some() {
@@ -424,6 +423,11 @@ impl Core {
                     .map_or(mode, |m| m.id.as_ref())
             });
         let token = super::new_session_id();
+        // Another start may have reserved this id during the folder checks.
+        let mut receipts = Receipts::open(home, now)?;
+        if let Some(answer) = receipts.lookup(&device, &id)? {
+            return Ok(answer);
+        }
         receipts.reserve(Receipt {
             device: device.clone(),
             id: id.clone(),
@@ -446,14 +450,11 @@ impl Core {
                 Err("Phone access ended".to_string())
             }
         };
-        if let Some(job) = created {
+        let mut publish = false;
+        if let Some(job) = created.as_deref_mut() {
             if !job.matches_folder(&folder) {
                 release();
-                return Err("The project folder changed.".into());
-            }
-            if job.existing() {
-                job.review(self, harness, needs_trust)
-                    .inspect_err(|_| release())?;
+                return Err("gone".into());
             }
             if needs_trust {
                 if !job.existing() && !job.confirmed && job.made_with_settings(self) {
@@ -461,13 +462,30 @@ impl Core {
                     return Err("Review folder trust on this computer first.".into());
                 }
                 access()?;
-                let expected = (!job.existing()).then_some(folder.as_path());
-                self.integrated_trust(&agent, &folder, config.as_deref(), expected)
-                    .inspect_err(|_| release())?;
+                if job.existing() {
+                    let expanded = description
+                        .account_dir(config.as_deref())
+                        .map(|dir| account::expand(home, dir));
+                    harness
+                        .integrated()
+                        .ok_or_else(|| {
+                            release();
+                            missing
+                        })?
+                        .trust_exact(
+                            home,
+                            expanded.as_deref(),
+                            &crate::env::environment().vars,
+                            &folder,
+                            &mut || job.review(self, harness, true).map(|_| ()),
+                        )
+                } else {
+                    self.integrated_trust(&agent, &folder, config.as_deref(), Some(&folder))
+                }
+                .inspect_err(|_| release())?;
             }
-        }
-        if let Some(job) = created.filter(|j| j.existing()) {
-            job.review(self, harness, false)
+            publish = job
+                .review(self, harness, false)
                 .inspect_err(|_| release())?;
         }
         access()?;
@@ -513,7 +531,11 @@ impl Core {
             hook(self);
         }
         let sent = if self.phone_allowed(&device) {
-            self.integrated_send(&started.id, &id, &text, &[], &[])
+            created
+                .as_deref()
+                .filter(|_| publish)
+                .map_or(Ok(()), |job| job.publish(self))
+                .and_then(|()| self.integrated_send(&started.id, &id, &text, &[], &[]))
         } else {
             Err("Phone access ended".into())
         };

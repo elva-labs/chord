@@ -457,6 +457,16 @@ pub(crate) fn confirm_trust(
     })
 }
 
+pub(crate) fn record_exact(
+    state: &Path,
+    folder: &Path,
+    check: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    crate::hook::update_checked(state, check, |read| {
+        accept_trust(read, &folder.to_string_lossy().replace('\\', "/"))
+    })
+}
+
 /// Whether Claude Code holds a folder as trusted, by the record its own
 /// trust question writes in the state file given. It can trust a folder
 /// directly, through a parent, or through a linked worktree's main checkout.

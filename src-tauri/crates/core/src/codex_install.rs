@@ -420,34 +420,51 @@ pub(crate) fn record_trust(
             }
             None => project_key(document, folder).unwrap_or_else(|| codex_keys(folder).remove(0)),
         };
-        let projects =
-            document["projects"].or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
-        let Some(projects) = projects.as_table_like_mut() else {
-            return Err(format!(
-                "projects in {} is not a table; leaving it alone",
-                config.display()
-            ));
-        };
-        if projects
-            .get(&key)
-            .and_then(|project| project.get("trust_level"))
-            .and_then(|level| level.as_str())
-            == Some("trusted")
-        {
-            return Ok(false);
-        }
-        match projects.get_mut(&key).and_then(|p| p.as_table_like_mut()) {
-            Some(project) => {
-                project.insert("trust_level", toml_edit::value("trusted"));
-            }
-            None => {
-                let mut table = toml_edit::Table::new();
-                table["trust_level"] = toml_edit::value("trusted");
-                projects.insert(&key, toml_edit::Item::Table(table));
-            }
-        }
-        Ok(true)
+        set_trusted(document, config, key)
     })
+}
+
+pub(crate) fn record_exact(
+    config: &Path,
+    folder: &Path,
+    check: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    crate::hook::edit_checked_toml(config, check, |document| {
+        set_trusted(document, config, folder.to_string_lossy().into_owned())
+    })
+}
+
+fn set_trusted(
+    document: &mut toml_edit::DocumentMut,
+    config: &Path,
+    key: String,
+) -> Result<bool, String> {
+    let projects = document["projects"].or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+    let Some(projects) = projects.as_table_like_mut() else {
+        return Err(format!(
+            "projects in {} is not a table; leaving it alone",
+            config.display()
+        ));
+    };
+    if projects
+        .get(&key)
+        .and_then(|project| project.get("trust_level"))
+        .and_then(|level| level.as_str())
+        == Some("trusted")
+    {
+        return Ok(false);
+    }
+    match projects.get_mut(&key).and_then(|p| p.as_table_like_mut()) {
+        Some(project) => {
+            project.insert("trust_level", toml_edit::value("trusted"));
+        }
+        None => {
+            let mut table = toml_edit::Table::new();
+            table["trust_level"] = toml_edit::value("trusted");
+            projects.insert(&key, toml_edit::Item::Table(table));
+        }
+    }
+    Ok(true)
 }
 
 fn trust_codex(codex: &Path, from: &str, to: &str) -> Result<(), String> {

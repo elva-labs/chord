@@ -126,6 +126,7 @@ pub struct Served {
     /// Set once a client has joined. The first is sent every event from
     /// the core's start, as stdout was before there was a daemon.
     pub(crate) joined: AtomicBool,
+    folder_requests: Mutex<Arc<()>>,
     idle: Mutex<Duration>,
     /// What the idle limit stopped, latest last, for a client that was
     /// away.
@@ -226,6 +227,7 @@ impl Served {
             core,
             instance,
             joined: AtomicBool::new(false),
+            folder_requests: Default::default(),
             idle: Mutex::new(idle),
             stopped: Mutex::new(VecDeque::new()),
             relay: Mutex::new(None),
@@ -572,6 +574,23 @@ impl Served {
                 return;
             }
             Some(Arc::clone(media))
+        } else if request.method == "phone_project"
+            && matches!(
+                request.params["op"].as_str(),
+                Some("folders" | "folder" | "open")
+            )
+        {
+            // Count across connections so reconnects cannot strand unlimited workers.
+            let slots = self.folder_requests.lock().unwrap();
+            if Arc::strong_count(&slots) > 16 {
+                drop(slots);
+                self.hub.answer(
+                    client,
+                    &Message::ok(request.id, json!({"state":"error","kind":"noAnswer"})),
+                );
+                return;
+            }
+            Some(Arc::clone(&slots))
         } else {
             None
         };

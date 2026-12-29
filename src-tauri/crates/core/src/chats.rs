@@ -29,7 +29,7 @@ pub fn path(home: &Path) -> PathBuf {
 
 /// Keep the shared instructions in the check even with a partial registry.
 fn instruction_files(registry: &crate::adapter::Registry) -> Vec<&'static str> {
-    let mut files = crate::antigravity_install::INSTRUCTIONS.to_vec();
+    let mut files = vec!["GEMINI.md"];
     for file in installers(registry).flat_map(|installer| installer.instruction_files()) {
         if !files.contains(file) {
             files.push(file);

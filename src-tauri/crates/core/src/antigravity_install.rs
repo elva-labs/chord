@@ -557,7 +557,7 @@ static HOOK_COMMANDS: [crate::installer::HookCommand; 4] = [
     },
 ];
 
-pub(crate) const INSTRUCTIONS: [&str; 1] = ["GEMINI.md"];
+const INSTRUCTIONS: [&str; 1] = ["GEMINI.md"];
 
 impl Installer for AntigravityInstaller {
     fn instruction_files(&self) -> &'static [&'static str] {

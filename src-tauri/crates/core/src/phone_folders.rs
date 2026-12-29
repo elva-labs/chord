@@ -35,10 +35,9 @@ impl Private {
 
     pub(super) fn place(&self, path: &Path, home: &Path) -> bool {
         path.parent().is_some()
-            && Some(path) != home.parent()
+            && (path == home || !home.starts_with(path))
             && !self.contains(path)
             && identity(path).is_some()
-            && !volume_root(path)
             && (path == home
                 || path
                     .file_name()
@@ -47,42 +46,94 @@ impl Private {
     }
 }
 
-fn volume_root(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let dev = |p: &Path| p.metadata().ok().map(|m| m.dev());
-        path.parent().and_then(dev) != dev(path)
+#[cfg(any(test, target_os = "linux"))]
+fn xdg_folders(home: &Path, config: &str) -> HashSet<PathBuf> {
+    let mut dirs = HashMap::from([
+        ("DESKTOP", home.join("Desktop")),
+        ("DOCUMENTS", home.join("Documents")),
+        ("DOWNLOAD", home.join("Downloads")),
+        ("MUSIC", home.join("Music")),
+        ("PICTURES", home.join("Pictures")),
+        ("PUBLICSHARE", home.join("Public")),
+        ("TEMPLATES", home.join("Templates")),
+        ("VIDEOS", home.join("Videos")),
+    ]);
+    // user-dirs.dirs is shell syntax. Only read literal paths.
+    for line in config.lines() {
+        let Some((key, value)) = line.trim().split_once('=') else {
+            continue;
+        };
+        let Some(dir) = key
+            .trim()
+            .strip_prefix("XDG_")
+            .and_then(|k| k.strip_suffix("_DIR"))
+            .and_then(|k| dirs.get_mut(k))
+        else {
+            continue;
+        };
+        let Some(value) = value
+            .trim()
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+        else {
+            continue;
+        };
+        if let Some(relative) = value.strip_prefix("$HOME/") {
+            *dir = home.join(relative);
+        } else if Path::new(value).is_absolute() {
+            *dir = PathBuf::from(value);
+        }
     }
-    #[cfg(windows)]
-    {
-        path.parent().is_none()
-    }
+    dirs.into_values()
+        .filter(|p| p.parent() == Some(home))
+        .collect()
 }
 
-fn system_folder(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "library"
-            | "applications"
-            | "desktop"
-            | "documents"
-            | "downloads"
-            | "movies"
-            | "music"
-            | "pictures"
-            | "public"
-            | "videos"
-            | "templates"
-            | "appdata"
-            | "contacts"
-            | "favorites"
-            | "links"
-            | "onedrive"
-            | "saved games"
-            | "searches"
-            | "3d objects"
-    )
+#[cfg(target_os = "linux")]
+fn system_folders(home: &Path) -> HashSet<PathBuf> {
+    let config = crate::env::environment()
+        .vars
+        .get("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    let text = std::fs::read_to_string(config.join("user-dirs.dirs")).unwrap_or_default();
+    xdg_folders(home, &text)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn system_folders(home: &Path) -> HashSet<PathBuf> {
+    #[cfg(windows)]
+    let names = [
+        "Desktop",
+        "Documents",
+        "Downloads",
+        "Music",
+        "Pictures",
+        "Public",
+        "Videos",
+        "AppData",
+        "Contacts",
+        "Favorites",
+        "Links",
+        "OneDrive",
+        "Saved Games",
+        "Searches",
+        "3D Objects",
+    ];
+    #[cfg(not(windows))]
+    let names = [
+        "Library",
+        "Applications",
+        "Desktop",
+        "Documents",
+        "Downloads",
+        "Movies",
+        "Music",
+        "Pictures",
+        "Public",
+    ];
+    names.into_iter().map(|name| home.join(name)).collect()
 }
 
 #[cfg(windows)]
@@ -170,7 +221,8 @@ struct Place {
     private: Private,
     projects: HashSet<PathBuf>,
     pending: HashMap<PathBuf, Identity>,
-    nested: HashMap<PathBuf, usize>,
+    nested: HashMap<PathBuf, Vec<PathBuf>>,
+    system: HashSet<PathBuf>,
 }
 
 impl Place {
@@ -200,7 +252,10 @@ impl Place {
             if let Some(parent) = project.parent() {
                 offered |= parent.to_str() == Some(path);
                 if parent.parent().and_then(Path::to_str) == Some(path) {
-                    *nested.entry(parent.to_owned()).or_default() += 1;
+                    nested
+                        .entry(parent.to_owned())
+                        .or_insert_with(Vec::new)
+                        .push(project.clone());
                 }
             }
         }
@@ -209,12 +264,36 @@ impl Place {
         }
         Ok(Self {
             path: path.into(),
+            system: system_folders(&home),
             home,
             private,
             projects,
             pending,
             nested,
         })
+    }
+
+    fn system(&self, path: &Path) -> bool {
+        self.system.contains(path)
+            || (cfg!(any(windows, target_os = "macos"))
+                && self
+                    .system
+                    .iter()
+                    .any(|p| p.as_os_str().eq_ignore_ascii_case(path.as_os_str())))
+    }
+
+    fn count(&self, path: &Path) -> Option<usize> {
+        let projects = self.nested.get(path)?;
+        // Looking inside a protected system folder can ask for permission.
+        let protected = self.system(path);
+        let count = projects
+            .iter()
+            .filter(|p| {
+                !self.private.contains(p)
+                    && (protected || (self.project(p) && identity(p).is_some()))
+            })
+            .count();
+        (count > 0).then_some(count)
     }
 
     fn project(&self, path: &Path) -> bool {
@@ -248,12 +327,12 @@ impl Place {
         if self.private.contains(&path)
             || self.private.0.iter().any(|root| root.starts_with(&path))
             || self.home.starts_with(&path)
-            || (self.path == self.home && system_folder(name) && !self.nested.contains_key(&path))
+            || (self.system(&path) && self.count(&path).is_none())
         {
             return Err(error("gone"));
         }
         let meta = path.symlink_metadata().map_err(refusal)?;
-        if !meta.is_dir() || !visible(&path) || volume_root(&path) {
+        if !meta.is_dir() || !visible(&path) {
             return Err(error("gone"));
         }
         let stamp = identity(&path).ok_or_else(|| error("gone"))?;
@@ -263,7 +342,7 @@ impl Place {
     fn pick(&self, name: &str) -> Result<(PathBuf, Identity), Value> {
         let parent = self.check()?;
         let (path, stamp) = self.entry(name)?;
-        if self.nested.contains_key(&path) {
+        if self.count(&path).is_some() {
             return Err(error("invalidPlace"));
         }
         // Case folding, Unicode normalization and short aliases must not
@@ -282,6 +361,13 @@ impl Place {
     }
 
     fn list(&self, limit: usize) -> Result<Value, Value> {
+        match self.rows(limit) {
+            Err(_) if self.system(&self.path) => Ok(json!({"folders":[], "cut":false})),
+            result => result,
+        }
+    }
+
+    fn rows(&self, limit: usize) -> Result<Value, Value> {
         let parent = self.check()?;
         let mut rows = BinaryHeap::new();
         let mut cut = false;
@@ -292,23 +378,28 @@ impl Place {
             let Ok((path, _)) = self.entry(&name) else {
                 continue;
             };
-            let count = self.nested.get(&path).copied();
+            let count = self.count(&path);
+            let mut modified = None;
             let (rank, kind) = if count.is_some() {
                 (1, "place")
             } else if self.project(&path) {
                 (2, "project")
-            } else if path
+            } else if let Some(marker) = path
                 .join(".git")
                 .symlink_metadata()
-                .is_ok_and(|m| m.is_dir() || m.is_file())
+                .ok()
+                .filter(|m| m.is_dir() || m.is_file())
             {
+                // A worktree's marker is a file that stays put across commits.
+                modified = if marker.is_dir() {
+                    marker.modified().ok()
+                } else {
+                    path.metadata().and_then(|m| m.modified()).ok()
+                };
                 (0, "git")
             } else {
                 (1, "folder")
             };
-            let modified = (rank == 0)
-                .then(|| path.metadata().and_then(|m| m.modified()).ok())
-                .flatten();
             rows.push((
                 rank,
                 Reverse(modified.unwrap_or(SystemTime::UNIX_EPOCH)),
@@ -340,43 +431,56 @@ impl Place {
     }
 }
 
+const MAX_READS: usize = 8;
+type Key = (String, Option<String>);
+type Answer = Result<(Value, Option<Identity>), Value>;
+
 #[derive(Default)]
 struct Read {
-    result: Mutex<Option<Value>>,
+    result: Mutex<Option<Answer>>,
     ready: Condvar,
 }
 
 #[derive(Default)]
-pub(in crate::api::phone) struct Listings(Mutex<HashMap<String, Weak<Read>>>);
+pub(in crate::api::phone) struct Listings(Mutex<HashMap<Key, Weak<Read>>>);
 
 impl Listings {
     fn get(
         &self,
-        path: String,
+        key: Key,
         wait: Duration,
-        list: impl FnOnce() -> Value + Send + 'static,
-    ) -> Value {
+        inspect: impl FnOnce() -> Answer + Send + 'static,
+    ) -> Answer {
         let mut active = self.0.lock().unwrap();
-        active.retain(|_, read| read.strong_count() > 0);
-        let read = if let Some(read) = active.get(&path).and_then(Weak::upgrade) {
+        active.retain(|_, weak| {
+            weak.upgrade()
+                .is_some_and(|r| r.result.lock().unwrap().is_none())
+        });
+        let read = if let Some(read) = active.get(&key).and_then(Weak::upgrade) {
+            drop(active);
             read
         } else {
+            if active.len() >= MAX_READS {
+                return Err(error("noAnswer"));
+            }
             let read = Arc::new(Read::default());
-            active.insert(path, Arc::downgrade(&read));
+            active.insert(key, Arc::downgrade(&read));
+            drop(active);
             let worker = read.clone();
-            std::thread::spawn(move || {
-                let value = list();
-                *worker.result.lock().unwrap() = Some(value);
-                worker.ready.notify_all();
-            });
+            std::thread::Builder::new()
+                .spawn(move || {
+                    let value = inspect();
+                    *worker.result.lock().unwrap() = Some(value);
+                    worker.ready.notify_all();
+                })
+                .map_err(|_| error("noAnswer"))?;
             read
         };
-        drop(active);
         let (result, _) = read
             .ready
             .wait_timeout_while(read.result.lock().unwrap(), wait, |r| r.is_none())
             .unwrap();
-        result.clone().unwrap_or_else(|| error("noAnswer"))
+        result.clone().unwrap_or_else(|| Err(error("noAnswer")))
     }
 }
 
@@ -444,22 +548,13 @@ impl Open {
 impl Job {
     pub(super) fn prepare_start(&self, core: &Core, path: &Path) -> Result<(), &'static str> {
         if let Some(JobFolder::Existing { identity, .. }) = &self.folder {
-            let place = Place::new(core, &self.path).map_err(|_| "invalidPlace")?;
+            let place = Place::new(core, &self.path).map_err(|_| "gone")?;
             let (_, current) = place.pick(&self.name).map_err(|_| "gone")?;
             if &current != identity {
                 return Err("gone");
             }
             if !core.phone_allowed(&self.device) {
                 return Err("refused");
-            }
-            if !place.project(path) {
-                core.record_open(path, identity).map_err(|e| {
-                    if e == "gone" {
-                        "gone"
-                    } else {
-                        "failed"
-                    }
-                })?;
             }
         } else if !self.matches_folder(path) {
             return Err("invalidPlace");
@@ -472,51 +567,79 @@ impl Job {
     }
 
     pub(in crate::api::phone) fn review(
-        &self,
+        &mut self,
         core: &Core,
         agent: &dyn Harness,
         needs_trust: bool,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let Some(JobFolder::Existing {
             identity,
             seen,
             trust,
         }) = &self.folder
         else {
-            return Ok(());
+            return Ok(false);
         };
-        let (path, current) = Place::new(core, &self.path)
-            .and_then(|p| p.pick(&self.name))
-            .map_err(|_| "gone")?;
+        let place = Place::new(core, &self.path).map_err(|_| "gone")?;
+        let (path, current) = place.pick(&self.name).map_err(|_| "gone")?;
         if &current != identity {
             return Err("gone".into());
         }
-        if (!trust && (needs_trust || agent.describe().trust_scope.is_none()))
-            || &found(&path, agent).map_err(|_| "gone")? != seen
-        {
-            return Err("trustRequired".into());
-        }
+        let names = found(&path, agent).map_err(|_| "gone")?;
         if !self.matches_folder(&path) {
             return Err("gone".into());
+        }
+        if !core.phone_allowed(&self.device) {
+            return Err("refused".into());
+        }
+        if (!trust && (needs_trust || agent.describe().trust_scope.is_none())) || &names != seen {
+            self.has = Some(names);
+            return Err("trustRequired".into());
+        }
+        Ok(!place.project(&path))
+    }
+
+    pub(in crate::api::phone) fn publish(&self, core: &Core) -> Result<(), String> {
+        if let Some(JobFolder::Existing { identity, .. }) = &self.folder {
+            core.record_open(&self.project(), identity)?;
         }
         Ok(())
     }
 }
 
 impl Core {
+    // Workers only inspect. A timeout cannot leave a worker able to
+    // reserve a job, write trust or start a session.
+    fn read_place(&self, owner: &str, path: String, name: Option<String>) -> Answer {
+        let core = self
+            .phone_starts
+            .host
+            .get()
+            .and_then(Weak::upgrade)
+            .ok_or_else(|| error("failed"))?;
+        let key = (path.clone(), name.clone());
+        let answer = self
+            .phone_starts
+            .listings
+            .get(key, WAIT, move || match name {
+                None => Place::new(&core, &path)?
+                    .list(MAX_FOLDERS)
+                    .map(|rows| (rows, None)),
+                Some(name) => core
+                    .inspect(&path, &name)
+                    .map(|(choice, id)| (choice, Some(id))),
+            });
+        if !self.phone_allowed(owner) {
+            return Err(error("refused"));
+        }
+        answer
+    }
+
     pub(super) fn list_place(&self, owner: &str, path: String) -> Result<Value, String> {
-        let place = match Place::new(self, &path) {
-            Ok(place) => place,
-            Err(answer) => return Ok(answer),
-        };
-        let answer = self.phone_starts.listings.get(path, WAIT, move || {
-            place.list(MAX_FOLDERS).unwrap_or_else(|e| e)
-        });
-        Ok(if self.phone_allowed(owner) {
-            answer
-        } else {
-            error("refused")
-        })
+        Ok(self
+            .read_place(owner, path, None)
+            .map(|(rows, _)| rows)
+            .unwrap_or_else(|e| e))
     }
 
     pub(super) fn inspect_folder(
@@ -525,6 +648,14 @@ impl Core {
         path: &str,
         name: &str,
     ) -> Result<(Value, Identity), Value> {
+        let (choice, id) = self.read_place(owner, path.into(), Some(name.into()))?;
+        Ok((
+            choice,
+            id.expect("a folder inspection supplies its identity"),
+        ))
+    }
+
+    fn inspect(&self, path: &str, name: &str) -> Result<(Value, Identity), Value> {
         let (folder, id) = Place::new(self, path)?.pick(name)?;
         let failed = |_| error("failed");
         let mut result = self
@@ -555,9 +686,6 @@ impl Core {
                     trusted.push(agent.to_owned());
                 }
             }
-        }
-        if !self.phone_allowed(owner) {
-            return Err(error("refused"));
         }
         if identity(&folder).as_ref() != Some(&id) {
             return Err(error("gone"));
@@ -681,9 +809,13 @@ mod tests {
         #[cfg(target_os = "macos")]
         fs::create_dir(root.join("Example.app")).unwrap();
         core.plugin_projects(
-            [root.to_owned(), root.join("work/project"), private.clone()]
-                .map(|p| p.to_str().unwrap().to_owned())
-                .to_vec(),
+            [
+                root.to_owned(),
+                root.join("work").join("project"),
+                private.clone(),
+            ]
+            .map(|p| p.to_str().unwrap().to_owned())
+            .to_vec(),
         )
         .unwrap();
         let choices = call(&core, 1, json!({"op":"choices"}));
@@ -702,9 +834,9 @@ mod tests {
         for path in [
             root.parent().unwrap(),
             root.ancestors().last().unwrap(),
-            &root.join("work/sub"),
+            &root.join("work").join("sub"),
             private.parent().unwrap(),
-            &root.join("work/.."),
+            &root.join("work").join(".."),
         ] {
             assert_eq!(list(&core, path)["kind"], "invalidPlace");
         }
@@ -759,7 +891,7 @@ mod tests {
         for n in 0..3 {
             fs::create_dir(root.join(format!("dir{n:04}"))).unwrap();
         }
-        fs::create_dir_all(root.join("z/.git")).unwrap();
+        fs::create_dir_all(root.join("z").join(".git")).unwrap();
         let answer = Place::new(&core, root.to_str().unwrap())
             .unwrap()
             .list(3)
@@ -771,24 +903,232 @@ mod tests {
     }
 
     #[test]
-    fn a_timed_out_read_is_shared_and_does_not_block_another_place() {
+    fn a_timed_out_read_is_shared_and_pending_reads_are_bounded() {
         let listings = Listings::default();
-        let (send, recv) = std::sync::mpsc::channel();
-        let answer = listings.get("one".into(), Duration::ZERO, move || recv.recv().unwrap());
-        assert_eq!(answer, error("noAnswer"));
-        assert_eq!(
-            listings.get("one".into(), Duration::ZERO, || unreachable!()),
-            error("noAnswer")
-        );
-        assert_eq!(
-            listings.get("two".into(), Duration::from_secs(30), || json!(2)),
-            json!(2)
-        );
-        send.send(json!(1)).unwrap();
+        let mut gates = Vec::new();
+        for n in 0..MAX_READS {
+            let key = ("one".into(), Some(n.to_string()));
+            let (send, recv) = std::sync::mpsc::channel();
+            let answer = listings.get(key.clone(), Duration::ZERO, move || {
+                recv.recv().unwrap();
+                Ok((json!(1), None))
+            });
+            gates.push(send);
+            assert_eq!(answer.err(), Some(error("noAnswer")));
+            assert_eq!(
+                listings.get(key, Duration::ZERO, || unreachable!()).err(),
+                Some(error("noAnswer"))
+            );
+            if n == 0 {
+                let other = listings.get(("two".into(), None), Duration::from_secs(30), || {
+                    Ok((json!(2), None))
+                });
+                assert_eq!(other.unwrap().0, json!(2));
+            }
+        }
+        let full = listings.get(("other".into(), None), Duration::from_secs(30), || {
+            Ok((json!(3), None))
+        });
+        for gate in gates {
+            gate.send(()).unwrap();
+        }
+        assert_eq!(full.err(), Some(error("noAnswer")));
         assert_eq!(
             refusal(io::ErrorKind::PermissionDenied.into()),
             error("noAccess")
         );
+    }
+
+    #[test]
+    fn deleted_projects_only_leave_rows_where_checking_would_ask_for_permission() {
+        let home = Scratch::new("phone-stale");
+        let core = host(&home);
+        let root = core.home().unwrap();
+        let old = root.join("old");
+        let docs = root.join("Documents");
+        fs::create_dir_all(old.join("other")).unwrap();
+        fs::create_dir(&docs).unwrap();
+        core.plugin_projects(
+            [old.join("gone"), docs.join("gone")]
+                .map(|p| p.to_str().unwrap().into())
+                .to_vec(),
+        )
+        .unwrap();
+        assert_eq!(
+            list(&core, root)["folders"],
+            json!([
+                {"name":"Documents","kind":"place","count":1},
+                {"name":"old","kind":"folder"}
+            ])
+        );
+        assert_eq!(pick(&core, "old")["state"], "folder");
+        assert_eq!(list(&core, &docs), json!({"folders":[], "cut":false}));
+        assert_eq!(pick(&core, "Documents")["kind"], "invalidPlace");
+    }
+
+    #[test]
+    fn xdg_uses_configured_home_folders_and_preserves_case() {
+        let home = Scratch::new("phone-xdg");
+        let dirs = xdg_folders(&home, &format!(
+            "XDG_DOWNLOAD_DIR=\"$HOME/Hämtningar\"\nXDG_PICTURES_DIR=\"{}\"\nXDG_MUSIC_DIR=\"$HOME/\"\n",
+            home.join("Bilder").display()));
+        for name in ["Hämtningar", "Bilder", "Templates", "Desktop"] {
+            assert!(dirs.contains(&home.join(name)), "{name}");
+        }
+        for name in ["Downloads", "Music", "templates", "links", "library"] {
+            assert!(
+                !dirs
+                    .iter()
+                    .any(|d| d.as_os_str() == home.join(name).as_os_str()),
+                "{name}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_activity_decides_which_repositories_fit() {
+        let home = Scratch::new("phone-git-order");
+        let core = host(&home);
+        let root = core.home().unwrap();
+        let set_time = |path: &Path, time| {
+            fs::File::open(path)
+                .unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(time))
+                .unwrap()
+        };
+        for (name, folder, marker) in [("active", 1, 5), ("idle", 4, 2), ("linked", 3, 1)] {
+            let dir = root.join(name);
+            let git = dir.join(".git");
+            fs::create_dir(&dir).unwrap();
+            if name == "linked" {
+                fs::write(&git, "gitdir: elsewhere").unwrap();
+            } else {
+                fs::create_dir(&git).unwrap();
+            }
+            set_time(&dir, folder);
+            set_time(&git, marker);
+        }
+        let rows = Place::new(&core, root.to_str().unwrap())
+            .unwrap()
+            .list(2)
+            .unwrap();
+        assert_eq!(
+            rows,
+            json!({"folders":[{"name":"active","kind":"git"},{"name":"linked","kind":"git"}],"cut":true})
+        );
+    }
+
+    #[test]
+    fn home_and_project_places_exclude_roots_and_every_ancestor_of_home() {
+        let base = Scratch::new("phone-places");
+        let root = dunce::canonicalize(&base).unwrap();
+        let home = root.join("team").join("me");
+        let other = root.join("data");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir(&other).unwrap();
+        let private = Private::new(&home);
+        for path in home.ancestors().skip(1) {
+            assert!(!private.place(path, &home));
+        }
+        assert!(private.place(&home, &home));
+        assert!(private.place(&other, &home));
+        let drive = home.ancestors().last().unwrap();
+        assert!(!private.place(drive, drive));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "mounts a temporary APFS disk image"]
+    fn mounted_home_and_project_volume_are_places() {
+        use std::process::Command;
+        struct Mount(PathBuf);
+        impl Drop for Mount {
+            fn drop(&mut self) {
+                assert!(Command::new("hdiutil")
+                    .args(["detach", "-quiet"])
+                    .arg(&self.0)
+                    .status()
+                    .unwrap()
+                    .success());
+            }
+        }
+        let base = Scratch::new("phone-mounted");
+        let root = dunce::canonicalize(&base).unwrap();
+        let image = root.join("home.dmg");
+        let volume = root.join("home");
+        fs::create_dir(&volume).unwrap();
+        assert!(Command::new("hdiutil")
+            .args(["create", "-quiet", "-size", "10m", "-fs", "APFS", "-volname", "home"])
+            .arg(&image)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("hdiutil")
+            .args(["attach", "-quiet", "-nobrowse", "-mountpoint"])
+            .arg(&volume)
+            .arg(&image)
+            .status()
+            .unwrap()
+            .success());
+        let _mount = Mount(volume.clone());
+        let core = host(&volume);
+        fs::create_dir(volume.join("notes")).unwrap();
+        assert_eq!(
+            call(&core, 1, json!({"op":"choices"}))["places"][0]["path"],
+            json!(volume)
+        );
+        assert!(list(&core, &volume)["folders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["name"] == "notes"));
+        assert_eq!(
+            call(
+                &core,
+                1,
+                json!({"op":"make","id":uuid::Uuid::new_v4().to_string(),"path":volume,"name":"new"})
+            )["state"],
+            "ready"
+        );
+        let other = host(&base);
+        other
+            .plugin_projects(vec![volume.join("notes").to_str().unwrap().into()])
+            .unwrap();
+        assert!(list(&other, &volume)["folders"].is_array());
+    }
+
+    #[test]
+    fn unchanged_window_report_adopts_a_recreated_project() {
+        let home = Scratch::new("phone-adopt");
+        let root = dunce::canonicalize(&home).unwrap();
+        let core = Core::with_store(
+            crate::hub::Hub::new(Default::default()),
+            Some(root.clone()),
+            adapter::Registry::for_test(vec![]),
+            false,
+        );
+        core.sessions_held_here(vec![]);
+        let held = || {
+            vec![crate::sessions_held::HeldProject {
+                path: root.join("notes").to_str().unwrap().into(),
+                name: "notes".into(),
+                identity: None,
+                inactive: false,
+            }]
+        };
+        core.projects_held_here(held());
+        let made = call(
+            &core,
+            1,
+            json!({"op":"make","id":uuid::Uuid::new_v4().to_string(),"path":root,"name":"notes"}),
+        );
+        assert_eq!(made["state"], "ready", "{made}");
+        assert_eq!(core.phone_opened_projects().unwrap().len(), 1);
+        core.projects_held_here(held());
+        assert!(core.phone_opened_projects().unwrap().is_empty());
+        core.projects_held_here(vec![]);
+        assert!(core.phone_folders().unwrap().is_empty());
     }
 
     fn request(core: &Core, agent: &str) -> Value {
@@ -805,12 +1145,13 @@ mod tests {
     fn an_agent_without_a_trust_record_needs_consent_and_opens_once() {
         let home = Scratch::new("phone-opens");
         let root = dunce::canonicalize(&home).unwrap();
-        let core = Core::with_store(
+        let core = Arc::new(Core::with_store(
             crate::hub::Hub::new(Default::default()),
             Some(root.clone()),
             crate::api::tests::phone_test_registry(),
             false,
-        );
+        ));
+        core.serve_phone_projects();
         core.sessions_held_here(vec![]);
         let folder = root.join("notes");
         fs::create_dir(&folder).unwrap();
@@ -865,7 +1206,13 @@ mod tests {
         integrated::stop_for_takeover(&core.integrated, run.run.as_deref().unwrap()).unwrap();
     }
 
-    struct Local;
+    type Hook = std::sync::OnceLock<Box<dyn Fn(&Path) + Send + Sync>>;
+
+    #[derive(Default)]
+    struct Local {
+        reading: Hook,
+        writing: Hook,
+    }
     impl Harness for Local {
         fn describe(&self) -> &adapter::Description {
             &crate::codex_harness::CODEX_HARNESS
@@ -904,7 +1251,23 @@ mod tests {
             _: &HashMap<String, String>,
             folder: &Path,
         ) -> bool {
+            if let Some(hook) = self.reading.get() {
+                hook(folder);
+            }
             crate::codex_install::codex_trusts(&home.join("local.toml"), folder)
+        }
+        fn trust_exact(
+            &self,
+            home: &Path,
+            _: Option<&Path>,
+            _: &HashMap<String, String>,
+            folder: &Path,
+            check: &mut dyn FnMut() -> Result<(), String>,
+        ) -> Result<(), String> {
+            if let Some(hook) = self.writing.get() {
+                hook(folder);
+            }
+            crate::codex_install::record_exact(&home.join("local.toml"), folder, check)
         }
         fn trust_target(
             &self,
@@ -926,16 +1289,170 @@ mod tests {
         }
     }
 
+    fn local(home: &Path) -> (Arc<Core>, Arc<Local>, Value) {
+        let root = dunce::canonicalize(home).unwrap();
+        let local = Arc::new(Local::default());
+        let core = Arc::new(Core::with_store(
+            crate::hub::Hub::new(Default::default()),
+            Some(root.clone()),
+            adapter::Registry::for_test(vec![local.clone()]),
+            true,
+        ));
+        core.serve_phone_projects();
+        fs::create_dir(root.join("notes")).unwrap();
+        let mut open = request(&core, "codex");
+        open["trust"] = json!(true);
+        (core, local, open)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn swapping_a_folder_while_trust_waits_cannot_trust_the_replacement() {
+        let home = Scratch::new("phone-swap");
+        let outside = Scratch::new("phone-outside");
+        let (core, agent, open) = local(&home);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (resume, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let _ = agent.writing.set(Box::new(move |_| {
+            tx.send(()).unwrap();
+            wait.lock().unwrap().recv().unwrap();
+        }));
+        let other = core.clone();
+        let worker = std::thread::spawn(move || call(&other, 1, open));
+        rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        let lock = crate::hook::lock_state();
+        resume.send(()).unwrap();
+        fs::rename(home.join("notes"), home.join("was")).unwrap();
+        std::os::unix::fs::symlink(&*outside, home.join("notes")).unwrap();
+        drop(lock);
+        let job = worker.join().unwrap();
+        assert_eq!(job["kind"], "gone", "{job}");
+        assert!(!home.join("local.toml").exists());
+        assert!(core.phone_opened_projects().unwrap().is_empty());
+    }
+
+    #[test]
+    fn settings_or_unpairing_during_launch_prevent_trust_and_publication() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for unpair in [false, true] {
+            let home = Scratch::new("phone-between");
+            let (core, agent, open) = local(&home);
+            let host = Arc::downgrade(&core);
+            let reads = AtomicUsize::new(0);
+            let _ = agent.reading.set(Box::new(move |path| {
+                if reads.fetch_add(1, Ordering::SeqCst) == 1 {
+                    if unpair {
+                        let id: crate::account_crypto::wire::Id = [1; 16].into();
+                        host.upgrade().unwrap().phone_removed(&id.to_string());
+                    } else {
+                        fs::create_dir(path.join(".codex")).unwrap();
+                    }
+                }
+            }));
+            let job = call(&core, 1, open.clone());
+            assert_eq!(
+                job["kind"],
+                if unpair { "refused" } else { "trustRequired" },
+                "{job}"
+            );
+            if !unpair {
+                assert_eq!(job["has"], json!([".codex"]));
+                assert_eq!(call(&core, 1, open), job);
+            }
+            assert!(!home.join("local.toml").exists());
+            assert!(core.phone_opened_projects().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn blocked_inspection_times_out_without_saving_or_starting_on_release() {
+        let home = Scratch::new("phone-timeout");
+        let (core, agent, open) = local(&home);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (resume, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let _ = agent.reading.set(Box::new(move |_| {
+            tx.send(()).unwrap();
+            let _ = wait.lock().unwrap().recv();
+        }));
+        let other = core.clone();
+        let worker = std::thread::spawn(move || pick(&other, "notes"));
+        rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        let read = core
+            .phone_starts
+            .listings
+            .0
+            .lock()
+            .unwrap()
+            .values()
+            .find_map(Weak::upgrade)
+            .unwrap();
+        let answer = call(&core, 1, open);
+        let picked = worker.join().unwrap();
+        drop(resume);
+        let (result, _) = read
+            .ready
+            .wait_timeout_while(read.result.lock().unwrap(), Duration::from_secs(30), |v| {
+                v.is_none()
+            })
+            .unwrap();
+        assert!(result.is_some());
+        assert_eq!(picked, error("noAnswer"));
+        assert_eq!(answer, error("noAnswer"));
+        assert!(rx.try_recv().is_err());
+        assert!(Book::read(&core, false).unwrap().jobs.is_empty());
+        assert!(!home.join("local.toml").exists());
+    }
+
+    #[test]
+    fn a_stalled_launch_does_not_hold_up_another_phone() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let home = Scratch::new("phone-stalled");
+        let (core, agent, open) = local(&home);
+        fs::create_dir(home.join("other")).unwrap();
+        let mut other = open.clone();
+        other["name"] = json!("other");
+        other["id"] = json!(uuid::Uuid::new_v4().to_string());
+        other["stamp"] = pick(&core, "other")["stamp"].clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (resume, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let reads = AtomicUsize::new(0);
+        let _ = agent.reading.set(Box::new(move |path| {
+            if path.ends_with("notes") && reads.fetch_add(1, Ordering::SeqCst) == 1 {
+                tx.send(()).unwrap();
+                let _ = wait.lock().unwrap().recv();
+            }
+        }));
+        let first = core.clone();
+        let worker = std::thread::spawn(move || call(&first, 1, open));
+        rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        let (done, answer) = std::sync::mpsc::channel();
+        let second = std::thread::spawn(move || done.send(call(&core, 2, other)).unwrap());
+        let job = answer.recv_timeout(Duration::from_secs(30));
+        drop(resume);
+        worker.join().unwrap();
+        second.join().unwrap();
+        let job = job.unwrap();
+        assert_eq!(job["kind"], "startFailed", "{job}");
+        assert!(crate::codex_install::codex_trusts(
+            &home.join("local.toml"),
+            &dunce::canonicalize(home.join("other")).unwrap()
+        ));
+    }
+
     #[test]
     fn opening_rechecks_the_stamp_and_shown_names_and_trusts_only_the_worktree() {
         let home = Scratch::new("phone-trust");
         let root = dunce::canonicalize(&home).unwrap();
-        let core = Core::with_store(
+        let core = Arc::new(Core::with_store(
             crate::hub::Hub::new(Default::default()),
             Some(root.clone()),
-            adapter::Registry::for_test(vec![Arc::new(Local)]),
+            adapter::Registry::for_test(vec![Arc::new(Local::default())]),
             true,
-        );
+        ));
+        core.serve_phone_projects();
         let folder = root.join("notes");
         fs::create_dir(&folder).unwrap();
         let mut old = request(&core, "codex");
@@ -944,14 +1461,14 @@ mod tests {
         assert_eq!(call(&core, 1, old.clone())["kind"], "gone");
         fs::create_dir(&folder).unwrap();
         assert_eq!(call(&core, 1, old)["kind"], "gone");
-        let main = root.join("outside/main");
-        let git = main.join(".git/worktrees/notes");
+        let main = root.join("outside").join("main");
+        let git = main.join(".git").join("worktrees").join("notes");
         fs::create_dir_all(&git).unwrap();
         fs::write(folder.join(".git"), format!("gitdir: {}", git.display())).unwrap();
         fs::write(git.join("commondir"), "../..").unwrap();
         fs::write(git.join("gitdir"), folder.join(".git").to_str().unwrap()).unwrap();
         fs::create_dir_all(folder.join(".codex")).unwrap();
-        fs::write(folder.join(".codex/private"), "hidden").unwrap();
+        fs::write(folder.join(".codex").join("private"), "hidden").unwrap();
         let mut open = request(&core, "codex");
         assert_eq!(open["seen"], json!([".codex"]));
         assert_eq!(
@@ -978,6 +1495,6 @@ mod tests {
             &root.join("local.toml"),
             &main
         ));
-        assert_eq!(host(&home).phone_folders().unwrap(), [folder]);
+        assert!(host(&home).phone_folders().unwrap().is_empty());
     }
 }

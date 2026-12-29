@@ -98,7 +98,7 @@ fn child(path: &str, name: &str) -> Option<PathBuf> {
     Some(Path::new(path).join(name))
 }
 
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct Identity {
     created: Option<std::time::SystemTime>,
     file: (u64, u64),
@@ -186,6 +186,8 @@ pub(super) struct Job {
     pub(super) confirmed: bool,
     state: State,
     kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    has: Option<Vec<String>>,
     agent: Option<String>,
     text: Option<String>,
     #[serde(default)]
@@ -222,6 +224,7 @@ impl Job {
             confirmed: false,
             state: State::Making,
             kind: None,
+            has: None,
             agent: None,
             text: None,
             digest: None,
@@ -275,9 +278,13 @@ impl Job {
         } else {
             0
         };
-        json!({"id":self.id,"at":self.at,"path":self.path,"name":self.name,"project":self.project(),
+        let mut answer = json!({"id":self.id,"at":self.at,"path":self.path,"name":self.name,"project":self.project(),
             "url":self.url,"state":self.state,"percent":percent,"agent":self.agent,
-            "text":self.text,"token":self.token,"kind":self.kind,"agents":self.agents,"signedOut":self.signed_out})
+            "text":self.text,"token":self.token,"kind":self.kind,"agents":self.agents,"signedOut":self.signed_out});
+        if let Some(names) = &self.has {
+            answer["has"] = json!(names);
+        }
+        answer
     }
     fn fail(&mut self, kind: &str) {
         self.state = State::Failed;
@@ -425,7 +432,7 @@ impl Book {
         job.lease = Some(lease.path().into());
         job.state = State::Starting;
         self.save()?;
-        let job = self.jobs.swap_remove(i);
+        let mut job = self.jobs.swap_remove(i);
         drop(self);
         core.jobs_changed();
         let project = job.project();
@@ -436,9 +443,10 @@ impl Book {
                 agent: job.agent.clone().unwrap(),
                 text: job.text.clone().unwrap(),
             };
-            core.launch_phone(job.device.clone(), request, Some(&job))
+            core.launch_phone(job.device.clone(), request, Some(&mut job))
                 .map_err(|why| match why.as_str() {
                     "gone" => "gone",
+                    "refused" => "refused",
                     "trustRequired" => "trustRequired",
                     _ => "startFailed",
                 })
@@ -449,7 +457,10 @@ impl Book {
         if row.state == State::Starting && row.start == job.start {
             match result {
                 Ok(answer) => row.sent(answer),
-                Err(kind) => row.fail(kind),
+                Err(kind) => {
+                    row.fail(kind);
+                    row.has = job.has;
+                }
             }
             book.save()?;
         }
@@ -642,12 +653,12 @@ impl Core {
         }
     }
     fn record_open(&self, path: &Path, id: &Identity) -> Result<(), String> {
-        let file = self.opened_path()?;
-        let _lock = session_store::lock_resolved(&file)?;
-        let mut opened = self.opened(true)?;
         let current = identity(path)
             .filter(|current| current == id)
             .ok_or("gone")?;
+        let file = self.opened_path()?;
+        let _lock = session_store::lock_resolved(&file)?;
+        let mut opened = self.opened(true)?;
         let key = path.to_string_lossy().into_owned();
         if opened.get(&key) != Some(id) {
             opened.insert(key, current);

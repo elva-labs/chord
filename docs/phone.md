@@ -21,7 +21,8 @@ covers running the app from source.
 
 Tap a project to fold it. Its dot shows the most urgent activity and the
 number tells how many sessions need you. The phone remembers these folds.
-Chats stay on the computer.
+Chats stay on the computer. Projects inside Chord’s own folder are
+unavailable for starting sessions from the phone.
 
 Older main sessions fold into **Earlier** under each project. Open a
 starter's count to see current children, then **Done** for finished

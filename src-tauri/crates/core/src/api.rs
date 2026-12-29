@@ -5572,11 +5572,10 @@ impl Core {
                 .is_some_and(|home| crate::chats::path(home) == std::path::Path::new(&p.path))
         });
         let mut held = self.sessions_held.projects.lock().expect("held projects");
-        if *held == projects {
-            return;
+        if *held != projects {
+            *held = projects;
+            crate::events::emit(&self.sink, crate::sessions_held::PROJECTS_HELD, &*held);
         }
-        *held = projects;
-        crate::events::emit(&self.sink, crate::sessions_held::PROJECTS_HELD, &*held);
         let adopted = self
             .sessions_held
             .window_tells()
