@@ -357,6 +357,10 @@
     return a.length === b.length && a.every((item, at) => item === b[at]);
   }
 
+  function sameIds(a: { id: string }[], b: { id: string }[]): boolean {
+    return a.length === b.length && a.every((item, at) => item.id === b[at].id);
+  }
+
   /** The project on screen, which everything here that follows the
       project on screen follows, so the project a started session runs in
       is not drawn as on screen while its starter's is. */
@@ -1368,7 +1372,9 @@
     return !tucked && !isChat(session);
   }
 
-  type Body = ReturnType<typeof bodyOf>;
+  /** What stands under a project, and whether its rows and their order are
+      those last drawn, only what they say having changed. */
+  type Body = ReturnType<typeof bodyOf> & { held: boolean };
 
   /** The bodies and the entries last drawn, by project and by row id. */
   let shownBodies = new Map<string, Body>();
@@ -1455,7 +1461,7 @@
         path,
         prev !== undefined && sameList(prev.entries, entries) && sameList(prev.tail, tail)
           ? prev
-          : { entries, tail },
+          : { entries, tail, held: prev !== undefined && sameIds(prev.entries, entries) && sameIds(prev.tail, tail) },
       );
     };
     for (const project of split.active) keep(project.path);
@@ -1480,7 +1486,7 @@
     };
   }
 
-  const NO_BODY: ReturnType<typeof bodyOf> = { entries: [], tail: [] };
+  const NO_BODY: Body = { entries: [], tail: [], held: false };
 
   function toggle(id: string) {
     opened[id] = !opened[id];
@@ -3463,10 +3469,10 @@
      rather than jump into it. The fold stays where it is while open, its
      chevron down, with the rows it holds under it. -->
 {#snippet projectBody(path: string)}
-  {const { entries, tail } = $derived(bodies.get(path) ?? NO_BODY)}
+  {const { entries, tail, held } = $derived(bodies.get(path) ?? NO_BODY)}
   {const open = $derived(opened[`more:${path}`] === true)}
   {#each entries as entry (entry.id)}
-    <div class="row-slot" animate:rowMove in:rowFade|local out:rowFade|local>
+    <div class="row-slot" animate:rowMove={held} in:rowFade|local out:rowFade|local>
       {@render entryRows(path, entry, false)}
     </div>
   {/each}
@@ -3490,7 +3496,7 @@
     </button>
     {#if open && tail.length > 0}
       {#each tail as entry (entry.id)}
-        <div class="row-slot" animate:rowMove in:rowFade|local out:rowFade|local>
+        <div class="row-slot" animate:rowMove={held} in:rowFade|local out:rowFade|local>
           {@render entryRows(path, entry, true)}
         </div>
       {/each}

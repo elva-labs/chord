@@ -395,6 +395,27 @@ test("a turn ends first, and Move now interrupts it", async ({ page }) => {
   expect((await calls(page, "sessionHold")).some(([, , request]) => (request as { now?: boolean }).now)).toBe(true);
 });
 
+test("a row that gets a second line never lies over the next", async ({ page }) => {
+  await setup(page, "running");
+  await set(page, { __waitForMove: true });
+  const slots = page.locator("section[data-pane='sessions'] .row-slot");
+  await expect(slots).toHaveCount(2);
+  await page.evaluate(() => {
+    const seen = window as unknown as { __over: number };
+    seen.__over = 0;
+    const look = () => {
+      const [above, below] = [...document.querySelectorAll("section[data-pane='sessions'] .row-slot")].map((one) => one.getBoundingClientRect());
+      if (below) seen.__over = Math.max(seen.__over, above.bottom - below.top);
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  await moveToJuniper(page);
+  await expect(page.getByTestId("session-move")).toHaveText("Moves to Juniper when it is done");
+  await slots.nth(1).evaluate((one) => Promise.all(one.getAnimations().map((move) => move.finished)));
+  expect(await page.evaluate(() => (window as unknown as { __over: number }).__over)).toBeLessThan(1);
+});
+
 test("one that could not move is here still, and can be sent again", async ({ page }) => {
   await setup(page);
   await set(page, { __takenIn: { state: "ended", outcome: { outcome: "failed", step: "files", reason: "No space left", left: null } } });

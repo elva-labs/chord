@@ -452,7 +452,8 @@ rather than squeezes, and its shells are measured once it arrives. Opened
 with no shell to list, it mounts the new one first and rises once that frame
 is drawn, as smoothly as when its shells are already there. In the
 sessions pane a row that goes fades where it stands, and the rows below it
-close the gap rather than jump into it; a row that arrives fades in.
+close the gap rather than jump into it; a row that arrives fades in. A row
+that gets another line pushes the ones below it down at once.
 
 Flipping between agent mode and editor mode puts the panes in another
 order, so no column eases into it: the layout lands in a single step, the
