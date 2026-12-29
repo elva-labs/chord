@@ -87,6 +87,7 @@ async fn a_frame_must_be_whole_and_for_this_session() {
 async fn cut_and_blocked_writes_fail_even_after_partial_progress() {
     for cut in [false, true] {
         let (mut output, mut input) = duplex(5);
+        let start = Instant::now();
         let write =
             tokio::spawn(async move { send(&mut output, SESSION, &Message::Ping(1)).await });
         let mut header = [0; 5];
@@ -94,10 +95,19 @@ async fn cut_and_blocked_writes_fail_even_after_partial_progress() {
         assert_eq!(header, [0, 0, 0, 9, PING]);
         if cut {
             drop(input);
-        } else {
-            tokio::time::advance(WRITE).await;
         }
-        assert!(write.await.unwrap().is_none());
+        let result = tokio::time::timeout(Duration::from_secs(3), write)
+            .await
+            .unwrap();
+        assert!(result.unwrap().is_none());
+        assert_eq!(
+            start.elapsed(),
+            if cut {
+                Duration::ZERO
+            } else {
+                Duration::from_secs(2)
+            }
+        );
     }
 }
 
@@ -115,4 +125,16 @@ async fn lost_ready_or_another_proof_instead_of_ready_fails() {
     phone.write_all(&PROOF).await.unwrap();
     assert!(mac_ready(&mut mac).await.is_none());
     expect(&mut phone, READY).await.unwrap();
+}
+
+#[tokio::test]
+async fn neither_side_accepts_counter_zero() {
+    let mut sealed = frame(FrameKind::Data, 64);
+    sealed[FRAME_HEADER_BYTES - 8..FRAME_HEADER_BYTES].fill(0);
+    let mut wire = vec![0, 0, 0, 65, 3];
+    wire.extend_from_slice(&sealed);
+    assert!(read(&mut wire.as_slice(), SESSION).await.is_none());
+    assert!(send(&mut vec![], SESSION, &Message::Frame(sealed))
+        .await
+        .is_none());
 }
