@@ -65,10 +65,64 @@ pub struct HeldProject {
     pub inactive: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WaitingApproval {
+    pub id: i64,
+    pub who: String,
+    pub when: crate::team::When,
+    pub asks: u32,
+    pub rounds: u32,
+    pub allowed: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ApprovalSummary {
+    pub id: i64,
+    pub who: String,
+    pub when: crate::team::When,
+    pub standing: crate::run::Standing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TeamHandOver {
+    pub line: String,
+    pub at: i64,
+}
+
+/// The core owns standings. A window may supply the step and member words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamRun {
+    pub team: String,
+    pub planner: Option<String>,
+    pub builder: Option<String>,
+    pub has_plan: bool,
+    pub has_change: bool,
+    pub handed_over: Option<TeamHandOver>,
+    pub approvals: Vec<ApprovalSummary>,
+    pub lead: String,
+    pub agent: Option<String>,
+    pub step: Option<String>,
+    pub words: Option<String>,
+    pub when: crate::team::When,
+    pub passed: usize,
+    pub of: usize,
+    pub round: Option<u32>,
+    pub waiting: Vec<WaitingApproval>,
+    pub revision: String,
+    pub at: i64,
+}
+
 /// One session a machine holds, as the window reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeldRow {
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub team_run: Option<TeamRun>,
+    #[serde(default, skip_serializing)]
+    pub team_step: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub team_words: Option<String>,
     #[serde(skip_deserializing, skip_serializing_if = "Vec::is_empty")]
     pub conduct: Vec<crate::conduct_questions::Open>,
     #[serde(default, skip_serializing)]
@@ -232,6 +286,9 @@ pub fn headless(
                 .and_then(|id| store.names.get(id))
                 .cloned();
             Some(HeldRow {
+                team_run: None,
+                team_step: None,
+                team_words: None,
                 conduct: vec![],
                 briefing_from: None,
                 last_line: None,
@@ -282,6 +339,9 @@ pub fn headless(
                 continue;
             }
             rows.push(HeldRow {
+                team_run: None,
+                team_step: None,
+                team_words: None,
                 conduct: vec![],
                 briefing_from: None,
                 last_line: None,
@@ -654,6 +714,9 @@ mod tests {
 
     fn row(token: &str, project: &str) -> HeldRow {
         HeldRow {
+            team_run: None,
+            team_step: None,
+            team_words: None,
             conduct: vec![],
             briefing_from: None,
             last_line: None,

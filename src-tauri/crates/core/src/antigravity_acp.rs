@@ -83,7 +83,7 @@ pub static ANTIGRAVITY: Profile = Profile {
     trust: Some(Trust {
         project: crate::antigravity::trust_project,
         trusted: crate::antigravity::user_trusts,
-        record: crate::antigravity::record_folder,
+        record: crate::antigravity::record_checked,
     }),
     compact: Some("/compact"),
     account_home: Some(crate::antigravity::conversation_signed_in),

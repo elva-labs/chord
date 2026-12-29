@@ -1814,6 +1814,9 @@ export interface NameRequest {
 
 /** A single showing of a question owned by the conducting window. */
 export interface ConductQuestion {
+  gate?: number;
+  who?: string;
+  roundId?: string;
   request: string;
   call: string;
   session: string;
@@ -3066,6 +3069,7 @@ export interface RunVerdict {
 /** The user's waiver of a gate, for the plan or the change it judged when
     the waiver was given. */
 export interface RunWaiver {
+  by?: { user: true; phone: boolean };
   gate: number;
   reason: string;
   at: number;
@@ -3074,6 +3078,9 @@ export interface RunWaiver {
 /** The user's allowance of another round of a gate that waited for them,
     on the plan, or in one folder of the change. */
 export interface RunAllowance {
+  by?: RunWaiver["by"];
+  /** This grant answered the lead's pending request. */
+  answered?: boolean;
   gate: number;
   folder: string | null;
   at: number;
@@ -3084,6 +3091,7 @@ export interface RunAllowance {
     be read, with the commit it counts from. The core refuses the waiver
     when the run moved on from it. */
 export interface RunSeen {
+  approvals?: Record<number, string>;
   plan: string | null;
   changes: { folder: string; change: string | null; base: string | null }[];
 }
@@ -3178,6 +3186,7 @@ export interface RunGateState {
 
 /** A team's run as the window reads it. */
 export interface RunState {
+  approvals?: Record<number, string>;
   attempts?: ReviewAttempt[];
   run: Run;
   plan: RunPlan | null;
@@ -3864,6 +3873,8 @@ export interface HeldSessionFields {
 }
 
 export interface SessionHereRow extends HeldSessionFields {
+  teamStep?: string | null;
+  teamWords?: string | null;
   briefingFrom?: string;
   lastLine?: string | null;
   detached?: boolean;

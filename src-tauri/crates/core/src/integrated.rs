@@ -1549,6 +1549,19 @@ pub trait Protocol: Send + Sync {
         dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_owned())
     }
 
+    /// Record just this canonical folder. The writer must call check inside
+    /// the edit and use the supplied spelling even for a linked worktree.
+    fn trust_exact(
+        &self,
+        _home: &Path,
+        _config_dir: Option<&Path>,
+        _env: &HashMap<String, String>,
+        _folder: &Path,
+        _check: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
+        Err("This agent cannot record trust for a single folder.".into())
+    }
+
     /// Check the card again before recording. A choice that depends on
     /// the file being edited must be checked against that file in the edit.
     fn trust_confirmed(

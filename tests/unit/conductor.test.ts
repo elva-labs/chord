@@ -2138,7 +2138,7 @@ describe("the account a started session runs under", () => {
       await question({ project: B, account: "Team" });
     });
 
-    it("keeps the pending id through settings news and never moves refusal onto key 2", async () => {
+    it("keeps the pending id through settings news and keeps allowing on 4 and refusing on 3", async () => {
       caller(A, "Work");
       const request = handle(call("start", { project: B, prompt: "More" }, { session: "caller-1" }));
       await settle();
@@ -2147,7 +2147,7 @@ describe("the account a started session runs under", () => {
       adoptAccounts(accountsSettings());
       flushSync();
       expect(standingChoice(conductor.asking!)!.answer.account).toBe(id);
-      expect(card.getByTestId("conduct-allow")).toHaveAttribute("aria-keyshortcuts", "2");
+      expect(card.getByTestId("conduct-allow")).toHaveAttribute("aria-keyshortcuts", "4");
       startAsk.every = true;
       flushSync();
       expect(card.queryByTestId("conduct-allow")).toBeNull();
@@ -9599,6 +9599,39 @@ describe("a start of an agent whose team gate waits for the user", () => {
     teamRun = waiting({ atLimit: false });
     await review({ prompt: "/permissions" });
     expect(last().error).toContain("slash");
+  });
+
+  it.each(["start", "resume", "send"])("tells the lead a waiver settles the approval on %s", async (action) => {
+    leading();
+    const caller = { session: "caller-1" };
+    if (action === "send") {
+      sessionKinds.integrated = [];
+      const row = byKey(own(A, "pty-review", "sid-rev", caller.session).key)!;
+      row.working = true;
+      flushSync();
+      row.working = false;
+      flushSync();
+    } else if (action === "resume") {
+      await startedAsLead(
+        call("start", { project: A, prompt: "Check it", agent: "Reviewer" }, caller),
+        "pty-review", "sid-rev",
+      );
+      ended({ id: "pty-review", code: 0, clean: true });
+      flushSync();
+    }
+    teamRun = waiting();
+    const asked = handle(action === "send"
+      ? call("send", { session: "sid-rev", text: "Check again" }, caller)
+      : call("start", action === "resume"
+        ? { session: "sid-rev", prompt: "Check again" }
+        : { project: A, prompt: "Check it", agent: "Reviewer" }, caller));
+    await settle();
+    expect(conductor.asking?.round?.gate?.id).toBe(1);
+    teamRun = waiting({ standing: "waived", atLimit: false, waiver: { gate: 1, reason: "Read it.", at: 1 } });
+    refuse();
+    await asked;
+    expect(last().error).toBe("The user waived the approval by Reviewer on the change. No new round is needed.");
+    expect(allowedRounds).toEqual([]);
   });
 
   it("is put to the user as another round, refused on no and allowed in the core on yes", async () => {

@@ -1,7 +1,10 @@
-//! A project request names a listed parent and one child. Only its receipt
-//! can authorize trust, and only for the directory installed by that job.
+//! A project request names a listed parent and one child. A job pins
+//! the directory that can be trusted and started.
+#[path = "phone_folders.rs"]
+mod folders;
 use super::{device, Core, Receipts, Request, LIFETIME, LIMIT};
 use crate::{cloning, project, session_store, Sink};
+pub(super) use folders::{Listings, Private};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -14,6 +17,14 @@ use std::{
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum Call {
     Choices,
+    Folders {
+        path: String,
+    },
+    Folder {
+        path: String,
+        name: String,
+    },
+    Open(folders::Open),
     Target {
         path: String,
         name: String,
@@ -87,7 +98,7 @@ fn child(path: &str, name: &str) -> Option<PathBuf> {
     Some(Path::new(path).join(name))
 }
 
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub(in crate::api) struct Identity {
     created: Option<std::time::SystemTime>,
     file: (u64, u64),
@@ -146,6 +157,20 @@ enum State {
     Removed,
 }
 
+// Earlier versions read an installed directory as a bare identity. They
+// preserve an existing-folder job as an unknown record instead of retrying
+// it as an empty folder they made.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum JobFolder {
+    Installed(Identity),
+    Existing {
+        identity: Identity,
+        seen: Vec<String>,
+        trust: bool,
+    },
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct Job {
     device: String,
@@ -156,11 +181,13 @@ pub(super) struct Job {
     url: Option<String>,
     worker: Option<String>,
     lease: Option<PathBuf>,
-    folder: Option<Identity>,
+    folder: Option<JobFolder>,
     #[serde(skip)]
     pub(super) confirmed: bool,
     state: State,
     kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    has: Option<Vec<String>>,
     agent: Option<String>,
     text: Option<String>,
     #[serde(default)]
@@ -183,13 +210,46 @@ fn millis() -> u64 {
         .as_millis() as u64
 }
 impl Job {
+    fn new(device: String, id: String, path: String, name: String, offered: &Value) -> Self {
+        Self {
+            device,
+            id,
+            at: millis(),
+            path,
+            name,
+            url: None,
+            worker: None,
+            lease: None,
+            folder: None,
+            confirmed: false,
+            state: State::Making,
+            kind: None,
+            has: None,
+            agent: None,
+            text: None,
+            digest: None,
+            start: uuid::Uuid::new_v4().to_string(),
+            token: None,
+            agents: offered["agents"].clone(),
+            signed_out: offered["signedOut"] == true,
+        }
+    }
+
     fn project(&self) -> PathBuf {
         Path::new(&self.path).join(&self.name)
     }
     pub(super) fn matches_folder(&self, project: &Path) -> bool {
-        self.folder.is_some()
-            && self.project().as_os_str() == project.as_os_str()
-            && identity(project) == self.folder
+        let Some(
+            JobFolder::Installed(saved)
+            | JobFolder::Existing {
+                identity: saved, ..
+            },
+        ) = &self.folder
+        else {
+            return false;
+        };
+        self.project().as_os_str() == project.as_os_str()
+            && identity(project).as_ref() == Some(saved)
     }
 
     fn unused(&self) -> bool {
@@ -218,21 +278,24 @@ impl Job {
         } else {
             0
         };
-        json!({"id":self.id,"at":self.at,"path":self.path,"name":self.name,"project":self.project(),
+        let mut answer = json!({"id":self.id,"at":self.at,"path":self.path,"name":self.name,"project":self.project(),
             "url":self.url,"state":self.state,"percent":percent,"agent":self.agent,
-            "text":self.text,"token":self.token,"kind":self.kind,"agents":self.agents,"signedOut":self.signed_out})
+            "text":self.text,"token":self.token,"kind":self.kind,"agents":self.agents,"signedOut":self.signed_out});
+        if let Some(names) = &self.has {
+            answer["has"] = json!(names);
+        }
+        answer
     }
     fn fail(&mut self, kind: &str) {
         self.state = State::Failed;
         self.kind = Some(kind.into());
     }
     fn installed(&mut self, core: &Core) {
-        self.folder = identity(&self.project());
-        if self.folder.is_some() {
+        let path = self.project();
+        if let Some(id) = identity(&path) {
+            let _ = core.record_open(&path, &id);
+            self.folder = Some(JobFolder::Installed(id));
             self.state = State::Ready;
-            let path = self.project();
-            let _ = core.record_open(&path);
-            core.sink.emit("phone_project_opened", json!(path));
         } else {
             self.fail("invalidPlace");
         }
@@ -369,29 +432,38 @@ impl Book {
         job.lease = Some(lease.path().into());
         job.state = State::Starting;
         self.save()?;
-        let job = self.jobs.swap_remove(i);
+        let mut job = self.jobs.swap_remove(i);
         drop(self);
+        if job.existing() {
+            crate::served::folder_job_saved();
+        }
         core.jobs_changed();
         let project = job.project();
-        let result = if !job.matches_folder(&project) {
-            Err("invalidPlace")
-        } else {
+        let result = job.prepare_start(core, &project).and_then(|()| {
             let request = Request {
                 id: job.start.clone(),
                 project: project.to_string_lossy().into_owned(),
                 agent: job.agent.clone().unwrap(),
                 text: job.text.clone().unwrap(),
             };
-            core.launch_phone(job.device.clone(), request, Some(&job))
-                .map_err(|_| "startFailed")
-        };
+            core.launch_phone(job.device.clone(), request, Some(&mut job))
+                .map_err(|why| match why.as_str() {
+                    "gone" => "gone",
+                    "refused" => "refused",
+                    "trustRequired" => "trustRequired",
+                    _ => "startFailed",
+                })
+        });
         let mut book = Self::open(core)?;
         let i = book.find(&job.device, &job.id).ok_or("Missing job")?;
         let row = &mut book.jobs[i];
         if row.state == State::Starting && row.start == job.start {
             match result {
                 Ok(answer) => row.sent(answer),
-                Err(kind) => row.fail(kind),
+                Err(kind) => {
+                    row.fail(kind);
+                    row.has = job.has;
+                }
             }
             book.save()?;
         }
@@ -600,15 +672,20 @@ impl Core {
             }
         }
     }
-    fn record_open(&self, path: &Path) -> Result<(), String> {
+    fn record_open(&self, path: &Path, id: &Identity) -> Result<(), String> {
+        let current = identity(path)
+            .filter(|current| current == id)
+            .ok_or("gone")?;
         let file = self.opened_path()?;
         let _lock = session_store::lock_resolved(&file)?;
         let mut opened = self.opened(true)?;
-        opened.insert(
-            path.to_string_lossy().into_owned(),
-            identity(path).ok_or("Missing project")?,
-        );
-        session_store::write_atomic_resolved(&file, &json!(opened).to_string())?;
+        let key = path.to_string_lossy().into_owned();
+        if opened.get(&key) != Some(id) {
+            opened.insert(key, current);
+            session_store::write_atomic_resolved(&file, &json!(opened).to_string())?;
+            drop(_lock);
+            self.sink.emit("phone_project_opened", json!(path));
+        }
         Ok(())
     }
 
@@ -641,6 +718,7 @@ impl Core {
     fn places(&self) -> Result<(Vec<PathBuf>, Vec<Value>), String> {
         let home =
             dunce::canonicalize(self.home().ok_or("Missing home")?).map_err(|e| e.to_string())?;
+        let private = Private::new(&home);
         let mut folders = self.phone_folders()?;
         let mut recent = std::collections::HashMap::new();
         for row in self.sessions_held() {
@@ -654,7 +732,7 @@ impl Core {
             let Some(parent) = folder.parent() else {
                 continue;
             };
-            if identity(parent).is_none() || !folder.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            if !private.place(parent, &home) || identity(folder).is_none() {
                 continue;
             }
             if let Some(place) = places
@@ -671,7 +749,7 @@ impl Core {
                 places.push(json!({"path":parent,"label":label,"count":1,"home":parent==home}));
             }
         }
-        if !places.iter().any(|p| p["home"] == true) {
+        if !places.iter().any(|p| p["home"] == true) && private.place(&home, &home) {
             places.push(json!({"path":home,"label":"~","count":0,"home":true}));
         }
         Ok((folders, places))
@@ -712,6 +790,12 @@ impl Core {
 
     fn project_call(&self, owner: String, call: Call) -> Result<Value, String> {
         match call {
+            Call::Folders { path } => self.list_place(&owner, path),
+            Call::Folder { path, name } => Ok(self
+                .inspect_folder(&owner, &path, &name)
+                .map(|(answer, _)| answer)
+                .unwrap_or_else(|e| e)),
+            Call::Open(open) => self.open_folder(owner, open),
             Call::Choices => {
                 let (folders, places) = self.places()?;
                 let repositories: Vec<_> = folders
@@ -824,6 +908,9 @@ impl Core {
                     Call::Start {
                         agent, text, trust, ..
                     } => {
+                        if job.existing() {
+                            return Ok(error("conflict"));
+                        }
                         if job.url.is_some() && !trust {
                             return Ok(error("trustRequired"));
                         }
@@ -923,7 +1010,12 @@ impl Core {
                 return Ok(error("unknownJob"));
             }
             return Ok(
-                if j.path == path && j.name == name && j.url == url && j.state != State::Removed {
+                if !j.existing()
+                    && j.path == path
+                    && j.name == name
+                    && j.url == url
+                    && j.state != State::Removed
+                {
                     j.view(self)
                 } else {
                     error("conflict")
@@ -955,27 +1047,15 @@ impl Core {
             .project_choices(vec![Path::new(&path).join(&name)])?
             .remove(0);
         let i = book.jobs.len();
-        book.jobs.push(Job {
-            device: owner.clone(),
-            id: id.clone(),
-            at: millis(),
-            path: path.clone(),
-            name: name.clone(),
-            url: url.clone(),
-            worker: None,
-            lease: None,
-            folder: None,
-            confirmed: false,
-            state: State::Making,
-            kind: None,
-            agent: None,
-            text: None,
-            digest: None,
-            start: uuid::Uuid::new_v4().to_string(),
-            token: None,
-            agents: offered["agents"].clone(),
-            signed_out: offered["signedOut"] == true,
-        });
+        let mut job = Job::new(
+            owner.clone(),
+            id.clone(),
+            path.clone(),
+            name.clone(),
+            &offered,
+        );
+        job.url = url.clone();
+        book.jobs.push(job);
         book.save()?;
         let job = &mut book.jobs[i];
         if identity(Path::new(&path)) != Some(parent) {
@@ -1066,6 +1146,7 @@ mod tests {
         )
         .unwrap();
         assert!(chord_link::protocol::can(&hello, "phoneMakeProjects"));
+        assert!(chord_link::protocol::can(&hello, "phoneOpenFolders"));
         let peer = Some(RelayDevice {
             id: [1; 16].into(),
             platform: Some(Platform::Ios),

@@ -25,9 +25,13 @@ greeting lacks `phoneStart` needs an update.
 used first, including projects with no sessions. A server without a
 window also offers projects named by the sessions it holds or has
 saved, even after a restart with no desktop connected. The folder
-must still exist. Chats stay off the list. Below the projects you can
+must still exist. Chord excludes its own folder and everything inside it,
+including Chats, from both `phone_projects` and ordinary `phone_start`
+requests. Below the projects you can
 [make an empty folder or clone a repository](#making-projects-from-a-phone).
 These choices are available even on a computer with no projects.
+A computer that offers [existing folders](#opening-an-existing-folder)
+can open one when you start.
 
 **Agent** offers installed conversation agents for that project. The
 computer leaves out agents it knows are signed out. When it cannot check
@@ -52,13 +56,14 @@ Changing the message or a choice starts a separate session.
 The phone asks for choices with `phone_projects`. It sends `phone_start`
 over the live connection with a fresh id, project, agent and text.
 The computer checks the paired device, listed project, agent, sign-in and
-folder trust. For an existing folder, settle trust and sign-in on
-the computer first. The computer supplies the account, model, permission
+folder trust. For this call, settle trust and sign-in on the computer
+first. The computer supplies the account, model, permission
 mode, effort and compaction setting. A desktop window shares the last
 Codex profile picked for the project. The computer uses it when the
 account still has it, leaving the model and effort to the profile.
-The phone cannot name another working folder, change
-the launch settings or attach pictures to the first message.
+Opening a folder uses a separate [project call](#project-calls).
+The phone cannot change the launch settings or attach pictures to
+the first message.
 
 Before launching the agent the computer records the phone, start id,
 session token and time on disk. It marks the record sent when it accepts
@@ -202,9 +207,13 @@ you run can still change files or use your credentials.
 
 A paired phone can [make projects](#making-projects-from-a-phone) on a
 computer with **Use this machine from my others** on. It receives project
-repository addresses and the names of the folders where it can make a
-project. The computer uses its own Git access. Project requests cannot
-browse the disk, open arbitrary folders, send a login or make or read SSH keys.
+repository addresses and the places where it can make a project.
+In those places the phone can see [one level of folders](#opening-an-existing-folder),
+which are repositories and which are projects. It can ask which known
+agent settings and instructions are present, see whether the agent
+trusts the folder and grant trust when starting there. These calls
+reveal no file contents. The computer uses its own Git access. The
+phone cannot send a login or make or read SSH keys.
 The computer keeps the first message you send while a clone is running.
 The phone keeps project drafts with its other sealed drafts.
 
@@ -815,8 +824,54 @@ computer's screen. The first answer closes the card everywhere. An
 same question and expires like any permission answer. A question
 withdrawn or lost with its window takes no further answer.
 
-Both devices must support these cards. Terminal sessions, folder trust,
-secret requests from Chord tools and opening web pages need the computer.
+Both devices must support these cards. Terminal sessions, secret requests
+from Chord tools and opening web pages need the computer. Folder trust
+is a separate choice when [starting a project](#making-projects-from-a-phone).
+
+## Team approvals
+
+A computer that offers `phoneApprovals` in its greeting shares a summary of a
+[team's run](../teams.md#a-teams-run) with each listed session in it.
+The computer counts approved, kept and waived approvals for the plan or
+the change. An approval that does not apply stays out of the count.
+The lead needs attention while any approval has used up its rounds
+everywhere it still holds. An open question takes precedence. Reading
+the session leaves the approval waiting. The computer sends one permission
+notification for the wait in place of a notice that the lead finished.
+
+A server can report the count and what waits without a window. With a
+window open the computer can tell the current step from the run and
+the sessions at work, even when the lead is out of view. A window
+following the run can also say what a member is doing.
+
+The sealed list on the phone keeps the team name, who plans and builds,
+whether there is a plan and a change, the standing of every approval
+and the hand-over line and time. While the computer is away, the phone
+dates the list by the last time it heard from the computer. A computer
+without this capability still offers its usual question cards.
+
+On a live connection, `phone_approvals` reads the plan, the approvals and the
+hand-over. Each approval has its last verdict, any follow-ups, the
+reviewer's session, the rounds used and allowed and any keep or waiver.
+Folders are identified by name. Session briefs stay on the computer.
+
+Every paired phone can allow one more round with
+`phone_approvals_allow_round` or waive an approval with
+`phone_approvals_waive` once it waits for the user. A waiver requires a
+reason of up to 500 characters.
+The computer checks the paired device, the listed session and its lead.
+It checks the run, approval, round and work against what the phone read
+in the same transaction that records the answer. A later answer cannot
+replace it or grant another round. Ending a run invalidates its answers
+even when the lead starts again with the same team.
+
+An answer closes the matching question from the lead. A waiver tells
+the lead that no new round is needed. Allowing a round lets the
+requested action proceed. With no matching question the computer
+sends the lead a message about the allowance instead. The reply says
+whether the allowance reached the lead. A lost connection can leave
+the outcome unknown. Read the run again on reconnect. These decisions
+cannot be left in the account for later delivery.
 
 ## The agent's steps on the phone
 
@@ -2111,7 +2166,14 @@ Chord there to make or clone one.
 **New project** makes an empty folder. Enter a name and tap **In** to
 change where it goes. The computer offers the folders that hold its
 projects and its home folder. The most recent project’s parent comes
-first. When a project already has that name there, you can use it.
+first. The same places apply to making, cloning and opening. They
+exclude hidden folders other than home, Chord’s own folders, every
+ancestor of home, `/` and drive roots. A mounted home or a mounted
+folder holding projects can be a place. The computer leaves out
+`/Volumes` on macOS and folders on other disks that directly contain
+mount points. A project at `/Volumes/Work` does not make `/Volumes` a
+place. A project inside `/Volumes/Work` can make `Work` a place.
+When a project already has that name there, you can use it.
 
 **Clone a repository** lists repositories on other connected computers
 that this one lacks. You can also type a GitHub owner and repository
@@ -2150,11 +2212,39 @@ runs in the background. Removing or cancelling that clone leaves the
 draft alone. Back leaves a name or address available when you choose
 the same action again.
 
+### Opening an existing folder
+
+The computer offers the folders directly in each place. A folder that
+holds projects leads to its own list. It cannot itself be opened this
+way.
+
+The list leaves out files, hidden folders, links, junctions, macOS
+packages and Chord’s own folders, including Chats. In the home folder
+it also leaves out system folders such as Desktop, Documents and
+Downloads unless they hold projects. On Linux the computer uses the
+configured XDG user directories and defaults for missing entries.
+Listing home counts reported projects in system folders without
+looking inside. When you enter one, macOS can ask for permission on
+the computer. A system folder that no longer holds a reported project
+gives an empty list. Denied access gives `noAccess` and a missing
+folder gives `gone`. Other places stay available.
+
+Picking a folder changes nothing. Starting there opens it as a project.
+The phone asks whether you trust the folder for the selected agent,
+even with no settings or instructions present. An agent that already trusts the
+folder needs no confirmation. An agent without a trust record always
+needs confirmation. In a linked worktree the phone can grant trust
+only to the chosen folder. [Agent trust](../integrated.md#trust)
+explains how far each agent applies a grant.
+
 ### Project calls
 
 The hello capability is `phoneMakeProjects`. The phone list exposes it
 as `machine.phoneMakeProjects` and includes `machine.projectJobs` (an
 array of Job records for this phone, both fields optional on old lists).
+Opening an existing folder also needs `phoneOpenFolders` in the
+greeting and `machine.phoneOpenFolders` in the list. An absent flag
+means the computer needs an update for that operation.
 Use `conversationCall(machine, "", "phone_project", params)`. Send only
 the fields shown. Paths are opaque strings returned by this computer.
 
@@ -2164,6 +2254,29 @@ the fields shown. Paths are opaque strings returned by this computer.
   first. Each repository is `{name, remote, address}` with a normalized
   remote and a usable address. Combine the other computers' lists in
   project order, excluding remotes already here. Jobs are Job records.
+* `{op:"folders", path}` takes an exact place path and returns
+  `{folders, cut}`. Each entry is `{name, kind, count?}`. Git repositories
+  (`git`) come first by the modification time of the `.git` directory,
+  newest first. For a linked worktree with a `.git` file, the computer
+  uses the folder’s own time. It does not run Git. Ordinary
+  folders (`folder`) and places (`place`, with a project count) follow
+  in alphabetical order, then existing projects (`project`). Only the
+  first 2,000 entries are sent. A true `cut` means there are more.
+* `{op:"folder", path, name}` takes one exact folder name and returns
+  `{state:"folder", value, name, agents, signedOut, stamp, has, trusted, scope}`.
+  The project and agent fields match `phone_projects`. Keep the opaque
+  string `stamp` for opening. For each agent value, `has` lists known
+  top-level names such as `.claude`, `.mcp.json` and `CLAUDE.md`.
+  The `trusted` array lists agent values needing no question. The
+  `scope` object gives each agent’s trust wording where available.
+* `{op:"open", id, path, name, agent, text, trust, stamp, seen}` returns
+  one Job for opening and starting. Save a fresh UUID and repeat the
+  whole request unchanged after a lost reply. Send the selected agent’s
+  array from `has` as `seen`. Send `trust:true` only after confirmation.
+  A changed list or missing consent gives `trustRequired` with that
+  agent’s current array in `has`. Show it before asking again. The
+  computer checks the folder’s identity before recording trust and
+  again before starting. A replacement needs a fresh pick.
 * `{op:"target", path, name}` returns `{state:"free"}` or
   `{state:"project", project}` with the path matching an existing project’s
   `value` in `phone_projects`.
@@ -2176,8 +2289,8 @@ the fields shown. Paths are opaque strings returned by this computer.
 * `{op:"make", id, path, name}` or `{op:"clone", id, path, name, url}`
   returns a Job. Use the readable URL. Save a fresh UUID as id before
   sending. Repeat unchanged after losing a reply.
-* `{op:"start", id, agent, text, trust}` uses the Job id and an agent
-  value from the Job. Send true for trust only after confirmation.
+* `{op:"start", id, agent, text, trust}` uses a make or clone Job id and
+  an agent value from the Job. Send true for trust only after confirmation.
   A clone always needs confirmation. A folder made by the phone also
   needs it when it has its own agent settings or instructions. On
   `trustRequired`, ask and repeat with true after approval. Ordinary
@@ -2190,20 +2303,40 @@ the fields shown. Paths are opaque strings returned by this computer.
   fresh id and confirm trust for the new clone.
 
 A Job has `{id, at, path, name, project, url, state, percent, agent, text,
-token, kind, agents, signedOut}`. The start time `at` is in Unix milliseconds.
-Path is the parent, project the full
-folder, url null for an empty folder. Percent is 0 to 100. Agent, text,
-session token and failure kind are nullable strings. Agents and signedOut
-match a phone_projects entry. State is `cloning`, `ready`, `starting`,
+token, kind, agents, signedOut, has?}`. The start time `at` is in Unix milliseconds.
+Path is the parent, project the full folder, url null for an empty or
+existing folder. Percent is 0 to 100. Agent, text, session token and
+failure kind are nullable strings. Agents and signedOut match a
+`phone_projects` entry. State is `cloning`, `ready`, `starting`,
 `started`, `failed` or `cancelled`. A started job gives the session token.
 The list can omit started jobs once the session appears. An interrupted
-clone fails with its message kept.
+clone fails with its message kept. A saved `open` job can fail with
+`kind` set to `gone`, `trustRequired` or `refused` when the folder,
+settings or phone access changes during the start. A `trustRequired`
+job includes the selected agent’s current names in `has`. Inspect the
+folder again before a new attempt.
 
-A refusal returns `{state:"error", kind, message?}`. Kinds are
+When a drive stops answering after the computer saves an `open` job,
+the job can stay `starting` until the drive answers or Chord restarts.
+It cannot be removed while starting. Repeat the same request with
+the same id to check the job without starting another session.
+
+A refusal returns `{state:"error", kind, message?, has?}`. Kinds are
 `invalidName`, `taken`, `invalidPlace`, `invalidAddress`, `refused`
 (with Git's diagnostic in message), `changedKey`, `wrongKey`,
 `unreachable`, `noGit`, `trustRequired`, `agentUnavailable`, `unknownJob`,
-`tooMany`, `conflict`, `interrupted`, `cloneFailed`, `startFailed` and `failed`.
+`tooMany`, `conflict`, `interrupted`, `cloneFailed`, `startFailed`, `failed`,
+`gone`, `noAccess` and `noAnswer`. A missing or replaced folder gives
+`gone`. A read denied by the computer gives `noAccess`. After five
+seconds a pending listing or folder inspection gives `noAnswer`.
+This includes the inspection before `open` saves a job. Requests for
+the same list or the same folder share one pending read. A place
+allows two pending reads across its list and all its names. Places on
+the same identifiable disk outside the home disk share four reads.
+The computer allows 64 pending reads in total. Across connections it
+accepts four simultaneous `folders`, `folder` and `open` requests per
+place and 128 in total. A saved `open` releases its request slot
+before launch. Requests over a limit give `noAnswer`.
 A rejected call can mean the connection was lost.
 
 Each phone can run three clones at once and keep 4,096 jobs for 30 days.
@@ -2213,11 +2346,15 @@ returns `trusted`. A connection failure during key acceptance or cloning
 gives `unreachable`. Other clone failures give `cloneFailed`. Quitting
 during a clone gives `interrupted`.
 
-Making a folder or finishing a clone opens the project on the computer
-without selecting it or changing the default clone location. After a
-failed or interrupted start, repeat `start` on the same job with the
-same or edited message while the original folder remains. The ordinary
-`phone_start` call also accepts that project and checks agent trust.
+Making a folder, finishing a clone or opening a folder adds the project
+on the computer without selecting it or changing the default clone
+location. A server keeps the project for the next window. After a
+failed or interrupted start in a made or cloned folder, repeat `start`
+on the same job with the same or edited message while the original
+folder remains. For a failed `open`, keep the message, remove the
+failed job and use a fresh `folder` and `open` with a new id. An existing
+folder joins the project list once the agent starts. Ordinary
+`phone_start` calls can then use it and check agent trust.
 
 A ready job with no requested start retires when any session starts in
 its project on the computer or from a phone, or when the job is over

@@ -440,6 +440,17 @@ impl Protocol for ClaudeStream {
         claude_install::claude_trust_target(home, &state_file(home, config_dir, env), folder)
     }
 
+    fn trust_exact(
+        &self,
+        home: &Path,
+        config_dir: Option<&Path>,
+        env: &HashMap<String, String>,
+        folder: &Path,
+        check: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
+        claude_install::record_exact(&state_file(home, config_dir, env), folder, check)
+    }
+
     fn trust_confirmed(
         &self,
         home: &Path,

@@ -17,6 +17,7 @@ pub(super) struct Starts {
     before_send: std::sync::OnceLock<fn(&Core)>,
     removed: Mutex<std::collections::HashSet<String>>,
     peers: Mutex<Option<crate::relay_host::Peers>>,
+    listings: project_jobs::Listings,
     pub(super) host: std::sync::OnceLock<std::sync::Weak<Core>>,
     picks: Mutex<Picks>,
     awaiting_window: Mutex<std::collections::HashSet<String>>,
@@ -201,9 +202,9 @@ impl Core {
         *self.phone_starts.picks.lock().expect("project picks") = Picks { accounts, profiles };
     }
 
-    fn phone_folders(&self) -> Result<Vec<PathBuf>, String> {
-        let home = self.home().ok_or("No home directory.")?;
-        let chats = dunce::canonicalize(crate::chats::path(home)).ok();
+    // Keep reports separate from disk checks. Listing one place must not
+    // probe projects inside another place that needs permission.
+    fn reported_folders(&self) -> Result<Vec<PathBuf>, String> {
         // A window can report sessions even when its plugin report failed.
         let mut folders = if !self.daemon && self.sessions_held.window_tells() {
             self.projects_held()
@@ -213,16 +214,6 @@ impl Core {
         } else {
             self.open_projects()
         };
-        for path in self
-            .phone_opened_projects()
-            .unwrap_or_default()
-            .into_iter()
-            .map(PathBuf::from)
-        {
-            if !folders.contains(&path) {
-                folders.push(path);
-            }
-        }
         if self.daemon {
             let data = self.session_store_get()?.data;
             folders.extend(data.mine.into_keys().map(PathBuf::from));
@@ -235,17 +226,24 @@ impl Core {
             folders.sort();
             folders.dedup();
         }
-        Ok(folders
-            .into_iter()
-            .filter(|folder| folder.is_absolute())
-            .filter(|folder| {
-                !folder.starts_with(crate::chats::path(home))
-                    && folder.is_dir()
-                    && dunce::canonicalize(folder).is_ok_and(|path| {
-                        !chats.as_ref().is_some_and(|root| path.starts_with(root))
-                    })
-            })
-            .collect())
+        folders.retain(|p| p.is_absolute());
+        Ok(folders)
+    }
+
+    fn phone_folders(&self) -> Result<Vec<PathBuf>, String> {
+        let home = self.home().ok_or("No home directory.")?;
+        let private = project_jobs::Private::new(home);
+        let pending = self.phone_opened_projects().unwrap_or_default();
+        let mut folders = self.reported_folders()?;
+        for path in pending.into_iter().map(PathBuf::from) {
+            if !folders.contains(&path) {
+                folders.push(path);
+            }
+        }
+        folders.retain(|folder| {
+            folder.is_dir() && dunce::canonicalize(folder).is_ok_and(|p| !private.contains(&p))
+        });
+        Ok(folders)
     }
 
     fn phone_defaults(&self) -> Result<Settings, String> {
@@ -330,7 +328,7 @@ impl Core {
         &self,
         device: String,
         request: Request,
-        created: Option<&project_jobs::Job>,
+        mut created: Option<&mut project_jobs::Job>,
     ) -> Result<Value, String> {
         let Request {
             id,
@@ -344,8 +342,7 @@ impl Core {
         }
         let now = super::now_secs();
         let home = self.home().ok_or("No home directory.")?;
-        let mut receipts = Receipts::open(home, now)?;
-        if let Some(answer) = receipts.lookup(&device, &id)? {
+        if let Some(answer) = Receipts::snapshot(home, now)?.lookup(&device, &id)? {
             return Ok(answer);
         }
         let folder = if created.is_some() {
@@ -428,6 +425,11 @@ impl Core {
                     .map_or(mode, |m| m.id.as_ref())
             });
         let token = super::new_session_id();
+        // Another start may have reserved this id during the folder checks.
+        let mut receipts = Receipts::open(home, now)?;
+        if let Some(answer) = receipts.lookup(&device, &id)? {
+            return Ok(answer);
+        }
         receipts.reserve(Receipt {
             device: device.clone(),
             id: id.clone(),
@@ -450,20 +452,43 @@ impl Core {
                 Err("Phone access ended".to_string())
             }
         };
-        if let Some(job) = created {
+        let mut publish = false;
+        if let Some(job) = created.as_deref_mut() {
             if !job.matches_folder(&folder) {
                 release();
-                return Err("The project folder changed.".into());
+                return Err("gone".into());
             }
             if needs_trust {
-                if !job.confirmed && job.made_with_settings(self) {
+                if !job.existing() && !job.confirmed && job.made_with_settings(self) {
                     release();
                     return Err("Review folder trust on this computer first.".into());
                 }
                 access()?;
-                self.integrated_trust(&agent, &folder, config.as_deref(), Some(&folder))
-                    .inspect_err(|_| release())?;
+                if job.existing() {
+                    let expanded = description
+                        .account_dir(config.as_deref())
+                        .map(|dir| account::expand(home, dir));
+                    harness
+                        .integrated()
+                        .ok_or_else(|| {
+                            release();
+                            missing
+                        })?
+                        .trust_exact(
+                            home,
+                            expanded.as_deref(),
+                            &crate::env::environment().vars,
+                            &folder,
+                            &mut || job.review(self, harness, true).map(|_| ()),
+                        )
+                } else {
+                    self.integrated_trust(&agent, &folder, config.as_deref(), Some(&folder))
+                }
+                .inspect_err(|_| release())?;
             }
+            publish = job
+                .review(self, harness, false)
+                .inspect_err(|_| release())?;
         }
         access()?;
         let started = self
@@ -508,7 +533,11 @@ impl Core {
             hook(self);
         }
         let sent = if self.phone_allowed(&device) {
-            self.integrated_send(&started.id, &id, &text, &[], &[])
+            created
+                .as_deref()
+                .filter(|_| publish)
+                .map_or(Ok(()), |job| job.publish(self))
+                .and_then(|()| self.integrated_send(&started.id, &id, &text, &[], &[]))
         } else {
             Err("Phone access ended".into())
         };

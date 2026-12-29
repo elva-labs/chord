@@ -154,6 +154,16 @@ pub fn shape(
             "token": row.token, "id": given["id"].as_str(),
             "offer": given["offer"].as_str(), "folder": given["folder"].as_str()
         })),
+        "phone_approvals" | "phone_approvals_waive" | "phone_approvals_allow_round" => {
+            let keys: &[&str] = match method {
+                "phone_approvals" => &[],
+                "phone_approvals_waive" => &["gate", "seen", "reason"],
+                _ => &["gate", "seen"],
+            };
+            let mut params = taken(keys);
+            params.insert("token".into(), json!(row.token));
+            Ok(Value::Object(params))
+        }
         "phone_presentations" | "phone_presented_file" => {
             let mut params = if method == "phone_presentations" {
                 taken(&["history"])
@@ -299,6 +309,13 @@ pub fn call(
     {
         return Err(Failure::new("Update Chord on this computer first."));
     }
+    if matches!(
+        method,
+        "phone_approvals" | "phone_approvals_waive" | "phone_approvals_allow_round"
+    ) && !machine.phone_approvals()
+    {
+        return Err(Failure::new("This computer does not offer team approvals."));
+    }
     if method == "phone_presentation_follow" {
         return machine
             .follow_presentations(
@@ -427,6 +444,23 @@ mod tests {
             token: "t-1".into(),
             run: run.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn team_answers_use_the_followed_held_session_even_without_a_live_process() {
+        let given =
+            json!({"token":"other","device":"other","gate":2,"seen":"shown","reason":"checked"});
+        let ask = |method| shape(method, &given, &followed(None), Some(&row(None))).unwrap();
+        assert_eq!(ask("phone_approvals"), json!({"token":"t-1"}));
+        assert_eq!(
+            ask("phone_approvals_allow_round"),
+            json!({"token":"t-1","gate":2,"seen":"shown"})
+        );
+        assert_eq!(
+            ask("phone_approvals_waive"),
+            json!({"token":"t-1","gate":2,"seen":"shown","reason":"checked"})
+        );
+        assert!(shape("phone_approvals_waive", &given, &followed(None), None).is_err());
     }
 
     #[test]

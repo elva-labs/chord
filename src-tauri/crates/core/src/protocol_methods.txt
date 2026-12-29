@@ -82,6 +82,9 @@ notification_choices_changed
 page_anyhow
 path_delete
 path_rename
+phone_approvals
+phone_approvals_allow_round
+phone_approvals_waive
 phone_command_offers
 phone_command_run
 phone_command_state

@@ -296,6 +296,8 @@ pub struct OwnTools {
     pub names_asked: Option<NamesAsked>,
 }
 
+type RecordTrust = fn(&Path, &Path, &mut dyn FnMut() -> Result<(), String>) -> Result<(), String>;
+
 /// An agent's record of the folders the user trusts, under the core's
 /// home.
 #[derive(Debug, Clone, Copy)]
@@ -303,7 +305,7 @@ pub struct Trust {
     pub trusted: fn(&Path, &Path) -> bool,
     pub project: fn(&Path, &Path) -> Option<PathBuf>,
     /// Appends a resolved path without following it again.
-    pub record: fn(&Path, &Path) -> Result<(), String>,
+    pub record: RecordTrust,
 }
 
 /// An agent that speaks ACP, as its profile describes it.
@@ -429,6 +431,20 @@ impl Protocol for Acp {
             .unwrap_or_else(|| crate::trust::resolved(folder))
     }
 
+    fn trust_exact(
+        &self,
+        home: &Path,
+        _config_dir: Option<&Path>,
+        _env: &HashMap<String, String>,
+        folder: &Path,
+        check: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
+        match self.profile.trust {
+            Some(trust) => (trust.record)(home, folder, check),
+            None => Ok(()),
+        }
+    }
+
     fn trust_confirmed(
         &self,
         home: &Path,
@@ -440,7 +456,7 @@ impl Protocol for Acp {
         let target = self.trust_target(home, config_dir, env, folder);
         crate::integrated::check_trust_target(&target, expected)?;
         if let Some(trust) = self.profile.trust {
-            (trust.record)(home, &target)?;
+            (trust.record)(home, &target, &mut || Ok(()))?;
         }
         Ok(())
     }
@@ -453,7 +469,7 @@ impl Protocol for Acp {
         folder: &Path,
     ) -> Result<(), String> {
         match self.profile.trust {
-            Some(trust) => (trust.record)(home, &crate::trust::resolved(folder)),
+            Some(trust) => (trust.record)(home, &crate::trust::resolved(folder), &mut || Ok(())),
             None => Ok(()),
         }
     }

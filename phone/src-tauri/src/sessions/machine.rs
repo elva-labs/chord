@@ -115,8 +115,10 @@ pub struct Machine {
     by_account: AtomicBool,
     conduct: AtomicBool,
     phone_commands: AtomicBool,
+    phone_approvals: AtomicBool,
     starts: AtomicBool,
     makes_projects: AtomicBool,
+    opens_folders: AtomicBool,
     presentations: AtomicBool,
     presentation_events: AtomicBool,
     subscription: AtomicU64,
@@ -212,8 +214,10 @@ impl Machine {
             by_account: AtomicBool::new(false),
             conduct: AtomicBool::new(false),
             phone_commands: AtomicBool::new(false),
+            phone_approvals: AtomicBool::new(false),
             starts: AtomicBool::new(false),
             makes_projects: AtomicBool::new(false),
+            opens_folders: AtomicBool::new(false),
             presentations: AtomicBool::new(false),
             presentation_events: AtomicBool::new(false),
             subscription: AtomicU64::default(),
@@ -336,12 +340,20 @@ impl Machine {
         self.phone_commands.load(Ordering::SeqCst)
     }
 
+    pub fn phone_approvals(&self) -> bool {
+        self.phone_approvals.load(Ordering::SeqCst)
+    }
+
     pub fn starts(&self) -> bool {
         self.starts.load(Ordering::SeqCst)
     }
 
     pub fn makes_projects(&self) -> bool {
         self.makes_projects.load(Ordering::SeqCst)
+    }
+
+    pub fn opens_folders(&self) -> bool {
+        self.opens_folders.load(Ordering::SeqCst)
     }
 
     pub fn project_jobs(&self) -> Vec<Value> {
@@ -453,6 +465,10 @@ impl Machine {
                 can(answer, chord_link::protocol::PHONE_PRESENTED_LARGE_PARTS),
                 Ordering::SeqCst,
             );
+            self.phone_approvals.store(
+                can(answer, chord_link::protocol::PHONE_APPROVALS),
+                Ordering::SeqCst,
+            );
             self.conduct.store(
                 can(answer, chord_link::protocol::CONDUCT_QUESTIONS),
                 Ordering::SeqCst,
@@ -463,6 +479,10 @@ impl Machine {
             );
             self.phone_commands.store(
                 can(answer, chord_link::protocol::PHONE_COMMANDS),
+                Ordering::SeqCst,
+            );
+            self.opens_folders.store(
+                can(answer, chord_link::protocol::PHONE_OPEN_FOLDERS),
                 Ordering::SeqCst,
             );
             self.starts.store(
@@ -563,6 +583,9 @@ impl Machine {
                     .cloned()
                     .map(|mut row| {
                         row.instance = self.instance();
+                        if !self.phone_approvals() {
+                            row.team_run = None;
+                        }
                         if !self.conduct.load(Ordering::SeqCst) {
                             row.conduct.clear();
                         }
@@ -821,6 +844,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn folder_opening_has_its_own_capability() {
+        let (carried, _far) = FarEnd::start(Box::new(|method, _| match method {
+            "hello" => {
+                let mut answer = hello_ok()?;
+                answer["can"] = json!(["phoneMakeProjects", "phoneOpenFolders"]);
+                Ok(answer)
+            }
+            "sessions_held" => Ok(json!({"rows":[]})),
+            _ => Err("unexpected".into()),
+        }));
+        let machine = Machine::open(carried, "Phone", quiet(), unheard()).unwrap();
+        assert!(machine.opens_folders());
+    }
+
+    #[test]
     fn project_progress_refreshes_only_the_private_list() {
         let (carried, far) = FarEnd::start(Box::new(|method, _| match method {
             "hello" => {
@@ -833,6 +871,7 @@ pub(crate) mod tests {
         }));
         let machine = Machine::open(carried, "Phone", quiet(), unheard()).unwrap();
         assert!(machine.makes_projects());
+        assert!(!machine.opens_folders());
         assert_eq!(machine.project_jobs()[0]["percent"], 71);
         far.event(json!({"projectJobsChanged":true}));
         until("the list needs a refresh", || lock(&machine.told).dirty);
@@ -1213,6 +1252,7 @@ pub(crate) mod tests {
                         answer["can"] = json!([
                             chord_link::protocol::PHONE_COMPOSER,
                             chord_link::protocol::PHONE_COMMANDS,
+                            chord_link::protocol::PHONE_APPROVALS,
                             chord_link::protocol::PHONE_START,
                             chord_link::protocol::PHONE_PRESENTATIONS,
                             chord_link::protocol::CONDUCT_QUESTIONS
@@ -1225,6 +1265,7 @@ pub(crate) mod tests {
             let machine = Machine::open(carried, "Phone", quiet(), unheard()).unwrap();
             assert_eq!(machine.composer_controls(), supported);
             assert_eq!(machine.phone_commands(), supported);
+            assert_eq!(machine.phone_approvals(), supported);
             assert_eq!(machine.starts(), supported);
             assert_eq!(machine.presentations(), supported);
             assert_eq!(machine.conduct.load(Ordering::SeqCst), supported);

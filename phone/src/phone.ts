@@ -61,10 +61,12 @@ export type Follows = "held" | "connecting" | "update" | "away";
 
 /** One of the account's machines that hold sessions. */
 export interface FollowedMachine {
+  phoneApprovals?: boolean;
   phonePresentations?: boolean;
   phoneCommands?: boolean;
   phoneStart?: boolean;
   phoneMakeProjects?: boolean;
+  phoneOpenFolders?: boolean;
   projectJobs?: import("./projects.svelte").Job[];
   removed?: string[];
   notifications?: boolean|null;
@@ -78,8 +80,77 @@ export interface FollowedMachine {
   follows: Follows;
 }
 
+export interface WaitingApproval {
+  id: number;
+  who: string;
+  when: "plan" | "change";
+  asks: number;
+  rounds: number;
+  allowed: number;
+}
+
+export interface ApprovalSummary {
+  id: number;
+  who: string;
+  when: "plan" | "change";
+  standing: import("./core").GateStanding;
+}
+
+export interface TeamRunSummary {
+  team: string;
+  /** A null role belongs to the lead. */
+  planner: string | null;
+  builder: string | null;
+  hasPlan: boolean;
+  hasChange: boolean;
+  handedOver: PhoneApprovals["handedOver"];
+  approvals: ApprovalSummary[];
+  lead: string;
+  agent: string | null;
+  step: import("$lib/runSteps").Step | null;
+  words: string | null;
+  when: "plan" | "change";
+  passed: number;
+  of: number;
+  round: number | null;
+  waiting: WaitingApproval[];
+  /** Read the open sheet again when this changes. Times are Unix seconds. */
+  revision: string;
+  at: number;
+}
+
+export interface PhoneApproval extends WaitingApproval {
+  standing: import("./core").GateStanding;
+  atLimit: boolean;
+  allowedAt: number | null;
+  verdict: { token: string; approved: boolean; at: number; findings: string; followUps: string } | null;
+  folders: { name: string | null; standing: import("./core").GateStanding; asks: number; allowed: number; atLimit: boolean }[];
+  kept: { reason: string; at: number } | null;
+  waiver: { reason: string; at: number; by: { user: true; phone: boolean } | null } | null;
+  /** Opaque. Return this with the id of this approval only. */
+  seen: string;
+}
+
+export interface PhoneApprovals {
+  lead: string;
+  team: string;
+  planner: string | null;
+  builder: string | null;
+  members: { token: string; agent: string }[];
+  reasonMost: number;
+  plan: { version: number; text: string; at: number } | null;
+  gates: PhoneApproval[];
+  handedOver: { line: string; at: number } | null;
+}
+
+export type PhoneApprovalsAllowRound = { gate: number; seen: string };
+export type PhoneApprovalsWaive = PhoneApprovalsAllowRound & { reason: string };
+export type PhoneApprovalsAllowed = { allowed: true; told: boolean; message: string; text: string; lead: string };
+export type PhoneApprovalsWaived = { waived: true };
+
 /** One session of the list. */
 export interface ListedSession {
+  teamRun?: TeamRunSummary;
   conduct?: (ConductQuestion & { mark: string })[];
   /** The token of the session that started this one, when known. */
   starter?: string | null;
@@ -190,6 +261,9 @@ export interface PhoneCommandState {
     message, the start it needs and reads that check its delivery. Any
     other is refused. */
 export type ConversationMethod =
+  | "phone_approvals"
+  | "phone_approvals_allow_round"
+  | "phone_approvals_waive"
   | "phone_project"
   | "phone_projects"
   | "phone_start"

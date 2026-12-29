@@ -451,6 +451,17 @@ impl Protocol for CodexAppServer {
         crate::codex_install::codex_trust_target(home, &config_file(home, config_dir, env), folder)
     }
 
+    fn trust_exact(
+        &self,
+        home: &Path,
+        config_dir: Option<&Path>,
+        env: &HashMap<String, String>,
+        folder: &Path,
+        check: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
+        crate::codex_install::record_exact(&config_file(home, config_dir, env), folder, check)
+    }
+
     fn trust_confirmed(
         &self,
         home: &Path,

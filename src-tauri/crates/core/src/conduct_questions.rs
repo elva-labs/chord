@@ -33,6 +33,12 @@ pub struct Question {
     pub harness: Option<String>,
     pub worktree: bool,
     pub kind: Kind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
+    #[serde(default, rename = "roundId", skip_serializing_if = "Option::is_none")]
+    pub round_id: Option<String>,
     #[serde(default)]
     pub caller: String,
     pub title: String,
@@ -155,6 +161,68 @@ impl Core {
         changed
     }
 
+    /// The sheet settled this showing. A waiver grants no permission to
+    /// start another session. Keep the receipt just as for a card answer.
+    pub(crate) fn finish_gate_question(
+        &self,
+        lead: &str,
+        gate: i64,
+        round: &str,
+        waived: bool,
+    ) -> bool {
+        let mut open = self.questions.lock().unwrap();
+        let mut taken = Vec::new();
+        open.retain(|q| {
+            let ask = &q.question;
+            if ask.kind == Kind::Gate
+                && ask.session == lead
+                && ask.gate == Some(gate)
+                && ask.round_id.as_deref() == Some(round)
+            {
+                taken.push(q.clone());
+                false
+            } else {
+                true
+            }
+        });
+        let choice = if waived { Choice::Deny } else { Choice::Allow };
+        for q in &taken {
+            self.keep_choice(q, choice);
+        }
+        drop(open);
+        let answered = !taken.is_empty();
+        for q in taken {
+            self.publish_choice(q, choice);
+        }
+        answered
+    }
+
+    fn keep_choice(&self, q: &Open, choice: Choice) {
+        self.phone_choices.lock().unwrap().insert(
+            (
+                q.conductor.clone(),
+                q.question.call.clone(),
+                q.question.request.clone(),
+            ),
+            choice,
+        );
+    }
+
+    fn publish_choice(&self, q: Open, choice: Choice) {
+        let request = &q.question.request;
+        if let Some(host) = &self.integrated.notifications {
+            let _ = host.resolve(&q.question.session, Some(request));
+        }
+        self.sink.emit(
+            crate::hub::CONDUCT_ASKING,
+            json!({
+                "id": q.question.call, "conductor": q.conductor, "session": q.question.session,
+                "asking": false, "request": request, "choice": choice
+            }),
+        );
+        self.tell_sessions_held();
+    }
+
     pub(crate) fn conduct_choice(
         &self,
         run: &str,
@@ -182,26 +250,9 @@ impl Core {
         }
         if take {
             let q = open.remove(at);
-            self.phone_choices.lock().unwrap().insert(
-                (
-                    q.conductor.clone(),
-                    q.question.call.clone(),
-                    request.to_owned(),
-                ),
-                *choice,
-            );
+            self.keep_choice(&q, *choice);
             drop(open);
-            if let Some(host) = &self.integrated.notifications {
-                let _ = host.resolve(&q.question.session, Some(request));
-            }
-            self.sink.emit(
-                crate::hub::CONDUCT_ASKING,
-                json!({
-                    "id": q.question.call, "conductor": q.conductor, "session": q.question.session,
-                    "asking": false, "request": request, "choice": choice
-                }),
-            );
-            self.tell_sessions_held();
+            self.publish_choice(q, *choice);
         }
         Ok(())
     }

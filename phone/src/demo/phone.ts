@@ -178,6 +178,10 @@ export function demoPhone(): Phone & { dispose(): void } {
         return structuredClone({ ...snapshot, phoneComposer: true, phoneHarness: { modes: [], compact: false } });
       case "integrated_history":
         return { ...history, presentations, items: history.items.slice() };
+      case "phone_approvals":
+      case "phone_approvals_allow_round":
+      case "phone_approvals_waive":
+        throw new Error("This session has no team.");
       case "phone_presentation_follow": return [];
       case "phone_presentations":
         return presentations;
