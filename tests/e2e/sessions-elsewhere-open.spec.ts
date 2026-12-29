@@ -310,30 +310,18 @@ test("a missing terminal says so and another press attaches to the original pty"
   expect(await remoteCalls(page)).not.toContain("sessions_held_resume t-relay");
 });
 
-test("Close here leaves a live terminal running, and its row opens it again", async ({ page }) => {
-  const row = await setup(page, studio("online", true));
-  const run = STUDIO + "#pty-7";
-  await page.evaluate((run) => {
-    const held = (window as unknown as StudioWindow).__heldRows![0];
-    held.terminal = true;
-    held.run = run;
-    localStorage.setItem("fake.remotePtys", JSON.stringify([run]));
-  }, run);
-  await row.click();
-  const screen = page.getByTestId("terminal").locator(".xterm-rows");
-  await expect(screen).toContainText(run);
-  await expect.poll(() => onScreen(page)).toEqual([run]);
-  await row.click({ button: "right" });
-  await page.getByTestId("session-menu-close-here").click();
-  await expect(screen).toHaveCount(0);
-  await expect.poll(() => onScreen(page)).toEqual([]);
-  await expect.poll(() => openProjects(page)).toEqual([CHORD]);
-  await row.click();
-  await expect(screen).toContainText(run);
-  await expect.poll(() => onScreen(page)).toEqual([run]);
-  await row.click({ button: "right" });
-  await expect(page.getByTestId("session-menu-close-here")).toBeVisible();
-  expect(await page.evaluate(() => (window as unknown as StudioWindow).__integrated.calls.some(c => c.method === "start"))).toBe(false);
+test("a session whose stop fails on its machine keeps its row and says so", async ({ page }) => {
+  const run = await studioTurn(page);
+  await page.evaluate(() => {
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    core.integratedStop = async () => { throw "the machine did not answer"; };
+  });
+  await page.locator(".away-row.on").getByTestId("elsewhere-row").click({ button: "right" });
+  await page.getByTestId("session-menu-stop").click();
+  await expect(page.getByTestId("reopen-error")).toContainText("did not stop. It goes on as it was.");
+  await expect(page.getByTestId("stop")).toBeVisible();
+  await page.evaluate(id => (window as unknown as StudioWindow).__integrated.turn(id, "Still at it."), run);
+  await expect(page.getByTestId("conversation")).toContainText("Still at it.");
 });
 
 async function studioTurn(page: Page, permission = false) {
@@ -385,7 +373,7 @@ test("stopping a followed session explicitly stops it on Studio", async ({ page 
   const run = await studioTurn(page);
   await expect(page.getByTestId("stop")).toBeVisible();
   await page.locator(".away-row.on").getByTestId("elsewhere-row").click({ button: "right" });
-  await expect(page.getByTestId("session-menu-stop")).toHaveText("Stop on Studio");
+  await expect(page.getByTestId("session-menu-stop")).toHaveText("Stop session");
   await page.getByTestId("session-menu-stop").click();
   await expect(page.getByTestId("stop")).toHaveCount(0);
   const calls = await page.evaluate(() => (window as unknown as StudioWindow).__integrated.calls);

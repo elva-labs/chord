@@ -125,28 +125,6 @@ test("shows the received page when an added harness cannot finish listing", asyn
   await expect(row).toBeInViewport();
 });
 
-test("archiving from a long history brings the next folded session into view", async ({ page }) => {
-  const now = Math.floor(Date.now() / 1000);
-  const transcripts = Array.from({ length: 350 }, (_, i) => ({
-    id: `past-${i}`,
-    title: `Work item ${i}.`,
-    modified: now - DAY - i,
-    size: 100,
-  }));
-  await installFakeCore(page, { open: [PROJECT], transcripts });
-  await page.addInitScript(
-    (mine) => localStorage.setItem("chord.mine", JSON.stringify(mine)),
-    { [PROJECT]: transcripts.map((entry) => entry.id) },
-  );
-  await page.goto("/");
-  const rows = page.getByTestId("past-session");
-  await expect(rows).toHaveText([/Work item 0\./, /Work item 1\./]);
-  await rows.first().hover();
-  await page.getByTestId("archive-past").first().click();
-  await expect(rows).toHaveText([/Work item 1\./, /Work item 2\./]);
-  await expect(rows.last()).toBeInViewport();
-});
-
 test("lists every past session of its own until a span is chosen", async ({ page }) => {
   await withTwo(page);
   await expect(page.getByTestId("past-session")).toHaveCount(2);
@@ -599,24 +577,6 @@ test("hands over legacy window storage to the core store and restores from it ac
   await page.reload();
   await expect(page.getByTestId("past-session")).toHaveCount(2);
   await expect(page.getByTestId("past-session").first()).toContainText("Handed name");
-
-  // Disowning a row persists to the core store and keeps it in Earlier after reload.
-  await page.getByRole("button", { name: "Archive Second name" }).click({ force: true });
-  await expect(page.getByTestId("past-session")).toHaveCount(1);
-  await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 1");
-  await expect
-    .poll(() =>
-      page.evaluate(
-        ({ key, project }) => JSON.parse(localStorage.getItem(key) ?? "null")?.mine?.[project],
-        { key: SESSION_STORE_FILE, project: PROJECT },
-      ),
-    )
-    .toEqual(["kept-1"]);
-
-  await page.reload();
-  await expect(page.getByTestId("past-session")).toHaveCount(1);
-  await expect(page.getByTestId("past-session")).toContainText("Handed name");
-  await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 1");
 });
 
 test("keeps names learned during an answer burst visible across reload", async ({ page }) => {

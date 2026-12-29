@@ -9,7 +9,7 @@ Click the arrow before a project to [collapse it](reference/sessions.md#collapsi
 - Every new session starts in the command palette, <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>P</kbd>. A project's New session and the + open it there with the project chosen. One line says what the session starts on, such as `Claude Code · Work`, and <kbd>Enter</kbd> starts it. Change picks another harness, account or, while agents and teams are off, workflow, and for Codex a [profile](reference/sessions.md#codex-profiles) where the account has any. With agents on, a session in Chord starts as the agent last picked in the project, and As picks another agent or a team for it to lead.
 - <kbd>Cmd</kbd><kbd>P</kbd> goes to a session or project. Type a finished child’s name or id to find it.
 - New session in Chord or New session in a terminal, in the project's ⋯ menu and the palette, starts one the other way from the setting.
-- The × on a row moves the session into its project's Earlier fold, where it stays until it is active again or you open it. Nothing is stopped or deleted. Stop in the row's menu keeps the stopped session in the project's past sessions. Closing a project stops local sessions and leaves remote sessions started by another window or device running. To stop one for everyone, use Stop in its row’s menu.
+- The × on a row moves the session into its project's Earlier fold, where it stays until it is active again or you open it. Nothing is stopped or deleted. Undo stands in the row's place while you are in the list. A finished session that another one started moves to Done under its starter instead. Stop session in the row's menu ends it, wherever it runs, and keeps it among the project's past sessions, with Resume in its place. Closing a project stops local sessions and leaves remote sessions started by another window or device running.
 - Closing asks first when it would lose unsaved edits or stop a shell that is still running something.
 
 ## What a row says
@@ -38,7 +38,7 @@ A click on a project's header, or a pick of it in go to, puts the project in fro
 
 ## Active and inactive
 
-A project you have not used for a week folds under Inactive at the foot of the pane. A project folds by itself only while no session under it runs or waits for you. Make inactive, in a project's menu, folds it there at once, and sessions at rest under it go on running. While a session works, waits for you or is unread, the item is disabled and says which. The span is a [setting](settings.md#sessions). See [active and inactive](reference/sessions.md#active-and-inactive).
+A project you have not used for a week folds under Inactive at the foot of the pane. A project folds by itself only while no session under it runs or waits for you. Move to Inactive, in a project's menu, folds it there at once, and sessions at rest under it go on running. While a session works, waits for you or is unread, the item is disabled and says which. The span is a [setting](settings.md#sessions). See [active and inactive](reference/sessions.md#active-and-inactive).
 
 ## Past sessions
 

@@ -82,7 +82,7 @@
       Media{#if !onMedia}<small>Update Chord on this computer first.</small>{/if}
     </button>
   {/if}
-  {#if shown.running}<hr /><button class="danger" disabled={busy} data-testid="menu-stop" onclick={() => void act("integrated_interrupt")}>Stop</button>{/if}
+  {#if shown.running}<hr /><button class="danger" disabled={busy} data-testid="menu-stop" onclick={() => void act("integrated_interrupt")}>Stop the turn</button>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
 </div>
 </div>

@@ -1291,9 +1291,9 @@ it, so the other shows the run's sessions but not its board. Only a desktop
 whose hello says it conducts is chosen; a call made while none such is
 connected goes to every computer there.
 
-**Stopping and quitting.** Closing a row or project stops its local runs.
-For a run another device started on a remote machine, the row's menu
-offers Close here and a separate Stop action that names the machine.
+**Stopping and quitting.** Closing a project stops its local runs and leaves
+those another device started on a remote machine. Stop session in a row's
+menu stops its run wherever it is.
 Stopping a run stops it for everyone. A requested stop leaves
 [unread marks](reference/sessions.md#what-a-row-says) unchanged on
 every device and sends no notification. When a follower has been away
