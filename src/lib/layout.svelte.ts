@@ -288,6 +288,10 @@ export const layout = $state({
       to its header. The sessions pane lists them already, so only the user
       opens it. */
   startedOpen: false,
+  /** What the version before reads as that fold, which it has open until
+      folded: kept as it was read, or absent, until the user opens or folds
+      the section here. */
+  startedOpenBefore: undefined as boolean | undefined,
   /** A plugin's section, by source, plugin and section: open rather than
       folded. Absent is folded, which is how one first appears. */
   sectionsOpen: {} as Record<string, boolean>,
@@ -802,6 +806,7 @@ export function togglePane(pane: "sessions" | "changes") {
     started, which is their choice from then on and is kept. */
 export function setStartedOpen(open: boolean) {
   layout.startedOpen = open;
+  layout.startedOpenBefore = open;
   saveLayout();
 }
 
@@ -939,6 +944,8 @@ export function loadLayout() {
     // section open until folded, so it does not say that anyone opened it.
     if (typeof v.startedOpened === "boolean")
       layout.startedOpen = v.startedOpened;
+    layout.startedOpenBefore =
+      typeof v.startedOpen === "boolean" ? v.startedOpen : undefined;
     if (v.sectionsOpen !== null && typeof v.sectionsOpen === "object") {
       const open: Record<string, boolean> = {};
       for (const [key, value] of Object.entries(v.sectionsOpen)) {
@@ -988,8 +995,7 @@ export function saveLayout() {
         processesOpen: layout.processesOpen,
         browserOpen: layout.browserOpen,
         startedOpened: layout.startedOpen,
-        // The version before reads the fold here.
-        startedOpen: layout.startedOpen,
+        startedOpen: layout.startedOpenBefore,
         sectionsOpen: layout.sectionsOpen,
         projectSort: layout.projectSort,
         sessionsChosen: layout.sessionsChosen,

@@ -90,6 +90,7 @@ function reset() {
   layout.changesDragged = false;
   layout.editAgentDragged = false;
   layout.startedOpen = false;
+  layout.startedOpenBefore = undefined;
 }
 
 beforeEach(reset);
@@ -571,6 +572,17 @@ describe("persistence", () => {
     localStorage.setItem("chord.layout", JSON.stringify({ sessions: 300, startedOpen: true }));
     loadLayout();
     expect(layout.startedOpen).toBe(false);
+
+    // Saving something else is no choice about this section.
+    const kept = () => JSON.parse(localStorage.getItem("chord.layout")!);
+    saveLayout();
+    expect(kept().startedOpen).toBe(true);
+    loadLayout();
+    expect(layout.startedOpen).toBe(false);
+    localStorage.setItem("chord.layout", JSON.stringify({ sessions: 300 }));
+    loadLayout();
+    saveLayout();
+    expect(kept()).not.toHaveProperty("startedOpen");
 
     setStartedOpen(true);
     expect(JSON.parse(localStorage.getItem("chord.layout")!).startedOpen).toBe(true);
