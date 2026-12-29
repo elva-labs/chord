@@ -10,7 +10,7 @@
 
 import { core } from "$lib/core";
 import type { NamedFile } from "$lib/fileLinks";
-import { files } from "$lib/files.svelte";
+import { files, listingOf } from "$lib/files.svelte";
 import { pathOn } from "$lib/remote.svelte";
 
 /** The files by path, and each file's name with the paths that end in it. */
@@ -42,6 +42,13 @@ function indexed(paths: string[]): Index {
   return { paths: new Set(paths), byName };
 }
 
+/** Every file of the folder the changes pane reads, while it reads them
+    all: its own read says what came and went, so none is made here. */
+const paneListed = $derived.by(() => {
+  const listed = files.readFrom === null ? null : listingOf(files.readFrom);
+  return listed === null ? null : indexed(listed);
+});
+
 /** What has changed in the folder the changes pane reads. */
 const changed = $derived(indexed(files.changed.map((file) => file.path)));
 
@@ -67,10 +74,34 @@ export async function readNames(root: string): Promise<void> {
   listings = next;
 }
 
+/** The files of `root`, from the pane's own listing where it has one. */
+function namesOf(root: string): Index | null {
+  return (files.readFrom === root ? paneListed : null) ?? listings.get(root) ?? null;
+}
+
 /** Whether the files of `root` have been read. */
 export function namesRead(root: string): boolean {
-  return listings.has(root);
+  return namesOf(root) !== null;
 }
+
+/** Whether the changes pane reads every file of `root` itself. */
+export function paneReads(root: string): boolean {
+  return listingOf(root) !== null;
+}
+
+/** The files that came or went in `root` since the last commit, as one
+    word to tell a change by; null while the pane does not read it. A
+    change within a file leaves it as it was. */
+export function cameAndWent(root: string): string | null {
+  return files.readFrom === root ? moved : null;
+}
+
+const moved = $derived(
+  files.changed
+    .filter((file) => file.status !== "M")
+    .map((file) => `${file.status}${file.path}`)
+    .join("\n"),
+);
 
 /** Words that may name a file: a path, and after a colon a line, a line
     and a column, or a range of lines. */
@@ -87,8 +118,8 @@ function inside(path: string, root: string): string | null {
     from the folder itself; a name or the end of a path is the one file
     that ends in it. */
 export function fileNamed(text: string, root: string, cwd: string): NamedFile | null {
-  const listing = listings.get(root);
-  if (listing === undefined) return null;
+  const listing = namesOf(root);
+  if (listing === null) return null;
   const match = NAMED.exec(text.trim());
   if (match === null) return null;
   const path = found(match[1].replace(/\\/g, "/").replace(/^(?:\.\/)+/, ""), listing, root, cwd);
@@ -97,7 +128,7 @@ export function fileNamed(text: string, root: string, cwd: string): NamedFile | 
   return { path, lines: from > 0 ? { from, to: Math.max(from, Number(match[3] ?? from)) } : null };
 }
 
-function found(name: string, listing: Listing, root: string, cwd: string): string | null {
+function found(name: string, listing: Index, root: string, cwd: string): string | null {
   const now = files.readFrom === root ? changed : null;
   const there = (path: string) => listing.paths.has(path) || now?.paths.has(path) === true;
   if (/^(?:[A-Za-z]:)?\//.test(name)) {

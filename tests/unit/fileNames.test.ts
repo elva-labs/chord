@@ -1,18 +1,29 @@
 import { withLoginCore } from "../fakeLogins";
+import { workspace, reset as resetWorkspace } from "$lib/workspace.svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fileNamed, namesRead, readNames, resetNames } from "$lib/fileNames.svelte";
-import { clear, files } from "$lib/files.svelte";
+import { cameAndWent, fileNamed, namesRead, paneReads, readNames, resetNames } from "$lib/fileNames.svelte";
+import { clear, files, refresh, setScope } from "$lib/files.svelte";
 
 const ROOT = "/repo";
 
-const git = { files: [] as string[], fail: false };
+const git = {
+  files: [] as string[],
+  fail: false,
+  status: [] as { path: string; status: string; add: number; del: number; binary: boolean }[],
+  wait: null as Promise<void> | null,
+};
 
 vi.mock("$lib/core", () => ({
   core: () => withLoginCore({
     async gitFiles() {
+      const listed = git.files;
+      const wait = git.wait;
+      git.wait = null;
+      await wait;
       if (git.fail) throw new Error("gone");
-      return git.files;
+      return listed;
     },
+    gitStatus: async () => git.status,
   }),
 }));
 
@@ -23,6 +34,8 @@ beforeEach(async () => {
   files.readFrom = null;
   resetNames();
   git.fail = false;
+  git.status = [];
+  git.wait = null;
   git.files = ["README.md", "Makefile", "docs/README.md", "src/lib.rs", "src/cache/mod.rs", "src/auth/mod.rs", "bin/run"];
   await readNames(ROOT);
 });
@@ -42,7 +55,7 @@ describe("the file an answer names", () => {
   });
 
   it("is none for a command, a missing file, another folder or a bare word deeper in", () => {
-    for (const text of ["cat src/lib.rs", "src/gone.rs", "/repository/src/lib.rs", "/else/src/lib.rs", "run", ""])
+    for (const text of ["cat src/lib.rs", "src/gone.rs", "/repository/src/lib.rs", "/repo/src/gone.rs", "/else/src/lib.rs", "run", ""])
       expect(named(text), text).toBeNull();
     expect(named("Makefile")).toBe("Makefile");
   });
@@ -66,6 +79,37 @@ describe("the file an answer names", () => {
     expect(named("new.rs")).toBeNull();
     files.readFrom = ROOT;
     expect(named("new.rs")).toBe("src/new.rs");
+  });
+
+  it("goes by the newest read, whichever answers first", async () => {
+    let answer = () => {};
+    git.wait = new Promise((resolve) => (answer = resolve));
+    git.files = ["old.rs"];
+    const slow = readNames(ROOT);
+    git.files = ["new.rs"];
+    await readNames(ROOT);
+    answer();
+    await slow;
+    expect(named("new.rs")).toBe("new.rs");
+    expect(named("old.rs")).toBeNull();
+  });
+
+  it("is looked up in the pane's own listing while it has one", async () => {
+    resetWorkspace();
+    workspace.open.push({ path: ROOT, name: "repo", repository: ROOT, isGit: true });
+    workspace.active = ROOT;
+    git.status = [{ path: "src/lib.rs", status: "M", add: 1, del: 0, binary: false }];
+    await refresh();
+    expect(paneReads(ROOT)).toBe(false);
+    expect(cameAndWent(ROOT)).toBe("");
+    git.status = [...git.status, { path: "src/made.rs", status: "A", add: 1, del: 0, binary: false }];
+    await refresh();
+    expect(cameAndWent(ROOT)).toBe("Asrc/made.rs");
+    git.files = [...git.files, "src/later.rs"];
+    await setScope("all");
+    expect(paneReads(ROOT)).toBe(true);
+    expect(named("later.rs")).toBe("src/later.rs");
+    resetWorkspace();
   });
 
   it("keeps the names it had when the folder cannot be read", async () => {

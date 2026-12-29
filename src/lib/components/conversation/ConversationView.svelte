@@ -70,7 +70,7 @@
   } from "$lib/forks.svelte";
   import { mentionOpener, openNamed } from "$lib/show.svelte";
   import { fileLinks, type FileLinks } from "$lib/fileLinks";
-  import { fileNamed, namesRead, readNames } from "$lib/fileNames.svelte";
+  import { cameAndWent, fileNamed, namesRead, paneReads, readNames } from "$lib/fileNames.svelte";
   import { turnChange } from "$lib/turnChange";
   import { files, renaming, setScope, showDiff, showPicture, showRangeChanges } from "$lib/files.svelte";
   import { reviewedChanges, type ReviewedChanges } from "$lib/review";
@@ -220,14 +220,28 @@
   let filesRoot = $derived(sessionRoot(session));
   let runsIn = $derived(session.cwd ?? session.startIn ?? session.project);
 
-  // The names are read as the conversation is, and again as the pane sees
-  // the files move, though not while the agent works: what it changes is
-  // known from the pane's own list.
+  /** What the names were last read for: the folder, and the files that had
+      come and gone in it. */
+  let readFor: { root: string; moved: string | null } | null = null;
+  // The names are the pane's own listing while it has one. Otherwise they
+  // are read as the conversation comes to the front, as a turn ends, and as
+  // files come and go, though not while the agent works: what it makes is
+  // known from the pane's list of changes.
   $effect(() => {
     const root = filesRoot;
-    files.treeReads;
-    if (!active || floating || root === null || conversation.entries.length === 0) return;
-    if (conversation.current !== null && namesRead(root)) return;
+    if (!active || floating || root === null || conversation.entries.length === 0) {
+      readFor = null;
+      return;
+    }
+    const moved = cameAndWent(root);
+    if (paneReads(root) || (conversation.current !== null && namesRead(root))) {
+      readFor = null;
+      return;
+    }
+    const was = readFor;
+    readFor = { root, moved };
+    // The pane's first word of what had come and gone is no change of it.
+    if (was?.root === root && (was.moved === moved || was.moved === null)) return;
     untrack(() => void readNames(root));
   });
 

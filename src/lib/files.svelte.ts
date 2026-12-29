@@ -360,7 +360,7 @@ export const SUPERSEDED = "superseded by a newer read";
     since them. Null holds nothing yet. */
 let statusVersion: number | null = null;
 let filesVersion: number | null = null;
-let listing: string[] = [];
+let listing = $state.raw<string[]>([]);
 
 /** Asks the core for the tree as it is now, as what changed since what the
     window holds. A core that has no such read answers whole. */
@@ -472,6 +472,12 @@ function loadEverything() {
   files.everything = everything;
   files.everythingLoaded = true;
   pruneFolds();
+}
+
+/** Every path of the folder `root` as the pane reads it, or null while it
+    does not read them all. */
+export function listingOf(root: string): string[] | null {
+  return files.readFrom === root && files.everythingLoaded ? listing : null;
 }
 
 export function listed(): FileEntry[] {
