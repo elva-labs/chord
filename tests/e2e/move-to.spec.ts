@@ -81,7 +81,7 @@ async function setup(page: Page, turn: "over" | "running" = "over", withList = t
     open: [HARBOR],
     keepIntegrated: true,
     keepWorkspace: true,
-    projectIdentities: { [HARBOR]: { identity: IDENTITY } },
+    projectIdentities: { [HARBOR]: { identity: IDENTITY }, [THERE]: { identity: IDENTITY } },
     settings: { integrated: ["claude-code"], look },
   });
   await page.addInitScript((relay) => {
@@ -183,7 +183,7 @@ test("the keyboard walks the machines and sends it, past those that cannot take 
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("Enter");
   await expect(went(page)).toBeVisible();
-  expect((await calls(page, "sessionHold"))[0]).toMatchObject(["sessionHold", HARBOR, { token, target: `id-${HOST}` }]);
+  expect((await calls(page, "sessionHold"))[0]).toMatchObject(["sessionHold", HARBOR, { token, target: `id-${HOST}`, takesCommandResults: true }]);
 });
 
 test("a machine that turns out unable keeps its place, and Enter does not send to the next one", async ({ page }) => {
@@ -516,6 +516,20 @@ for (const look of ["modern", "terminal"]) {
     expect((await calls(page, "takeIn")).find(([, , request]) => (request as {claim?: string}).claim)?.[2]).toMatchObject({ folder });
   });
 }
+
+test("a move checks the destination for an open checkout before cloning", async ({page}) => {
+  await setup(page, "over", false);
+  const folder = THERE.slice(HOST.length);
+  await set(page, {
+    __takeIn: { [HOST]: { lines: [{ kind: "noProject", level: "refuse", id: "p", text: "" }] } },
+    __heldProjects: { [HOST]: [{ path: folder, name: "checkout", identity: IDENTITY, inactive: true }] },
+  });
+  await openMenu(page);
+  await page.getByTestId("session-menu-move-to-d-juniper").click();
+  await expect(went(page)).toBeVisible();
+  expect((await calls(page, "takeIn")).find(([, , request]) => (request as {claim?: string}).claim)?.[2]).toMatchObject({ folder });
+  expect(await page.evaluate(() => sessionStorage.getItem("fake.jobs"))).toBeNull();
+});
 
 test("a move without a machine list can be cancelled before the hold", async ({page}) => {
   await setup(page, "over", false);

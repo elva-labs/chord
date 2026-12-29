@@ -77,6 +77,8 @@ const cancels = () => fake.sessionHold.mock.calls.filter(([, request]) => reques
 const fake = {
   goingOn: vi.fn(async () => ({ context: 100_000 as number | null, idle: 0, goesOn: false, briefing: null })),
   setupChecks: async () => ({ checks: [{ id: row.agent, agent: true, path: "/bin/agent", version: "2.0.0" }] }),
+  sessionsHeld: vi.fn(async () => ({ rows: [], projects: [] as import("$lib/core").HeldProject[] })),
+  projectInfo: vi.fn(async (path: string) => ({ ...workspace.open[0], path })),
   cloneAvailable: vi.fn(async () => ({ supported: false })),
   relayOpen: vi.fn(async () => ({ host: "chord://m2" })),
   relayMachines: vi.fn(async () => ({ relay: relay.standing, machines: relay.machines })),
@@ -157,6 +159,57 @@ afterEach(() => {
 });
 
 describe("sending a session to another machine", () => {
+  it("uses the destination's open checkout before cloning when the machine list is missing", async () => {
+    const folder = "/work/checkout";
+    fake.sessionsHeld.mockResolvedValueOnce({ rows: [], projects: [
+      { path: folder, name: "checkout", identity: workspace.open[0].identity!, inactive: true },
+    ] });
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: null, prerequisites: [] });
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(fake.cloneAvailable).not.toHaveBeenCalled();
+    expect(await went).toBe(true);
+    expect(claimed()[0].folder).toBe(folder);
+  });
+
+  it("stops on a connection failure without trying another checkout or cloning", async () => {
+    fake.sessionsHeld.mockResolvedValueOnce({ rows: [], projects: [
+      { path: "/work/first", name: "first", identity: workspace.open[0].identity!, inactive: false },
+      { path: "/work/second", name: "second", identity: workspace.open[0].identity!, inactive: false },
+    ] });
+    fake.projectInfo.mockRejectedValueOnce("Connection lost");
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: null, prerequisites: [] });
+    await moveTo(token, "d2");
+    await settled();
+    expect(fake.projectInfo).toHaveBeenCalledTimes(1);
+    expect(fake.cloneAvailable).not.toHaveBeenCalled();
+    expect(JSON.stringify(move())).toContain("Connection lost");
+  });
+
+  it("clones when the listed checkout's folder is gone", async () => {
+    fake.sessionsHeld.mockResolvedValueOnce({ rows: [], projects: [
+      { path: "/work/gone", name: "gone", identity: workspace.open[0].identity!, inactive: false },
+    ] });
+    fake.projectInfo.mockRejectedValueOnce("No such folder");
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: null, prerequisites: [] });
+    await moveTo(token, "d2");
+    await settled();
+    expect(fake.cloneAvailable).toHaveBeenCalled();
+  });
+
+  it("opens the second checkout when the first one's folder is gone", async () => {
+    fake.sessionsHeld.mockResolvedValueOnce({ rows: [], projects: [
+      { path: "/work/gone", name: "gone", identity: workspace.open[0].identity!, inactive: false },
+      { path: "/work/there", name: "there", identity: workspace.open[0].identity!, inactive: true },
+    ] });
+    fake.projectInfo.mockRejectedValueOnce("No such folder");
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: null, prerequisites: [] });
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(claimed()[0]?.folder).toBe("/work/there");
+    await went;
+  });
+
   it.each([true, false])("asks about the missing account before cloning (listed %s)", async (listed) => {
     row.account = NO_ACCOUNT.account;
     const reply: TakenIn = listed
@@ -280,6 +333,14 @@ describe("sending a session to another machine", () => {
     await settled();
     await went;
     expect((fake.sessionHold.mock.calls[0][1] as { takesMessages?: boolean }).takesMessages).toBe(takesMessages);
+  });
+
+  it.each([true, undefined])("holds the session for what that machine says of command results: %s", async (takesCommandResults) => {
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: checks(), takesCommandResults });
+    const went = moveTo(token, "d2");
+    await settled();
+    await went;
+    expect((fake.sessionHold.mock.calls[0][1] as { takesCommandResults?: boolean }).takesCommandResults).toBe(takesCommandResults === true);
   });
 
   it("holds it here for that machine, has it taken in, and keeps its row", async () => {

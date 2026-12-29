@@ -88,7 +88,9 @@ permission mode or a missing Reads only restriction stops the change.
 
 Chord matches projects by git remote and folder within the repository.
 Among several matches it prefers active projects, then the most recently
-used one. The menu names the folder. When the project is missing,
+used one. The menu names the folder. Chord skips a folder that no
+longer exists and tries the next match. Other errors stop the move or
+start. When the project is missing,
 the menu says which repository Chord will clone first. A server can
 start a session where it can open or clone the project. Only a desktop
 can [take a moving session](#moving-a-session-here).
@@ -4032,8 +4034,9 @@ Cancelling during the wait creates no session record.
 
 The source records the session, the destination, the claim and queued
 messages on disk, those of an earlier move that were not sent yet
-included. Messages from a phone that wait for the session's next run [go
-along](../integrated.md#when-the-session-moves) among them. A held session takes no messages and cannot start again,
+included. [Messages from a phone and saved ACP command results](../integrated.md#when-the-session-moves)
+go along when the destination can take them. A held session takes no
+messages and cannot start again,
 including after a restart or from a phone. A record of a hold that cannot
 be read holds back its own session and no other.
 
