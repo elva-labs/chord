@@ -1,10 +1,11 @@
 # Direct connections on a local network
 
-This is a design for issue #1167, which holds the parts it is built in. Nothing
-in it is built. It describes how a phone and a Mac on the same local network
-move one session's traffic from the relay to a connection between themselves,
-and how it returns to the relay. "Today" means what Chord does with the send
-limit of issue #1166 in place. The rest says what is to be built.
+This is a design for issue #1167, which holds the parts it is built in. Chord
+does not advertise or use direct connections. The design describes how a
+phone and a Mac on the same local network move one session's traffic from
+the relay to a connection between themselves, and how it returns to the
+relay. "Today" means what Chord does with the send limit of issue #1166
+in place. The rest says what is to be built.
 
 Words used here:
 
@@ -154,13 +155,22 @@ bounds keep it from costing more:
 
 ### The records in the session
 
-Ask and offer are one new record type in the shared wire format. The body is a
-version byte (1), a kind byte (1 ask, 2 offer), the fixed fields in the order
-listed above, and then a count of addresses with, for each, a type byte, a
-length byte and a value. Type 1 is TCP over IPv4: four address bytes and a
-two-byte port, which is 0 in an ask. The seconds are two bytes. The body is at
-most 512 bytes. This version sends one address, and skips types it does not
-know.
+Ask and offer share record type 5 in frame version 1. Older readers skip
+that type. The ordinary four-byte record length counts only the body, at
+most 512 bytes. Integers are big endian. The body starts with version 1
+and a kind, one byte each.
+
+| Kind | Fixed fields in order |
+|---|---|
+| 1 ask | 16-byte ask id |
+| 2 offer | 16-byte ask id, 16-byte link id, 32-byte secret, 32-byte Ed25519 public key without DER, two-byte lifetime in seconds from 1 to 15 |
+
+Next comes a one-byte count of addresses. Each has a type byte, a length
+byte counting only its value, and that value. Type 1 is TCP over IPv4,
+four address bytes and a two-byte port, zero in an ask and at least 1024
+in an offer. This version sends one address. A reader skips unknown address
+types by length and requires exactly one type 1 address. It drops a record
+with an unknown version or kind, missing or extra bytes, or invalid fields.
 
 They go through the ordinary packing, so they never land between the parts of
 a large record, where another record ends the session. They are sent only

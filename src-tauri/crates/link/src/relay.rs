@@ -9,6 +9,7 @@
 
 pub mod batch;
 pub mod connect;
+pub mod direct;
 #[cfg(any(
     target_os = "macos",
     target_os = "windows",

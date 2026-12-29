@@ -580,6 +580,7 @@ impl Inner {
             for row in &mut list.machines {
                 if let Some(Slot::Open(machine)) = slots.get(&row.device) {
                     if matches!(row.follows, super::Follows::Held) {
+                        row.phone_approvals = machine.phone_approvals();
                         row.phone_start = machine.starts();
                         row.phone_make_projects = machine.makes_projects();
                         row.phone_open_folders = machine.opens_folders();

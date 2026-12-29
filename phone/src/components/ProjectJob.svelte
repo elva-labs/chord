@@ -1,6 +1,7 @@
 <script lang="ts">
   import { draft, unavailable } from "../newSession.svelte";
   import { saveStart } from "../outbox.svelte";
+  import { lookAgain, type PickedFolder } from "../folders.svelte";
   import { accountPhone, phone, words, type FollowedMachine } from "../phone";
   import { ProjectError, canRetryStart, problem, projectCall, repository, type Choices, type Job, type Tracked } from "../projects.svelte";
   import { current, push, sheetClosed } from "../route.svelte";
@@ -16,17 +17,20 @@
   const away = $derived(!!unavailable(host) || !host.phoneMakeProjects);
   const folderMade = $derived(job.percent === 100 || job.kind === "startFailed");
   const failed = $derived(job.state === "failed" || job.state === "cancelled");
+  /** It started in a folder that was there before. */
+  const opens = $derived(draft.current.creation.opens(job));
   import { ownSheet, placeOf } from "../place.svelte";
   const page = placeOf();
   ownSheet(page, "clone", () => page.clone === job.id ? job.state === "cloning" : null);
   let trusting = $state<string>();
   let busy = $state(false);
   let error = $state("");
+  let looking = $state(false);
 
   let place = $state("");
   $effect(() => {
     const { machine, label, job } = row;
-    if (away || label || !failed || !job.url || folderMade || place) return;
+    if (away || label || !failed || place || !(opens || (job.url && !folderMade))) return;
     let live = true;
     void projectCall<Choices>(phone(), machine, { op: "choices" }).then(data => {
       if (live) place = data.places.find(p => p.path === job.path)?.label ?? "";
@@ -50,7 +54,17 @@
     const { machine, job: original, label } = source;
     const { id, url, path, name, agent } = original;
     try {
-      if (action === "retry" && canRetryStart(original)) {
+      const reopens = action === "retry" && opens;
+      const where = label || place || path;
+      let folder: PickedFolder | undefined;
+      if (reopens) {
+        // The row and its message stay until the folder has answered.
+        looking = true;
+        folder = await lookAgain(scoped, machine, original, where);
+        looking = false;
+        if (draft.current !== form || current().screen !== "sessions") return;
+      }
+      if (action === "retry" && !opens && canRetryStart(original)) {
         const result = await creation.retryStart(scoped, row, trust);
         if (result?.state === "failed") error = problem(result.kind ?? "startFailed");
         if (result?.state === "started" && result.token && draft.current === form && current().screen === "sessions") {
@@ -68,6 +82,7 @@
       const open = await form.takeStopped(scoped, { ...source, job: stopped }, saveStart, action);
       if (!open || draft.current !== form) return;
       form.pickMachine(machine);
+      if (reopens) form.reopen(original, where, folder);
       if (action === "retry" && url) {
         creation.editing = { clone: true, name, path, query: url, repo: repository(url) };
         creation.active = true;
@@ -91,7 +106,7 @@
         trusting = original.agent ?? undefined;
       } else error = words(e);
     } finally {
-      busy = false;
+      busy = looking = false;
     }
   }
 </script>
@@ -102,8 +117,13 @@
   {:else if failed}
     <div class="fail">
       <p>
-        <b>{job.state === "cancelled" ? "The clone was cancelled." : folderMade ? "The session could not start." : job.url ? "The clone stopped." : "The folder could not be made."}</b>
-        {#if canRetryStart(job)}
+        <b>{job.state === "cancelled" ? "The clone was cancelled." : folderMade || opens ? "The session could not start." : job.url ? "The clone stopped." : "The folder could not be made."}</b>
+        {#if opens}
+          {#if job.kind === "gone"}{job.name} is no longer in {row.label || place || job.path}.
+          {:else if job.kind === "trustRequired"}{job.name} has to be trusted again. Its settings or instructions may have changed.
+          {:else if job.kind === "interrupted"}Chord stopped before it did.
+          {:else if job.kind === "refused"}{computer} no longer allowed it from this phone.{/if}
+        {:else if canRetryStart(job)}
           Try again in the same folder.
         {:else if job.kind === "unreachable" && job.url}
           {computer} lost its connection to {repository(job.url)?.remote.split("/")[0] ?? "the server"}.
@@ -114,12 +134,13 @@
       <p>{#if job.url && !folderMade && job.kind !== "invalidPlace"}{#if row.label || place}Nothing is left in {row.label || place}.{/if}{/if} {job.text ? "Your message is kept." : ""}</p>
       <div>
         <button class="btn" disabled={busy || away} onclick={() => finish("remove")}>Remove</button>
-        {#if canRetryStart(job) || (job.url && !folderMade)}
+        {#if (opens && job.kind !== "gone") || (!opens && canRetryStart(job)) || (job.url && !folderMade)}
           <button class="btn" disabled={busy || away} onclick={() => finish("retry")}>Try again</button>
         {/if}
       </div>
     </div>
   {/if}
+  {#if looking}<p role="status">Looking for {job.name} on {computer}</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#if job.text}
     <div class={["row", { dim: away || failed }]}>
@@ -131,7 +152,7 @@
     <button class="btn" data-testid="resume-project" disabled={away || busy} onclick={resume}>New session</button>
   {/if}
 </div>
-{#if trusting && trusting === job.agent && canRetryStart(job)}
+{#if trusting && trusting === job.agent && !opens && canRetryStart(job)}
   <TrustProject project={job.name} agent={job.agents.find(a => a.value === job.agent)?.name ?? trusting} {computer}
     close={() => trusting = undefined} accept={() => finish("retry", true)} />
 {/if}
