@@ -251,6 +251,9 @@ async fn wrong_source_is_rejected_before_tls_and_sixteen_exhaust_the_port() {
     assert!(local().connect(address.into()).await.is_err());
 }
 
+#[path = "endpoint_tests.rs"]
+mod endpoint;
+
 #[path = "limits_tests.rs"]
 mod limits;
 
