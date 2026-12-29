@@ -154,6 +154,47 @@ test.describe("something new", () => {
     await expect(sessionBox(page, 1, OTHER)).toHaveClass(/\bon\b/);
   });
 
+  test("does not start on a key held down", async ({ page }) => {
+    await mac(page);
+    await open(page);
+    await start(page, OTHER, 1);
+    await page.keyboard.press("Meta+n");
+    await expect(ready(page)).toBeVisible();
+    const enter = (repeat: boolean) =>
+      page.getByTestId("palette-field").evaluate((field, repeat) => {
+        const event = new KeyboardEvent("keydown", { key: "Enter", repeat, bubbles: true, cancelable: true });
+        field.dispatchEvent(event);
+      }, repeat);
+    await enter(true);
+    await expect(ready(page)).toBeVisible();
+    await expect(page.getByTestId("session-row")).toHaveCount(1);
+    await enter(false);
+    await expect(sessionBox(page, 2, OTHER)).toHaveClass(/\bon\b/);
+  });
+
+  for (const look of ["modern", "terminal"])
+    test(`says what typing does in words the field holds, ${look}`, async ({ page }) => {
+      await mac(page);
+      await open(page, { settings: { ...IN_CHORD, look } });
+      await start(page, OTHER, 1);
+      await page.keyboard.press("Meta+n");
+      const field = page.getByTestId("palette-field");
+      // The terminal look's letters are too wide for the whole hint in any window.
+      if (look === "modern") await expect(field).toHaveAttribute("placeholder", /^Enter starts it, or type an agent/);
+      await page.setViewportSize({ width: 480, height: 640 });
+      await expect(field).toHaveAttribute(
+        "placeholder",
+        look === "modern" ? "Enter starts it, or type to change" : "Enter starts it",
+      );
+      const [words, room] = await field.evaluate((field: HTMLInputElement) => {
+        const style = getComputedStyle(field);
+        const pen = document.createElement("canvas").getContext("2d")!;
+        pen.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        return [pen.measureText(field.placeholder).width, field.clientWidth];
+      });
+      expect(words).toBeLessThanOrEqual(room);
+    });
+
   test("lets Backspace take the project out, to pick another", async ({ page }) => {
     await mac(page);
     await open(page);
