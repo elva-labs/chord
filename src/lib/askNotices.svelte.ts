@@ -167,7 +167,7 @@ function fromConduct(ask: ConductAsk): Waiting {
     ask.trust ? "Trust a folder to start a session?" :
     ask.round !== null
       ? ask.round.gate !== undefined
-        ? `Wants ${withArticle(ordinal(ask.round.limit + 1))} round of ${ask.round.step} on ${ask.round.name}; the gate allows ${ask.round.gate.rounds}`
+        ? `Wants ${withArticle(ordinal(ask.round.limit + 1))} round of ${ask.round.step} on ${ask.round.name}; the team allows ${ask.round.gate.rounds}`
         : `Wants another round of ${ask.round.step} on “${ask.round.name}”`
       : typeof given === "string" && given.trim() !== ""
         ? `Wants to start “${given.trim()}”`

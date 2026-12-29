@@ -5557,13 +5557,13 @@ fn another_round_is_refused_where_the_gate_does_not_wait_for_the_user() {
     given(home.path(), "rev", When::Change, false, "Fix it.", None).unwrap();
     assert_eq!(
         allowed(home.path(), 1).unwrap_err(),
-        "Reviewer's gate does not wait for the user, so it needs no other round: Reviewer asked for changes to the change."
+        "Reviewer's approval does not wait for the user, so it needs no other round: Reviewer asked for changes to the change."
     );
     assert!(allowed(home.path(), 9).is_err());
     waived(home.path(), 1, "Checked it myself.").unwrap();
     assert_eq!(
         allowed(home.path(), 1).unwrap_err(),
-        "The user waived Reviewer's gate, so it needs no other round."
+        "The user waived Reviewer's approval, so it needs no other round."
     );
     assert!(Runs::open(home.path())
         .unwrap()

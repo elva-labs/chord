@@ -128,7 +128,7 @@ test("a gate's row says the round it is in of the rounds its team gives it, unti
   // At its limit the row gives the core's reason in place of the round.
   await set(5);
   await expect(row.getByTestId("gate-limit")).toHaveText(
-    "Reviewer asked for changes to the change 5 times; the gate waits for you: allow another round or waive it",
+    "Reviewer asked for changes to the change 5 times; the approval waits for you: allow another round or waive it",
   );
   await expect(row.getByTestId("gate-round")).toHaveCount(0);
   await page.getByTestId("gate-line-toggle").click();

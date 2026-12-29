@@ -1113,7 +1113,7 @@
                     <span class="s-name"
                       ><span id="agents-label">Agents and teams</span
                       ><small id="agents-hint"
-                        >Sessions can work as an agent, and teams hold a change to their gates.</small
+                        >Sessions can work as an agent, and teams hold a change until it is approved.</small
                       ></span
                     >
                     <div class="s-ctl">

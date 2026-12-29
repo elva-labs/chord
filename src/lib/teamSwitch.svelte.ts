@@ -326,9 +326,9 @@ export function pickNotes(team: Team, uncommitted: number | null, leading: RunSt
 }
 
 /** What the run's line asks before a pick ends the run: what is still
-    open, that its gates stop holding, and what begins. */
+    open, that its approvals no longer hold, and what begins. */
 export function endAskWords(run: RunState, begins: string): string {
   const open = stillOpen(run, "the");
-  const stop = open === "" ? "Its gates stop holding." : `${open}, and its gates stop holding.`;
+  const stop = open === "" ? "Its approvals no longer hold." : `${open}, and its approvals no longer hold.`;
   return begins === "" ? stop : `${stop} ${begins}`;
 }

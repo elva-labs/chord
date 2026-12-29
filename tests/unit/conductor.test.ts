@@ -10030,7 +10030,7 @@ describe("a start of an agent whose team gate waits for the user", () => {
     const asked = handle(call("start", { project: A, prompt: "Check it", agent: "Reviewer" }, { session: "caller-1" }));
     await settle();
     expect(roundQuestion(conductor.asking!.round!)).toBe(
-      "Reviewer asked for changes to the change 3 times, and its gate waits for you. Allow round 4? The gate allows 3.",
+      "Reviewer asked for changes to the change 3 times, and its approval waits for you. Allow round 4? The team allows 3 rounds.",
     );
     refuse();
     await asked;
@@ -10054,7 +10054,7 @@ describe("a start of an agent whose team gate waits for the user", () => {
     const asked = handle(call("start", { project: A, prompt: "Check it", agent: "Reviewer" }, { session: "caller-1" }));
     await settle();
     expect(roundQuestion(conductor.asking!.round!)).toBe(
-      "Reviewer asked for changes to the change 6 times, and its gate waits for you. Allow round 7? The gate allows 5, and you allowed 1 more.",
+      "Reviewer asked for changes to the change 6 times, and its approval waits for you. Allow round 7? The team allows 5 rounds, and you allowed 1 more.",
     );
     refuse();
     await asked;
@@ -10062,7 +10062,7 @@ describe("a start of an agent whose team gate waits for the user", () => {
     const again = handle(call("start", { project: A, prompt: "Check it", agent: "Reviewer" }, { session: "caller-1" }));
     await settle();
     expect(roundQuestion(conductor.asking!.round!)).toBe(
-      "Reviewer asked for changes to the change once, and its gate waits for you. Allow round 2? The gate allows 1.",
+      "Reviewer asked for changes to the change once, and its approval waits for you. Allow round 2? The team allows 1 round.",
     );
     refuse();
     await again;

@@ -162,7 +162,7 @@ test("a refusal shows its reason at once, and the next try names what the user i
     w.__runStateTakes = 4000;
   }, lead);
   await page.getByTestId("gate-waive-confirm").click();
-  await expect(page.getByTestId("gate-waive-problem")).toContainText("The work changed since the gates were read", { timeout: 3500 });
+  await expect(page.getByTestId("gate-waive-problem")).toContainText("The work changed since the approvals were read", { timeout: 3500 });
   await expect(page.getByTestId("gate-waive-confirm")).toHaveText("Waive");
   await expect(page.getByTestId("gate-waive-why")).toHaveJSProperty("readOnly", false);
 

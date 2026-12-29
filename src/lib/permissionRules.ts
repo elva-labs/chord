@@ -52,7 +52,7 @@ function tokens(usage: CommandReview["usage"]) {
 
 export function explanation({ rule, targets, review }: PermissionDecision) {
   if (review) return review.reason;
-  if (rule === "gate") return "A team gate blocks publishing until it passes or is waived";
+  if (rule === "gate") return "A team's approval blocks publishing until it is given or waived";
   if (rule === "readOnly") return "Plan blocks changes and commands that cannot be verified as read-only";
   if (rule === "invalid") return "Chord could not verify the input or the offered choices";
   if (rule === "nativeMode") return "The agent must stay in the required native mode";
