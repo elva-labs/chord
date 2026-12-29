@@ -1343,7 +1343,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_trust_retry_refuses_a_retargeted_link() {
-        for claude in [true, false] {
+        for (claude, confirmed) in [(true, true), (true, false), (false, true), (false, false)] {
             let (home, project) = fixture("trust-retarget");
             let link = home.join("link");
             let state = home.join("settings");
@@ -1354,10 +1354,15 @@ pub(crate) mod tests {
             let edit = if claude { "{}" } else { "# agent" };
             AGENT_WRITES.with(|writes| writes.borrow_mut().push(edit));
             RETARGET.set(Some((link.clone(), other)));
-            let answer = if claude {
-                crate::claude_install::confirm_trust(&home, &state, &link, &expected)
-            } else {
-                crate::codex_install::record_trust(&state, &link, Some((&home, &expected)))
+            let answer = match (claude, confirmed) {
+                (true, true) => {
+                    crate::claude_install::confirm_trust(&home, &state, &link, &expected)
+                }
+                (true, false) => claude_trust(&state, &link),
+                (false, true) => {
+                    crate::codex_install::record_trust(&state, &link, Some((&home, &expected)))
+                }
+                (false, false) => crate::codex_install::codex_trust(&state, &link),
             };
             assert!(answer.unwrap_err().contains("folder to trust changed"));
             assert_eq!(std::fs::read_to_string(&state).unwrap(), edit);

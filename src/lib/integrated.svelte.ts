@@ -191,7 +191,7 @@ import {
 } from "$lib/sessions.svelte";
 import { orchestratorPrompt, startsOnly } from "$lib/workflowInstructions";
 import { workflowNamed } from "$lib/workflows.svelte";
-import { trustPlace, type TrustPlace } from "$lib/trust";
+import { trustPlace, trustStatus, type TrustPlace } from "$lib/trust";
 import { launchWithTrust, LiveRun } from "$lib/delegatedStart";
 import type { AgentSetting, AgentValues, HarnessId } from "$lib/core";
 import { onAgentsSwitched, switches } from "$lib/switches.svelte";
@@ -1506,12 +1506,15 @@ async function startFailed(key: string, link: Link, error: unknown) {
     link.busy = true;
     const folder = session.startIn ?? session.project;
     try {
-      link.trustPlace = trustPlace(folder, await core().integratedTrustStatus(trustOptions(session)));
-    } catch {
-      // Hosts without a status command record the working folder.
-      link.trustPlace = trustPlace(folder);
+      link.trustPlace = trustPlace(folder, await trustStatus(trustOptions(session)));
+    } catch (error) {
+      link.trustPlace = undefined;
+      if (links.get(key) === link && byKey(key) !== null && link.handle === null)
+        failed(key, message(error));
+      return;
+    } finally {
+      link.busy = false;
     }
-    link.busy = false;
     if (links.get(key) !== link || byKey(key) === null || link.handle !== null) return;
     link.untrusted = true;
     failed(key, "The folder is not trusted yet.");
@@ -2077,7 +2080,7 @@ export async function trust(key: string): Promise<void> {
   const session = byKey(key);
   if (session === null || session.kind !== "integrated") return;
   const link = linkFor(key);
-  if (link.busy) return;
+  if (link.busy || !link.untrusted) return;
   link.busy = true;
   try {
     await core().integratedTrust({ ...trustOptions(session), expected: link.trustPlace?.target });

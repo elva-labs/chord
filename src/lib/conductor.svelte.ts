@@ -73,7 +73,7 @@ import { modelTier, offeredHarnesses } from "$lib/models";
 import { lastSegment } from "$lib/paths";
 import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import { trustPlace, type TrustPlace } from "$lib/trust";
+import { trustPlace, trustStatus, type TrustPlace } from "$lib/trust";
 import { delegated } from "$lib/delegatedStart";
 import { keepMode } from "$lib/sessionModes";
 
@@ -6402,20 +6402,23 @@ function settles<T>(
             account: loginCount(row.project, row.agent) > 1 ? loginLabel(row) : null,
           };
           let trusted = false;
+          let failure: Error | undefined;
           const answer = await askUser(request, target.project, "", false, null, null, null, null, true, trust, async () => {
             try {
-              const status = await core().integratedTrustStatus(target);
+              const status = await trustStatus(target);
+              if (!status) return true;
               Object.assign(trust, trustPlace(folder, status));
               trust.foreign = status.foreign;
               trusted = status.trusted;
               return !trusted;
-            } catch {
-              // Older hosts can record trust even when they cannot recheck it.
-              return true;
+            } catch (error) {
+              failure = error instanceof Error ? error : new Error(String(error));
+              return false;
             }
           });
           waitingForTrust.delete(id);
           check();
+          if (failure) throw failure;
           if (trusted) return;
           if (answer !== "once") throw new Error(`The user chose Don't trust for ${trust.folder}.`);
           await core().integratedTrust({ ...target, expected: trust.target });

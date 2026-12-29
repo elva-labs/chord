@@ -210,6 +210,21 @@ test.describe("the conductor", () => {
     await expect.poll(written).toBe(before + "y");
   });
 
+  test("a failed trust check ends a delegated start without a trust card", async ({ page }) => {
+    await page.evaluate((folder) => {
+      const w = window as unknown as { __integrated: { untrusted: Set<string> }; __CHORD_CORE__: Record<string, unknown> };
+      w.__integrated.untrusted.add(folder);
+      w.__CHORD_CORE__.integratedTrustStatus = async () => { throw new Error("Check the drive and try again."); };
+    }, OTHER);
+    await push(page, { id: "slow", tool: "start", arguments: { project: OTHER, prompt: "Check it" }, session: "session-1" });
+    await page.getByTestId("conduct-once").click();
+    await expect.poll(async () => (await answerTo(page, "slow"))?.content).toContain("call wait");
+    await push(page, { id: "timeout", tool: "wait", session: "session-1" });
+    await expect.poll(async () => (await answerTo(page, "timeout"))?.content).toContain("Check the drive and try again.");
+    await expect(page.getByTestId("conduct-trust")).toHaveCount(0);
+    await expect(page.getByTestId("started-session")).toHaveCount(0);
+  });
+
   test("Don't trust stops the start and tells the caller through wait", async ({ page }) => {
     await page.evaluate((folder) => {
       (window as unknown as { __integrated: { untrusted: Set<string> } }).__integrated.untrusted.add(folder);

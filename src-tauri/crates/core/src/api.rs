@@ -6909,21 +6909,19 @@ impl Core {
     ) -> Result<String, String> {
         let registry = self.registry.snapshot();
         let path = git::worktree_add(project, name)?;
-        // The agents ask about a directory they have not run in; a worktree
-        // is the project under another path, and has the project's answer,
-        // under every account. It has the project's hooks too, so a session
-        // there reports its state as one in the project does; a session
-        // without them still runs, read off its output, so a failure to give
-        // them is logged rather than refused.
+        // A worktree can run without copied trust or hooks. The agent
+        // asks for trust and Chord can read the session's output.
         if let Some(home) = &self.home {
-            hook::trust_like(
+            if let Err(error) = hook::trust_like(
                 &registry,
                 home,
                 project,
                 Path::new(&path),
                 accounts,
                 &env::environment().vars,
-            )?;
+            ) {
+                eprintln!("trust for the worktree {path}: {error}");
+            }
             if let Err(error) = hook::share(
                 &registry,
                 home,
@@ -11552,6 +11550,18 @@ pub(crate) mod tests {
         std::fs::create_dir_all(daemon.parent().unwrap()).unwrap();
         std::fs::write(&daemon, "").unwrap();
         (base, home, project)
+    }
+
+    #[test]
+    fn a_worktree_is_made_when_its_trust_cannot_be_copied() {
+        let (_base, home, project) = hooked_repository("worktree-trust-fail", &[]);
+        let config = home.join(".codex/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, "[broken").unwrap();
+        let core = core_at(&home);
+        let tree = core.worktree_add(&project, "fix", &[]).unwrap();
+        assert!(Path::new(&tree).join(".git").exists());
+        assert_eq!(std::fs::read_to_string(config).unwrap(), "[broken");
     }
 
     // The session works without the hooks, read off its output, so their

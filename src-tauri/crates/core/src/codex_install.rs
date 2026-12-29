@@ -324,22 +324,22 @@ fn project_key(document: &toml_edit::DocumentMut, folder: &Path) -> Option<Strin
 
 /// Do not shadow a record under an alias by creating a canonical key.
 /// Only the harness's lookup keys can grant trust.
-fn has_record(document: &toml_edit::DocumentMut, folder: &Path) -> bool {
-    if project_key(document, folder).is_some() {
-        return true;
-    }
-    let Ok(real) = dunce::canonicalize(folder) else {
+fn has_record(document: &toml_edit::DocumentMut, folders: &[&Path]) -> bool {
+    let Some(projects) = document.get("projects").and_then(|p| p.as_table_like()) else {
         return false;
     };
-    document
-        .get("projects")
-        .and_then(|p| p.as_table_like())
-        .is_some_and(|projects| {
-            projects.iter().any(|(key, _)| {
-                let path = Path::new(key);
-                path.is_absolute() && dunce::canonicalize(path).is_ok_and(|p| p == real)
-            })
-        })
+    if folders
+        .iter()
+        .any(|folder| project_key(document, folder).is_some())
+    {
+        return true;
+    }
+    let targets: Vec<_> = folders
+        .iter()
+        .filter_map(|path| dunce::canonicalize(path).ok())
+        .collect();
+    !targets.is_empty()
+        && crate::trust::has_alias(projects.iter().map(|(key, _)| Path::new(key)), &targets)
 }
 
 fn trust_key(document: &toml_edit::DocumentMut, home: &Path, folder: &Path) -> String {
@@ -347,7 +347,7 @@ fn trust_key(document: &toml_edit::DocumentMut, home: &Path, folder: &Path) -> S
         return key;
     }
     if let Some(repo) = crate::trust::offer(home, folder) {
-        if !has_record(document, repo.path) && !has_record(document, &repo.root) {
+        if !has_record(document, &[repo.path, &repo.root]) {
             return repo.root.to_string_lossy().into_owned();
         }
     }
@@ -513,7 +513,7 @@ fn trust_codex(codex: &Path, from: &str, to: &str) -> Result<(), String> {
             .get("trust_level")
             .and_then(|level| level.as_str())
             == Some("trusted");
-        (trusted && !has_record(document, to)).then(|| to.to_string_lossy().into_owned())
+        (trusted && !has_record(document, &[to])).then(|| to.to_string_lossy().into_owned())
     })
 }
 

@@ -1349,11 +1349,28 @@ describe("a start that is refused", () => {
     expect(fake.calls.some((c) => c.method === "trust")).toBe(false);
   });
 
+  it("reports a trust status timeout to the caller without offering trust", async () => {
+    const folder = `${A}/.worktrees/fix-it`;
+    fake.untrusted.add(folder);
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    const why = `${folder} did not answer in time. Check the drive and try again.`;
+    core.integratedTrustStatus = async () => { throw new Error(why); };
+    const { answering, row } = await startAndHold();
+    await Promise.all([launch(row.key), answering]);
+    flushSync();
+    const wait = call("wait");
+    await handle(wait);
+    expect(answerTo(wait)?.content).toContain(why);
+    expect(conductor.asking).toBeNull();
+    expect(fake.calls.some((c) => c.method === "trust")).toBe(false);
+    expect(removed).toEqual([folder]);
+  });
+
   it("asks and starts when the host cannot report folder trust", async () => {
     const folder = `${A}/.worktrees/fix-it`;
     fake.untrusted.add(folder);
     const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
-    const status = vi.fn().mockRejectedValue(new Error("unknown method integrated_trust_status"));
+    const status = vi.fn().mockRejectedValue(new Error("no such method: integrated_trust_status"));
     core.integratedTrustStatus = status;
     const { answering, row } = await startAndHold();
     const launching = launch(row.key);
