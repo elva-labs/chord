@@ -6,7 +6,8 @@
 //! `look`, `key-chords` and `prefs` records hold settings fields by their
 //! names in the settings file, with the values the file holds for them;
 //! `hooks` holds whether hooks are on for every project, and `plugins`
-//! which plugins are on, by plugin id. A named kind has one record per
+//! which plugins are on, by plugin id, and `hints` which one-time hints
+//! were shown and their switch. A named kind has one record per
 //! thing the user names: a saved theme, the style sheet, an agent of the
 //! user's own, a team, a workflow or a harness manifest. How each maps onto the machine is in
 //! [`super::items`]. A `session` holds the home and any active move offer.
@@ -29,7 +30,7 @@ pub enum Part {
     /// `look`, `theme`, `style` and assets.
     Look,
     /// `prefs`, `key-chords`, `plugins`, `hooks`, `project-hooks`, `agent`,
-    /// `team`, `workflow` and `harness`.
+    /// `team`, `workflow`, `harness` and `hints`.
     AgentsAndPreferences,
     Moves,
 }
@@ -45,6 +46,9 @@ pub enum Shape {
     Accounts,
     /// One record of which plugins are on, by plugin id.
     Plugins,
+    /// One record of the one-time hints shown and their switch, joined
+    /// rather than chosen between: see [`super::hints`].
+    Hints,
     /// A record per saved theme.
     Theme,
     /// A record per style sheet.
@@ -219,6 +223,13 @@ pub const HARNESS: Kind = Kind {
     approval: false,
 };
 
+pub const HINTS: Kind = Kind {
+    kind: "hints",
+    part: Part::AgentsAndPreferences,
+    shape: Shape::Hints,
+    approval: false,
+};
+
 pub const SESSION: Kind = Kind {
     kind: "session",
     part: Part::Moves,
@@ -228,9 +239,9 @@ pub const SESSION: Kind = Kind {
 
 /// Every kind this build syncs. Themes come before the look, so a palette
 /// that names a theme finds it. Agents come before teams and workflows.
-pub const KINDS: [Kind; 13] = [
+pub const KINDS: [Kind; 14] = [
     THEME, STYLE, LOOK, KEY_CHORDS, PREFS, ACCOUNTS, PLUGINS, HOOKS, AGENT, TEAM, WORKFLOW,
-    HARNESS, SESSION,
+    HARNESS, HINTS, SESSION,
 ];
 
 /// The kind called `kind`, when this build knows it.

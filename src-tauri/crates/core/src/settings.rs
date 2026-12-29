@@ -33,7 +33,7 @@
 //! harmony, a strength and grain. Only numbers within their ranges are
 //! taken; how light it paints is the window's, for each appearance.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::channel;
@@ -976,9 +976,24 @@ pub struct Settings {
     /// on that harness starts on. A file from before has none.
     #[serde(default)]
     pub last_chosen: BTreeMap<String, Chosen>,
+    /// Whether one-time hints may show, or None where the user never chose,
+    /// which is on. Kept as None so that a default never answers for a
+    /// choice made on another machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hints: Option<bool>,
+    /// The one-time hints that were shown, or whose feature was used, on any
+    /// machine of the user's. It only grows: a change adds to it.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub hints_shown: BTreeSet<String>,
     /// What the file holds that is not used. Not a setting: it is read from the file and written back to it.
     #[serde(default)]
     pub unread_entries: Vec<UnreadEntry>,
+}
+
+/// Whether `id` can name a one-time hint: one this version knows or one a
+/// newer version added.
+pub fn is_hint_id(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 fn on() -> bool {
@@ -1084,6 +1099,8 @@ impl Default for Settings {
             own_compact_at: None,
             started_compact_at: None,
             last_chosen: BTreeMap::new(),
+            hints: None,
+            hints_shown: BTreeSet::new(),
             unread_entries: Vec::new(),
         }
     }
@@ -2135,6 +2152,20 @@ fn set_field(
         "compact" => settings.compact = value.as_bool().ok_or("compact is true or false")?,
         "autoResume" => {
             settings.auto_resume = value.as_bool().ok_or("autoResume is true or false")?;
+        }
+        "hints" => {
+            settings.hints = match value {
+                Value::Null => None,
+                _ => Some(value.as_bool().ok_or("hints is true or false")?),
+            };
+        }
+        "hintsShown" => {
+            let ids = value.as_array().ok_or("hintsShown is a list of hints")?;
+            for id in ids {
+                let id = id.as_str().filter(|id| is_hint_id(id));
+                let id = id.ok_or("hintsShown holds the names of hints")?;
+                settings.hints_shown.insert(id.to_string());
+            }
         }
         "wordWrap" => settings.word_wrap = value.as_bool().ok_or("wordWrap is true or false")?,
         "ownCompactAt" => settings.own_compact_at = compact_at(field, value)?,
@@ -4805,6 +4836,28 @@ mod tests {
         assert_eq!(odd.started_compact_at, None);
         assert_eq!(odd.unread_entries[0].field, "startedCompactAt");
         assert!(render(&odd).contains(r#""startedCompactAt": 50000"#));
+    }
+
+    #[test]
+    fn hints_shown_only_grow_and_the_switch_is_unchosen_at_first() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.hints, None);
+        let plain = serde_json::to_value(&defaults).unwrap();
+        assert!(plain.get("hints").is_none() && plain.get("hintsShown").is_none());
+        let one = test_apply(&defaults, &json!({ "hintsShown": ["team"] })).unwrap();
+        let two = test_apply(&one, &json!({ "hintsShown": ["browser"] })).unwrap();
+        let none = test_apply(&two, &json!({ "hintsShown": [], "hints": false })).unwrap();
+        assert_eq!(none.hints_shown.len(), 2);
+        assert_eq!(none.hints, Some(false));
+        let read = test_parse(&serde_json::to_string(&none).unwrap()).unwrap();
+        assert_eq!(
+            (read.hints, read.hints_shown),
+            (none.hints, none.hints_shown)
+        );
+        for odd in [json!("team"), json!([1]), json!([""]), json!(["a b"])] {
+            assert!(test_apply(&defaults, &json!({ "hintsShown": odd })).is_err());
+        }
+        assert!(test_apply(&defaults, &json!({ "hints": 1 })).is_err());
     }
 
     #[test]

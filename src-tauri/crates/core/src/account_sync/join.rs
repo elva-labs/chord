@@ -41,6 +41,9 @@
 //! else by the time the choice is made, or the caller did not say what was
 //! shown, the account's copy waits as any other.
 //!
+//! The one-time hints are never a difference: what either side holds is
+//! joined with the other's, see [`hints`](super::hints).
+//!
 //! A field this machine syncs and the account's record does not hold is not
 //! a difference: with either choice it is written from this machine. A
 //! plugin on in the account's record and not installed here is offered,
@@ -337,7 +340,7 @@ impl Engine {
             if kind.named() {
                 kept(kind, id) != Some(Keep::ThisMachine)
             } else {
-                choice == Choice::Account
+                kind.shape == Shape::Hints || choice == Choice::Account
             }
         };
         self.take_listing(&listing, &take, now)?;
@@ -345,7 +348,7 @@ impl Engine {
             if kind.named() {
                 kept(kind, id) == Some(Keep::ThisMachine)
             } else {
-                choice == Choice::ThisMachine
+                kind.shape != Shape::Hints && choice == Choice::ThisMachine
             }
         };
         {
@@ -388,7 +391,7 @@ impl Engine {
                 continue;
             };
             if !kind.named() {
-                if choice == Choice::Account {
+                if choice == Choice::Account && kind.shape != Shape::Hints {
                     if let Some(item) = items.get(MAIN) {
                         aside.insert(kind.kind.to_string(), Value::Object(item.clone()));
                     }
@@ -510,6 +513,10 @@ impl Engine {
         let values = kinds::values(&here.settings);
         let mut differences = Differences::default();
         for (kind, id) in &listing.order {
+            if kind.shape == Shape::Hints {
+                // Joined, whatever the two sides hold.
+                continue;
+            }
             let (_, body) = &listing.records[&(kind.kind, id.clone())];
             let Some(items) = items::items(kind, &here, &ids) else {
                 continue;

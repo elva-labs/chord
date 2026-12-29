@@ -113,6 +113,7 @@ mod retirement;
 use super::approval::{self, Gate};
 use super::body::{Body, Entry, Stamp};
 use super::clock::Clock;
+use super::hints;
 use super::items::{self, Fields, Harnesses, Here, Ids, Lay, Plugin};
 use super::kinds::{self, Kind, Part, Shape, KINDS, MAIN, SCHEMA};
 use super::run::stops;
@@ -674,13 +675,16 @@ fn stamp_record(
         mirror.declined = None;
         return true;
     };
+    // A field of these that this machine does not hold is never written
+    // as removed: a plugin not installed here, a hint not yet read here.
+    let by_field = matches!(kind.shape, Shape::Plugins | Shape::Hints);
     let mut fields: BTreeSet<String> = item.keys().cloned().collect();
     // A plugin seen here and gone from the item was removed here.
     fields.extend(
         mirror
             .seen
             .keys()
-            .filter(|field| items::owns(kind, field))
+            .filter(|field| items::owns(kind, field) && kind.shape != Shape::Hints)
             .cloned(),
     );
     if every {
@@ -689,7 +693,7 @@ fn stamp_record(
                 .body
                 .fields
                 .keys()
-                .filter(|field| items::owns(kind, field) && kind.shape != Shape::Plugins)
+                .filter(|field| items::owns(kind, field) && !by_field)
                 .cloned(),
         );
     }
@@ -718,7 +722,7 @@ fn stamp_record(
                 .body
                 .fields
                 .keys()
-                .filter(|field| items::owns(kind, field) && kind.shape != Shape::Plugins)
+                .filter(|field| items::owns(kind, field) && !by_field)
                 .cloned(),
         );
     }
@@ -736,7 +740,7 @@ fn stamp_record(
                 .body
                 .fields
                 .keys()
-                .filter(|field| items::owns(kind, field) && kind.shape != Shape::Plugins)
+                .filter(|field| items::owns(kind, field) && !by_field)
                 .cloned(),
         );
     }
@@ -905,6 +909,14 @@ fn merge_in(
         return Decided {
             change,
             fields: laid,
+            ..nothing
+        };
+    }
+    if kind.shape == Shape::Hints {
+        let joining = state.setup != Setup::Done;
+        let mirror = state.mirror_mut(kind.kind, id);
+        return Decided {
+            change: hints::join(mirror, &here.settings, joining),
             ..nothing
         };
     }
@@ -2268,6 +2280,9 @@ impl Engine {
                     mirror.seen.insert(field.to_string(), value.clone());
                 }
             }
+        } else if kind.shape == Shape::Hints {
+            hints::note_seen(mirror, &written);
+            laid = decided.change.as_object().is_some_and(|c| !c.is_empty());
         } else if decided.whole && !other_failed {
             let item = items::items(kind, &after, &ids).and_then(|items| items.get(id).cloned());
             mirror.seen = item.unwrap_or_default().into_iter().collect();
