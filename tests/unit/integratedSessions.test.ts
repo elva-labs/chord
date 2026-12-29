@@ -29,6 +29,7 @@ import {
   lastWords,
   launch,
   linkFor,
+  openPage,
   listenIntegrated,
   startMode,
   readAgain,
@@ -395,6 +396,25 @@ describe("a row at rest whose conversation went cold and large", () => {
     else if (by === "another session") send(key, "Go on", [], "token-of-another");
     else fake.send(handle, "11111111-1111-4111-8111-111111111111", "Go on");
     expect(seenAt(session.token)).toBe(by === "another session" ? null : 0);
+  });
+
+  it.each(["permission", "question", "page", "another device", "a message that settled it"])("counts one put away on screen as seen again once the user answers it (%s)", async (what) => {
+    const { key, session } = await large();
+    const handle = handleOf(key)!;
+    fake.startTurn(handle);
+    const request = what === "question"
+      ? fake.question(handle, [{ header: null, question: "Which?", options: [{ label: "A", description: null }], multiple: false }])
+      : fake.ask(handle, "Bash", { command: "ls" });
+    cameOnScreen(session.token);
+    forgetSeen(session.token);
+    const by = { client: "c", label: "Attic" };
+    if (what === "permission") answer(key, request, "allow");
+    else if (what === "question") reply(key, request, [["A"]]);
+    else if (what === "page") {
+      Object.assign((window as unknown as { __CHORD_CORE__: object }).__CHORD_CORE__, { openUrl: async () => {} });
+      openPage(key, request, "https://one.example");
+    } else fake.emit(handle, { type: "answered", request, choice: "allow", answers: null, message: null, by, ...(what === "another device" ? {} : { inChat: "m" }) });
+    expect(seenAt(session.token)).toBe(what === "a message that settled it" ? null : 0);
   });
 
   it("sends a slash command alone to a run that went on, and briefs the next message that is not one", async () => {

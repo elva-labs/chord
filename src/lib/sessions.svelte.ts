@@ -4668,6 +4668,11 @@ const EMPTIES = "\x03";
 /** The keys that stop the turn an agent in a terminal is taking, sent
     alone: Escape and Ctrl+C. */
 const INTERRUPTS = new Set(["\x1b", "\x03"]);
+/** What answers a prompt in a terminal: anything with an Enter, a key of
+    its own such as the number of a choice, or Escape, its No. The arrows
+    and Tab only move in it. */
+// eslint-disable-next-line no-control-regex
+const ANSWERS = /[\r\n]|^(?:\x1b|[^\x00-\x20\x7f])$/u;
 
 /** The user typed into a pty. A line sent is the agent spoken to: from
     then on what it writes back can be work. A key while the agent asks
@@ -4696,6 +4701,7 @@ export function typed(ptyId: string, data: string) {
       usedOnScreen(session.token);
     }
   }
+  if (session.needs !== null && ANSWERS.test(data)) usedOnScreen(session.token);
   pressed.set(session.key, Date.now());
   const hooked = session.exact && capsOf(session.agent).turnSource === "hooks";
   if (hooked && session.needs === "permission") {

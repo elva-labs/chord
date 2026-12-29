@@ -130,6 +130,85 @@ test("goes back to one put away on screen once written in, and past one left wit
   await expect(sessionBox(page, 1, PROJECT)).toHaveClass(/\bon\b/);
 });
 
+type Fake = {
+  send(id: string, message: string, text: string): void;
+  startTurn(id: string): void;
+  endTurn(id: string): void;
+  ask(id: string, tool: string, input: object): string;
+  question(id: string, questions: object[]): string;
+};
+const agent = (page: Page, does: "asks" | "wonders" | "starts" | "ends", id: string) =>
+  page.evaluate(({ does, id }) => {
+    const fake = (window as unknown as { __integrated: Fake }).__integrated;
+    if (does === "ends") return fake.endTurn(id);
+    // A turn of a session never written in is not news to the user.
+    if (does === "starts") fake.send(id, crypto.randomUUID(), "Look");
+    fake.startTurn(id);
+    if (does === "asks") fake.ask(id, "Bash", { command: "ls" });
+    if (does === "wonders")
+      fake.question(id, [{ header: null, question: "Which?", options: [{ label: "One", description: null }, { label: "Two", description: null }], multiple: false }]);
+  }, { does, id });
+
+/** Presses the × of a session's row. */
+async function pressAway(page: Page, number: number, project: string) {
+  await sessionBox(page, number, project).hover();
+  await sessionBox(page, number, project).getByTestId("close-session").click();
+}
+
+/** Two sessions in one project and then one in the other, on screen. */
+async function three(page: Page) {
+  await mac(page);
+  await open(page, { settings: IN_CHORD });
+  await start(page, PROJECT, 1);
+  await start(page, PROJECT, 2);
+  await start(page, OTHER, 1);
+}
+
+for (const [does, choice] of [["asks", "choice-allow"], ["wonders", "question-option"]] as const)
+  test(`goes back to one put away on screen once answered there, when it ${does}`, async ({ page }) => {
+    await three(page);
+    await pressAway(page, 1, OTHER);
+    await expect(page.getByTestId("earlier-fold")).toHaveCount(1);
+    await agent(page, does, "int-3");
+    await page.locator(`[data-testid='${choice}']:visible`).first().click();
+    await agent(page, "ends", "int-3");
+    await sessionRowOf(page, 1, PROJECT).click();
+    await expect(sessionBox(page, 1, PROJECT)).toHaveClass(/\bon\b/);
+    await page.keyboard.press("Meta+p");
+    await expect(under(page).first()).toHaveText("Last seen");
+    await page.keyboard.press("Enter");
+    await expect(sessionBox(page, 1, OTHER)).toHaveClass(/\bon\b/);
+  });
+
+for (const why of ["asks", "is unread"])
+  test(`lists one put away that the sessions list still shows, as it ${why}`, async ({ page }) => {
+    await three(page);
+    await agent(page, why === "asks" ? "asks" : "starts", "int-1");
+    if (why === "is unread") await agent(page, "ends", "int-1");
+    await expect(sessionBox(page, 1, PROJECT)).toContainText(why === "asks" ? "needs permission" : "waiting for you");
+    await pressAway(page, 1, PROJECT);
+    await expect(page.getByTestId("earlier-fold")).toHaveCount(0);
+    await page.keyboard.press("Meta+p");
+    await expect(sessionRows(page)).toHaveCount(2);
+    await expect(under(page).nth(1)).toHaveText("Not opened yet");
+  });
+
+test("something found by typing comes out of Earlier once opened, and is gone back to", async ({ page }) => {
+  await three(page);
+  await pressAway(page, 1, OTHER);
+  await expect(page.getByTestId("earlier-fold")).toHaveCount(1);
+  await page.keyboard.press("Meta+p");
+  await page.keyboard.type("New session other");
+  await expect(sessionRows(page)).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("earlier-fold")).toHaveCount(0);
+  await sessionRowOf(page, 1, PROJECT).click();
+  await expect(sessionBox(page, 1, PROJECT)).toHaveClass(/\bon\b/);
+  await page.keyboard.press("Meta+p");
+  await page.keyboard.press("Enter");
+  await expect(sessionBox(page, 1, OTHER)).toHaveClass(/\bon\b/);
+});
+
 test.describe("something new", () => {
   test("is a session in the agent view, in the project on screen, started by Enter", async ({ page }) => {
     await mac(page);

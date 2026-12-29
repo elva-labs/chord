@@ -7,8 +7,8 @@
  * A session stepped to counts once it stays on screen for `STOPS_AFTER`, or
  * once anything but another step takes its place. One stepped past does not.
  * A session put away or closed is let go of, until it is on screen again.
- * One put away while on screen counts again once the user writes in it, or
- * takes it out of Earlier, there.
+ * One put away while on screen counts again once the user writes in it,
+ * answers what it asks, or opens it from Earlier, there.
  * Only the `MOST_KEPT` seen most recently are kept.
  */
 
@@ -30,6 +30,12 @@ export const seen = $state({
     quit is from before the order was kept. */
 let first = false;
 
+/** Where the order is kept. Nothing else here reads or writes it. */
+const kept = {
+  read: () => localStorage.getItem(KEY),
+  write: (text: string) => localStorage.setItem(KEY, text),
+};
+
 /** The session on screen in this window, counted or not. */
 let current: string | null = null;
 
@@ -46,7 +52,7 @@ export function loadSeen() {
   seen.before = [];
   first = false;
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = kept.read();
     first = raw === null;
     if (raw === null) return;
     const stored = JSON.parse(raw) as { tokens?: unknown; before?: unknown } | null;
@@ -59,7 +65,7 @@ export function loadSeen() {
 
 function save() {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ tokens: seen.tokens, before: seen.before }));
+    kept.write(JSON.stringify({ tokens: seen.tokens, before: seen.before }));
   } catch {
     // Non-fatal: the order holds for this run.
   }
@@ -101,8 +107,9 @@ export function cameOnScreen(token: string | null) {
   if (token !== null) count(token);
 }
 
-/** The user wrote in the session, or took it out of Earlier. While it is on
-    screen that counts it, put away or only stepped to as it may be. */
+/** The user wrote in the session, answered it, or opened it from Earlier.
+    While it is on screen that counts it, put away or only stepped to as it
+    may be. */
 export function usedOnScreen(token: string) {
   if (token !== current) return;
   if (passing === token) stopWaiting();

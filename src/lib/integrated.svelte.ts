@@ -741,11 +741,13 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   if (body.type === "turnEnded" || body.type === "turnStarted" || body.type === "ended") clearStop(link);
   const ending = body.type === "turnEnded" ? link.conversation.turn : null;
   // A message this window did not send is the user's from another device,
-  // where nothing says that another sent it.
-  const wroteElsewhere =
-    body.type === "message" &&
-    link.conversation.messages[body.message] === undefined &&
-    senderOf({ id: body.message, sender: body.sender }) === null;
+  // where nothing says that another sent it. An answer says which computer
+  // gave it.
+  const usedElsewhere =
+    (body.type === "message" &&
+      link.conversation.messages[body.message] === undefined &&
+      senderOf({ id: body.message, sender: body.sender }) === null) ||
+    (body.type === "answered" && body.by !== undefined && body.inChat === undefined);
   link.conversation.apply(body);
   heardAnswer(link, body);
   // A turn started by a notification can take a user's message midway.
@@ -830,7 +832,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   if (body.type === "ended") compactedAtFigure.delete(key);
   const session = byKey(key);
   if (session === null) return;
-  if (wroteElsewhere) usedOnScreen(session.token);
+  if (usedElsewhere) usedOnScreen(session.token);
   if (body.type === "conversationPolicy" && body.policy.effective === "auto" && previousPolicy !== "auto")
     void restoreOutage(session.project, previousPolicy !== undefined);
   if (body.type === "notice" && body.reviewerOutage) void checkOutage(session.project);
@@ -4298,11 +4300,19 @@ export async function undoGoBack(key: string): Promise<string | null> {
 const markOf = (link: Link | undefined, request: string) =>
   link?.conversation.requests.find((known) => known.request === request)?.asked.mark;
 
+/** The user answered what the session waits on, which is use of it as
+    writing in it is. */
+function answeredHere(key: string) {
+  const session = byKey(key);
+  if (session !== null) usedOnScreen(session.token);
+}
+
 /** Answers a permission request with one of the choices it offered. */
 export function answer(key: string, request: string, choice: PermissionChoice, words?: string) {
   const link = links.get(key);
   if (link === undefined || link.handle === null) return;
   const mark = markOf(link, request);
+  answeredHere(key);
   link.conversation.answering(request, true);
   core()
     .integratedAnswer(link.handle, request, choice, words?.trim() ? words.trim() : undefined, mark)
@@ -4317,6 +4327,7 @@ export function openPage(key: string, request: string, page: string) {
   const handle = link?.handle ?? null;
   if (link === undefined || handle === null) return;
   const mark = markOf(link, request);
+  answeredHere(key);
   link.conversation.answering(request, true);
   core()
     .openUrl(page)
@@ -4411,6 +4422,7 @@ export function reply(key: string, request: string, answers: string[][] | null) 
   const link = links.get(key);
   if (link === undefined || link.handle === null) return;
   const mark = markOf(link, request);
+  answeredHere(key);
   link.conversation.answering(request, true);
   core()
     .integratedReply(link.handle, request, answers, mark)

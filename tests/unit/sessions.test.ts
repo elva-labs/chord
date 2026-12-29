@@ -1842,6 +1842,18 @@ describe("working, and waiting for you", () => {
     expect(seenAt(session.token)).toBe(0);
   });
 
+  it.each(["\r", "1", "y", "\x1b"])("counts one put away on screen as seen again once its terminal's prompt is answered (%j)", (key) => {
+    resetSeen();
+    const session = live(A, "pty-away");
+    session.needs = "permission";
+    cameOnScreen(session.token);
+    forgetSeen(session.token);
+    for (const moves of ["\x1b[B", "\t", " "]) typed("pty-away", moves);
+    expect(seenAt(session.token)).toBeNull();
+    typed("pty-away", key);
+    expect(seenAt(session.token)).toBe(0);
+  });
+
   it("uses Codex turn events despite idle redraws, Enter, and long silent work", () => {
     vi.useFakeTimers();
     try {
