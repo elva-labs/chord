@@ -54,15 +54,15 @@ pub(crate) fn lock_state() -> MutexGuard<'static, ()> {
 /// A trust edit checks the folder without holding the shared state lock.
 /// Only proceed if the lock is immediately available after the check.
 /// Waiting behind another writer invalidates the check.
-fn checked_state(
-    check: &mut dyn FnMut() -> Result<(), String>,
-) -> Result<MutexGuard<'static, ()>, String> {
+fn checked_state<T>(
+    check: &mut impl FnMut() -> Result<T, String>,
+) -> Result<(MutexGuard<'static, ()>, T), String> {
     use std::sync::TryLockError;
     loop {
-        check()?;
+        let checked = check()?;
         match STATE.try_lock() {
-            Ok(guard) => return Ok(guard),
-            Err(TryLockError::Poisoned(err)) => return Ok(err.into_inner()),
+            Ok(guard) => return Ok((guard, checked)),
+            Err(TryLockError::Poisoned(err)) => return Ok((err.into_inner(), checked)),
             Err(TryLockError::WouldBlock) => drop(lock_state()),
         }
     }
@@ -341,7 +341,7 @@ pub(crate) fn read_for_writing(path: &Path) -> Result<Map<String, Value>, String
     settings_object(path, &read_text(path)?)
 }
 
-fn read_text(path: &Path) -> Result<String, String> {
+pub(crate) fn read_text(path: &Path) -> Result<String, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
@@ -607,13 +607,8 @@ pub fn trust_like(
     accounts: &[Dirs],
     env: &HashMap<String, String>,
 ) -> Result<(), String> {
-    let canonical = |path: &Path| {
-        dunce::canonicalize(path)
-            .unwrap_or_else(|_| path.to_path_buf())
-            .to_string_lossy()
-            .to_string()
-    };
-    let (from, to) = (canonical(project), canonical(worktree));
+    let from = crate::trust::Lookup::new().read(project, state_key)?;
+    let to = crate::trust::Lookup::new().read(worktree, state_key)?;
     let ctx = InstallCtx {
         home,
         accounts,
@@ -1251,15 +1246,18 @@ pub(crate) fn edit_toml(
     edit_checked_toml(path, &mut || Ok(()), change)
 }
 
+pub(crate) fn parse_config(config: &Path, text: &str) -> Result<toml_edit::DocumentMut, String> {
+    text.parse()
+        .map_err(|e| format!("{} is not TOML ({e}); leaving it alone", config.display()))
+}
+
 pub(crate) fn edit_checked_toml(
     path: &Path,
     check: &mut dyn FnMut() -> Result<(), String>,
     change: impl Fn(&mut toml_edit::DocumentMut) -> Result<bool, String>,
 ) -> Result<(), String> {
     edit_checked_text(path, check, |text| {
-        let mut document = text
-            .parse::<toml_edit::DocumentMut>()
-            .map_err(|e| format!("{} is not TOML ({e}); leaving it alone", path.display()))?;
+        let mut document = parse_config(path, text)?;
         Ok(change(&mut document)?.then(|| document.to_string()))
     })
 }
@@ -1271,10 +1269,27 @@ pub(crate) fn edit_checked_text(
     check: &mut dyn FnMut() -> Result<(), String>,
     mut change: impl FnMut(&str) -> Result<Option<String>, String>,
 ) -> Result<(), String> {
+    edit_prepared_text(path, || Ok((None, check()?)), |text, ()| change(text))
+}
+
+/// A folder lookup may need a preview of the account file to find aliases.
+/// Use its result only with the same text read under the lock. A writer
+/// that finished during the lookup invalidates the preview, just as a
+/// writer still holding the lock invalidates the folder check.
+pub(crate) fn edit_prepared_text<T>(
+    path: &Path,
+    mut prepare: impl FnMut() -> Result<(Option<String>, T), String>,
+    mut change: impl FnMut(&str, T) -> Result<Option<String>, String>,
+) -> Result<(), String> {
     for _ in 0..2 {
-        let _state = checked_state(check)?;
-        let text = read_text(path)?;
-        let Some(changed) = change(&text)? else {
+        let (_state, text, prepared) = loop {
+            let (guard, (preview, prepared)) = checked_state(&mut prepare)?;
+            let text = read_text(path)?;
+            if preview.is_none_or(|before| before == text) {
+                break (guard, text, prepared);
+            }
+        };
+        let Some(changed) = change(&text, prepared)? else {
             return Ok(());
         };
         if write_whole_over(path, &changed, Some(&text))? {
@@ -1309,9 +1324,43 @@ pub(crate) mod tests {
         static AGENT_WRITES: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
+    #[cfg(unix)]
+    thread_local! {
+        static RETARGET: std::cell::Cell<Option<(PathBuf, PathBuf)>> = const { std::cell::Cell::new(None) };
+    }
+
     pub(super) fn agent_write(path: &Path) {
         if let Some(text) = AGENT_WRITES.with(|writes| writes.borrow_mut().pop()) {
             std::fs::write(path, text).unwrap();
+            #[cfg(unix)]
+            if let Some((link, target)) = RETARGET.take() {
+                std::fs::remove_file(&link).unwrap();
+                std::os::unix::fs::symlink(target, link).unwrap();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_trust_retry_refuses_a_retargeted_link() {
+        for claude in [true, false] {
+            let (home, project) = fixture("trust-retarget");
+            let link = home.join("link");
+            let state = home.join("settings");
+            let expected = dunce::canonicalize(&project).unwrap();
+            std::os::unix::fs::symlink(&expected, &link).unwrap();
+            let other = home.join("other");
+            std::fs::create_dir(&other).unwrap();
+            let edit = if claude { "{}" } else { "# agent" };
+            AGENT_WRITES.with(|writes| writes.borrow_mut().push(edit));
+            RETARGET.set(Some((link.clone(), other)));
+            let answer = if claude {
+                crate::claude_install::confirm_trust(&home, &state, &link, &expected)
+            } else {
+                crate::codex_install::record_trust(&state, &link, Some((&home, &expected)))
+            };
+            assert!(answer.unwrap_err().contains("folder to trust changed"));
+            assert_eq!(std::fs::read_to_string(&state).unwrap(), edit);
         }
     }
 

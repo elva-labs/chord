@@ -2666,7 +2666,7 @@ impl Core {
                 self.vouch_in_terminal(adapter, &mut start, expanded.as_deref(), vars, project)?;
             } else if crate::chats::beneath(home, project)
                 && protocol.trusted(home, expanded.as_deref(), vars, project)
-                && !self.trusted_beneath_chats(protocol, expanded.as_deref(), vars, project)
+                && !Self::folder_trusted(home, protocol, expanded.as_deref(), vars, project)
             {
                 return Err(beneath_chats(project, &adapter.describe().product));
             }
@@ -4192,13 +4192,10 @@ impl Core {
         vars: &HashMap<String, String>,
         folder: &Path,
     ) -> Result<(), String> {
-        let trusted = self.home.as_deref().is_some_and(|home| {
-            if crate::chats::beneath(home, folder) {
-                self.trusted_beneath_chats(protocol, config_dir, vars, folder)
-            } else {
-                protocol.trusted(home, config_dir, vars, folder)
-            }
-        });
+        let trusted = self
+            .home
+            .as_deref()
+            .is_some_and(|home| Self::folder_trusted(home, protocol, config_dir, vars, folder));
         if trusted {
             Ok(())
         } else {
@@ -4211,19 +4208,20 @@ impl Core {
         }
     }
 
-    /// Whether the agent trusts a folder inside the chats folder by a
-    /// record other than the chats folder's own, which the workbench may
-    /// have written and which is not the user's answer for this folder.
-    fn trusted_beneath_chats(
-        &self,
+    /// A folder inside the chats folder cannot inherit the chats folder's
+    /// own record, which Chord may have written without asking.
+    fn folder_trusted(
+        home: &Path,
         protocol: &dyn crate::integrated::Protocol,
         config_dir: Option<&Path>,
         env: &HashMap<String, String>,
         folder: &Path,
     ) -> bool {
-        self.home.as_deref().is_some_and(|home| {
+        if crate::chats::beneath(home, folder) {
             protocol.trusted_apart_from(home, config_dir, env, folder, &crate::chats::path(home))
-        })
+        } else {
+            protocol.trusted(home, config_dir, env, folder)
+        }
     }
 
     /// Reads the harness's current answer without consuming a chats pass.
@@ -4235,30 +4233,36 @@ impl Core {
         config_dir: Option<&str>,
     ) -> Result<serde_json::Value, String> {
         let registry = self.registry.snapshot();
+        let home = self.home.clone().ok_or("no home directory")?;
+        let agent = agent.to_owned();
+        let config_dir = config_dir.map(str::to_owned);
+        crate::trust::Lookup::new().read(folder, move |path| {
+            Self::trust_status(&registry, &home, &agent, path, config_dir.as_deref())
+        })?
+    }
+
+    fn trust_status(
+        registry: &adapter::Registry,
+        home: &Path,
+        agent: &str,
+        folder: &Path,
+        config_dir: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
         let adapter = registry
             .adapter_for(agent)
             .ok_or_else(|| format!("no adapter for {agent}"))?;
         let protocol = adapter
             .integrated()
             .ok_or_else(|| format!("{agent} has no trust check"))?;
-        let home = self.home.as_deref().ok_or("no home directory")?;
         let expanded = adapter
             .describe()
             .account_dir(config_dir)
             .map(|dir| account::expand(home, dir));
         let vars = &env::environment().vars;
-        let foreign = crate::chats::own(&registry, home, folder, vars);
+        let foreign = crate::chats::own(registry, home, folder, vars);
         let trusted = match &foreign {
             Some(files) => files.is_empty(),
-            None => self
-                .require_trust(
-                    protocol,
-                    &adapter.describe().product,
-                    expanded.as_deref(),
-                    vars,
-                    folder,
-                )
-                .is_ok(),
+            None => Self::folder_trusted(home, protocol, expanded.as_deref(), vars, folder),
         };
         let resolved = dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_owned());
         let target = if foreign.is_some() {
@@ -4328,7 +4332,10 @@ impl Core {
                 return Ok(());
             }
         }
-        if crate::trust::chats(home, folder) {
+        let user_home = home.to_owned();
+        if crate::trust::Lookup::new()
+            .read(folder, move |path| crate::trust::chats(&user_home, path))?
+        {
             return Err("The chats folder cannot be trusted permanently.".into());
         }
         match expected {
@@ -9077,9 +9084,21 @@ pub(crate) mod tests {
         let account = home.join("claude-account");
         claude.trust(&home, Some(&account), &vars, &chats).unwrap();
         assert!(claude.trusted(&home, Some(&account), &vars, &inner));
-        assert!(!core.trusted_beneath_chats(claude, Some(&account), &vars, &inner));
+        assert!(!Core::folder_trusted(
+            &home,
+            claude,
+            Some(&account),
+            &vars,
+            &inner
+        ));
         claude.trust(&home, Some(&account), &vars, &inner).unwrap();
-        assert!(core.trusted_beneath_chats(claude, Some(&account), &vars, &inner));
+        assert!(Core::folder_trusted(
+            &home,
+            claude,
+            Some(&account),
+            &vars,
+            &inner
+        ));
     }
 
     #[test]

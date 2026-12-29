@@ -2,6 +2,78 @@
 //! core.worktree, cannot establish a relationship between two checkouts.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+/// Folder reads can outlive a request. Only the caller edits settings.
+/// All attempts at the same edit share one deadline and one destination.
+pub(crate) struct Lookup {
+    deadline: Instant,
+    destination: Option<PathBuf>,
+}
+
+impl Lookup {
+    pub(crate) fn new() -> Self {
+        Self {
+            deadline: Instant::now() + Duration::from_secs(if cfg!(test) { 60 } else { 5 }),
+            destination: None,
+        }
+    }
+
+    pub(crate) fn read<T: Send + 'static>(
+        &mut self,
+        folder: &Path,
+        read: impl FnOnce(&Path) -> T + Send + 'static,
+    ) -> Result<T, String> {
+        // A retry cannot leave another stuck worker on the same folder.
+        static PENDING: Mutex<Vec<(PathBuf, Weak<AtomicBool>)>> = Mutex::new(Vec::new());
+        let no_answer = || {
+            format!(
+                "{} did not answer in time. Check the drive and try again.",
+                folder.display()
+            )
+        };
+        let timed_out = Arc::new(AtomicBool::new(false));
+        {
+            let mut pending = PENDING.lock().unwrap();
+            pending.retain(|(_, worker)| worker.strong_count() > 0);
+            if Instant::now() >= self.deadline
+                || pending.len() >= 64
+                || pending.iter().any(|(path, worker)| {
+                    path == folder
+                        && worker
+                            .upgrade()
+                            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+                })
+            {
+                return Err(no_answer());
+            }
+            pending.push((folder.to_owned(), Arc::downgrade(&timed_out)));
+        }
+        let (send, receive) = mpsc::channel();
+        let path = folder.to_owned();
+        let worker = timed_out.clone();
+        std::thread::Builder::new()
+            .spawn(move || {
+                let before = resolved(&path);
+                let result = read(&path);
+                let after = resolved(&path);
+                drop(worker);
+                let _ = send.send((before, result, after));
+            })
+            .map_err(|why| format!("Could not check the folder to trust: {why}"))?;
+        let (before, result, after) = receive
+            .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| {
+                timed_out.store(true, Ordering::Relaxed);
+                no_answer()
+            })?;
+        crate::integrated::check_trust_target(&before, &after)?;
+        crate::integrated::check_trust_target(&after, self.destination.get_or_insert(before))?;
+        Ok(result)
+    }
+}
 
 pub(crate) struct Checkout<'a> {
     pub path: &'a Path,
@@ -26,6 +98,8 @@ pub(crate) fn chats(home: &Path, folder: &Path) -> bool {
 /// or its ancestors. The home stays protected even when Chord's folder
 /// is a link to another location.
 pub(crate) fn offer<'a>(home: &Path, folder: &'a Path) -> Option<Checkout<'a>> {
+    #[cfg(test)]
+    tests::before_lookup(folder);
     let mut repo = linked(folder)?;
     repo.root = dunce::canonicalize(repo.root).ok()?;
     let home_path = dunce::canonicalize(home).ok()?;
@@ -150,4 +224,84 @@ pub(crate) fn checkout(folder: &Path) -> Option<Checkout<'_>> {
         path: checkout,
         root: root.to_path_buf(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Pause = (PathBuf, mpsc::Sender<()>, mpsc::Receiver<()>);
+    static PAUSES: Mutex<Vec<Pause>> = Mutex::new(Vec::new());
+
+    pub(super) fn before_lookup(folder: &Path) {
+        let pause = {
+            let mut pauses = PAUSES.lock().unwrap();
+            pauses
+                .iter()
+                .position(|p| p.0 == folder)
+                .map(|i| pauses.swap_remove(i))
+        };
+        if let Some((_, entered, resume)) = pause {
+            entered.send(()).unwrap();
+            resume.recv().unwrap();
+        }
+    }
+
+    #[test]
+    fn an_expired_lookup_cannot_start_a_retry() {
+        let home = crate::scratch::Scratch::new("trust-deadline");
+        let mut lookup = Lookup {
+            deadline: Instant::now(),
+            destination: None,
+        };
+        let why = lookup
+            .read(&home, |_| panic!("unexpected lookup"))
+            .unwrap_err();
+        assert!(why.contains("did not answer in time"), "{why}");
+        assert!(why.contains(home.to_str().unwrap()), "{why}");
+    }
+
+    #[test]
+    fn a_stalled_lookup_allows_another_folder_to_be_trusted() {
+        use crate::{claude_install, codex_install};
+        for claude in [true, false] {
+            let (home, project) = crate::hook::tests::fixture("trust-lookup");
+            let slow = resolved(&project);
+            let fast = home.join("fast");
+            std::fs::create_dir(&fast).unwrap();
+            let fast = resolved(&fast);
+            let state = home.join("settings");
+            let trust = |folder: &Path| {
+                if claude {
+                    claude_install::confirm_trust(&home, &state, folder, folder)
+                } else {
+                    codex_install::record_trust(&state, folder, Some((&home, folder)))
+                }
+            };
+            let trusted = |folder: &Path| {
+                if claude {
+                    claude_install::claude_trusts(&state, folder)
+                } else {
+                    codex_install::codex_trusts(&state, folder)
+                }
+            };
+            let (entered, waiting) = mpsc::channel();
+            let (release, resume) = mpsc::channel();
+            let (done, completion) = mpsc::channel();
+            PAUSES.lock().unwrap().push((slow.clone(), entered, resume));
+            std::thread::scope(|scope| {
+                let first = scope.spawn(|| trust(&slow));
+                waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+                scope.spawn(|| done.send(trust(&fast)).unwrap());
+                let result = completion.recv_timeout(Duration::from_secs(30));
+                release.send(()).unwrap();
+                first.join().unwrap().unwrap();
+                result
+                    .expect("the other trust waited for the stalled lookup")
+                    .unwrap();
+            });
+            assert!(trusted(&fast));
+            assert!(trusted(&slow));
+        }
+    }
 }

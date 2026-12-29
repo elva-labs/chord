@@ -399,28 +399,32 @@ fn accept_trust(state: &mut Map<String, Value>, key: &str) -> Result<bool, Strin
 }
 
 /// Decide the target from this attempt's state and edit only its trust flag.
-fn edit_trust(
+fn edit_trust<T>(
     path: &Path,
-    check: &mut dyn FnMut() -> Result<(), String>,
-    target: impl Fn(&Map<String, Value>) -> Result<String, String>,
+    mut check: impl FnMut() -> Result<T, String>,
+    target: impl Fn(&Map<String, Value>, T) -> Result<String, String>,
 ) -> Result<(), String> {
     const FLAG: &str = "hasTrustDialogAccepted";
-    crate::hook::edit_checked_text(path, check, |text| {
-        let mut state = crate::hook::settings_object(path, text)?;
-        let key = target(&state)?;
-        if let Some(duplicate) = crate::json_text::twice(text, &["projects", &key, FLAG]) {
-            return Err(format!("{} gives {duplicate:?} twice", path.display()));
-        }
-        if !accept_trust(&mut state, &key)? {
-            return Ok(None);
-        }
-        if text.trim().is_empty() {
-            return crate::hook::settings_text(&state).map(Some);
-        }
-        crate::json_text::set(text, &["projects", &key], FLAG, &Value::Bool(true))
-            .map(Some)
-            .map_err(|why| format!("{} was left as it is: {why}", path.display()))
-    })
+    crate::hook::edit_prepared_text(
+        path,
+        || Ok((None, check()?)),
+        |text, checked| {
+            let mut state = crate::hook::settings_object(path, text)?;
+            let key = target(&state, checked)?;
+            if let Some(duplicate) = crate::json_text::twice(text, &["projects", &key, FLAG]) {
+                return Err(format!("{} gives {duplicate:?} twice", path.display()));
+            }
+            if !accept_trust(&mut state, &key)? {
+                return Ok(None);
+            }
+            if text.trim().is_empty() {
+                return crate::hook::settings_text(&state).map(Some);
+            }
+            crate::json_text::set(text, &["projects", &key], FLAG, &Value::Bool(true))
+                .map(Some)
+                .map_err(|why| format!("{} was left as it is: {why}", path.display()))
+        },
+    )
 }
 
 fn claude_key(path: &Path) -> String {
@@ -460,25 +464,40 @@ fn accepted(projects: &Map<String, Value>, key: &str) -> bool {
         == Some(&Value::Bool(true))
 }
 
-fn trust_target(home: &Path, state: &Map<String, Value>, folder: &Path) -> PathBuf {
-    let projects = state.get("projects").and_then(Value::as_object);
-    let trusted = |path| {
-        projects.is_some_and(|projects| claude_keys(path).iter().any(|key| accepted(projects, key)))
-    };
-    let given = claude_key(folder);
-    if projects.is_some_and(|projects| accepted(projects, &given)) {
-        return folder.to_owned();
-    }
-    if let Some(repo) = crate::trust::offer(home, folder) {
-        if !trusted(folder) && !trusted(repo.path) && !trusted(&repo.root) {
-            return repo.root;
+struct TrustFolders {
+    resolved: PathBuf,
+    worktree: Option<(Vec<String>, PathBuf)>,
+}
+
+impl TrustFolders {
+    fn lookup(home: &Path, folder: &Path) -> Self {
+        Self {
+            resolved: crate::trust::resolved(folder),
+            worktree: crate::trust::offer(home, folder)
+                .map(|repo| (claude_keys(repo.path), repo.root)),
         }
     }
-    crate::trust::resolved(folder)
+
+    fn target(self, state: &Map<String, Value>, folder: &Path) -> PathBuf {
+        let projects = state.get("projects").and_then(Value::as_object);
+        let trusted = |key: &str| projects.is_some_and(|p| accepted(p, key));
+        if trusted(&claude_key(folder)) {
+            return folder.to_owned();
+        }
+        if let Some((keys, root)) = self.worktree {
+            if !trusted(&claude_key(&self.resolved))
+                && !keys.iter().any(|key| trusted(key))
+                && !trusted(&claude_key(&root))
+            {
+                return root;
+            }
+        }
+        self.resolved
+    }
 }
 
 pub(crate) fn claude_trust_target(home: &Path, state: &Path, folder: &Path) -> PathBuf {
-    trust_target(home, &read_settings(state), folder)
+    TrustFolders::lookup(home, folder).target(&read_settings(state), folder)
 }
 
 pub(crate) fn confirm_trust(
@@ -487,11 +506,19 @@ pub(crate) fn confirm_trust(
     folder: &Path,
     expected: &Path,
 ) -> Result<(), String> {
-    edit_trust(state, &mut || Ok(()), |read| {
-        let target = trust_target(home, read, folder);
-        crate::integrated::check_trust_target(&target, expected)?;
-        Ok(claude_key(&target))
-    })
+    let mut lookup = crate::trust::Lookup::new();
+    edit_trust(
+        state,
+        || {
+            let home = home.to_owned();
+            lookup.read(folder, move |path| TrustFolders::lookup(&home, path))
+        },
+        |read, folders| {
+            let target = folders.target(read, folder);
+            crate::integrated::check_trust_target(&target, expected)?;
+            Ok(claude_key(&target))
+        },
+    )
 }
 
 pub(crate) fn record_exact(
@@ -499,7 +526,7 @@ pub(crate) fn record_exact(
     folder: &Path,
     check: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<(), String> {
-    edit_trust(state, check, |_| Ok(claude_key(folder)))
+    edit_trust(state, check, |_, ()| Ok(claude_key(folder)))
 }
 
 /// Whether Claude Code holds a folder as trusted, by the record its own
@@ -539,10 +566,12 @@ pub fn claude_trusts_apart_from(state: &Path, folder: &Path, apart: Option<&Path
 /// Records in the state file given that the user trusts a folder, as
 /// Claude Code's own trust question does when the answer is yes.
 pub fn claude_trust(state: &Path, folder: &Path) -> Result<(), String> {
-    let key = claude_keys(folder)
-        .pop()
-        .expect("a folder has at least one key");
-    edit_trust(state, &mut || Ok(()), |_| Ok(key.clone()))
+    let mut lookup = crate::trust::Lookup::new();
+    edit_trust(
+        state,
+        || lookup.read(folder, crate::trust::resolved),
+        |_, path| Ok(claude_key(&path)),
+    )
 }
 
 /// Whether Claude Code's local settings in the folder hold the hooks,
