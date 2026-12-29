@@ -384,16 +384,6 @@ even for a project on another computer or a server. They never sync
 through the Chord account. Only you can change the switch or the answers.
 An agent's settings tools refuse both.
 
-How long a past session stays listed under its project: forever, 30 days,
-7 days or 1 day, forever to begin with. A session this app ran is listed
-under its project, one line with its time, ready to resume, as [sessions](sessions.md#past-sessions)
-describes. Left unchanged for longer than the span chosen, it goes behind
-the project's Earlier line with the rest of its history instead, where it is still
-there to resume and to search; a row left from the last quit, with nothing
-running behind it, goes the same way. Resuming one brings it back to the
-list. Nothing is deleted: the transcripts are the harness's own and stay where
-they are.
-
 How long a project stays in the sessions pane's list unused: 1 day, 7 days,
 30 days or Never, 7 days to begin with. After that it folds under Inactive
 at the foot of the pane until it is used again, as
