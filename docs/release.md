@@ -367,7 +367,9 @@ removing a method shows in review, where the first two rules are checked.
 
 Each pushed beta tag builds the production arm64 Android APK and attaches
 `Chord.Android.preview.<version>.arm64.apk` and its SHA-256 checksum to the
-same draft as the desktop bundles. The Android job waits for the checks and
+same draft as the desktop bundles. The desktop app links to the file of its
+own version by the same rule for the name and for which versions have one, and
+a test fails when the workflow and the rule part. The Android job waits for the checks and
 the draft. A manual run builds, signs and checks the same APK, taking its
 version from the manifests, and keeps it as an `android-preview` workflow
 artifact for seven days without touching a release. Pull requests cannot

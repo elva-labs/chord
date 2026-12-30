@@ -1,11 +1,13 @@
 import { withLoginCore } from "../fakeLogins";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import RemoteMachinesTab from "$lib/components/RemoteMachinesTab.svelte";
 import ChordAccountTab from "$lib/components/ChordAccountTab.svelte";
 import Settings from "$lib/components/Settings.svelte";
 import { SIGNED_OUT, type AccountMachine, type AccountOverview, type AccountPhone } from "$lib/core";
 import { adoptOverview, askSignOut, chordAccount, reset, UPDATE_URL } from "$lib/chordAccount.svelte";
+import { androidAddress, RELEASES } from "$lib/androidFile";
+import { machines } from "$lib/machines.svelte";
 import { closeSettings, settings } from "$lib/settings.svelte";
 import { reset as resetHook } from "$lib/hook.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
@@ -28,6 +30,9 @@ const fake = {
   removalSigned: true,
   signOut: { outcome: "signedOut", removed: true, revoked: true } as unknown,
   phoneStartFails: false,
+  /** The addresses drawn as QR codes, and whether any is. */
+  drawn: [] as string[],
+  draws: true,
 };
 
 vi.mock("$lib/core", async (original) => ({
@@ -73,8 +78,8 @@ vi.mock("$lib/core", async (original) => ({
     hostingSet: async (open: boolean | null) => { fake.calls.push(["host", open]); },
     hostingState: async () => ({ open: false, answered: true, attached: [], keepAwake: false, heldAwake: false }),
     qrCode: async (text: string) => {
-      fake.calls.push(["qrCode", text]);
-      return { size: 21, path: "M0 0h1v1h-1z" };
+      fake.drawn.push(text);
+      return fake.draws ? { size: 21, path: "M0 0h1v1h-1z" } : null;
     },
     accountPhoneStart: async () => {
       fake.calls.push(["phoneStart"]);
@@ -154,6 +159,8 @@ beforeEach(() => {
   settings.chordAccount = false;
   fake.calls = [];
   fake.phoneStartFails = false;
+  fake.drawn = [];
+  fake.draws = true;
   fake.machines = MACHINES.map((machine) => ({ ...machine }));
   fake.removalSigned = true;
   fake.signOut = { outcome: "signedOut", removed: true, revoked: true };
@@ -436,20 +443,19 @@ describe("phones", () => {
   it("are added with a code shown here, then Add beside the digits", async () => {
     adoptOverview(signedIn());
     render(RemoteMachinesTab);
-    await fireEvent.click(screen.getByTestId("add-device"));
+    await fireEvent.click(await screen.findByTestId("add-device"));
+    await fireEvent.click(screen.getByTestId("add-phone"));
     await fireEvent.click(screen.getByTestId("phone-start"));
     await waitFor(() => expect(screen.getByTestId("phone-short")).toHaveTextContent("HX4F 9KQ2"));
-    expect(screen.getByTestId("phone-code")).toHaveTextContent("Install Chord for Android: github.com/elva-labs/chord/releases.");
-    const download = screen.getByTestId("phone-download");
-    expect(download).toHaveAttribute("href", "https://github.com/elva-labs/chord/releases");
-    await fireEvent.click(download);
-    expect(fake.calls.pop()).toEqual(["openUrl", "https://github.com/elva-labs/chord/releases"]);
     expect(screen.getByTestId("phone-qr")).toBeInTheDocument();
-    expect(screen.getByTestId("phone-after")).toBeInTheDocument();
+    expect(screen.queryByTestId("phone-app")).toBeNull();
 
     adoptOverview(signedIn({ phone: phone() }));
     await waitFor(() => expect(screen.getByTestId("phone-digits")).toHaveTextContent("482 913"));
-    expect(screen.queryByTestId("phone-row")).toBeNull();
+    expect(screen.queryByTestId("add-phone-steps")).toBeNull();
+    // Add waits a moment on a phone that asks where something else stood.
+    expect(screen.getByTestId("phone-add")).toBeDisabled();
+    await waitFor(() => expect(screen.getByTestId("phone-add")).toBeEnabled());
     await fireEvent.click(screen.getByTestId("phone-add"));
     await waitFor(() => expect(screen.getByTestId("phone-said")).toHaveAttribute("data-status", "adding"));
     expect(fake.calls).toEqual([["phoneStart"], ["phoneAdd", "pair-1"]]);
@@ -459,11 +465,13 @@ describe("phones", () => {
     adoptOverview(signedIn({ phone: phone({ status: "notMe" }) }));
     render(RemoteMachinesTab);
     fake.phoneStartFails = true;
-    await fireEvent.click(screen.getByTestId("add-device"));
+    await fireEvent.click(await screen.findByTestId("add-device"));
+    await fireEvent.click(screen.getByTestId("add-phone"));
     await fireEvent.click(screen.getByTestId("phone-start"));
     const error = await screen.findByTestId("phone-error");
     expect(error).toHaveTextContent("No code was made.");
-    expect(screen.getByTestId("phone-row").nextElementSibling).toBe(error);
+    expect(screen.getByTestId("add-phone-steps")).toContainElement(error);
+    expect(screen.getAllByTestId("phone-error")).toHaveLength(1);
   });
 
   it("ask whether to open this machine once added, while it is closed", async () => {
@@ -478,7 +486,53 @@ describe("phones", () => {
   it("cannot be added without the account key here", async () => {
     adoptOverview(signedIn({ keys: "notHere" }));
     render(RemoteMachinesTab);
-    await fireEvent.click(screen.getByTestId("add-device"));
-    expect(screen.queryByTestId("phone-row")).toBeNull();
+    expect(screen.queryByTestId("add-device")).toBeNull();
+    expect(screen.queryByTestId("add-phone")).toBeNull();
+    expect(screen.getByTestId("add-first-row")).toHaveTextContent("Set up this machine first");
+  });
+
+  describe("the picture that fetches the app", () => {
+    async function steps() {
+      adoptOverview(signedIn());
+      render(RemoteMachinesTab);
+      await fireEvent.click(await screen.findByTestId("add-device"));
+      await fireEvent.click(screen.getByTestId("add-phone"));
+    }
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      machines.app = null;
+    });
+
+    it("opens this version's file from a beta", async () => {
+      vi.stubEnv("DEV", false);
+      machines.app = "1.0.0-beta.48";
+      await steps();
+      await screen.findByTestId("phone-app-qr");
+      expect(fake.drawn.at(-1)).toBe(androidAddress("1.0.0-beta.48", false));
+      expect(screen.getByTestId("phone-app-caption")).toHaveTextContent("Downloads the app");
+      expect(screen.getByTestId("phone-step-install")).toHaveTextContent("and open the file.");
+    });
+
+    it.each([["a development build", true, "1.0.0-beta.48"], ["a version whose release has no file", false, "1.0.0"]])(
+      "opens the releases from %s",
+      async (_what, development, version) => {
+        vi.stubEnv("DEV", development);
+        machines.app = version;
+        await steps();
+        await screen.findByTestId("phone-app-qr");
+        expect(fake.drawn.at(-1)).toBe(RELEASES);
+        expect(screen.getByTestId("phone-app-caption")).toHaveTextContent("Opens the releases");
+        expect(screen.getByTestId("phone-step-install")).toHaveTextContent("the newest file that ends in arm64.apk");
+      },
+    );
+
+    it("is a link where it cannot be drawn", async () => {
+      fake.draws = false;
+      await steps();
+      const link = await screen.findByTestId("phone-download");
+      expect(link).toHaveAttribute("href", RELEASES);
+      await fireEvent.click(link);
+      expect(fake.calls).toEqual([["openUrl", RELEASES]]);
+    });
   });
 });

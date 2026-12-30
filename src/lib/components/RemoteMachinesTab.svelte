@@ -5,13 +5,16 @@
   import InfoTip from "./InfoTip.svelte";
   import { agoWords as accountAgo, ACCOUNT_SHOWN, countMachines, isPhone, machineLine, newKeyAfterRemoval, phonesToRemoveWith, removeMachine } from "$lib/chordAccount.svelte";
   import { listWords } from "$lib/accountChanges";
-  import AccountAddPhone from "./AccountAddPhone.svelte";
+  import { adding, answerInRow, closeAdding, phoneAsking, rowsAsking, seat } from "$lib/addingMachine.svelte";
+  import { keptFocus, reveal } from "$lib/keptFocus";
+  import AccountAnswerRow from "./AccountAnswerRow.svelte";
+  import AccountGlyph from "./AccountGlyph.svelte";
   import AccountPhoneAsks from "./AccountPhoneAsks.svelte";
-  import AccountRequests from "./AccountRequests.svelte";
+  import AddMachineRows from "./AddMachineRows.svelte";
   import { onMount, tick, untrack } from "svelte";
   import { type AccountMachine, type RelayMachine } from "$lib/core";
   import { agoWords } from "$lib/elsewhere.svelte";
-  import { chordAccount, loadMachines, openSetUp, seenWords, thisMachineName } from "$lib/chordAccount.svelte";
+  import { cancelSignIn, chordAccount, loadMachines, openSetUp, said, signIn, seenWords, thisMachineName } from "$lib/chordAccount.svelte";
   import {
     cancelRename,
     closeUnlisted,
@@ -23,7 +26,7 @@
     resetRename,
     startRename,
   } from "$lib/machineRename.svelte";
-  import { SIGN_IN, addServer, isDesktop, machines, restartingOn, stateOf, updateCommands, type UpdateLine } from "$lib/machines.svelte";
+  import { SIGN_IN, isDesktop, machines, restartingOn, stateOf, updateCommands, type UpdateLine } from "$lib/machines.svelte";
   import { askRestart, blockedOn, machineName, reconnect, tryNow, updateMachine, whatRuns } from "$lib/reconnect.svelte";
   import { hostOf } from "$lib/remote.svelte";
   import { CHORD } from "$lib/remotePath";
@@ -61,10 +64,14 @@
 
   let overview = $derived(chordAccount.overview);
   let signedIn = $derived(overview.signedIn && overview.signedOutEverywhere === null);
-  let adding = $state(false);
   let phoneStatus = $derived(overview.phone?.status);
-  onMount(() => {
-    adding = phoneStatus === "open" || phoneStatus === "expired" || phoneStatus === "unsupported";
+  // The rows start closed each time the page opens, unless a phone's code
+  // is out.
+  untrack(() => {
+    const out = phoneStatus === "open" || phoneStatus === "expired" || phoneStatus === "unsupported";
+    adding.shown = out;
+    adding.open = out ? "phone" : null;
+    adding.folded = [];
   });
 
   $effect(() => {
@@ -180,6 +187,71 @@
       ? []
       : [...new Set(workspace.open.map(project => hostOf(project.path)).filter((host): host is string => host !== null && !relayHosts.has(host)))],
   );
+
+  /** Machines cannot be opened through the account. */
+  let relayOff = $derived(relay.standing.state === "off");
+
+  // Before the rows are drawn: a question has its row.
+  $effect.pre(() => {
+    const told = overview;
+    const off = relayOff;
+    untrack(() => seat(told, off));
+  });
+
+  /** The account's key is here and saved, which adding needs. */
+  let ready = $derived(overview.keys === "held" && !overview.keyUnshown);
+  let listEmpty = $derived(others.length === 0 && gone.length === 0 && listed.length === 0);
+  let reading = $derived(!chordAccount.machines && listEmpty && !chordAccount.machinesError);
+  let asks = $derived(rowsAsking(overview).size > 0);
+  let rowsShown = $derived(asks || (ready && !reading && (listEmpty || adding.shown)));
+  let ended = $derived(overview.answers.filter((one) => !answerInRow(one)));
+  let phoneEnded = $derived(
+    phoneStatus !== undefined && !phoneAsking(overview.phone) && !["open", "expired", "unsupported"].includes(phoneStatus),
+  );
+
+  /** What was let in from here, by pairing: once it is in the account the
+      rows close, and the list has it. */
+  let letIn: string[] = [];
+  $effect.pre(() => {
+    const { answers, phone } = overview;
+    untrack(() => {
+      const joined = answers.some((one) => one.state === "joined" && letIn.includes(one.pairing));
+      const added = phone?.status === "added" && letIn.includes(phone.pairing);
+      letIn = [
+        ...answers.filter((one) => one.state === "waiting").map((one) => one.pairing),
+        ...(phoneAsking(phone) ? [phone!.pairing] : []),
+      ];
+      if (joined || added) closeAdding();
+    });
+  });
+
+  /** Why nothing can be added yet, and where to go on. */
+  let first = $derived.by((): { title: string; line: string; button: string | null; act: () => void } => {
+    const then = "Then a computer, a server or a phone can be added.";
+    if (overview.keyUnshown) return { title: "Save your account key first", line: then, button: "Set up…", act: openSetUp };
+    if (overview.keys === "notHere") return { title: "Set up this machine first", line: then, button: "Set up…", act: openSetUp };
+    if (overview.keys === "gone" || overview.keysError !== null)
+      return { title: "Your account is not set up on this machine", line: then, button: "Chord account…", act: openChordAccount };
+    return { title: "Setting up this machine", line: then, button: null, act: () => {} };
+  });
+
+  /** Where the focus goes once what had it is gone: the row it was in, or
+      the nearest that adds. */
+  let section: HTMLElement | undefined = $state();
+  function nextFocus(mark: string): HTMLElement | null {
+    const find = (id: string) => section?.querySelector<HTMLElement>(`[data-testid="${id}"]:enabled`) ?? null;
+    return (
+      find(`add-${mark}`) ??
+      find("add-device") ??
+      find("add-computer") ??
+      find("machines-sign-in") ??
+      find("machines-sign-in-cancel") ??
+      find("add-first")
+    );
+  }
+
+  let account = $derived(said(overview, now));
+  let signInError = $derived(chordAccount.error?.at === "signIn" ? chordAccount.error.text : null);
 
   let showOthers = $derived(signedIn || others.length || gone.length || listed.length);
 
@@ -392,10 +464,6 @@
     void setOpen(false);
   }
 
-  function revealInstructions(node: HTMLElement) {
-    node.scrollIntoView?.({ block: "nearest" });
-  }
-
   let kind = $derived(thisKind());
 
   /** Rename, this machine's and each other machine's by device, which
@@ -511,7 +579,7 @@
   {/if}
 {/snippet}
 
-<section data-testid="settings-machines">
+<section data-testid="settings-machines" bind:this={section} {@attach fromAction(keptFocus, () => nextFocus)}>
   {#if signedIn}
     <div class="s-grp" data-testid="this-machine">
       <div class="s-head">
@@ -619,14 +687,45 @@
     {/if}
   {/if}
 
-  {#if !connectedRelay}
+  {#if ACCOUNT_SHOWN && !signedIn}
+    <div class="s-grp" data-keeps-focus="account">
+      <div class="s-card">
+        <div class="s-row" data-testid="relay-head" data-state={account.state}>
+          <span class="s-name" role="status"
+            >{#if overview.signingIn}Finish signing in with GitHub in your browser.{:else if account.state === "loading"}Reading
+              the account on this machine.{:else if account.state === "noKeychain"}{account.line}. {account.body}{:else}Sign
+              in to use your sessions from your phone and other computers, and to keep your settings on each.{/if}</span
+          >
+          <div class="s-ctl">
+            {#if overview.signingIn}
+              <button
+                class="s-btn"
+                onclick={(event) => {
+                  if (event.detail <= 1) void cancelSignIn();
+                }}
+                data-testid="machines-sign-in-cancel">Cancel</button
+              >
+            {:else if account.state !== "loading" && account.state !== "noKeychain"}
+              <button class="s-btn" onclick={() => void signIn()} data-testid="machines-sign-in"
+                ><AccountGlyph name="github" size={13} /><span class="gap">Sign in with GitHub</span></button
+              >
+            {/if}
+          </div>
+        </div>
+      </div>
+      {#if signInError !== null && !overview.signingIn}
+        <p class="s-after bad" role="alert" data-testid="machines-sign-in-error">{signInError}</p>
+      {/if}
+      {#if listed.length && machines.app}<p class="s-after">This app is Chord {machines.app}.</p>{/if}
+    </div>
+  {:else if !connectedRelay}
     <div class="s-grp">
       <div class="s-card">
         <div class="s-row" data-testid="relay-head" data-state={relay.standing.state}>
           <span class="s-name">{signedIn ? head.line : "Sign in to see your other machines and use their sessions here."}</span>
           <div class="s-ctl">
-            {#if ACCOUNT_SHOWN && (!signedIn || relay.standing.state === "signed_out")}
-              <button class="s-btn" onclick={signedIn ? openSetUp : openChordAccount} data-testid="relay-head-account">Chord account…</button>
+            {#if ACCOUNT_SHOWN && relay.standing.state === "signed_out"}
+              <button class="s-btn" onclick={openSetUp} data-testid="relay-head-account">Chord account…</button>
             {:else}
               <span class="s-value {head.tone ?? ''}" data-testid="relay-head-word">{head.word}</span>
             {/if}
@@ -643,7 +742,7 @@
         <h3 class="s-title">Your other machines</h3>
       </div>
       <div class="s-card">
-        {#if signedIn && !chordAccount.machines && !others.length && !chordAccount.machinesError}
+        {#if signedIn && reading}
           <div class="s-empty" data-testid="machines-reading">Reading the machines</div>
         {/if}
         {#each others as machine (machine.device)}
@@ -893,41 +992,44 @@
             </p>
           </div>
         {/if}
-        {#if signedIn && phoneStatus !== undefined && !["open", "expired", "unsupported"].includes(phoneStatus)}
-          <div class="s-wrap" {@attach fromAction(revealInstructions)}><AccountPhoneAsks {now} /></div>
-        {/if}
         {#if signedIn}
-          <button class="s-row s-add" onclick={() => (adding = !adding)} aria-expanded={adding} data-testid="add-device">
-            <span class="s-name">Add a computer, server or phone…</span>
-          </button>
-          {#if adding}
-            <div class="s-inset" {@attach fromAction(revealInstructions)} data-testid="add-instructions">
-              <p><b>Computer</b> Sign in to the same Chord account on the other computer.</p>
-              <p><b>Server</b> Run this on the server. It installs Chord there and signs in:</p>
-              <UpdateCommand commands={addServer()} testid="add-server-command" />
-            </div>
-            {#if overview.keys === "held"}
-              <AccountAddPhone />
-            {:else}
-              <button class="s-row s-add" onclick={openSetUp}>Set up your account to add a phone…</button>
-            {/if}
+          {#if phoneEnded}
+            <div class="s-wrap" data-keeps-focus="ended" {@attach fromAction(reveal)}><AccountPhoneAsks {now} /></div>
           {/if}
+          {#each ended as answer (answer.pairing)}
+            <div class="s-wrap" data-keeps-focus="ended" {@attach fromAction(reveal)}><AccountAnswerRow {answer} {now} /></div>
+          {/each}
+          {#if !ready}
+            <div class="s-row" data-keeps-focus="first" data-testid="add-first-row">
+              <span class="s-name" role="status"><span>{first.title}</span><small>{first.line}</small></span>
+              {#if first.button !== null}
+                <div class="s-ctl"><button class="s-btn" onclick={first.act} data-testid="add-first">{first.button}</button></div>
+              {/if}
+            </div>
+          {:else if !listEmpty}
+            <button
+              class="s-row s-add"
+              onclick={() => {
+                adding.shown = !rowsShown || !adding.shown;
+                adding.open = null;
+              }}
+              aria-expanded={rowsShown}
+              data-keeps-focus="add"
+              data-testid="add-device"
+            >
+              <span class="s-name">Add a computer, server or phone…</span>
+            </button>
+          {/if}
+          {#if rowsShown}<AddMachineRows {now} off={relayOff} {ready} />{/if}
         {/if}
       </div>
       {#if chordAccount.machinesError !== null}
         <p class="s-after bad" role="alert" data-testid="machines-error">{chordAccount.machinesError}</p>
       {/if}
-      {#if phoneStatus === "open"}
-        <p class="s-after" data-testid="phone-after">The code only lets a phone ask. Check the digits here before adding it.</p>
-      {/if}
     </div>
   {/if}
 
-  {#if signedIn && (overview.requests.length > 0 || overview.answers.length > 0)}
-    <div class="s-grp" {@attach fromAction(revealInstructions)}><AccountRequests {now} /></div>
-  {/if}
-
-  {#if connectedRelay}
+  {#if connectedRelay && (signedIn || !ACCOUNT_SHOWN)}
     <p class="s-after" data-testid="relay-head" data-state="connected" title={head.line}>
       Through your Chord account · Relay <span data-testid="relay-head-word">{head.word}</span> · End-to-end encrypted
     </p>
@@ -935,6 +1037,7 @@
 </section>
 
 <style>
+  .gap { margin-left: 6px; }
   .s-add .s-name { color: var(--accent); }
   .label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .s-line.end { justify-content: flex-end; }

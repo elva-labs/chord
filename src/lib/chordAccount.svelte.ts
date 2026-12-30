@@ -163,6 +163,8 @@ export const chordAccount = $state({
   /** What was asked of the core for the phone being added, while it is on
       its way. */
   phoneBusy: null as "start" | "cancel" | "add" | "notMe" | null,
+  /** A phone started to ask this moment, while the window was open. */
+  phoneJustAsked: false,
   /** Why the last of those did not go through. */
   phoneError: null as string | null,
   /** The call `phoneError` is of. A code that was not made is said by its
@@ -332,6 +334,8 @@ export function adoptOverview(overview: AccountOverview): boolean {
   if (overview.joining?.status === "declined") chordAccount.declined = true;
   chordAccount.overview = overview;
   seeAnswers(overview, Date.now());
+  if (overview.answers.some((one) => one.state === "joined" && held.answers.some((was) => was.pairing === one.pairing && was.state !== "joined")))
+    void loadMachines();
   seePhone(held.phone ?? null, overview.phone ?? null);
   if (!overview.signedIn) {
     chordAccount.machines = null;
@@ -1750,11 +1754,20 @@ async function requestCall(pairing: string, call: () => Promise<void>) {
 
 // ---- Adding a phone ----
 
+/** How long Add waits on a phone that starts to ask. */
+const JUST_ASKED_MS = 500;
+let justAsked: ReturnType<typeof setTimeout> | undefined;
+
 /** Takes up what changed of the phone being added: one that no longer asks
     closes the password asked for it, and one added is in the list. */
 function seePhone(before: AccountPhone | null, phone: AccountPhone | null) {
   if (phone?.status !== "request" && chordAccount.keyAsk?.action === "add" && !chordAccount.keyAsk.busy) cancelKeyAsk();
   if (phone?.status !== before?.status || phone?.pairing !== before?.pairing) chordAccount.phoneError = null;
+  if (phone?.status === "request" && before !== null && before.status !== "request") {
+    chordAccount.phoneJustAsked = true;
+    clearTimeout(justAsked);
+    justAsked = setTimeout(() => (chordAccount.phoneJustAsked = false), JUST_ASKED_MS);
+  }
   if (phone?.status === "added" && before?.status !== "added") void loadMachines();
 }
 

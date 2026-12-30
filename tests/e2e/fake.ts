@@ -4947,9 +4947,11 @@ export async function installFakeCore(
           heldAccount.set({ ...heldAccount.overview, answers: answers.filter((answer) => answer.pairing !== pairing) });
           return heldAccount.overview;
         },
+        // `__noQrCodes` makes it draw none.
         qrCode: async (text: string) => {
-          accountCalls.push(["qrCode", text]);
-          return { size: 33, path: "M0 0h7v7h-7zM26 0h7v7h-7zM0 26h7v7h-7zM9 9h15v15h-15z" };
+          const w = window as unknown as { __qrCodes?: string[]; __noQrCodes?: boolean };
+          (w.__qrCodes ??= []).push(text);
+          return w.__noQrCodes ? null : { size: 33, path: "M0 0h7v7h-7zM26 0h7v7h-7zM0 26h7v7h-7zM9 9h15v15h-15z" };
         },
         accountPhoneStart: async () => {
           accountCalls.push(["phoneStart"]);

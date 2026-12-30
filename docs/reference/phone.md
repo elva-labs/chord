@@ -107,17 +107,19 @@ A visit started with a screen lock continues after locking and unlocking.
 
 ## Install
 
-1. Open the releases page above in the phone's browser and choose the newest
-   beta. Expand **Assets** and download
-   `Chord.Android.preview.<version>.arm64.apk`.
+1. On the desktop, open Settings › Your machines and the steps under
+   **A phone**, and scan the QR code there with the phone's camera. It
+   downloads `Chord.Android.preview.<version>.arm64.apk` of the desktop's
+   version. Where it opens the releases page instead, choose the newest beta,
+   expand **Assets** and download that file.
 2. Open the downloaded APK. Android may ask to allow this browser or file
    manager to install unknown apps. Allow it for this installation, then
    choose **Install**. The permission can be turned off afterwards.
 3. Open **Chord** and unlock it with the phone's fingerprint, face or screen
    lock. A phone without a screen lock asks for one first.
-4. On the desktop, open Settings › Your machines › Add a computer, server or phone… and show
-   the code. On the phone, scan it or type the eight characters. Check the
-   six digits on both devices and choose **Add** in Chord account on the desktop.
+4. On the desktop, choose **Show code** in the same steps. On the phone, scan
+   it or type the eight characters. Check the six digits on both devices and
+   choose **Add** on the desktop.
 
 Android may display an additional installation check. Follow the phone's
 instructions. A work or school administrator may prevent APK installation.

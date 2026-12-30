@@ -1,7 +1,7 @@
 <script lang="ts">
   /** The Chord account's small marks, on a 16 by 16 grid in the current
       colour: the person signed out, the sync line's marks, the machines'
-      laptop and the phone, the read-only lock, the account key with its copy and save,
+      laptop, the server and the phone, the read-only lock, the account key with its copy and save,
       the triangle of a warning that weighs more than a line's, the empty
       ring of something that came to nothing, and GitHub's own mark. `turning` turns unless motion is reduced. */
   type Name =
@@ -13,6 +13,7 @@
     | "info"
     | "none"
     | "laptop"
+    | "server"
     | "phone"
     | "lock"
     | "key"
@@ -49,6 +50,10 @@
     <circle cx="8" cy="8" r="6.2" />
   {:else if name === "laptop"}
     <rect x="3" y="3.5" width="10" height="7" rx="1.2" /><path d="M1.5 12.8h13" />
+  {:else if name === "server"}
+    <rect x="2.5" y="2.8" width="11" height="4.4" rx="1.2" /><rect x="2.5" y="8.8" width="11" height="4.4" rx="1.2" /><path
+      d="M5 5h.01M5 11h.01"
+    />
   {:else if name === "phone"}
     <rect x="4.5" y="1.8" width="7" height="12.4" rx="1.7" /><path d="M7.3 11.9h1.4" />
   {:else if name === "key"}
