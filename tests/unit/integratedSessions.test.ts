@@ -18,6 +18,7 @@ import {
   conversationOf,
   follow,
   followHeldRun,
+  readsOnlyNext,
   goBack,
   undoGoBack,
   goOnAfterLimit,
@@ -89,7 +90,7 @@ import type { HarnessId, IntegratedImage } from "$lib/core";
 import { stateWord } from "$lib/orchestrator.svelte";
 import { beganHere, heldBefore, startsFromHere, takenUpOf } from "$lib/teamSwitch.svelte";
 import { setAgentsOn, switches } from "$lib/switches.svelte";
-import { readsOnlyByHand, resetReadsOnly } from "$lib/readsOnly.svelte";
+import { readsOnlyByHand, resetReadsOnly, turnedByHand } from "$lib/readsOnly.svelte";
 import { forgetAgentRow, keepLastAgent, lastAgent, resetSessionAgents, startAs } from "$lib/sessionAgents.svelte";
 import {
   userStarted,
@@ -549,6 +550,23 @@ describe("a row at rest whose conversation went cold and large", () => {
     expect(wentOn(key)).toMatchObject({ from: b, id: c });
     expect(lineage()).toMatchObject({ [b]: a, [c]: b });
     expect(going.took[c]).toBe(b);
+  });
+
+  it.each([
+    ["the row", true, false], ["the run", false, true], ["neither", false, false],
+  ])("a row that follows its session to another conversation reads only as %s did", async (_who, row, run) => {
+    // The fake gives each conversation the same id, by which it is kept.
+    onTestFinished(resetReadsOnly);
+    const { key, session, handle } = await large();
+    turnedByHand(key, session.id, row, false);
+    fake.end(handle, true);
+    await settled();
+    const next = fake.start({ project: PROJECT, agent: session.agent, token: session.token, readsOnly: run });
+    const attached = followHeldRun(session, next.id, next.sessionId!, true, { agent: session.agent, account: "Work" });
+    expect(await attached).toBe("up");
+    expect(session).toMatchObject({ id: next.sessionId, account: "Work" });
+    expect(readsOnlyNext(session)).toBe(row || run);
+    expect(readsOnlyByHand("another", next.sessionId!)).toBe(row || run);
   });
 
   it("a reload takes the core's receipt over the window copy left before a phone send", async () => {

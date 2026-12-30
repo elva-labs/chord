@@ -4327,7 +4327,7 @@ export interface SessionStoreData {
   /** Conversations identified by the serving core's usage logs. */
   usageStarters?: string[];
   usageOwners?: Record<string, string>;
-  desktop?: { rows: unknown; waiting: unknown; models?: unknown; starters?: Record<string, string>; links?: Record<string, boolean>; detached?: Record<string, string>; remoteDetached?: Record<string, Record<string, string>> };
+  desktop?: { rows: unknown; waiting: unknown; models?: unknown; limits?: Record<string, { readsOnly?: boolean; mode?: string }>; starters?: Record<string, string>; links?: Record<string, boolean>; detached?: Record<string, string>; remoteDetached?: Record<string, Record<string, string>> };
   continuations?: Record<string, SessionContinuation>;
   sessionLogins?: Record<string, SessionLogin>;
   version?: number;
@@ -4350,6 +4350,8 @@ export interface SessionStoreData {
   /** Where each conversation forked in Chord was forked from, by its id.
       The core alone writes them, as a fork starts. */
   forks?: Record<string, SessionFork>;
+  /** Whether each conversation read only as the core last ran it. */
+  readsOnly?: Record<string, boolean>;
 }
 
 /** Where a conversation was forked from: the conversation it goes on

@@ -185,7 +185,7 @@ function heardFrom({ rows, gone, host }: SessionsHeldChanges) {
     const session = holderOf({ ...row, from: row.briefingFrom, byHand: row.detached });
     if (host && !row.terminal && row.run && hostOf(row.run) === host &&
         session?.kind === "integrated" && session.project === row.project && !linkOf(session.key)?.busy) {
-      void followHeldRun(session, row.run, row.conversation);
+      void followHeldRun(session, row.run, row.conversation, true, { agent: row.harness, account: row.harnessAccount });
     }
     if (row.unread || row.waits != null) continue;
     if (!session?.unread || waitsOn(session) !== null) continue;

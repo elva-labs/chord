@@ -1,6 +1,6 @@
 //! Which conversation a session is started on, over harnesses whose
 //! records are plain files, and what a machine with no window offers.
-use crate::adapter::{self, Caps, Description, LaunchCtx, Surface};
+use crate::adapter::{self, said_mode, Caps, Description, LaunchCtx, PermissionMode, Surface};
 use crate::api::tests::{Launching, FIXED_HARNESS};
 use crate::going_on::GoingOn;
 use crate::one_row::Turns;
@@ -15,8 +15,25 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const fn harness(id: &'static str, dir: &'static str) -> Description {
+const ONES: &[PermissionMode] = &[
+    said_mode("free", "Free", 4, true, true, ""),
+    said_mode("edits", "Edits", 2, true, true, ""),
+    said_mode("asks", "Asks", 1, true, true, ""),
+    said_mode("plan", "Plan", 0, true, false, ""),
+];
+/// Has none that cannot edit.
+const TWOS: &[PermissionMode] = &[
+    said_mode("wide", "Wide", 5, true, true, ""),
+    said_mode("careful", "Careful", 1, true, true, ""),
+];
+
+const fn harness(
+    id: &'static str,
+    dir: &'static str,
+    modes: &'static [PermissionMode],
+) -> Description {
     Description {
+        modes: Cow::Borrowed(modes),
         id: Cow::Borrowed(id),
         product: Cow::Borrowed(id),
         default_dir: Cow::Borrowed(dir),
@@ -28,10 +45,10 @@ const fn harness(id: &'static str, dir: &'static str) -> Description {
     }
 }
 
-static ONE: Description = harness("one", ".one");
-static TWO: Description = harness("two", ".two");
+static ONE: Description = harness("one", ".one", ONES);
+static TWO: Description = harness("two", ".two", TWOS);
 /// Says when its conversations had their turns only in its list.
-static LISTS: Description = harness("lists", ".lists");
+static LISTS: Description = harness("lists", ".lists", ONES);
 
 /// Keeps a file for each conversation, which holds when it had its last
 /// turn. With one named `broken` beside them nothing can be read.
@@ -363,4 +380,173 @@ fn of_two_rows_of_a_session_other_devices_are_told_the_one_that_went_on() {
     let rows = core.sessions_held();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].conversation.as_deref(), Some("b"));
+}
+
+/// Has a row on `a` started from another device, where the session went on
+/// to `b` of `harness`, and answers whether it reads only, and its mode.
+fn started_on(
+    name: &str,
+    harness: &str,
+    row: Value,
+    more: Value,
+) -> (Option<String>, bool, Option<String>) {
+    let mut all = json!({"continuations": {"b": {"from": "a", "took": "a"}}});
+    for (key, value) in more.as_object().unwrap() {
+        all[key] = value.clone();
+    }
+    let (core, home, project) = core_with(name, &["a", "b"], all);
+    fs::write(home.join(".one/a"), "1").unwrap();
+    fs::write(home.join(format!(".{harness}/b")), "2").unwrap();
+    let mut held = serde_json::to_value(held(&project, "a")).unwrap();
+    for (key, value) in row.as_object().unwrap() {
+        held[key] = value.clone();
+    }
+    core.sessions_held_here(vec![serde_json::from_value(held).unwrap()]);
+    let started = core.sessions_held_resume("row").unwrap();
+    let on = core.started_entry(&started.id).unwrap().about["id"].clone();
+    let run = core.runs_here().remove(0);
+    crate::integrated::stop(&core.integrated, &started.id).unwrap();
+    (
+        on.as_str().map(str::to_owned),
+        run.reads_only.unwrap(),
+        run.mode,
+    )
+}
+
+#[test]
+fn a_session_starts_reading_only_where_its_row_or_the_conversation_it_went_on_to_does() {
+    let window = |limits: Value| json!({"desktop": {"limits": limits}});
+    for (name, row, more, reads) in [
+        (
+            "limit-core",
+            json!(false),
+            json!({"readsOnly": {"b": true}}),
+            true,
+        ),
+        (
+            "limit-window",
+            json!(false),
+            window(json!({"b": {"readsOnly": true}})),
+            true,
+        ),
+        (
+            "limit-row",
+            json!(true),
+            json!({"readsOnly": {"b": false}}),
+            true,
+        ),
+        (
+            "limit-first",
+            json!(null),
+            window(json!({"a": {"readsOnly": true}})),
+            true,
+        ),
+        (
+            "limit-off",
+            json!(false),
+            json!({"readsOnly": {"a": true, "b": false}}),
+            false,
+        ),
+        ("limit-none", json!(false), json!({}), false),
+        ("limit-unsaid", json!(null), json!({}), false),
+    ] {
+        let (session, reading, _) = started_on(name, "one", json!({"readsOnly": row}), more);
+        assert_eq!(session.as_deref(), Some("b"), "{name}");
+        assert_eq!(reading, reads, "{name}");
+    }
+}
+
+#[test]
+fn a_session_reads_only_where_only_one_between_is_known_to_have() {
+    let links = json!({"b": {"from": "a", "took": "a"}, "c": {"from": "b", "took": "b"}});
+    for (name, on, reads) in [("limit-between", "a", true), ("limit-since", "b", false)] {
+        let known = if on == "a" { "b" } else { "a" };
+        let more = json!({"continuations": links, "readsOnly": {known: true}});
+        let (core, home, project) = core_with(name, &["a", "b", "c"], more);
+        for (id, last) in [("a", "1"), ("b", "2"), ("c", "3")] {
+            fs::write(home.join(".one").join(id), last).unwrap();
+        }
+        let mut row = held(&project, on);
+        row.reads_only = Some(false);
+        core.sessions_held_here(vec![row]);
+        let started = core.sessions_held_resume("row").unwrap();
+        let on = core.started_entry(&started.id).unwrap().about["id"].clone();
+        let runs = crate::integrated::settings(&core.integrated, &started.id).unwrap();
+        crate::integrated::stop(&core.integrated, &started.id).unwrap();
+        assert_eq!((on.as_str(), runs.reads_only), (Some("c"), reads), "{name}");
+    }
+}
+
+#[test]
+fn a_session_starts_in_the_narrower_mode_of_its_row_and_the_conversation_it_went_on_to() {
+    for (name, onto, row, own, mode, reads) in [
+        (
+            "mode-own",
+            "one",
+            "edits",
+            Some("plan"),
+            Some("plan"),
+            false,
+        ),
+        (
+            "mode-row",
+            "one",
+            "plan",
+            Some("edits"),
+            Some("plan"),
+            false,
+        ),
+        ("mode-asks", "one", "asks", None, Some("asks"), false),
+        ("mode-unknown", "one", "free", None, None, false),
+        (
+            "mode-over",
+            "two",
+            "asks",
+            Some("wide"),
+            Some("careful"),
+            false,
+        ),
+        ("mode-plan", "two", "plan", None, Some("careful"), true),
+        (
+            "mode-other",
+            "two",
+            "edits",
+            Some("careful"),
+            Some("careful"),
+            false,
+        ),
+    ] {
+        let more = json!({"desktop": {"limits": {"b": {"mode": own}}}});
+        let said = json!({"mode": row, "readsOnly": false});
+        let (session, reading, started) = started_on(name, onto, said, more);
+        assert_eq!(session.as_deref(), Some("b"), "{name}");
+        assert_eq!((started.as_deref(), reading), (mode, reads), "{name}");
+    }
+}
+
+#[test]
+fn a_session_goes_on_under_a_policy_where_chord_judges_for_the_harness() {
+    use crate::conversation_policy::{Policy, MODES};
+    use crate::row_limits::{moved, From};
+    let judged = Description {
+        conversation_policies: Some(MODES),
+        ..harness("judged", ".judged", &[])
+    };
+    let on = |mode, own: Value| {
+        let data = json!({"desktop": {"limits": {"b": {"mode": own}}}});
+        let data: SessionData = serde_json::from_value(data).unwrap();
+        let from = From {
+            id: "a",
+            harness: Some(&ONE),
+            mode: Some(mode),
+            reads_only: None,
+        };
+        let limits = moved(&data, &from, "b", Some(&judged));
+        assert_eq!(limits.mode, None);
+        limits.policy.and_then(|policy| policy.selected)
+    };
+    assert_eq!(on("asks", json!(null)), Some(Policy::AskFirst));
+    assert_eq!(on("asks", json!("auto")), Some(Policy::AskFirst));
+    assert_eq!(on("free", json!("acceptEdits")), Some(Policy::AcceptEdits));
+    assert_eq!(on("free", json!(null)), None);
 }

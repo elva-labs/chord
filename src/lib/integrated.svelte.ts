@@ -63,7 +63,8 @@ import { leftOut, leftOutOf, senderFor, senderOf, sentAt, sentBy, sentFrom, star
 import { pluginMarkFor } from "$lib/pluginStarts.svelte";
 import { choseDefault, keepRunSettings, ranOn } from "$lib/sessionModels";
 import { keepMode, modeOf } from "$lib/sessionModes";
-import { asksUserInSandbox, modeName as nameOfMode, nextNarrower } from "$lib/modeFit";
+import { asksUserInSandbox, modeName as nameOfMode, nextNarrower, policyKept } from "$lib/modeFit";
+import { limitsGoOn } from "$lib/sessionLimits";
 import { chosenFor, heardOffers, modelToStart } from "$lib/lastChosen.svelte";
 import { autoResume, limitEnded, runOver, setHands, settle as settleAutoResume, turnMoved } from "$lib/autoResume.svelte";
 import { modelLabel } from "$lib/models";
@@ -183,6 +184,7 @@ import {
   runEnded,
   runUp,
   onCurrent,
+  onMovedForward,
   startUnsettled,
   toldAtStart,
   toldFor,
@@ -567,6 +569,16 @@ export function waitsOn(session: Session): "question" | "permission" | null {
 }
 
 onWaitingCheck(waitsOn);
+
+onMovedForward((session, agent) => {
+  const link = links.get(session.key);
+  if (link === undefined) return null;
+  const { settings } = link.conversation;
+  const { mode, policy } = settings;
+  // A policy is the row's own, and stays while its harness goes by one.
+  link.conversation.settings = { ...settings, mode: null, ...(agent === session.agent ? {} : { policy: undefined }) };
+  return mode ?? (agent === session.agent ? null : (policy?.effective ?? null));
+});
 onResumeRun((key) => void resume(key));
 
 /** What an integrated session waits for, in one line, or null where it
@@ -1308,7 +1320,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told, sto
     } }),
     token: starting.token,
     model: starting.model ?? undefined,
-    ...(policies ? { policy: { selected: previous?.selected ?? null, parentStanding: previous?.parentStanding ?? null } } : { mode }),
+    ...(policies ? { policy: { selected: previous?.selected ?? policyKept(starting.agent, starting.resumedFrom === null ? null : modeOf(starting.resumedFrom)), parentStanding: previous?.parentStanding ?? null } } : { mode }),
     effort,
     configDir: sessionDir(starting),
     account: dirsFor(starting.account),
@@ -2269,8 +2281,9 @@ function again(session: Session) {
 export type Reattached = "up" | "gone" | "failed";
 
 /** A change of conversation or ownership takes effect with the snapshot.
-    Reading the same run again keeps its ownership. */
-type Attachment = { conversation?: string; following?: boolean };
+    Reading the same run again keeps its ownership. `of` is the harness and
+    the account a conversation the row moves to is kept under. */
+type Attachment = { conversation?: string; following?: boolean; of?: { agent: HarnessId; account: string | null } };
 
 /** Rows on another machine whose session could not be taken up because
     the machine was out of reach, by row key: the handle it may still run
@@ -2375,7 +2388,7 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
         ? announced.ready?.sessionId
         : attachment.conversation;
       const moved = conversation !== undefined && current !== null && current.id !== conversation;
-      const row = moved ? { ...current, id: conversation, resumedFrom: conversation } : current;
+      const row = moved ? { ...current, ...attachment.of, id: conversation, resumedFrom: conversation } : current;
       const again = moved ? null : forks.again(key);
       // Another window may have continued the conversation since the run
       // we saw end. Keep the old thread until the new run is confirmed.
@@ -2405,7 +2418,14 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
         const id = snapshot.ready?.sessionId ?? conversation;
         coreBriefing(key, snapshot.briefing, id === session.id ? id : undefined);
       }
-      if (moved) identify(session, conversation);
+      if (moved) {
+        const { id, agent } = session;
+        Object.assign(session, attachment.of);
+        // A team's run holds its lead for as long as it goes on.
+        const running = session.team === null && (snapshot.settings.readsOnly ?? false);
+        if (id !== null) limitsGoOn({ key, project: session.project, from: { id, agent }, to: { id: conversation, agent: session.agent }, running });
+        identify(session, conversation);
+      }
       if (thread !== link.conversation) {
         clearStop(link);
         link.conversation = thread;
@@ -2511,19 +2531,19 @@ export async function readAgain(key: string, handle: string, line: string | null
  * is taken up, so the session never runs twice; where the new run was
  * gone, the row keeps the run and the thread it had.
  */
-export async function followElsewhere(key: string, handle: string, conversation?: string): Promise<Reattached> {
+export async function followElsewhere(key: string, handle: string, conversation?: string, of?: Attachment["of"]): Promise<Reattached> {
   const had = linkFor(key).handle;
-  const how = await layAgain(key, handle, null, true, { following: true, ...(conversation === undefined ? {} : { conversation }) });
+  const how = await layAgain(key, handle, null, true, { following: true, ...(conversation === undefined ? {} : { conversation, of }) });
   if (how === "up" && had !== null && had !== handle) letGo(had);
   return how;
 }
 
 /** The host's own window reports a restart or /clear through the session
     it holds. Only a row already following the token takes up the change. */
-export function followHeldRun(row: Session, handle: string, conversation: string | null, following = true): Promise<Reattached> {
+export function followHeldRun(row: Session, handle: string, conversation: string | null, following = true, of?: Attachment["of"]): Promise<Reattached> {
   const link = linkFor(row.key);
   if (link.takingUp === handle && link.attaching !== null) return link.attaching;
-  const attachment = { conversation: conversation ?? undefined, following: link.handle === handle ? undefined : following };
+  const attachment = { conversation: conversation ?? undefined, following: link.handle === handle ? undefined : following, of };
   if (link.handle === null) return reattach(row.key, handle, conversation !== null, attachment);
   if (link.handle === handle && (conversation === null || row.id === conversation)) return Promise.resolve("up");
   return layAgain(row.key, handle, null, true, attachment);

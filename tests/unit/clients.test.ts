@@ -4,6 +4,8 @@ import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls: string[] = [];
+/** Where the conversation a row was brought on to is kept. */
+const of: (object | undefined)[] = [];
 const handles: Record<string, string> = {};
 type Row = { key: string; id: string | null; token: string; project: string; status: string; unread: boolean; ptyId: string | null; detached?: boolean };
 const rows: Row[] = [];
@@ -33,12 +35,14 @@ vi.mock("$lib/core", () => ({
 
 vi.mock("$lib/integrated.svelte", () => ({
   handleOf: (key: string) => handles[key] ?? null,
-  reattach: async (key: string, handle: string, _spoken: boolean, attachment: { conversation?: string }) => {
+  reattach: async (key: string, handle: string, _spoken: boolean, attachment: { conversation?: string; of?: object }) => {
+    of.push(attachment.of);
     calls.push(`reattach ${key} ${handle}${attachment.conversation === undefined ? "" : ` on ${attachment.conversation}`}`);
     handles[key] = handle;
     return "up";
   },
-  followElsewhere: async (key: string, handle: string, conversation?: string) => {
+  followElsewhere: async (key: string, handle: string, conversation?: string, kept?: object) => {
+    of.push(kept);
     calls.push(`follow ${key} ${handle}${conversation === undefined ? "" : ` on ${conversation}`}`);
     handles[key] = handle;
     return "up";
@@ -113,6 +117,7 @@ function started(over: Record<string, unknown> = {}, about: Record<string, unkno
 
 beforeEach(() => {
   calls.length = 0;
+  of.length = 0;
   rows.length = 0;
   shells.length = 0;
   running.length = 0;
@@ -218,8 +223,9 @@ describe("another computer's starts", () => {
 
     it("that went on afresh go to the row they were started from, and bring it on", () => {
       two();
-      expect(adopt(started({ sessionId: "conv-9" }, { id: "conv-0" }))).toBe("adopted");
+      expect(adopt(started({ sessionId: "conv-9" }, { id: "conv-0", account: "Work" }))).toBe("adopted");
       expect(calls).toEqual(["reattach hand chord://box#int-4 on conv-9"]);
+      expect(of).toEqual([{ agent: "claude-code", account: "Work" }]);
     });
 
     it("that went on afresh make no second row where only the one opened by hand is open", () => {

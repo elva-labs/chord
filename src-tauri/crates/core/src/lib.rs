@@ -167,6 +167,7 @@ pub(crate) mod review_worker;
 pub mod reviewer;
 pub(crate) mod reviewer_here;
 pub(crate) mod reviewer_pool;
+mod row_limits;
 mod trust;
 pub use chord_link::relay;
 pub mod push_hook;

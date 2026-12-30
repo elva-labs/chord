@@ -1402,6 +1402,41 @@ describe("a record from before the app ended without warning", () => {
     expect(everyPast(A)).toEqual([]);
   });
 
+  describe("held by what limits either conversation", () => {
+    const limits = () => Promise.all([import("$lib/readsOnly.svelte"), import("$lib/sessionModes"), import("$lib/integrated.svelte")]);
+    beforeEach(async () => {
+      const [{ resetReadsOnly }, { resetModes }] = await limits();
+      resetReadsOnly();
+      resetModes();
+    });
+
+    it.each([[true, false], [false, true]])("comes back reading only (first %s, then %s)", async (first, then) => {
+      const [{ turnedByHand }, { keepMode, modeOf }, { readsOnlyNext }] = await limits();
+      turnedByHand("gone-a", "a", first, false);
+      turnedByHand("gone-b", "b", then, false);
+      keepMode("a", first ? "plan" : "auto", true);
+      keepMode("b", then ? "plan" : "auto", true);
+      await store(["a", "b"], { b: after("a") });
+      onRecord([entry("a", { active: 5000 })], "a");
+      stop = reopen();
+      expect(ids()).toEqual(["b"]);
+      expect(readsOnlyNext(forProject(A)[0])).toBe(true);
+      expect(modeOf("b")).toBe("plan");
+    });
+
+    it("moves on later reading only", async () => {
+      const [{ turnedByHand }, , { readsOnlyNext }] = await limits();
+      turnedByHand("gone-b", "b", true, false);
+      await store(["a", "b"], {});
+      onRecord([entry("a", { active: 5000 })], "a");
+      stop = reopen();
+      history({ a: 5, b: 6 });
+      flushSync();
+      await vi.waitFor(() => expect(ids()).toEqual(["b"]));
+      expect(readsOnlyNext(forProject(A)[0])).toBe(true);
+    });
+  });
+
   it("takes up the current conversation of a session that ran", async () => {
     await store(["a", "b"], { b: after("a") });
     onRecord([entry("a", { ran: true })], null);
@@ -1480,6 +1515,19 @@ describe("a record from before the app ended without warning", () => {
       expect(await starting).toBe(true);
       expect(spawned.map((one) => one.session)).toEqual(["c"]);
       expect(row.id).toBe("c");
+    });
+
+    it("starts the one the core says in the narrower mode of the two", async () => {
+      const { keepMode, resetModes } = await import("$lib/sessionModes");
+      resetModes();
+      keepMode("b", "plan", true);
+      keepMode("c", "acceptEdits", true);
+      await store(["a", "b", "c"], { b: after("a"), c: after("a") });
+      onRecord([entry("b", { ran: true })], null);
+      settling.answer = async () => ({ current: "c", conversations: { a: stored(1), b: stored(2), c: stored(3) } });
+      stop = reopen();
+      expect(await start(wokenRow().key)).toBe(true);
+      expect(spawned).toMatchObject([{ session: "c", mode: "plan" }]);
     });
 
     it("stays at rest, and starts nothing, where the core does not answer in time or cannot say", async () => {

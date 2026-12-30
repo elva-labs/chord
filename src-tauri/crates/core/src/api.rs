@@ -5987,7 +5987,7 @@ impl Core {
     /// on another machine, which starts there until it is brought back.
     /// Where the session went on from the conversation its row names, as a
     /// window may not have seen after an unexpected end, it is the one the
-    /// session has now that starts.
+    /// session has now that starts, held by what limits either of the two.
     pub fn sessions_held_resume(&self, token: &str) -> Result<crate::integrated::Started, String> {
         let mut row = self
             .sessions_held()
@@ -6028,11 +6028,27 @@ impl Core {
             .ok_or_else(|| format!("the session {token} has no conversation to go on from"))?;
         let by_hand = row.detached == Some(true);
         let project = Path::new(&row.project);
+        let mut policy = None;
         let conversation = match self.current_of(&row.harness, project, &conversation, by_hand)? {
             None => conversation,
             Some((current, kept)) => {
+                let registry = self.registry();
+                let of = |agent: &str| Some(registry.adapter_for(agent)?.describe());
+                let limits = crate::row_limits::moved(
+                    &self.session_store()?.get()?.data,
+                    &crate::row_limits::From {
+                        id: &conversation,
+                        harness: of(&row.harness),
+                        mode: row.mode.as_deref(),
+                        reads_only: row.reads_only,
+                    },
+                    &current,
+                    of(&kept.agent),
+                );
+                (row.reads_only, row.mode) = (limits.reads_only, limits.mode);
+                policy = limits.policy;
                 if kept.agent != row.harness {
-                    (row.model, row.mode) = (None, None);
+                    row.model = None;
                     (row.effort, row.profile) = (None, None);
                     row.harness = kept.agent;
                 }
@@ -6081,7 +6097,7 @@ impl Core {
             None,
             None,
             Default::default(),
-            None,
+            policy,
         )?;
         // A device whose hello named no client is told as another device,
         // never as the window here, which then follows the run.
@@ -6151,7 +6167,7 @@ impl Core {
     }
 
     /// Running agents as their starts describe them, without looking up transcripts.
-    fn runs_here(&self) -> Vec<crate::sessions_held::RunHere> {
+    pub(crate) fn runs_here(&self) -> Vec<crate::sessions_held::RunHere> {
         use crate::sessions_held::RunHere;
         let said = |about: &serde_json::Value, key: &str| {
             about

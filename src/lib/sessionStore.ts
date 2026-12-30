@@ -32,6 +32,7 @@ import {
 } from "$lib/core";
 import { receiveContinuations, onContinuationWrite } from "$lib/continuationStore";
 import { takeStoredForks } from "$lib/forkStore.svelte";
+import { takeStoredReadsOnly } from "$lib/sessionLimits";
 import { takeStoredGoals } from "$lib/goals.svelte";
 import { hostOf, isFromSsh } from "$lib/remotePath";
 
@@ -1413,6 +1414,7 @@ function acceptCoreSnapshot(host: string | null, rawIncoming: SessionStoreData):
   }
   takeStoredGoals(host, rawIncoming.goals, rawIncoming.goalChecks);
   takeStoredForks(host, rawIncoming.forks);
+  takeStoredReadsOnly(host, rawIncoming.readsOnly);
   hooks?.starts?.(host, rawIncoming);
 
   const baseForGuard = ackedBaseline ?? hooks?.current() ?? emptySessionStore();

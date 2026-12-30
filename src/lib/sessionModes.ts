@@ -23,6 +23,7 @@
  * The newest few hundred are kept.
  */
 
+import { limitsChanged } from "$lib/limitsChange";
 import { windowStorage } from "$lib/windowStorage";
 
 const KEY = "chord.modes";
@@ -56,11 +57,16 @@ function read(): Map<string, Kept> {
     // No mode is kept, then: each conversation starts as its agent's
     // settings say.
   }
-  if (lapsed) write(kept);
+  if (lapsed) store(kept);
   return kept;
 }
 
 function write(modes: Map<string, Kept>) {
+  store(modes);
+  limitsChanged();
+}
+
+function store(modes: Map<string, Kept>) {
   try {
     windowStorage.setItem(
       KEY,
@@ -74,6 +80,11 @@ function write(modes: Map<string, Kept>) {
 /** The mode the conversation last ran in where the window knows it. */
 export function modeOf(id: string): string | null {
   return read().get(id)?.mode ?? null;
+}
+
+/** The conversations a mode is kept for. */
+export function modesKept(): Iterable<string> {
+  return read().keys();
 }
 
 /** The conversation now runs integrated in `mode`: kept when it is one the

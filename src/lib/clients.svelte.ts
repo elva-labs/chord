@@ -69,14 +69,14 @@ function adoptSession(
     // row on to it.
     const attachment = {
       following: true,
-      ...(conversation !== null && holding.id !== null && holding.id !== conversation ? { conversation } : {}),
+      ...(conversation !== null && holding.id !== null && holding.id !== conversation ? { conversation, of: { agent: about.agent, account: about.account ?? null } } : {}),
     };
     if (was === null && holding.status !== "running") {
       void reattach(holding.key, handle, true, attachment);
       return "adopted";
     }
     // Started again elsewhere: the row follows the new run, laid again.
-    void followElsewhere(holding.key, handle, attachment.conversation);
+    void followElsewhere(holding.key, handle, attachment.conversation, attachment.of);
     return "relinked";
   }
   // A phone start has a fresh token even before the agent names the conversation.

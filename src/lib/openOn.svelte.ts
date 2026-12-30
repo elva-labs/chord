@@ -195,7 +195,7 @@ async function followHeld(path: string, held: SessionHereRow, run: string): Prom
     }
     return row;
   }
-  const how = await followHeldRun(row, run, held.conversation, held.run !== null);
+  const how = await followHeldRun(row, run, held.conversation, held.run !== null, { agent: held.harness, account: held.harnessAccount });
   if (how !== "up" || handleOf(row.key) !== run) {
     // A row made only for a failed attachment must never wake as a
     // separate run. Closing it must leave the host's run alone.

@@ -456,8 +456,18 @@ conversation, the row stays at rest and says that instead, so a session never
 runs twice. A row whose links say that it is on the latest conversation
 starts without this.
 
+What limits a session goes with it to the conversation it has now, and is
+never less than what either of the two was held by. It reads only where the
+row or that conversation did. Where nothing is known of that conversation,
+it reads only if one the session had in between did. It starts in the
+narrower of the two permission modes. Where the mode of that conversation is
+not known, its harness decides, unless the row was in a mode that cannot
+edit or asks before anything changes, which is kept. On another harness the
+mode is the nearest that goes no further, and a session that could not edit
+reads only where that harness has no such mode.
+
 A session resumed from a phone or another computer is checked the same way,
-and starts on the conversation it has now. A machine with no window does not
+and starts on the conversation it has now, with the same limits. A machine with no window does not
 offer a session while the one that may be the latest cannot be read.
 
 A session on this machine that was running when the app quit or stopped

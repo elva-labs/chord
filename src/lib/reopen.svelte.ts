@@ -3,6 +3,7 @@ import { tick } from "svelte";
 import { files, showMedia } from "$lib/files.svelte";
 import { viewerSettled } from "$lib/viewers.svelte";
 import { desktopWriter, installedWindow, type Snapshot } from "$lib/desktopSnapshot";
+import { limitRecords, limitsGoOn } from "$lib/sessionLimits";
 import { modelRecords, recordedHarness, restoreModels } from "$lib/sessionModels";
 import { broughtForward, currentOf, hiddenConversations, wentOnFromConversation } from "$lib/goingOn.svelte";
 import { untrack } from "svelte";
@@ -579,7 +580,7 @@ function write(open: Open[], active: string | null, { version, run }: Writer): b
   if (saveDesktop) {
     // A record that did not change is not written again.
     const starters = desktopStarters();
-    saveDesktop({ rows, waiting: waitingRecord(), models: modelRecords(), starters, links: desktopLinks(starters) });
+    saveDesktop({ rows, waiting: waitingRecord(), models: modelRecords(), limits: limitRecords(), starters, links: desktopLinks(starters) });
     return mirrored;
   }
   try {
@@ -820,10 +821,12 @@ export function reopen(
     if (active === entry.id) active = to;
     cameFrom.set(to, cameFrom.get(entry.id) ?? entry.id);
     keptGoesOn(entry.id, to);
+    const agent = known?.agent ?? recordedHarness(to, entry.project) ?? entry.agent;
+    limitsGoOn({ key: null, project: entry.project, from: { id: entry.id, agent: entry.agent }, to: { id: to, agent } });
     return {
       ...entry,
       id: to,
-      agent: known?.agent ?? recordedHarness(to, entry.project) ?? entry.agent,
+      agent,
       account: known === undefined ? entry.account : known.account,
     };
   };

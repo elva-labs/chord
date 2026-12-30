@@ -81,7 +81,8 @@ import { hearsTurns } from "$lib/hook.svelte";
 import { keepRun, ranOn, pruneModels, recordedHarness, choseDefault } from "$lib/sessionModels";
 import { holdMode, modeOf, terminalEnded } from "$lib/sessionModes";
 import { chosenFor, modelOffered, modelToStart, narrowTo } from "$lib/lastChosen.svelte";
-import { carriedOver } from "$lib/modeFit";
+import { carriedOver, nativeMode } from "$lib/modeFit";
+import { limitsGoOn } from "$lib/sessionLimits";
 import { delegated, launchWithTrust, LiveRun, stoppedTerminal, stoppingTerminal } from "$lib/delegatedStart";
 import { starterOf } from "$lib/senders.svelte";
 import { forgetPluginStart, pluginStarted, pluginStartOf } from "$lib/pluginStarts.svelte";
@@ -3713,13 +3714,28 @@ export function keptGoesOn(from: string, to: string) {
   }
 }
 
-/** Moves a row at rest to the conversation its session went on to. */
+let leavesRun: (session: Session, agent: HarnessId) => string | null = () => null;
+
+/** Hears a row at rest leave its last run for a conversation of `agent`, and
+    answers the mode that run was in, which no longer goes for the row. */
+export function onMovedForward(handler: typeof leavesRun) {
+  leavesRun = handler;
+}
+
+/** Moves a row at rest to the conversation its session went on to. What
+    limited it goes on limiting it. */
 export function movedForward(session: Session, to: Pick<HistoryEntry, "id" | "agent" | "account">) {
-  if (session.id !== null) keptGoesOn(session.id, to.id);
+  if (session.id !== null) {
+    const { key, project, agent, id } = session;
+    keptGoesOn(id, to.id);
+    const mode = leavesRun(session, to.agent) ?? session.modeSeen;
+    limitsGoOn({ key, project, from: { id, agent, mode }, to });
+  }
   earlierIdChanged(session.key, session.id, to.id);
   session.id = session.resumedFrom = to.id;
   session.agent = to.agent;
   session.account = to.account;
+  session.team ??= keptTeam(to.id, session.token);
   const kept = keptName(to.id);
   if (kept === null) return;
   session.title = kept.name;
@@ -3911,7 +3927,7 @@ export async function launch(
   const carried = carriedFor(session);
   const mode =
     session.resumedFrom !== null
-      ? modeOf(session.resumedFrom)
+      ? nativeMode(session.agent, modeOf(session.resumedFrom))
       : (session.modeGiven ?? (session.id === null ? null : modeOf(session.id)) ?? carried?.mode ?? null);
   session.carried = carried === null ? null : { ...carried, effort: null, mode: mode === carried.mode ? mode : null };
   session.modeNamed = mode;
