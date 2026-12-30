@@ -985,14 +985,34 @@ export function wentOnFromConversation(project: string, id: string): boolean {
       [...(joinedFor(hostOf(project), id)?.from.values() ?? [])].includes(id);
 }
 
-/** The conversation the row `id` belongs to went on to and has now, among
-    `visible`, or `id` where nothing listed went on from it. */
-export function currentOf(project: string, id: string, visible: ReadonlySet<string>): string {
-  const ids = rowsByHost.get(hostOf(project))?.groupOf.get(id);
-  if (ids === undefined) return id;
-  const after = [...visible].filter((one) => one !== id && rowsByHost.get(hostOf(project))!.groupOf.get(one) === ids);
-  const leads = after.filter((one) => hiddenConversations(project, visible, new Set(), new Set([one])).has(id));
-  return leads.find((one) => !leads.some((other) => other !== one && hiddenConversations(project, visible, new Set(), new Set([other])).has(one))) ?? id;
+/** The conversation the session of `id` has now, where it went on from `id`
+    under the same token, or null where `id` is the newest of it. A
+    recorded link tells it alone. One only worked out must have had a turn
+    since `active`, in milliseconds, the last the row at `id` had. */
+export function currentOf(project: string, id: string, active: number | null): string | null {
+  load();
+  void graphEpoch.value;
+  const host = hostOf(project);
+  const rows = rowsByHost.get(host);
+  const key = rows?.groupOf.get(id);
+  if (rows === undefined || key === undefined || !key.startsWith(`${project}\n`)) return null;
+  const ids = new Set(rows.groups.get(key)!.filter((one) => one === id || !skipped.has(one)));
+  const after = [...ids].filter((one) => one !== id && hiddenConversations(project, ids, new Set(), new Set([one])).has(id));
+  const hidden = hiddenConversations(project, new Set(after));
+  const ends = after.filter((one) => !hidden.has(one));
+  if (ends.length !== 1) return null;
+  const [end] = ends;
+  const seen = new Set<string>(), pending = [end];
+  while (pending.length > 0) {
+    const at = pending.pop()!;
+    if (at === id) return end;
+    if (seen.has(at)) continue;
+    seen.add(at);
+    const link = linkOn(host, at);
+    for (const earlier of [link?.from, link?.back]) if (typeof earlier === "string") pending.push(earlier);
+  }
+  const turn = modified.get(end);
+  return turn !== undefined && active !== null && turn * 1000 >= active ? end : null;
 }
 
 /** A row left on `from` as the window went comes back on `to`, which its

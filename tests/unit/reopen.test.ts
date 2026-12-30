@@ -20,6 +20,7 @@ import {
   close,
   create,
   ended,
+  everyPast,
   exact,
   markUnread,
   rememberStart,
@@ -1344,6 +1345,119 @@ describe("waking", () => {
     const session = live(A, "one");
     wake(session.key);
     expect(session.status).toBe("running");
+  });
+});
+
+describe("a record from before the app ended without warning", () => {
+  type Link = { from: string | null; back: string | null; took: string | null };
+  const entry = (id: string, more: object = {}) => ({ project: A, id, agent: "claude-code", startIn: null, model: null, ...more });
+  const onRecord = (open: object[], active: string | null, version: string | null = "1.0.0-beta.49") =>
+    localStorage.setItem(KEY, JSON.stringify({ open, active, ...(version === null ? {} : { version }) }));
+  /** What the core holds: every id under one token, taken up in order. */
+  const store = async (ids: string[], links: Record<string, Link>, detached: Record<string, string> = {}) => {
+    const { emptySessionStore } = await import("$lib/sessionStore");
+    const data = {
+      ...emptySessionStore(),
+      mine: { [A]: ids },
+      tokens: Object.fromEntries(ids.map((id) => [id, { token: "one", project: A }])),
+      continuations: links,
+      desktop: { rows: { open: [] }, waiting: {}, detached },
+    };
+    takeStoredContinuations(null, data);
+    Object.assign(sessions.tokens, data.tokens);
+    Object.assign(sessions.mine, data.mine);
+  };
+  const history = (times: Record<string, number>) => {
+    sessions.history[A] = Object.entries(times).map(([id, modified]) => ({ id, agent: "claude-code" as const, account: null, title: null, modified, size: 1 }));
+    takeListedTranscripts(A, Object.keys(times), times);
+  };
+  const after = (from: string): Link => ({ from, back: null, took: from });
+  const ids = () => forProject(A).map((row) => row.id);
+
+  beforeEach(async () => {
+    const { resetGoingOn } = await import("$lib/goingOn.svelte");
+    localStorage.clear();
+    resetGoingOn();
+  });
+
+  it("brings a row back on the conversation its session went on to, on screen as it was", async () => {
+    await store(["a", "b", "c"], { b: after("a"), c: after("b") });
+    onRecord([entry("a", { active: 5000 }), entry("other")], "a");
+    stop = reopen();
+    flushSync();
+    expect(ids()).toEqual(["c", "other"]);
+    expect(activeSession()?.id).toBe("c");
+    expect(forProject(A)[0].detached).toBeUndefined();
+    history({ a: 5, b: 6, c: 7 });
+    expect(everyPast(A)).toEqual([]);
+  });
+
+  it("takes up the current conversation of a session that ran", async () => {
+    await store(["a", "b"], { b: after("a") });
+    onRecord([entry("a", { ran: true })], null);
+    stop = reopen();
+    expect(ids()).toEqual(["b"]);
+  });
+
+  it("keeps what is still unread of the row", async () => {
+    await store(["a", "b"], { b: after("a") });
+    localStorage.setItem(KEY, JSON.stringify({ open: [entry("a")], active: null, waiting: true, version: "1.0.0-beta.49" }));
+    localStorage.setItem("chord.waiting", JSON.stringify({ a: { unread: true, note: "Done", notice: null, at: 5000 } }));
+    loadRemembered();
+    stop = reopen();
+    expect(forProject(A)[0]).toMatchObject({ id: "b", unread: true, note: "Done" });
+  });
+
+  it("waits for a turn since, where no link says what followed", async () => {
+    await store(["a", "b"], {});
+    onRecord([entry("a", { active: 5000 })], "a");
+    stop = reopen();
+    flushSync();
+    expect(ids()).toEqual(["a"]);
+    history({ a: 5, b: 6 });
+    flushSync();
+    await vi.waitFor(() => expect(ids()).toEqual(["b"]));
+    expect(everyPast(A)).toEqual([]);
+  });
+
+  it("leaves a row whose own conversation had the last turn", async () => {
+    await store(["a", "b"], {});
+    onRecord([entry("b", { active: 9000 })], "b");
+    stop = reopen();
+    history({ a: 5, b: 9 });
+    flushSync();
+    await Promise.resolve();
+    expect(ids()).toEqual(["b"]);
+    expect(everyPast(A)).toEqual([]);
+  });
+
+  it("leaves a row the user opened by hand where it is", async () => {
+    await store(["a", "b"], { b: after("a") }, { a: "one" });
+    onRecord([entry("a", { detached: true })], "a");
+    stop = reopen();
+    history({ a: 5, b: 6 });
+    flushSync();
+    await Promise.resolve();
+    expect(ids()).toEqual(["a"]);
+    expect(everyPast(A).map((one) => one.id)).toEqual(["b"]);
+  });
+
+  it("leaves a row gone back to a whole conversation on that one", async () => {
+    await store(["a", "b"], { b: { from: null, back: null, took: "a" }, a: { from: null, back: "b", took: "b" } });
+    onRecord([entry("a", { active: 5000 })], "a");
+    stop = reopen();
+    history({ a: 5, b: 6 });
+    flushSync();
+    await Promise.resolve();
+    expect(ids()).toEqual(["a"]);
+    expect(everyPast(A)).toEqual([]);
+  });
+
+  it("makes no second row where the current conversation is on record too", async () => {
+    await store(["a", "b"], { b: after("a") });
+    onRecord([entry("a"), entry("b")], "b");
+    stop = reopen();
+    expect(ids()).toEqual(["b"]);
   });
 });
 

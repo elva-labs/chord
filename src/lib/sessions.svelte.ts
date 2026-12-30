@@ -3611,6 +3611,21 @@ function backAsItWas(session: Session) {
   }
 }
 
+/** What the window keeps of a session by its conversation's id goes with a
+    row that comes back on `to`, which the session went on to from `from`. */
+export function keptGoesOn(from: string, to: string) {
+  if (restoringRows.delete(from)) restoringRows.add(to);
+  const waiting = waitingBack.get(from);
+  if (waiting !== undefined && !waitingBack.has(to)) {
+    waitingBack.delete(from);
+    waitingBack.set(to, waiting);
+  }
+  if (sessions.workflows[from] !== undefined && sessions.workflows[to] === undefined) {
+    sessions.workflows[to] = sessions.workflows[from];
+    saveKept();
+  }
+}
+
 /** Marks restored from storage, until current core evidence settles them. */
 const restoredWaiting = new Map<string, { turn: number; at: number; version: number; manual: boolean }>();
 const waitingVersions = new Map<string, number>();
