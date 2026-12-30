@@ -912,6 +912,35 @@ fn a_server_keeps_the_selected_policy_without_a_desktop_record() {
 }
 
 #[test]
+fn a_child_resumed_without_its_parent_goes_no_further_than_it_allowed() {
+    use crate::conversation_policy::{Policy, Selection};
+    use crate::integrated::{self, Event};
+    for reads_only in [false, true] {
+        let more = json!({"readsOnly": {"a": reads_only}});
+        let (core, home, project) = core_with("child-policy", &["a"], more);
+        fs::create_dir(home.join(".judged")).unwrap();
+        fs::write(home.join(".judged/a"), "1").unwrap();
+        named(&core, "a", &login(&home, "judged", ".judged"));
+        let run = core.sessions_held_resume("row").unwrap();
+        let policy = Selection {
+            selected: Some(Policy::Auto),
+            parent_standing: Some(1),
+        }
+        .resolve(None, reads_only);
+        integrated::tell(
+            &core.integrated,
+            &run.id,
+            Event::ConversationPolicy { policy },
+        );
+        integrated::stop_for_takeover(&core.integrated, &run.id).unwrap();
+        resumed(&core).unwrap();
+        let policy: Value =
+            serde_json::from_slice(&fs::read(project.join("policy")).unwrap()).unwrap();
+        assert_eq!(policy["selected"], "askFirst");
+    }
+}
+
+#[test]
 fn the_policy_a_desktop_starts_on_a_server_is_kept_on_ready() {
     use crate::integrated::{self, Event};
     let (core, home, project) = core_with("desktop-policy", &["a"], json!({}));

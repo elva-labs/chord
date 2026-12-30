@@ -576,6 +576,13 @@ configureSessionStore({
       return project === null ? null : hostOf(project);
     };
   },
+  ownerLookup() {
+    const projectOf = projectLookup();
+    return (id) => {
+      const project = projectOf(id);
+      return project === null ? undefined : hostOf(project);
+    };
+  },
   projectOfId: projectOfConversation,
   flushMirror: flushSessionStoreMirror,
   onError(message, host) {

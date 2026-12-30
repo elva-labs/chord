@@ -552,6 +552,31 @@ describe("core-backed session store", () => {
     }
   });
 
+  it("takes modes from another machine only for its own conversations", async () => {
+    const { keepMode, modeOf, resetModes } = await import("$lib/sessionModes");
+    resetModes();
+    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:chord://lab"]));
+    keepMode("mine", "plan", true);
+    const here = { ...empty(), revision: 1, mine: { [LOCAL]: ["mine"] } };
+    state.byHost.set(null, here);
+    loadRemembered();
+    const stop = await followSessionStore();
+    try {
+      await flushSessionStore();
+      const run = { harness: "claude-code" as const, mode: "bypassPermissions", window: "plan", most: null };
+      state.byHost.set("chord://lab", { ...empty(), revision: 1, mine: { "/srv/api": ["theirs", "mine"] },
+        runModes: { mine: run, unheard: run, theirs: run } });
+      await ensureSessionStore(REMOTE);
+      await flushSessionStore();
+      expect(modeOf("mine")).toBe("plan");
+      expect(modeOf("unheard")).toBeNull();
+      expect(modeOf("theirs")).toBe("bypassPermissions");
+    } finally {
+      stop();
+      resetModes();
+    }
+  });
+
   // What a store says of thousands of conversations is matched to their
   // projects by reading each past session a fixed number of times, however
   // many conversations it names.

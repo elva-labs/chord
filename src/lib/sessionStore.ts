@@ -104,6 +104,8 @@ export interface SessionStoreHooks {
   /** Optional lookup for conversations' hosts from open rows, history or
       lineage as they are now, made once for each pass over the store. */
   hostLookup?(): (id: string) => string | null;
+  /** As `hostLookup`, but undefined for a conversation not known here. */
+  ownerLookup?(): (id: string) => string | null | undefined;
   /** Optional lookup for a conversation's project path from open rows, history or lineage. */
   projectOfId?(id: string): string | null;
   /** Optional hook to flush coalesced mirror writes when waiting on persistence. */
@@ -1406,6 +1408,20 @@ function adoptHost(
 
 const lastRunModes = new Map<string | null, SessionStoreData["runModes"]>();
 
+/** The modes a machine tells of its own conversations. What is known here
+    of whose a conversation is goes before what the machine says, so none
+    can widen a session of another. */
+function ownRunModes(host: string | null, incoming: SessionStoreData): SessionStoreData["runModes"] {
+  const runs = Object.entries(incoming.runModes ?? {});
+  if (runs.length === 0) return incoming.runModes;
+  const ownerOf = hooks?.ownerLookup?.();
+  const claimed = idsForHostIn(incoming, host);
+  return Object.fromEntries(runs.filter(([id]) => {
+    const owner = ownerOf?.(id);
+    return owner === undefined ? host === null || claimed.has(id) : owner === host;
+  }));
+}
+
 function acceptCoreSnapshot(host: string | null, rawIncoming: SessionStoreData): boolean {
   const incomingRev = rawIncoming.revision;
   const currentRev = coreRevision.get(host);
@@ -1418,8 +1434,9 @@ function acceptCoreSnapshot(host: string | null, rawIncoming: SessionStoreData):
   takeStoredGoals(host, rawIncoming.goals, rawIncoming.goalChecks);
   takeStoredForks(host, rawIncoming.forks);
   takeStoredReadsOnly(host, rawIncoming.readsOnly);
-  takeRunModes(rawIncoming.runModes, lastRunModes.get(host));
-  lastRunModes.set(host, rawIncoming.runModes);
+  const runModes = ownRunModes(host, rawIncoming);
+  takeRunModes(runModes, lastRunModes.get(host), host !== null);
+  lastRunModes.set(host, runModes);
   hooks?.starts?.(host, rawIncoming);
 
   const baseForGuard = ackedBaseline ?? hooks?.current() ?? emptySessionStore();

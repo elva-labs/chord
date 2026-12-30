@@ -641,6 +641,15 @@ describe("a row at rest whose conversation went cold and large", () => {
       expect(modeOf(session.id!)).toBe("askFirst");
     });
 
+    it("keeps a child's policy no wider than its parent allows", async () => {
+      const { handle, session } = await started({ agent });
+      const policy = { selected: "auto", effective: "askFirst", parentStanding: 1, readsOnly: false } as const;
+      fake.emit(handle, { type: "conversationPolicy", policy });
+      expect(modeOf(session.id!)).toBe("askFirst");
+      fake.emit(handle, { type: "conversationPolicy", policy: { ...policy, effective: "plan", readsOnly: true } });
+      expect(modeOf(session.id!)).toBe("askFirst");
+    });
+
     it("leaves the selected policy alone when a terminal shuts down", () => {
       const row = reopened(PROJECT, "terminal-judged", agent, null, null, null, "terminal");
       keepMode(row.id!, "askFirst", true);

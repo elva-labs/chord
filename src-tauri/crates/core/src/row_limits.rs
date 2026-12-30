@@ -31,7 +31,7 @@ impl RunModes {
                 .session
                 .filter(|_| launch.fork.is_none())
                 .map(str::to_owned),
-            selected: launch.policy.and_then(|policy| policy.selected),
+            selected: launch.policy.and_then(allowed),
             saved: None,
         }
     }
@@ -49,7 +49,7 @@ impl RunModes {
             }
             Event::Configured { mode, .. } => mode.as_ref(),
             Event::ConversationPolicy { policy } => {
-                self.selected = policy.selection.selected;
+                self.selected = allowed(policy.selection);
                 None
             }
             _ => return,
@@ -80,6 +80,13 @@ impl RunModes {
             Err(error) => eprintln!("Could not keep the conversation's mode: {error}"),
         }
     }
+}
+
+/// The selected policy, held to what the run's parent allows: what is kept
+/// of a run names no parent.
+fn allowed(selection: Selection) -> Option<Policy> {
+    selection.selected?;
+    Some(selection.resolve(None, false).effective)
 }
 
 /// Where a mode that asks before anything changes stands.

@@ -573,6 +573,17 @@ export function waitsOn(session: Session): "question" | "permission" | null {
 
 onWaitingCheck(waitsOn);
 
+/** The selected policy, held to what its parent allows, and as it is without
+    reading only. */
+function policyWithin(agent: HarnessId, policy: import("./coreTypes").PolicyState): string {
+  if (!policy.readsOnly) return policy.effective;
+  const limit = policy.parentStanding;
+  if (limit === null) return policy.selected ?? policy.effective;
+  const allowed = harnessDescriptor(agent)?.conversationPolicies?.filter(choice => choice.standing <= limit);
+  if (policy.selected && allowed?.some(choice => choice.id === policy.selected)) return policy.selected;
+  return allowed?.sort((a, b) => b.standing - a.standing)[0]?.id ?? policy.effective;
+}
+
 onMovedForward((session, agent) => {
   const link = links.get(session.key);
   if (link === undefined) return null;
@@ -584,13 +595,7 @@ onMovedForward((session, agent) => {
     ...settings, mode: null,
     policy: policy && agent === session.agent ? { ...policy, selected: null } : undefined,
   };
-  if (!policy?.selected) return mode;
-  if (!policy.readsOnly) return policy.effective;
-  const limit = policy.parentStanding;
-  if (limit === null) return policy.selected;
-  const allowed = harnessDescriptor(session.agent)?.conversationPolicies?.filter(choice => choice.standing <= limit);
-  if (allowed?.some(choice => choice.id === policy.selected)) return policy.selected;
-  return allowed?.sort((a, b) => b.standing - a.standing)[0]?.id ?? policy.effective;
+  return policy?.selected ? policyWithin(session.agent, policy) : mode;
 });
 onResumeRun((key) => void resume(key));
 
@@ -2137,7 +2142,7 @@ function keepRunMode(session: Session, link: Link) {
   const { mode, policy } = link.conversation.settings;
   if (harnessAt(session.project, session.agent)?.conversationPolicies) {
     // Reading only can temporarily hold the run in Plan.
-    if (policy?.selected) keepMode(session.id, policy.selected, true);
+    if (policy?.selected) keepMode(session.id, policyWithin(session.agent, policy), true);
     return;
   }
   keepMode(session.id, mode, mode !== null && offers(link, mode));
