@@ -379,7 +379,7 @@ fn child(port: u16, host: bool, direct: bool) {
                     assert_eq!(net.probes.load(SeqCst), 1);
                 }
                 let (reply, count) = mpsc::channel();
-                client.tell(Event::DrainForTest(Duration::from_secs(10), reply));
+                client.tell(Event::DrainForTest(Duration::from_secs(30), reply));
                 assert_eq!(count.recv_timeout(PATIENCE).unwrap(), 0);
                 if host {
                     assert!(client.attached().is_empty());

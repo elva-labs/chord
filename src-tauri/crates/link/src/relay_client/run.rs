@@ -24,7 +24,7 @@ use crate::relay::direct::driver::{Change, Driver};
 use crate::relay::mqtt::{Carrier, ConnectError, Connection, Ending, Heard as Got};
 use crate::relay::owner::Owner;
 use crate::relay::pace::{Side, Turns};
-use crate::relay::paths::{Path, Stop};
+use crate::relay::paths::{Path, Stop, RECOVERY};
 use crate::relay::records::{Incoming, Outgoing};
 use crate::relay::resend::{Sent, RESEND_WINDOW};
 use crate::relay::session::{handshake_frame, refusal_frame, End, Opening, Received, SeenOpens};
@@ -63,7 +63,7 @@ const REREAD_SOONEST: Duration = Duration::from_secs(1);
 /// How long a connection may take to come up.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Maximum stall in the send queue or wait for proof after submission.
+/// Ordinary stall in the send queue or wait for proof after submission.
 pub const PROBE_WAIT: Duration = Duration::from_secs(10);
 
 /// A finite discovery burst, shared by hosting and non-hosting clients.
@@ -405,11 +405,11 @@ impl Held {
         }
         let frames = self.session.send(&Outgoing::Message(line), now)?;
         // A request flushes the batch. Its last part completes the ping.
-        self.probed = Some(Probe {
-            queued: Some(self.session.session().last_number()),
-            reply: foreground.then_some(request),
-            due: now + PROBE_WAIT,
-        });
+        self.probed = Some(Probe::new(
+            self.session.session().last_number(),
+            foreground.then_some(request),
+            now,
+        ));
         Ok(frames)
     }
 
@@ -471,25 +471,35 @@ impl ProbeReason {
 struct Probe {
     queued: Option<u64>,
     reply: Option<u64>,
-    due: Instant,
+    since: Instant,
+    wait: Duration,
 }
 
 impl Probe {
+    fn new(counter: u64, reply: Option<u64>, now: Instant) -> Self {
+        Self {
+            queued: Some(counter),
+            reply,
+            since: now,
+            wait: PROBE_WAIT,
+        }
+    }
+
     // The broker check has its own deadline while it blocks publication.
     fn deadline(&self, blocked: bool) -> Option<Instant> {
-        (self.queued.is_none() || !blocked).then_some(self.due)
+        (self.queued.is_none() || !blocked).then_some(self.since + self.wait)
     }
 
     fn restart_queue_wait(&mut self, now: Instant) {
         if self.queued.is_some() {
-            self.due = now + PROBE_WAIT;
+            self.since = now;
         }
     }
 
     fn submitted(&mut self, counter: u64, now: Instant) {
         if self.queued == Some(counter) {
             self.queued = None;
-            self.due = now + PROBE_WAIT;
+            self.since = now;
         }
     }
 
@@ -499,7 +509,7 @@ impl Probe {
         }
         let Some(id) = self.reply else { return true };
         // Each newly delivered frame can precede the ping reply in the peer's queue.
-        self.due = now + PROBE_WAIT;
+        self.since = now;
         incoming.iter().any(|record| {
             #[derive(serde::Deserialize)]
             struct Reply {
@@ -1305,17 +1315,23 @@ impl<H: Hosts> Running<H> {
                 Err(stop) => self.stopped(id, stop),
                 Ok(None) => {}
             }
-            if failed
-                && self
-                    .sessions
-                    .get_mut(&id)
-                    .is_some_and(|h| ProbeReason::Foreground.needs_ping(h.probed.as_mut(), now))
-            {
+            if !failed {
+                continue;
+            }
+            let Some(held) = self.sessions.get_mut(&id) else {
+                continue;
+            };
+            if ProbeReason::Foreground.needs_ping(held.probed.as_mut(), now) {
                 #[cfg(any(test, feature = "test-support"))]
                 if let Some(driver) = &self.direct {
                     driver.probe();
                 }
                 self.probe_session(id, true, now);
+            }
+            // A foreground ping may already be in flight. Keep its original
+            // submission time even across repeated failures and takeovers.
+            if let Some(probe) = self.sessions.get_mut(&id).and_then(|h| h.probed.as_mut()) {
+                probe.wait = RECOVERY;
             }
         }
     }

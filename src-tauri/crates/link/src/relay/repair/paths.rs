@@ -15,7 +15,8 @@ use crate::relay::session::{End, Received, Session};
 const CUT: Duration = Duration::from_secs(1);
 const STALL: Duration = Duration::from_secs(2);
 const IDLE: Duration = Duration::from_secs(15);
-const LIMIT: Duration = Duration::from_secs(10);
+// Allow one relay connection timeout for a lost link and a slow takeover.
+pub(crate) const RECOVERY: Duration = Duration::from_secs(30);
 const LINK_FRAMES: usize = 128;
 const WAITING_BYTES: usize = 16 << 20;
 const LINK_BYTES: usize = 1 << 20;
@@ -216,11 +217,15 @@ impl Paths {
 
     fn limit(&self) -> Option<Instant> {
         if self.host() {
-            // The same progress starts both clocks. No sibling or reconnect
-            // extensions apply to a session owned here.
-            self.session
-                .unanswered_deadline()
-                .map(|due| due - SILENCE + LIMIT)
+            // Keep the relay clock's origin. Neither replay nor renewal
+            // buys another interval or replenishes the publication budget.
+            self.session.unanswered_deadline().map(|due| {
+                if self.had_link {
+                    due - SILENCE + RECOVERY
+                } else {
+                    due
+                }
+            })
         } else {
             self.uncertain
         }
@@ -717,7 +722,7 @@ impl Paths {
             Next::Check => {
                 let (kind, n) = r.check_due(now)?;
                 if r.checks == 3 && self.had_link && !self.host() {
-                    self.uncertain.get_or_insert(now + LIMIT);
+                    self.uncertain.get_or_insert(now + RECOVERY);
                 }
                 self.control(kind, n)
             }
