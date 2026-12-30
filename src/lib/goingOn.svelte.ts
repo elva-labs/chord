@@ -222,6 +222,20 @@ function linkOn(host: string | null, id: string): SessionContinuation | undefine
   return going.lineage[id] === undefined && going.back[id] === undefined && going.took[id] === undefined ? undefined : entryOf(id);
 }
 
+/** The conversations of the session of `id`, itself among them. */
+export function conversationsOf(project: string, id: string): readonly string[] {
+  const rows = rowsByHost.get(hostOf(project));
+  return rows?.groups.get(rows.groupOf.get(id) ?? "") ?? [id];
+}
+
+/** The previous conversation in the run, without joins inferred from times. */
+export function predecessorOf(project: string, id: string): string | undefined {
+  load();
+  void graphEpoch.value;
+  const link = linkOn(hostOf(project), id);
+  return link?.back ?? link?.from ?? undefined;
+}
+
 /** How conversations are to be taken in place of what the core keeps of
     them: of a row opened by hand that is open, or closed, or of the
     session's own row. */
@@ -1267,12 +1281,17 @@ export function forgetWent(key: string) {
   delete going.runs[key];
 }
 
+/** Resume the named conversation once, leaving its links intact. */
+export function resumeInPlace(key: string) {
+  whole.add(key);
+}
+
 /** The row's next start resumes whole, and its run no longer counts as
     one that went on: the fresh run it leaves no longer goes on from the
     conversation it resumes, which takes its place, and what is kept by
     the fresh run follows that conversation back. */
 export function askWhole(key: string) {
-  whole.add(key);
+  resumeInPlace(key);
   const went = going.runs[key];
   letGo(went);
   delete going.runs[key];

@@ -210,6 +210,26 @@ impl Core {
             .iter()
             .find(|r| r.token == req.token)
             .ok_or("The session is not listed on its machine.")?;
+        // A window can still be on an earlier conversation. It does not
+        // supply the core's unsettled flag.
+        if !req.cancel && !req.check && !req.renew && row.run.is_none() {
+            if row.unsettled {
+                return Err(crate::sessions_held::UNREADABLE.into());
+            }
+            if let Some(id) = row
+                .conversation
+                .as_deref()
+                .filter(|_| self.sessions_held.window_tells())
+            {
+                self.current_of(
+                    &row.harness,
+                    Path::new(&row.project),
+                    id,
+                    row.detached == Some(true),
+                )
+                .map_err(|_| crate::sessions_held::UNREADABLE)?;
+            }
+        }
         let account = self.account()?;
         if req.cancel {
             if let Some(id) = self.live_run(&req.token) {

@@ -339,16 +339,15 @@ impl crate::Core {
     }
 
     /// What is stored of each of a session's conversations `ids`, those
-    /// `known` first. One its harness says is gone is left out. An error
-    /// where one that nothing read here went on from cannot be read, since
-    /// it may be the latest.
-    pub(crate) fn read_session(
+    /// `known` first. Beside them, an unreadable one that may be the latest.
+    /// One its harness says is gone is left out.
+    fn read_session(
         &self,
         data: &SessionData,
         project: &Path,
         ids: &[String],
         known: &dyn Fn(&str) -> Option<Kept>,
-    ) -> Result<BTreeMap<String, Kept>, String> {
+    ) -> (BTreeMap<String, Kept>, Option<String>) {
         let all: Vec<_> = ids.iter().map(|id| (id, places(data, id))).collect();
         let mut kept = BTreeMap::new();
         let mut unread = Vec::new();
@@ -363,13 +362,11 @@ impl crate::Core {
         // One that a conversation read here went on from is not the latest,
         // whatever its record says.
         let behind = crate::one_row::behind(data, kept.keys());
-        match unread
-            .iter()
-            .find(|(id, _)| !kept.contains_key(*id) && !behind.contains(id.as_str()))
-        {
-            Some((id, _)) => Err(format!("the conversation {id} could not be read")),
-            None => Ok(kept),
-        }
+        let unknown = unread
+            .into_iter()
+            .map(|(id, _)| id)
+            .find(|id| !kept.contains_key(*id) && !behind.contains(id.as_str()));
+        (kept, unknown.cloned())
     }
 
     /// The conversations whose messages the row at `head` shows, newest
@@ -462,7 +459,10 @@ impl crate::Core {
             .filter(|one| one == id || crate::one_row::held(&data, one))
             .filter(|one| starts.contains_key(one) == starts.contains_key(id))
             .collect();
-        let conversations = self.read_session(&data, project, &ids, &|_| None)?;
+        let (conversations, unknown) = self.read_session(&data, project, &ids, &|_| None);
+        if let Some(id) = unknown {
+            return Err(format!("the conversation {id} could not be read"));
+        }
         let current = if conversations.is_empty() {
             id.to_owned()
         } else {
@@ -506,27 +506,33 @@ impl crate::Core {
                     },
                 })
             };
-            match self.read_session(data, Path::new(project), &ids, &known) {
-                Ok(read) => {
-                    for (id, kept) in read {
-                        found.entry(id).or_insert_with(|| {
-                            crate::sessions_held::StoredConversation {
-                                harness: kept.agent,
-                                account: kept.account,
-                                last_turn: kept.turns.last.map(|at| at * 1000),
-                                began: kept.turns.began.map(|at| at * 1000),
-                                ..Default::default()
-                            }
+            let (read, unknown) = self.read_session(data, Path::new(project), &ids, &known);
+            // Even when the whole login folder is away, the row can say why
+            // it cannot start. Prefer a conversation whose history can open.
+            if let Some(id) = unknown.as_ref().filter(|_| read.is_empty()) {
+                let place = places(data, id).into_iter().next();
+                found.insert(
+                    id.clone(),
+                    crate::sessions_held::StoredConversation {
+                        harness: place.as_ref().map(|p| p.agent.clone()).unwrap_or_default(),
+                        account: place.and_then(|p| p.account),
+                        unsettled: true,
+                        ..Default::default()
+                    },
+                );
+            }
+            for (id, kept) in read {
+                let conversation =
+                    found
+                        .entry(id)
+                        .or_insert_with(|| crate::sessions_held::StoredConversation {
+                            harness: kept.agent,
+                            account: kept.account,
+                            last_turn: kept.turns.last.map(|at| at * 1000),
+                            began: kept.turns.began.map(|at| at * 1000),
+                            ..Default::default()
                         });
-                    }
-                }
-                Err(_) => {
-                    for id in &ids {
-                        if let Some(kept) = found.get_mut(id) {
-                            kept.unsettled = true;
-                        }
-                    }
-                }
+                conversation.unsettled = unknown.is_some();
             }
         }
     }

@@ -305,6 +305,9 @@ pub struct StartHold {
     /// The mode the session goes no further than where the start names
     /// none, and starts in where its agent recorded none.
     pub most: Option<String>,
+    /// The mode it starts in where the start names none and its agent
+    /// recorded none.
+    pub kept: Option<String>,
     /// It reads only because nothing says whether it does, not because the
     /// user or its agent chose it.
     pub precaution: bool,
@@ -2610,6 +2613,24 @@ impl Core {
             output,
             files,
         )?;
+        // From here the terminal's own record is the latest. A terminal
+        // never changes a policy selected in Chord.
+        let native = registry
+            .adapter_for(agent)
+            .is_some_and(|adapter| adapter.describe().conversation_policies.is_none());
+        if let Some((store, id)) = self
+            .session_store
+            .as_ref()
+            .zip(session_id.clone())
+            .filter(|_| native)
+        {
+            let change = crate::session_store::Change::RunMode {
+                id,
+                harness: agent.to_string(),
+                mode: None,
+            };
+            let _ = store.update(&change, None);
+        }
         if let Some(token) = token {
             self.sessions.bind_token(&pty_id, token.trim());
         }
@@ -3652,7 +3673,8 @@ impl Core {
             expanded.as_deref(),
             &environment.vars,
             project,
-        );
+        )
+        .or_else(|| run.hold.kept.clone());
         let joining = self.engage(&run, project, session.as_deref())?;
         self.review_register(&run)?;
         self.review_start_check(&run)?;
@@ -3770,6 +3792,9 @@ impl Core {
             adapter.describe().caps.commands,
             briefing,
             origin,
+            self.session_store
+                .clone()
+                .map(|store| crate::row_limits::RunModes::new(store, adapter.describe(), &launch)),
             Box::new(move |started| {
                 if let (Some(host), Some(token)) = (&notifications, &named) {
                     host.start(
@@ -6084,6 +6109,9 @@ impl Core {
         if row.run.is_some() || self.token_live(token) {
             return Err(runs_already());
         }
+        if row.unsettled {
+            return Err(crate::sessions_held::UNREADABLE.into());
+        }
         if row.terminal {
             return Err("this terminal session must be started on its machine".into());
         }
@@ -6098,46 +6126,52 @@ impl Core {
             .ok_or_else(|| format!("the session {token} has no conversation to go on from"))?;
         let by_hand = row.detached == Some(true);
         let project = Path::new(&row.project);
-        let mut policy = None;
-        let most;
-        let conversation = match self.current_of(&row.harness, project, &conversation, by_hand)? {
+        let moved = self.current_of(&row.harness, project, &conversation, by_hand)?;
+        let registry = self.registry();
+        let of = |agent: &str| Some(registry.adapter_for(agent)?.describe());
+        let data = self.session_store()?.get()?.data;
+        let from = crate::row_limits::From {
+            id: &conversation,
+            harness: of(&row.harness),
+            mode: row.mode.as_deref(),
+            reads_only: row.reads_only.filter(|_| !row.precaution),
+        };
+        let moving = moved.is_some();
+        let recorded = data.run_modes.contains_key(&conversation)
+            || moved
+                .as_ref()
+                .is_some_and(|(id, _)| data.run_modes.contains_key(id));
+        let (conversation, mut limits) = match moved {
             None => {
-                most = self
-                    .session_store()?
-                    .get()
-                    .ok()
-                    .and_then(|stored| crate::row_limits::most(&stored.data, &conversation));
-                conversation
+                let limits = crate::row_limits::staying(&data, &from);
+                (conversation, limits)
             }
             Some((current, kept)) => {
-                let registry = self.registry();
-                let of = |agent: &str| Some(registry.adapter_for(agent)?.describe());
-                let limits = crate::row_limits::moved(
-                    &self.session_store()?.get()?.data,
-                    &crate::row_limits::From {
-                        id: &conversation,
-                        harness: of(&row.harness),
-                        mode: row.mode.as_deref(),
-                        reads_only: row.reads_only.filter(|_| !row.precaution),
-                    },
-                    &current,
-                    of(&kept.agent),
-                );
-                row.precaution &= limits.reads_only != Some(true);
-                if !row.precaution {
-                    row.reads_only = limits.reads_only;
-                }
-                (row.mode, most) = (limits.mode, limits.most);
-                policy = limits.policy;
+                let limits = crate::row_limits::moved(&data, &from, &current, of(&kept.agent));
                 if kept.agent != row.harness {
                     row.model = None;
                     (row.effort, row.profile) = (None, None);
                     row.harness = kept.agent;
                 }
                 row.harness_account = kept.account;
-                current
+                (current, limits)
             }
         };
+        // A terminal outside Chord can leave a narrower mode in the
+        // transcript. A run's record caps that mode. A window record
+        // alone is a fallback when resuming the same conversation.
+        let mut kept_mode = None;
+        if moving || row.mode.is_none() {
+            if recorded {
+                limits.most = limits.mode.take().or(limits.most);
+            } else if !moving {
+                kept_mode = limits.mode.take();
+            }
+        }
+        row.precaution &= limits.reads_only != Some(true);
+        if !row.precaution {
+            row.reads_only = limits.reads_only;
+        }
         let account = match row.harness_account.as_deref() {
             Some(name) => Some(self.account_directories(name)?),
             None => None,
@@ -6154,7 +6188,7 @@ impl Core {
             Some(conversation.clone()),
             Some(token),
             row.model.as_deref(),
-            row.mode.as_deref(),
+            limits.mode.as_deref(),
             row.effort.as_deref(),
             config_dir.as_deref(),
             row.profile.as_deref(),
@@ -6179,9 +6213,10 @@ impl Core {
             None,
             None,
             Default::default(),
-            policy,
+            limits.policy,
             StartHold {
-                most,
+                most: limits.most,
+                kept: kept_mode,
                 // A member that reads only does so by its run.
                 precaution: row.precaution && !self.starts_reading_only(None, Some(token)),
             },

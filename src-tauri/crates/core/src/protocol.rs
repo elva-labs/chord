@@ -1498,6 +1498,7 @@ fn run(
                 p.harness_agent.as_deref(),
                 &p.agent_settings,
                 crate::api::StartHold {
+                    kept: None,
                     most: p.most_mode,
                     precaution: false,
                 },
@@ -1550,6 +1551,7 @@ fn run(
                 p.agent_settings,
                 p.policy,
                 crate::api::StartHold {
+                    kept: None,
                     most: p.most_mode,
                     precaution: false,
                 },

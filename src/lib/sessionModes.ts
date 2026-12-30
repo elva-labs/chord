@@ -3,6 +3,9 @@
  * conversation's id, so that one resumed or reopened, after a restart too,
  * starts in it again.
  *
+ * Where Chord judges permissions, the mode is the selected policy, even
+ * while reading only holds the session in Plan.
+ *
  * An integrated run keeps its conversation's record as the agent says it
  * runs: a mode is kept only while it is one the agent offers, and one
  * taken from the agent's own settings that a session cannot switch to is
@@ -30,6 +33,8 @@
  * The newest few hundred are kept.
  */
 
+import type { SessionStoreData } from "$lib/coreTypes";
+import { modeGoesOn } from "$lib/modeFit";
 import { limitsChanged } from "$lib/limitsChange";
 import { windowStorage } from "$lib/windowStorage";
 
@@ -84,6 +89,42 @@ function store(modes: Map<string, Kept>) {
     );
   } catch {
     // Non-fatal: the modes do not outlast the window.
+  }
+}
+
+/** A choice made with this window away supersedes what it had already
+    written. Other limits of unknown age can only narrow it. A repeated
+    snapshot says nothing about a choice made in the window since. */
+export function takeRunModes(incoming: SessionStoreData["runModes"], previous: SessionStoreData["runModes"]) {
+  if (!incoming) return;
+  const modes = read();
+  // On first load, unfamiliar conversations are older than all the
+  // window's choices, so they fall out first when the record is full.
+  const older: [string, Kept][] = [];
+  let changed = false;
+  for (const [id, run] of Object.entries(incoming)) {
+    const seen = previous?.[id];
+    if (seen?.mode === run.mode && seen.harness === run.harness && seen.window === run.window && seen.most === run.most) continue;
+    const local = modes.get(id);
+    if (local?.held) continue;
+    const limit = local && local.mode !== (local.most ? run.most : run.window) ? local.mode : null;
+    const { mode } = modeGoesOn(run.harness, limit, run.harness, run.mode);
+    if (!mode || (mode === local?.mode && !local.most)) continue;
+    if (!local && !previous) {
+      older.push([id, { mode, held: false }]);
+      continue;
+    }
+    modes.delete(id);
+    modes.set(id, { mode, held: false });
+    changed = true;
+  }
+  const room = MOST - modes.size;
+  if (older.length && room > 0) {
+    kept = new Map([...older.slice(-room), ...modes]);
+    write(kept);
+  } else if (changed) {
+    while (modes.size > MOST) modes.delete(modes.keys().next().value!);
+    write(modes);
   }
 }
 

@@ -71,6 +71,12 @@ describe("a row", () => {
     expect(needsWords(pending)).toBe("Needs you");
   });
 
+  it("shows why an idle session cannot start without making it a question", () => {
+    const row = session("idle", "Checkout", { live: false, waitsFor: "A conversation could not be read." });
+    expect(needsWords(row)).toBe(row.waitsFor);
+    expect(dotOf(row, NOW)).toBe("");
+  });
+
   it("says what a session that needs you waits on", () => {
     expect(needsWords(session("a", "", { waits: "permission" }))).toBe("Wants your permission");
     expect(needsWords(session("a", "", { waits: "question", unread: true }))).toBe("Has a question");

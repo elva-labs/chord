@@ -29,6 +29,8 @@ covers running the app from source.
 
 Tap a project to fold it. Its dot shows the most urgent activity and the
 number tells how many sessions need you. The phone remembers these folds.
+A server that cannot tell which conversation was last [keeps the session
+in the list](reference/sessions.md#after-a-restart) and says why it is waiting.
 Chats stay on the computer. Projects inside Chord’s own folder are
 unavailable for starting sessions from the phone.
 

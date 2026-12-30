@@ -578,9 +578,19 @@ onMovedForward((session, agent) => {
   if (link === undefined) return null;
   const { settings } = link.conversation;
   const { mode, policy } = settings;
-  // A policy is the row's own, and stays while its harness goes by one.
-  link.conversation.settings = { ...settings, mode: null, ...(agent === session.agent ? {} : { policy: undefined }) };
-  return mode ?? (agent === session.agent ? null : (policy?.effective ?? null));
+  // The next start takes the narrower choice from the two conversations.
+  // A parent's limit still applies when the row changes conversation.
+  link.conversation.settings = {
+    ...settings, mode: null,
+    policy: policy && agent === session.agent ? { ...policy, selected: null } : undefined,
+  };
+  if (!policy?.selected) return mode;
+  if (!policy.readsOnly) return policy.effective;
+  const limit = policy.parentStanding;
+  if (limit === null) return policy.selected;
+  const allowed = harnessDescriptor(session.agent)?.conversationPolicies?.filter(choice => choice.standing <= limit);
+  if (allowed?.some(choice => choice.id === policy.selected)) return policy.selected;
+  return allowed?.sort((a, b) => b.standing - a.standing)[0]?.id ?? policy.effective;
 });
 onResumeRun((key) => void resume(key));
 
@@ -920,6 +930,9 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       if (!harnessAt(session.project, session.agent)?.conversationPolicies && session.modeGiven !== null && session.modeNamed === session.modeGiven && body.mode !== session.modeGiven)
         void fallBack(key, link, session.agent, session.modeGiven, body.mode);
       else if (session.carried !== null) link.settlingChoice = fallBackCarried(key, link, session, session.carried);
+      break;
+    case "conversationPolicy":
+      keepRunMode(session, link);
       break;
     case "configured":
       if (!capsOf(session.agent).defaultModelOnly) session.model = body.model;
@@ -2120,9 +2133,14 @@ function offers(link: Link, mode: string): boolean {
 /** Keeps the mode the conversation runs in now, for the next time it
     starts. */
 function keepRunMode(session: Session, link: Link) {
-  if (harnessAt(session.project, session.agent)?.conversationPolicies) return;
-  const mode = link.conversation.settings.mode;
-  if (session.id !== null) keepMode(session.id, mode, mode !== null && offers(link, mode));
+  if (session.id === null) return;
+  const { mode, policy } = link.conversation.settings;
+  if (harnessAt(session.project, session.agent)?.conversationPolicies) {
+    // Reading only can temporarily hold the run in Plan.
+    if (policy?.selected) keepMode(session.id, policy.selected, true);
+    return;
+  }
+  keepMode(session.id, mode, mode !== null && offers(link, mode));
 }
 
 function trustOptions(session: Session) {
@@ -2482,6 +2500,7 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
       session.resumedFrom = null;
       if (snapshot.ready !== null) {
         identify(session, snapshot.ready.sessionId);
+        if (snapshot.settings.policy) keepRunMode(session, link);
         if (session.profile === null)
           heardCatalog(session.agent, hostOf(session.project), session.account, snapshot.ready.models);
         if (capsOf(session.agent).defaultModelOnly)

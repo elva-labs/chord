@@ -196,6 +196,17 @@ impl<'de> Deserialize<'de> for Continuation {
     }
 }
 
+/// The last mode or selected policy confirmed by a run. The window
+/// record at that point can be recognised even after the core restarts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunMode {
+    pub harness: String,
+    pub mode: String,
+    pub window: Option<String>,
+    pub most: Option<String>,
+}
+
 /// The full contents of `sessions.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -260,6 +271,8 @@ pub struct SessionData {
     /// ended where no window holds it starts again as it ran.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reads_only: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub run_modes: BTreeMap<String, RunMode>,
     /// Preserves top-level fields written by a newer version of Chord.
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
@@ -295,6 +308,7 @@ impl Default for SessionData {
             forks: BTreeMap::new(),
             continuations: BTreeMap::new(),
             reads_only: BTreeMap::new(),
+            run_modes: BTreeMap::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -713,6 +727,17 @@ impl SessionData {
                 if self.extra.get("desktop") == Some(&next) {
                     return false;
                 }
+                // A record the window has changed since is no longer the one
+                // the run replaced, though it may come to say the same again.
+                for (id, run) in &mut self.run_modes {
+                    let limits = &next["limits"][id];
+                    if run.window.is_some() && limits["mode"].as_str() != run.window.as_deref() {
+                        run.window = None;
+                    }
+                    if run.most.is_some() && limits["most"].as_str() != run.most.as_deref() {
+                        run.most = None;
+                    }
+                }
                 self.extra.insert("desktop".into(), next);
                 true
             }
@@ -964,6 +989,27 @@ impl SessionData {
                 self.continuations = next;
                 true
             }
+            Change::RunMode { id, harness, mode } => {
+                let Some(mode) = mode else {
+                    return self
+                        .run_modes
+                        .get(id)
+                        .is_some_and(|run| run.harness == *harness)
+                        && self.run_modes.remove(id).is_some();
+                };
+                let window = self.extra.get("desktop").map(|it| &it["limits"][id]);
+                let kept = RunMode {
+                    harness: harness.clone(),
+                    mode: mode.clone(),
+                    window: window.and_then(|it| it["mode"].as_str()).map(str::to_owned),
+                    most: window.and_then(|it| it["most"].as_str()).map(str::to_owned),
+                };
+                if id.is_empty() || self.run_modes.get(id) == Some(&kept) {
+                    return false;
+                }
+                self.run_modes.insert(id.clone(), kept);
+                true
+            }
             Change::ReadsOnly { id, on } => {
                 if id.is_empty() || self.reads_only.get(id) == Some(on) {
                     return false;
@@ -977,6 +1023,7 @@ impl SessionData {
                     let removed = self.tokens.remove(id).is_some();
                     let lifted = self.quarantined.remove(id);
                     if removed || lifted {
+                        self.run_modes.remove(id);
                         self.bump_token_version(id);
                         changed = true;
                     }
@@ -1048,6 +1095,14 @@ pub enum Change {
     /// Records whether a conversation's session reads only, as the core
     /// runs it.
     ReadsOnly { id: String, on: bool },
+    /// Only the core running the conversation can confirm its mode.
+    #[serde(skip)]
+    RunMode {
+        id: String,
+        harness: String,
+        /// None when the agent's terminal takes over.
+        mode: Option<String>,
+    },
     /// Sets a row's ancestry and reversible replacements atomically. Legacy
     /// imports fill only entries this store has never recorded.
     Continuation {
@@ -1076,6 +1131,7 @@ impl Change {
             | Change::Quarantine { id }
             | Change::Fork { id, .. }
             | Change::Continuation { id, .. }
+            | Change::RunMode { id, .. }
             | Change::ReadsOnly { id, .. } => vec![id.as_str()],
             Change::RemoveTokens { ids, .. } => ids.iter().map(String::as_str).collect(),
         }
@@ -1902,6 +1958,7 @@ impl SessionStore {
             }
             Change::Quarantine { .. }
             | Change::Fork { .. }
+            | Change::RunMode { .. }
             | Change::ReadsOnly { .. }
             | Change::Desktop { .. }
             | Change::Continuation { .. } => {}
@@ -3624,6 +3681,26 @@ mod tests {
         assert_eq!(data.tokens["c1"].token, "fresh");
         assert!(!data.quarantined.contains("c1"));
         assert_eq!(data.token_version_of("c1"), 2);
+    }
+
+    #[test]
+    fn removing_a_token_forgets_only_its_conversations_run_mode() {
+        let mut data = SessionData::default();
+        for id in ["a", "b"] {
+            data.apply(&bind(id, "shared", None, false));
+            data.apply(&Change::RunMode {
+                id: id.into(),
+                harness: "one".into(),
+                mode: Some("plan".into()),
+            });
+        }
+        assert!(data.apply(&Change::RemoveTokens {
+            ids: vec!["a".into()],
+            expired: true
+        }));
+        assert!(!data.tokens.contains_key("a"));
+        assert!(!data.run_modes.contains_key("a"));
+        assert_eq!(data.run_modes["b"].mode, "plan");
     }
 
     #[test]

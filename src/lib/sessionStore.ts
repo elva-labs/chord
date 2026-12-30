@@ -32,6 +32,7 @@ import {
 } from "$lib/core";
 import { receiveContinuations, onContinuationWrite } from "$lib/continuationStore";
 import { takeStoredForks } from "$lib/forkStore.svelte";
+import { takeRunModes } from "$lib/sessionModes";
 import { takeStoredReadsOnly } from "$lib/sessionLimits";
 import { takeStoredGoals } from "$lib/goals.svelte";
 import { hostOf, isFromSsh } from "$lib/remotePath";
@@ -1403,6 +1404,8 @@ function adoptHost(
   hooks.apply(next, before);
 }
 
+const lastRunModes = new Map<string | null, SessionStoreData["runModes"]>();
+
 function acceptCoreSnapshot(host: string | null, rawIncoming: SessionStoreData): boolean {
   const incomingRev = rawIncoming.revision;
   const currentRev = coreRevision.get(host);
@@ -1415,6 +1418,8 @@ function acceptCoreSnapshot(host: string | null, rawIncoming: SessionStoreData):
   takeStoredGoals(host, rawIncoming.goals, rawIncoming.goalChecks);
   takeStoredForks(host, rawIncoming.forks);
   takeStoredReadsOnly(host, rawIncoming.readsOnly);
+  takeRunModes(rawIncoming.runModes, lastRunModes.get(host));
+  lastRunModes.set(host, rawIncoming.runModes);
   hooks?.starts?.(host, rawIncoming);
 
   const baseForGuard = ackedBaseline ?? hooks?.current() ?? emptySessionStore();
@@ -1529,7 +1534,7 @@ function bufferEvent(host: string | null, incoming: SessionStoreData) {
   ) {
     return;
   }
-  bufferedEvents.set(host, { ...cloneData(incoming), desktop: incoming.desktop, usageStarters: incoming.usageStarters, usageOwners: incoming.usageOwners });
+  bufferedEvents.set(host, { ...cloneData(incoming), runModes: incoming.runModes, desktop: incoming.desktop, usageStarters: incoming.usageStarters, usageOwners: incoming.usageOwners });
 }
 
 function reconcileBuffered(host: string | null, primary: SessionStoreData): SessionStoreData {
@@ -1913,6 +1918,7 @@ export function resetSessionStore() {
   readyHosts.clear();
   readyListeners.clear();
   coreRevision.clear();
+  lastRunModes.clear();
   coreRowVersions.clear();
   coreTokenVersions.clear();
   bufferedEvents.clear();

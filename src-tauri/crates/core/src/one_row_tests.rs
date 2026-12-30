@@ -45,6 +45,11 @@ const fn harness(
     }
 }
 
+static JUDGED: Description = {
+    let mut judged = harness("judged", ".judged", &[]);
+    judged.conversation_policies = Some(crate::conversation_policy::MODES);
+    judged
+};
 static ONE: Description = harness("one", ".one", ONES);
 static TWO: Description = harness("two", ".two", TWOS);
 /// Says when its conversations had their turns only in its list.
@@ -135,6 +140,11 @@ impl crate::integrated::Protocol for InMode {
         launch: &crate::integrated::Launch,
     ) -> Result<crate::integrated::Prepared, String> {
         fs::write(launch.project.join("mode"), launch.mode.unwrap_or("")).unwrap();
+        fs::write(
+            launch.project.join("policy"),
+            serde_json::to_string(&launch.policy).unwrap(),
+        )
+        .unwrap();
         Launching.command(launch)
     }
     fn driver(&self, launch: &crate::integrated::Launch) -> Box<dyn crate::integrated::Driver> {
@@ -174,10 +184,12 @@ impl adapter::Harness for Files {
     fn launch(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
         unreachable!()
     }
-    /// Keeps the mode it is given as [`InMode`] does, and runs a program that
-    /// ends at once: this one, listing what it takes.
-    fn resume(&self, ctx: &LaunchCtx, _: &str) -> Result<Surface, String> {
+    /// The live conversation stays up until stopped. The others end at once.
+    fn resume(&self, ctx: &LaunchCtx, id: &str) -> Result<Surface, String> {
         fs::write(ctx.project.join("mode"), ctx.mode.unwrap_or("")).unwrap();
+        if id == "live" {
+            return Ok(Surface::Pty(portable_pty::CommandBuilder::new("cat")));
+        }
         let mut command = portable_pty::CommandBuilder::new(std::env::current_exe().unwrap());
         command.arg("--help");
         Ok(Surface::Pty(command))
@@ -201,6 +213,7 @@ fn core_with(name: &str, ids: &[&str], more: Value) -> (Core, Scratch, PathBuf) 
         Arc::new(Files(&ONE)),
         Arc::new(Files(&TWO)),
         Arc::new(Files(&LISTS)),
+        Arc::new(Files(&JUDGED)),
     ]);
     let core = Core::at_home_with_registry(
         Arc::new(Recorder::default()),
@@ -288,8 +301,9 @@ fn a_conversation_of_a_harness_that_is_not_here_is_unread() {
         fs::write(home.join(".one/a"), "1").unwrap();
         let settled = core.settle_row("one", &project, "a", false);
         assert_eq!(settled.is_ok(), reads, "{name}");
-        // The machine offers it on the same answer.
-        assert_eq!(core.sessions_held().len(), usize::from(reads), "{name}");
+        let rows = core.sessions_held();
+        assert_eq!(rows.len(), 1, "{name}");
+        assert_eq!(rows[0].waits_for.is_none(), reads, "{name}");
     }
     let (core, home, project) = core_with("row-login", &["a", "b"], json!({}));
     fs::write(home.join(".one/a"), "1").unwrap();
@@ -370,7 +384,7 @@ fn a_session_whose_later_conversation_was_archived_starts_on_the_one_offered() {
 }
 
 #[test]
-fn a_session_whose_latest_cannot_be_read_is_not_offered_until_it_can() {
+fn a_session_whose_latest_cannot_be_read_says_so_until_it_can() {
     for links in [json!({}), json!({"b": {"from": "a", "took": "a"}})] {
         let more = json!({ "continuations": links });
         let (core, home, _) = core_with("row-offered", &["a", "b"], more);
@@ -378,7 +392,10 @@ fn a_session_whose_latest_cannot_be_read_is_not_offered_until_it_can() {
         fs::write(home.join(".two/b"), "2").unwrap();
         fs::write(home.join(".two/broken"), "").unwrap();
         named(&core, "b", &login(&home, "two", ".two"));
-        assert!(core.sessions_held().is_empty());
+        let rows = core.sessions_held();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].waits_for.is_some());
+        assert!(resumed(&core).is_err());
         fs::remove_file(home.join(".two/broken")).unwrap();
         // The store is written, so it is read again at once.
         let adopt = Change::Adopt {
@@ -738,5 +755,363 @@ fn a_session_goes_on_under_a_policy_where_chord_judges_for_the_harness() {
     assert_eq!(on("asks", json!(null)), Some(Policy::AskFirst));
     assert_eq!(on("asks", json!("auto")), Some(Policy::AskFirst));
     assert_eq!(on("free", json!("acceptEdits")), Some(Policy::AcceptEdits));
-    assert_eq!(on("free", json!(null)), None);
+    assert_eq!(on("free", json!(null)), Some(Policy::Auto));
+}
+
+#[test]
+fn phone_resume_keeps_the_mode_on_the_same_conversation() {
+    let more = json!({"desktop": {"limits": {"a": {"mode": "plan"}}}});
+    let (core, home, project) = core_with("phone-mode", &["a"], more);
+    fs::write(home.join(".one/a"), "1").unwrap();
+    core.sessions_held_here(vec![held(&project, "a")]);
+    resumed(&core).unwrap();
+    assert_eq!(fs::read_to_string(project.join("mode")).unwrap(), "plan");
+}
+
+#[test]
+fn phone_resume_keeps_the_policy_on_the_same_or_a_later_conversation() {
+    for (name, ids) in [
+        ("phone-stays", &["a"][..]),
+        ("phone-moves", &["a", "b"][..]),
+    ] {
+        let more = json!({"desktop": {"limits": {"a": {"mode": "plan"}, "b": {"mode": "auto"}}}});
+        let (core, home, project) = core_with(name, ids, more);
+        fs::create_dir(home.join(".judged")).unwrap();
+        for (index, id) in ids.iter().enumerate() {
+            fs::write(home.join(".judged").join(id), (index + 1).to_string()).unwrap();
+            named(&core, id, &login(&home, "judged", ".judged"));
+        }
+        let mut row = held(&project, "a");
+        row.harness = "judged".into();
+        core.sessions_held_here(vec![row]);
+        assert_eq!(resumed(&core).unwrap().0, *ids.last().unwrap());
+        let policy: Value =
+            serde_json::from_slice(&fs::read(project.join("policy")).unwrap()).unwrap();
+        assert_eq!(policy["selected"], "plan", "{name}");
+        assert_eq!(fs::read_to_string(project.join("mode")).unwrap(), "");
+    }
+}
+
+#[test]
+fn an_unreadable_latest_conversation_leaves_one_row_with_a_reason_and_cannot_start() {
+    let (core, home, _) = core_with("row-unreadable", &["a", "b"], json!({}));
+    fs::write(home.join(".one/a"), "1").unwrap();
+    named(&core, "b", &login(&home, "gone", ".gone"));
+    let rows = core.sessions_held();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].conversation.as_deref(), Some("a"));
+    assert!(rows[0].waits.is_none());
+    assert!(rows[0]
+        .waits_for
+        .as_ref()
+        .unwrap()
+        .as_str()
+        .contains("could not be read"));
+    assert!(resumed(&core).is_err());
+}
+
+#[test]
+fn the_row_remains_when_the_login_folder_of_both_conversations_is_away() {
+    let (core, home, _) = core_with("row-folder-away", &["a", "b"], json!({}));
+    for id in ["a", "b"] {
+        named(&core, id, &login(&home, "two", ".two"));
+    }
+    fs::rename(home.join(".two"), home.join("away")).unwrap();
+    let rows = core.sessions_held();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].waits_for.is_some());
+    assert!(resumed(&core).is_err());
+}
+
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    not(target_env = "musl")
+))]
+#[test]
+fn an_unsettled_session_cannot_be_offered_for_a_move() {
+    let (core, home, project) = core_with("hold-unreadable", &["a", "b"], json!({}));
+    fs::write(home.join(".one/a"), "1").unwrap();
+    named(&core, "b", &login(&home, "gone", ".gone"));
+    let request =
+        serde_json::from_value(json!({"token":"row","claim":"move","target":"away"})).unwrap();
+    for window in [false, true] {
+        if window {
+            core.sessions_held_here(vec![held(&project, "a")]);
+        }
+        assert_eq!(
+            core.session_hold(&request).unwrap_err(),
+            crate::sessions_held::UNREADABLE
+        );
+    }
+}
+
+#[test]
+fn the_agent_recorded_a_later_mode_than_the_window() {
+    for (old, last) in [
+        ("free", "plan"),
+        ("free", "asks"),
+        ("plan", "edits"),
+        ("asks", "free"),
+    ] {
+        let more = json!({"readsOnly": {"a": false}, "desktop": {"limits": {"a": {"mode": old}}}});
+        let (core, home, project) = core_with("later-mode", &["a"], more);
+        fs::write(home.join(".one/a"), "1").unwrap();
+        fs::write(project.join("a.mode"), last).unwrap();
+        resumed(&core).unwrap();
+        assert_eq!(fs::read_to_string(project.join("mode")).unwrap(), last);
+    }
+}
+
+#[test]
+fn a_phone_choice_outlasts_the_run_even_without_a_transcript_mode() {
+    use crate::integrated::{self, Event};
+    for (old, chosen) in [("free", "plan"), ("plan", "free")] {
+        let more = json!({"readsOnly": {"a": false}, "desktop": {"limits": {"a": {"mode": old}}}});
+        let (core, home, project) = core_with("phone-choice", &["a"], more);
+        fs::write(home.join(".one/a"), "1").unwrap();
+        let run = core.sessions_held_resume("row").unwrap();
+        integrated::tell(
+            &core.integrated,
+            &run.id,
+            Event::Configured {
+                model: None,
+                mode: Some(chosen.into()),
+                effort: None,
+                efforts: vec![],
+            },
+        );
+        integrated::stop_for_takeover(&core.integrated, &run.id).unwrap();
+        resumed(&core).unwrap();
+        assert_eq!(fs::read_to_string(project.join("mode")).unwrap(), chosen);
+    }
+}
+
+#[test]
+fn a_server_keeps_the_selected_policy_without_a_desktop_record() {
+    use crate::conversation_policy::{Policy, Selection};
+    use crate::integrated::{self, Event};
+    let (core, home, project) = core_with("remote-policy", &["a"], json!({"readsOnly":{"a":true}}));
+    fs::create_dir(home.join(".judged")).unwrap();
+    fs::write(home.join(".judged/a"), "1").unwrap();
+    named(&core, "a", &login(&home, "judged", ".judged"));
+    let run = core.sessions_held_resume("row").unwrap();
+    let policy = Selection {
+        selected: Some(Policy::Auto),
+        parent_standing: None,
+    }
+    .resolve(None, true);
+    integrated::tell(
+        &core.integrated,
+        &run.id,
+        Event::ConversationPolicy { policy },
+    );
+    integrated::stop_for_takeover(&core.integrated, &run.id).unwrap();
+    resumed(&core).unwrap();
+    let policy: Value = serde_json::from_slice(&fs::read(project.join("policy")).unwrap()).unwrap();
+    assert_eq!(policy["selected"], "auto");
+}
+
+#[test]
+fn the_policy_a_desktop_starts_on_a_server_is_kept_on_ready() {
+    use crate::integrated::{self, Event};
+    let (core, home, project) = core_with("desktop-policy", &["a"], json!({}));
+    fs::create_dir(home.join(".judged")).unwrap();
+    fs::write(home.join(".judged/a"), "1").unwrap();
+    named(&core, "a", &login(&home, "judged", ".judged"));
+    let params = json!({"agent":"judged", "project":project, "session":"a", "token":"row", "policy":{"selected":"plan"}});
+    let output = |_: &str| -> crate::events::Output { Box::new(|_: &[u8]| true) };
+    let run = crate::protocol::dispatch(&core, "integrated_start", params, output).unwrap();
+    let id = run["id"].as_str().unwrap();
+    integrated::tell(
+        &core.integrated,
+        id,
+        Event::Ready {
+            session_id: "a".into(),
+            model: None,
+            mode: None,
+            effort: None,
+            version: None,
+            models: vec![],
+            modes: vec![],
+            efforts: vec![],
+            commands: vec![],
+            default_model: None,
+        },
+    );
+    integrated::stop_for_takeover(&core.integrated, id).unwrap();
+    resumed(&core).unwrap();
+    let policy: Value = serde_json::from_slice(&fs::read(project.join("policy")).unwrap()).unwrap();
+    assert_eq!(policy["selected"], "plan");
+}
+
+#[test]
+fn a_window_change_of_unknown_age_cannot_widen_a_run_choice() {
+    use crate::integrated::{self, Event};
+    let (core, home, project) = core_with("unsure-mode", &["a"], json!({}));
+    fs::write(home.join(".one/a"), "1").unwrap();
+    let run = core.sessions_held_resume("row").unwrap();
+    integrated::tell(
+        &core.integrated,
+        &run.id,
+        Event::Configured {
+            model: None,
+            mode: Some("plan".into()),
+            effort: None,
+            efforts: vec![],
+        },
+    );
+    integrated::stop_for_takeover(&core.integrated, &run.id).unwrap();
+    core.session_store_update(
+        &Change::Desktop {
+            snapshot: json!({"limits":{"a":{"mode":"free"}}}),
+        },
+        None,
+    )
+    .unwrap();
+    resumed(&core).unwrap();
+    assert_eq!(fs::read_to_string(project.join("mode")).unwrap(), "plan");
+}
+
+#[test]
+fn a_terminal_can_leave_a_later_mode_than_the_core_run() {
+    let (core, home, project) = core_with("terminal-later", &["a"], json!({}));
+    fs::write(home.join(".one/a"), "1").unwrap();
+    core.session_store_update(
+        &Change::RunMode {
+            id: "a".into(),
+            harness: "one".into(),
+            mode: Some("free".into()),
+        },
+        None,
+    )
+    .unwrap();
+    let params = json!({"agent":"one", "project":project, "session":"a", "mode":"free", "cols":80, "rows":24});
+    let output = |_: &str| -> crate::events::Output { Box::new(|_: &[u8]| true) };
+    let spawned = crate::protocol::dispatch(&core, "pty_spawn", params, output).unwrap();
+    core.sessions
+        .wait_until_gone(spawned["ptyId"].as_str().unwrap());
+    fs::write(project.join("a.mode"), "plan").unwrap();
+    resumed(&core).unwrap();
+    assert_eq!(fs::read_to_string(project.join("mode")).unwrap(), "plan");
+}
+
+#[test]
+fn a_later_ceiling_of_unknown_age_still_limits_the_run() {
+    let (core, home, project) = core_with("later-ceiling", &["a"], json!({}));
+    fs::write(home.join(".one/a"), "1").unwrap();
+    core.session_store_update(
+        &Change::RunMode {
+            id: "a".into(),
+            harness: "one".into(),
+            mode: Some("free".into()),
+        },
+        None,
+    )
+    .unwrap();
+    core.session_store_update(
+        &Change::Desktop {
+            snapshot: json!({"limits":{"a":{"most":"asks"}}}),
+        },
+        None,
+    )
+    .unwrap();
+    resumed(&core).unwrap();
+    assert_eq!(fs::read_to_string(project.join("mode")).unwrap(), "asks");
+}
+
+#[test]
+fn the_core_mode_limits_the_transcript_without_overriding_a_narrower_one() {
+    for (run, transcript, expected) in [
+        ("free", "plan", "plan"),
+        ("free", "asks", "asks"),
+        ("plan", "edits", "plan"),
+    ] {
+        for window in [false, true] {
+            let more = json!({"runModes": {"a": {"harness": "one", "mode": run}}, "readsOnly": {"a": false}});
+            let (core, home, project) = core_with("mode-limit", &["a"], more);
+            fs::write(home.join(".one/a"), "1").unwrap();
+            fs::write(project.join("a.mode"), transcript).unwrap();
+            if window {
+                core.sessions_held_here(vec![held(&project, "a")]);
+            }
+            resumed(&core).unwrap();
+            assert_eq!(
+                fs::read_to_string(project.join("mode")).unwrap(),
+                expected,
+                "run {run}, transcript {transcript}, window {window}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_core_mode_also_limits_a_resume_on_a_later_conversation() {
+    for (id, mode) in [("a", "asks"), ("b", "free")] {
+        let more = json!({"runModes": {id: {"harness": "one", "mode": mode}}});
+        let (session, _, started) = started_on(
+            "later-mode-limit",
+            "one",
+            json!({"readsOnly": false}),
+            more,
+            Some("plan"),
+        );
+        assert_eq!(session.as_deref(), Some("b"));
+        assert_eq!(started.as_deref(), Some("plan"), "record on {id}");
+    }
+}
+
+#[test]
+fn a_live_terminal_releases_the_native_mode_and_leaves_a_selected_policy() {
+    for (agent, mode, kept) in [("one", "free", false), ("judged", "plan", true)] {
+        let more = json!({"runModes": {"live": {"harness": agent, "mode": mode}}});
+        let (core, _home, project) = core_with("live-terminal", &["live"], more);
+        let params =
+            json!({"agent":agent, "project":project, "session":"live", "cols":80, "rows":24});
+        let output = |_: &str| -> crate::events::Output { Box::new(|_: &[u8]| true) };
+        let spawned = crate::protocol::dispatch(&core, "pty_spawn", params, output).unwrap();
+        let id = spawned["ptyId"].as_str().unwrap();
+        let during = core.session_store().unwrap().get();
+        core.pty_kill(id).unwrap();
+        core.sessions.wait_until_gone(id);
+        assert_eq!(
+            during.unwrap().data.run_modes.contains_key("live"),
+            kept,
+            "{agent}"
+        );
+    }
+}
+
+#[test]
+fn choosing_plan_again_before_confirmation_limits_the_next_phone_start() {
+    for field in ["mode", "most"] {
+        let (core, home, project) = core_with("choose-again", &["a"], json!({}));
+        fs::write(home.join(".one/a"), "1").unwrap();
+        let save = |limits| {
+            core.session_store_update(
+                &Change::Desktop {
+                    snapshot: json!({"limits": {"a": limits}}),
+                },
+                None,
+            )
+            .unwrap();
+        };
+        save(json!({field: "plan"}));
+        core.session_store_update(
+            &Change::RunMode {
+                id: "a".into(),
+                harness: "one".into(),
+                mode: Some("free".into()),
+            },
+            None,
+        )
+        .unwrap();
+        save(json!({"mode": "free"}));
+        save(json!({field: "plan"}));
+        resumed(&core).unwrap();
+        assert_eq!(
+            fs::read_to_string(project.join("mode")).unwrap(),
+            "plan",
+            "{field}"
+        );
+    }
 }

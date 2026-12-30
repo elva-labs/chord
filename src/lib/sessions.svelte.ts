@@ -82,7 +82,7 @@ import { hearsTurns } from "$lib/hook.svelte";
 import { keepRun, ranOn, pruneModels, recordedHarness, choseDefault } from "$lib/sessionModels";
 import { holdMode, modeOf, mostOf, terminalEnded } from "$lib/sessionModes";
 import { chosenFor, modelOffered, modelToStart, narrowTo } from "$lib/lastChosen.svelte";
-import { carriedOver, nativeMode } from "$lib/modeFit";
+import { carriedOver, nativeMode, policyKept } from "$lib/modeFit";
 import { limitsGoOn } from "$lib/sessionLimits";
 import { delegated, launchWithTrust, LiveRun, stoppedTerminal, stoppingTerminal } from "$lib/delegatedStart";
 import { starterOf } from "$lib/senders.svelte";
@@ -99,12 +99,14 @@ import {
   identified as wentOnAs,
   lineage,
   lineageOf,
-  wholeLineageOf,
   wentOnFromConversation,
   spoke,
   broughtForward,
   hiddenConversations,
   asksWhole,
+  resumeInPlace,
+  conversationsOf,
+  wholeLineageOf,
   orderOf,
   settleOrder,
   standingApart,
@@ -3489,6 +3491,30 @@ export function restsUndecided(key: string): boolean {
   return undecided.has(key) && byKey(key)?.status === "dormant";
 }
 
+/** Only the user can choose the row's conversation while the latest is unknown. */
+export function canStartHere(row: Session): boolean {
+  return row.status === "dormant" && row.id !== null && row.id === row.resumedFrom &&
+    undecided.get(row.key) === "unknown" && !heldLive(row.token, row.key) && heldHere(row) === null;
+}
+
+export function startHere(key: string) {
+  const row = byKey(key);
+  if (row === null || row.id === null || !canStartHere(row)) return;
+  // Any of the session's other conversations may be the later one, so what
+  // limits those limits this start.
+  const { id, project, agent } = row;
+  const behind = new Set(wholeLineageOf(id, project));
+  // A run kept in the pane must take the same limits as a reopened one.
+  leavesRun(row, agent);
+  for (const other of conversationsOf(project, id)) {
+    if (behind.has(other)) continue;
+    const from = { id: other, agent: recordedHarness(other, project) ?? agent };
+    limitsGoOn({ key, project, from, to: { id, agent }, comparing: true });
+  }
+  resumeInPlace(key);
+  wake(key);
+}
+
 /** The rows left at rest as nothing said which conversation their session
     has now, where that is known by now: they are to start. */
 export function decidedSince(): string[] {
@@ -3948,7 +3974,7 @@ export async function launch(
   const mode =
     session.resumedFrom !== null
       ? nativeMode(session.agent, modeOf(session.resumedFrom))
-      : (session.modeGiven ?? (session.id === null ? null : modeOf(session.id)) ?? carried?.mode ?? null);
+      : (session.modeGiven ?? (session.id === null ? null : nativeMode(session.agent, modeOf(session.id))) ?? carried?.mode ?? null);
   // Where the mode of the conversation is not known, the core holds the start
   // to the mode it goes no further than.
   const most = mode !== null || session.resumedFrom === null ? null : mostOf(session.resumedFrom);
@@ -4080,7 +4106,7 @@ export function started(
     session.id = sessionId;
     // A run in the mode kept for the conversation, or held to it, holds that
     // record until it ends.
-    holdMode(sessionId, under);
+    if (policyKept(session.agent, modeOf(sessionId)) === null) holdMode(sessionId, under);
     // A terminal that was given no effort runs at its settings'.
     keepRanOn(session, sessionId, effort);
     keepToken(session);

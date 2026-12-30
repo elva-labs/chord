@@ -681,6 +681,11 @@ first; the least recently opened conversations leave the cache first.
 Opening a conversation updates that order; background saves do not.
 A damaged cache is ignored and can be replaced by a live read.
 
+When a computer without a window cannot tell which conversation is the
+latest, the row says so. Until the computer can tell, the phone cannot
+[resume the session](sessions.md#after-a-restart) or move it to another
+machine.
+
 A missing session stays visible while its machine is away and for five
 seconds while the machine is followed. If it is still missing, the phone
 says it is gone, stops showing work in progress and keeps the conversation

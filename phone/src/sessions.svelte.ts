@@ -258,7 +258,7 @@ export function timeWords(session: Pick<ListedSession, "running" | "lastTurn" | 
     for, or on an older machine that does not say, only on what. */
 export function needsWords(session: ListedSession): string | null {
   if (session.waits === "unknown") return "Needs you";
-  if (session.waits !== null && session.waitsFor) return session.waitsFor;
+  if (session.waitsFor) return session.waitsFor;
   if (session.waits === "permission") return "Wants your permission";
   if (session.waits === "question") return "Has a question";
   const saved = savedWait(session);
