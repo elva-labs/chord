@@ -2794,7 +2794,10 @@ async fn session_store_get(
     let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
     blocking(move || match route(&project) {
-        Route::Local(_) => core.session_store_get().and_then(value),
+        Route::Local(_) => {
+            core.repair_rows_soon();
+            core.session_store_get().and_then(value)
+        }
         Route::Remote { host, .. } => {
             let stored = remotes
                 .connection(&host)?
@@ -2819,7 +2822,9 @@ async fn session_store_hand_over(
         Route::Local(_) => {
             let data: chord_core::session_store::SessionData = serde_json::from_value(held)
                 .map_err(|e| format!("invalid session store handover: {e}"))?;
-            core.session_store_hand_over(data).and_then(value)
+            let stored = core.session_store_hand_over(data).and_then(value);
+            core.repair_rows_soon();
+            stored
         }
         Route::Remote { host, .. } => {
             let stripped = remote::session_store_data_remote(&host, held);
@@ -2849,8 +2854,17 @@ async fn session_store_update(
         Route::Local(_) => {
             let parsed: chord_core::session_store::Change = serde_json::from_value(change)
                 .map_err(|e| format!("invalid session store change: {e}"))?;
-            core.session_store_update(&parsed, base_version)
-                .and_then(value)
+            let links = matches!(
+                parsed,
+                chord_core::session_store::Change::Continuation { .. }
+            );
+            let outcome = core
+                .session_store_update(&parsed, base_version)
+                .and_then(value);
+            if links {
+                core.repair_rows_soon();
+            }
+            outcome
         }
         Route::Remote { host, .. } => {
             let conn = remotes

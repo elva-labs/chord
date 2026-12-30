@@ -60,6 +60,26 @@ pub(crate) fn content(value: &Value) -> Option<&str> {
     }
 }
 
+/// The conversations whose place in their row was looked into in this run
+/// of the core, and whether a look is under way.
+#[derive(Default)]
+pub(crate) struct Repaired {
+    checked: Mutex<HashSet<String>>,
+    under_way: std::sync::atomic::AtomicBool,
+    /// When the store was written that the last look read.
+    seen: Mutex<Option<std::time::SystemTime>>,
+}
+
+/// How long the look into the rows rests between its passes.
+const REST: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The conversations the row at `head` shows, oldest first.
+fn shown(data: &crate::session_store::SessionData, head: &str) -> Vec<String> {
+    let mut chain = crate::one_row::chain(data, head);
+    chain.reverse();
+    chain
+}
+
 /// An unreadable row ends the search. Later messages can quote a briefing.
 pub(crate) fn rows(path: &Path) -> Option<impl Iterator<Item = Option<Value>>> {
     if !path.is_file() {
@@ -75,6 +95,96 @@ pub(crate) fn rows(path: &Path) -> Option<impl Iterator<Item = Option<Value>>> {
 }
 
 impl crate::Core {
+    /// Looks into the rows with several ends on a thread of its own, so a
+    /// wrong link is put right though nobody opens the session.
+    pub fn repair_rows_soon(self: &std::sync::Arc<Self>) {
+        use std::sync::atomic::Ordering;
+        if self.repaired.under_way.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let core = std::sync::Arc::clone(self);
+        std::thread::spawn(move || {
+            let stamp = core.sessions_held_store_stamp();
+            let seen = std::mem::replace(
+                &mut *core.repaired.seen.lock().unwrap_or_else(|e| e.into_inner()),
+                stamp,
+            );
+            while (seen.is_none() || seen != stamp)
+                && matches!(core.repair_rows(), Ok(looked) if looked == CHECKS)
+            {
+                std::thread::sleep(REST);
+            }
+            core.repaired.under_way.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// Puts right the links a briefing proves wrong or missing, among the
+    /// conversations of rows with several ends. A pass reads the start of
+    /// at most [`CHECKS`] conversations, each once in a run of the core.
+    /// What no briefing proves is left as it is. Answers how many it read.
+    pub(crate) fn repair_rows(&self) -> Result<usize, String> {
+        let store = self.session_store()?;
+        let data = store.get()?.data;
+        let due: Vec<_> = {
+            let checked = self
+                .repaired
+                .checked
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            crate::one_row::doubtful(&data)
+                .into_iter()
+                .filter(|(id, _)| !checked.contains(id))
+                .take(CHECKS)
+                .collect()
+        };
+        if due.is_empty() {
+            return Ok(0);
+        }
+        let registry = self.registry();
+        let accounts = self
+            .settings_get()
+            .map(|stored| stored.settings.accounts.list)
+            .unwrap_or_default();
+        for (id, from) in &due {
+            let kept = &data.tokens[id];
+            let state = self
+                .home()
+                .and_then(|home| crate::briefings::load(home, &kept.token, id));
+            let proof = match state {
+                Some(state) => (!state.alone && !state.lost).then_some(state.from),
+                None => registry.agent_ids().into_iter().find_map(|agent| {
+                    let named = accounts
+                        .values()
+                        .filter_map(|account| account.directories.of(agent));
+                    std::iter::once(None)
+                        .chain(named.map(Some))
+                        .find_map(|dir| {
+                            let (records, ctx) = self.records(&registry, agent, dir)?;
+                            records.briefing_source(&ctx, Path::new(&kept.project), None, id)
+                        })
+                }),
+            };
+            // A pasted briefing can name any conversation. Only one of the
+            // same session can be the one it went on from.
+            let proof = proof.filter(|parent| {
+                from.as_ref() != Some(parent)
+                    && data
+                        .tokens
+                        .get(parent)
+                        .is_some_and(|p| p.token == kept.token && p.project == kept.project)
+            });
+            if let Some(parent) = proof {
+                store.link_briefing(id, &parent, from.as_deref(), None)?;
+            }
+            self.repaired
+                .checked
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.clone());
+        }
+        Ok(due.len())
+    }
+
     /// Oldest first, as the window lays the thread. Only the requested
     /// chain is examined, with a fixed budget for reading transcript heads.
     pub fn history_lineage(
@@ -143,16 +253,12 @@ impl crate::Core {
                     }
                     pending = None;
                     let link = &data.continuations[id];
-                    if link.back.is_some()
-                        || link.took != link.from
-                        || data.quarantined.contains(id)
-                        || checked.contains(id)
-                    {
+                    if !link.plain() || data.quarantined.contains(id) || checked.contains(id) {
                         continue;
                     }
                     if checked.len() == CHECKS {
                         self.history_checks.resume_at(head, id);
-                        return Ok(chain);
+                        return Ok(shown(&data, head));
                     }
                     checked.insert(id.clone());
                     let state = data.tokens.get(id).and_then(|binding| {
@@ -196,7 +302,7 @@ impl crate::Core {
                 }
             }
             if !changed {
-                return Ok(chain);
+                return Ok(shown(&data, head));
             }
             data = store.get()?.data;
         }
@@ -358,6 +464,118 @@ mod tests {
         };
         assert_eq!(read().as_deref(), Some("7"));
         assert_eq!(read().as_deref(), Some("8"));
+    }
+
+    /// A store whose conversations all have the token `row`, and a
+    /// transcript for each briefing named.
+    fn one_token(home: &Path, ids: &[&str], links: Value, briefings: &[(&str, &str)]) -> Core {
+        let project = home.join("project");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_owned());
+        let folder = crate::claude_records::directory_for(&home.join(".claude"), &project);
+        fs::create_dir_all(&folder).unwrap();
+        for (id, from) in briefings {
+            fs::write(
+                folder.join(format!("{id}.jsonl")),
+                json!({"type":"user","message":{"content":briefing(from)}}).to_string(),
+            )
+            .unwrap();
+        }
+        let mut tokens = json!({});
+        for id in ids {
+            tokens[id] = json!({"token":"row","project":project});
+        }
+        let mut mine = json!({});
+        mine[project.to_str().unwrap()] = json!(ids);
+        core.session_store_hand_over(
+            serde_json::from_value(json!({"mine":mine,"tokens":tokens,"continuations":links}))
+                .unwrap(),
+        )
+        .unwrap();
+        core
+    }
+
+    fn from_of(core: &Core, id: &str) -> Option<String> {
+        let data = core.session_store_get().unwrap().data;
+        data.continuations.get(id)?.from.clone()
+    }
+
+    #[test]
+    fn a_wrong_or_missing_link_is_put_right_though_nobody_opens_the_session() {
+        for (wrong, briefing) in [
+            (json!({"from":"a","took":"a"}), "b"),
+            // As a window's own records were brought in.
+            (json!({"from":"a"}), "b"),
+        ] {
+            let home = Scratch::new("repair-unopened");
+            let links = json!({"b":{"from":"a","took":"a"},"c":wrong});
+            let core = one_token(&home, &["a", "b", "c"], links, &[("c", briefing)]);
+            while core.repair_rows().unwrap() > 0 {}
+            assert_eq!(from_of(&core, "c").as_deref(), Some("b"));
+            assert_eq!(from_of(&core, "b").as_deref(), Some("a"));
+        }
+        let home = Scratch::new("repair-missing");
+        let core = one_token(&home, &["a", "b"], json!({}), &[("b", "a")]);
+        while core.repair_rows().unwrap() > 0 {}
+        assert_eq!(from_of(&core, "b").as_deref(), Some("a"));
+        assert_eq!(from_of(&core, "a"), None);
+    }
+
+    #[test]
+    fn what_no_briefing_proves_is_left_as_it_is_and_read_once() {
+        let home = Scratch::new("repair-unproved");
+        let links = json!({
+            "b":{"from":"a","took":"a"},
+            "c":{"from":"a","took":"a"},
+            "left":{"took":"a"},
+            "hand":{"from":"a","back":"b","took":"b"}
+        });
+        let ids = ["a", "b", "c", "left", "hand", "fork"];
+        // The one named is of no session here, as in a pasted briefing.
+        let core = one_token(
+            &home,
+            &ids,
+            links,
+            &[("c", "elsewhere"), ("left", "c"), ("fork", "b")],
+        );
+        core.session_store()
+            .unwrap()
+            .update(
+                &serde_json::from_value(json!({
+                    "op":"fork","id":"fork","from":"c","at":1
+                }))
+                .unwrap(),
+                None,
+            )
+            .unwrap();
+        let before = core.session_store_get().unwrap().data;
+        assert!(core.repair_rows().unwrap() > 0);
+        assert_eq!(core.repair_rows().unwrap(), 0);
+        assert_eq!(core.session_store_get().unwrap().data, before);
+    }
+
+    #[test]
+    fn a_pass_reads_a_few_conversations_and_none_of_a_row_in_order() {
+        let home = Scratch::new("repair-few");
+        let ids: Vec<_> = (0..20).map(|i| format!("c{i:02}")).collect();
+        let ids: Vec<_> = ids.iter().map(String::as_str).collect();
+        let core = one_token(&home, &ids, json!({}), &[("c19", "c18")]);
+        assert_eq!(core.repair_rows().unwrap(), CHECKS);
+        // The newest come first.
+        assert_eq!(from_of(&core, "c19").as_deref(), Some("c18"));
+        let home = Scratch::new("repair-in-order");
+        let links = json!({"b":{"from":"a","took":"a"},"c":{"from":"b","took":"b"}});
+        let core = one_token(&home, &["a", "b", "c"], links, &[]);
+        assert_eq!(core.repair_rows().unwrap(), 0);
+    }
+
+    #[test]
+    fn the_thread_reads_every_conversation_of_the_session_where_no_link_says_so() {
+        let home = Scratch::new("repair-thread");
+        let links = json!({"b":{"from":"a","took":"a"}});
+        let core = one_token(&home, &["a", "b", "c"], links, &[]);
+        let project = home.join("project");
+        let read = core.history_lineage("claude-code", &project, None, "c", None);
+        assert_eq!(read.unwrap(), ["a", "b", "c"]);
     }
 
     #[test]

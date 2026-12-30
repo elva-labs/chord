@@ -179,6 +179,7 @@ pub struct Core {
     pub(crate) presentations: crate::presentations::Transfers,
     pub(crate) pictures: crate::history_picture::Transfers,
     pub(crate) history_checks: crate::history_repair::Progress,
+    pub(crate) repaired: crate::history_repair::Repaired,
     registry: adapter::SharedRegistry,
     desired_harnesses: adapter::SharedRegistry,
     saved_harnesses: Mutex<HashMap<String, (String, Arc<adapter::Registry>)>>,
@@ -824,6 +825,7 @@ impl Core {
             presentations: Default::default(),
             pictures: Default::default(),
             history_checks: Default::default(),
+            repaired: Default::default(),
             daemon,
             project_reports: Mutex::default(),
             phone_starts: Default::default(),
@@ -5715,6 +5717,7 @@ impl Core {
     fn held_rows(&self) -> Vec<crate::sessions_held::HeldRow> {
         match self.sessions_held.told_by_window() {
             Some(mut rows) => {
+                crate::sessions_held::one_each(&mut rows);
                 self.include_phone_projects(&mut rows);
                 rows
             }
@@ -8206,6 +8209,7 @@ pub(crate) mod tests {
             presentations: Default::default(),
             pictures: Default::default(),
             history_checks: Default::default(),
+            repaired: Default::default(),
             desired_harnesses: adapter::SharedRegistry::new((*registry.snapshot()).clone()),
             authors: crate::message_authors::Authors::new(Some(home)),
             registry,

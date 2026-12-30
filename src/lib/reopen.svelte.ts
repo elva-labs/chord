@@ -32,6 +32,7 @@ import {
   keptGoesOn,
   knownActive,
   midTurn,
+  movedForward,
   reopened,
   restoredOnScreen,
   sessions,
@@ -40,6 +41,7 @@ import {
   takingUpPty,
   unprompted,
   wake,
+  type HistoryEntry,
   type Session,
 } from "$lib/sessions.svelte";
 import { takeUp as takeUpShell, takingUpShell, terminals } from "$lib/terminals.svelte";
@@ -1011,14 +1013,10 @@ export function reopen(
     void arrived.then(settle, settle);
   }
 
-  const moveOn = ({ key, from, entry }: { key: string; from: string; entry: { id: string; agent: HarnessId; account: string | null } }) => {
+  const moveOn = ({ key, from, entry }: { key: string; from: string; entry: HistoryEntry }) => {
     const row = byKey(key);
     if (stopped || row === null || row.id !== from || row.status !== "dormant" || sessions.all.some((one) => one.id === entry.id)) return;
-    keptGoesOn(from, entry.id);
-    earlierIdChanged(key, from, entry.id);
-    row.id = row.resumedFrom = entry.id;
-    row.agent = entry.agent;
-    row.account = entry.account;
+    movedForward(row, entry);
     if (active === from) active = entry.id;
     broughtForward(key, from, entry.id);
   };

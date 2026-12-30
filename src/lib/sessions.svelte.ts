@@ -3626,6 +3626,20 @@ export function keptGoesOn(from: string, to: string) {
   }
 }
 
+/** Moves a row at rest to the conversation its session went on to. */
+export function movedForward(session: Session, to: HistoryEntry) {
+  if (session.id !== null) keptGoesOn(session.id, to.id);
+  earlierIdChanged(session.key, session.id, to.id);
+  session.id = session.resumedFrom = to.id;
+  session.agent = to.agent;
+  session.account = to.account;
+  const kept = keptName(to.id);
+  if (kept === null) return;
+  session.title = kept.name;
+  session.ownTitle = kept.own;
+  session.placeholder = kept.placeholder && !kept.own;
+}
+
 /** Marks restored from storage, until current core evidence settles them. */
 const restoredWaiting = new Map<string, { turn: number; at: number; version: number; manual: boolean }>();
 const waitingVersions = new Map<string, number>();

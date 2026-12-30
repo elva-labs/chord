@@ -157,12 +157,34 @@ interface Rows {
 const rowsByHost = new Map<string | null, Rows>();
 const joinedByHost = new Map<string | null, { epoch: number; rows: Map<string, Joined> }>();
 
+/** The conversations known to be of a session another one started, with
+    those before and after them by their links. */
+function startsIn(data: SessionStoreData): Set<string> {
+  const starts = new Set([...(data.usageStarters ?? []), ...Object.keys(data.desktop?.starters ?? {})]);
+  const beside = new Map<string, string[]>();
+  for (const [id, link] of Object.entries(data.continuations ?? {}))
+    for (const earlier of [link?.from, link?.back]) if (typeof earlier === "string") {
+      beside.set(id, [...(beside.get(id) ?? []), earlier]);
+      beside.set(earlier, [...(beside.get(earlier) ?? []), id]);
+    }
+  const pending = [...starts];
+  while (pending.length > 0)
+    for (const id of beside.get(pending.pop()!) ?? []) if (!starts.has(id)) {
+      starts.add(id);
+      pending.push(id);
+    }
+  return starts;
+}
+
 function takeRows(host: string | null, data: SessionStoreData) {
   const unsure = new Set(data.quarantined ?? []);
+  // The list leaves a started session out, so none of the user's own is
+  // joined with one: no row would lead to it.
+  const starts = startsIn(data);
   const all = new Map<string, string[]>();
   for (const [id, { token, project }] of Object.entries(data.tokens)) {
     if (unsure.has(id)) continue;
-    const key = `${project}\n${token}`;
+    const key = `${project}\n${token}${starts.has(id) ? "\nstarted" : ""}`;
     const ids = all.get(key);
     if (ids === undefined) all.set(key, [id]);
     else ids.push(id);
@@ -177,7 +199,12 @@ function takeRows(host: string | null, data: SessionStoreData) {
     ids.forEach((id, at) => { if (groupOf.has(id)) place.set(id, at); });
   const detached = data.desktop?.detached ?? {};
   const forks = new Set(Object.keys(data.forks ?? {}).filter((id) => groupOf.has(id)));
-  const said = JSON.stringify([[...groups], [...place], [...groupOf.keys()].filter((id) => detached[id] !== undefined), [...forks]]);
+  const said = [
+    ...[...groups].map(([key, ids]) => `${key}\t${ids.map((id) => `${id} ${place.get(id) ?? ""}`).join("\t")}`),
+    ...[...groupOf.keys()].filter((id) => detached[id] !== undefined).map((id) => `${id} ${detached[id]}`),
+    "",
+    ...forks,
+  ].join("\n");
   if (rowsByHost.get(host)?.said === said) return;
   rowsByHost.set(host, { groups, groupOf, place, detached, tokens: data.tokens, forks, said });
   graphEpoch.value++;
