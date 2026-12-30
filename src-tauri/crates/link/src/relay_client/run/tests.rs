@@ -152,6 +152,22 @@ fn a_stalled_queue_expires_but_a_slow_upload_keeps_its_broker_deadline() {
 }
 
 #[test]
+fn the_first_return_starts_the_short_wait_for_a_link_failure_ping() {
+    use super::{Duration, Instant, Probe, ProbeWait};
+    let now = Instant::now();
+    let mut probe = Probe::new(5, Some(91), now);
+    probe.wait = ProbeWait::LinkLost;
+    assert_eq!(probe.deadline(false), Some(now + Duration::from_secs(900)));
+    assert_eq!(probe.deadline(true), probe.deadline(false));
+    probe.submitted(5, now);
+    let back = now + Duration::from_secs(50);
+    probe.returned(back);
+    probe.submitted(5, back + Duration::from_secs(1));
+    probe.returned(back + Duration::from_secs(2));
+    assert_eq!(probe.deadline(true), Some(back + Duration::from_secs(10)));
+}
+
+#[test]
 fn a_takeover_restarts_only_the_queue_timer() {
     use super::{Instant, Probe, ProbeReason, PROBE_WAIT};
     let now = Instant::now();

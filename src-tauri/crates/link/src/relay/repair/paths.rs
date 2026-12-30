@@ -15,8 +15,9 @@ use crate::relay::session::{End, Received, Session};
 const CUT: Duration = Duration::from_secs(1);
 const STALL: Duration = Duration::from_secs(2);
 const IDLE: Duration = Duration::from_secs(15);
-// Allow one relay connection timeout for a lost link and a slow takeover.
-pub(crate) const RECOVERY: Duration = Duration::from_secs(30);
+const HOST_WAIT: Duration = Duration::from_secs(30);
+pub(crate) const QUIET: Duration = Duration::from_secs(15 * 60);
+pub const PROBE_WAIT: Duration = Duration::from_secs(10);
 const LINK_FRAMES: usize = 128;
 const WAITING_BYTES: usize = 16 << 20;
 const LINK_BYTES: usize = 1 << 20;
@@ -99,6 +100,8 @@ pub struct Paths {
     failed: bool,
     ping: u64,
     uncertain: Option<Instant>,
+    waiting_for_return: bool,
+    renewing: bool,
     closing: Option<Instant>,
     close: Option<(Vec<Vec<u8>>, bool)>,
     stopped: Option<Stop>,
@@ -124,6 +127,8 @@ impl Paths {
             failed: false,
             ping: 0,
             uncertain: None,
+            waiting_for_return: false,
+            renewing: false,
             closing: None,
             close: None,
             stopped: None,
@@ -217,11 +222,13 @@ impl Paths {
 
     fn limit(&self) -> Option<Instant> {
         if self.host() {
-            // Keep the relay clock's origin. Neither replay nor renewal
-            // buys another interval or replenishes the publication budget.
+            // The old relay may go silent while the host gets credentials.
+            // Keep a bound even if that read never finishes.
             self.session.unanswered_deadline().map(|due| {
-                if self.had_link {
-                    due - SILENCE + RECOVERY
+                if self.renewing {
+                    due - SILENCE + QUIET
+                } else if self.had_link {
+                    due - SILENCE + HOST_WAIT
                 } else {
                     due
                 }
@@ -484,6 +491,12 @@ impl Paths {
     fn fail(&mut self) {
         let Some(link) = self.link.take() else { return };
         self.failed = true;
+        if !self.host() && !self.waiting_for_return {
+            self.waiting_for_return = true;
+            if let Some(at) = &mut self.uncertain {
+                *at += QUIET - PROBE_WAIT;
+            }
+        }
         self.changed();
         if link.sending() {
             self.restart_replay();
@@ -512,7 +525,24 @@ impl Paths {
         self.session.id()
     }
 
-    /// Renewal only moves the cursor. The next handoff checks all deadlines.
+    /// Only the first return can shorten a pending wait for confirmation.
+    pub(crate) fn returned(&mut self, now: Instant) {
+        self.waiting_for_return = false;
+        if let Some(at) = &mut self.uncertain {
+            *at = (*at).min(now + PROBE_WAIT);
+        }
+    }
+
+    pub fn set_renewing(&mut self, renewing: bool) {
+        self.renewing = renewing;
+    }
+
+    /// Only a new local host connection grants a fresh replay window.
+    pub fn reconnect(&mut self, now: Instant) {
+        self.session.reconnect(now);
+    }
+
+    /// Rewinding the cursor alone changes no deadlines or budgets.
     pub(in crate::relay) fn renew(&mut self, to: Option<Id>) {
         if !self.had_link || to.is_some_and(|peer| peer != self.peer()) {
             return;
@@ -722,7 +752,12 @@ impl Paths {
             Next::Check => {
                 let (kind, n) = r.check_due(now)?;
                 if r.checks == 3 && self.had_link && !self.host() {
-                    self.uncertain.get_or_insert(now + RECOVERY);
+                    let wait = if self.waiting_for_return {
+                        QUIET
+                    } else {
+                        PROBE_WAIT
+                    };
+                    self.uncertain.get_or_insert(now + wait);
                 }
                 self.control(kind, n)
             }

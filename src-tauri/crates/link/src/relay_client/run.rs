@@ -24,7 +24,7 @@ use crate::relay::direct::driver::{Change, Driver};
 use crate::relay::mqtt::{Carrier, ConnectError, Connection, Ending, Heard as Got};
 use crate::relay::owner::Owner;
 use crate::relay::pace::{Side, Turns};
-use crate::relay::paths::{Path, Stop, RECOVERY};
+use crate::relay::paths::{Path, Stop, QUIET};
 use crate::relay::records::{Incoming, Outgoing};
 use crate::relay::resend::{Sent, RESEND_WINDOW};
 use crate::relay::session::{handshake_frame, refusal_frame, End, Opening, Received, SeenOpens};
@@ -63,8 +63,7 @@ const REREAD_SOONEST: Duration = Duration::from_secs(1);
 /// How long a connection may take to come up.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Ordinary stall in the send queue or wait for proof after submission.
-pub const PROBE_WAIT: Duration = Duration::from_secs(10);
+pub use crate::relay::paths::PROBE_WAIT;
 
 /// A finite discovery burst, shared by hosting and non-hosting clients.
 struct Discovery {
@@ -257,7 +256,7 @@ pub(super) fn start<H: Hosts>(
                 sessions: HashMap::new(),
                 direct: None,
                 drivers: Default::default(),
-                quiet_interval: Duration::from_secs(15 * 60),
+                quiet_interval: QUIET,
                 seen: SeenOpens::default(),
                 checks: Checks::new(records),
                 pace: Turns::default(),
@@ -436,6 +435,15 @@ impl Held {
         false
     }
 
+    fn returned(&mut self, now: Instant) {
+        if let Some(probe) = &mut self.probed {
+            probe.returned(now);
+        }
+        if let Some(paths) = self.session.paths() {
+            paths.returned(now);
+        }
+    }
+
     fn quiet_probe(&self, interval: Duration) -> Option<Instant> {
         (self.probed.is_none() && self.session.session().repairing())
             .then_some(self.last_data + interval)
@@ -447,6 +455,7 @@ enum ProbeReason {
     Screen,
     Liveness,
     Renewal,
+    ForegroundRenewal,
     Foreground,
 }
 
@@ -456,8 +465,10 @@ impl ProbeReason {
             (Self::Screen, _) => false,
             (_, None) => true,
             (Self::Liveness, Some(_)) => false,
-            (Self::Foreground, Some(probe)) if probe.reply.is_none() => true,
-            (Self::Foreground | Self::Renewal, Some(probe)) => {
+            (Self::Foreground | Self::ForegroundRenewal, Some(probe)) if probe.reply.is_none() => {
+                true
+            }
+            (Self::Foreground | Self::ForegroundRenewal | Self::Renewal, Some(probe)) => {
                 // A broker check or takeover can block the queue. Once the ping
                 // has left, another return cannot extend its answer deadline.
                 probe.restart_queue_wait(now);
@@ -467,12 +478,19 @@ impl ProbeReason {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProbeWait {
+    Ordinary,
+    LinkLost,
+    Returned,
+}
+
 /// A queued ping is identified by its own session's final data counter.
 struct Probe {
     queued: Option<u64>,
     reply: Option<u64>,
     since: Instant,
-    wait: Duration,
+    wait: ProbeWait,
 }
 
 impl Probe {
@@ -481,13 +499,24 @@ impl Probe {
             queued: Some(counter),
             reply,
             since: now,
-            wait: PROBE_WAIT,
+            wait: ProbeWait::Ordinary,
         }
     }
 
-    // The broker check has its own deadline while it blocks publication.
+    // A broker check has its own deadline. A lost link can also leave
+    // the ping queued on an ended socket during credential preparation.
     fn deadline(&self, blocked: bool) -> Option<Instant> {
-        (self.queued.is_none() || !blocked).then_some(self.since + self.wait)
+        if self.wait == ProbeWait::LinkLost {
+            return Some(self.since + QUIET);
+        }
+        (self.queued.is_none() || !blocked).then_some(self.since + PROBE_WAIT)
+    }
+
+    fn returned(&mut self, now: Instant) {
+        if self.wait == ProbeWait::LinkLost {
+            self.since = now;
+        }
+        self.wait = ProbeWait::Returned;
     }
 
     fn restart_queue_wait(&mut self, now: Instant) {
@@ -1321,6 +1350,11 @@ impl<H: Hosts> Running<H> {
             let Some(held) = self.sessions.get_mut(&id) else {
                 continue;
             };
+            // The new connection can announce itself before the link reports EOF.
+            let returned = held
+                .probed
+                .as_ref()
+                .is_some_and(|p| p.wait == ProbeWait::Returned);
             if ProbeReason::Foreground.needs_ping(held.probed.as_mut(), now) {
                 #[cfg(any(test, feature = "test-support"))]
                 if let Some(driver) = &self.direct {
@@ -1328,10 +1362,12 @@ impl<H: Hosts> Running<H> {
                 }
                 self.probe_session(id, true, now);
             }
-            // A foreground ping may already be in flight. Keep its original
-            // submission time even across repeated failures and takeovers.
-            if let Some(probe) = self.sessions.get_mut(&id).and_then(|h| h.probed.as_mut()) {
-                probe.wait = RECOVERY;
+            if let Some(held) = self.sessions.get_mut(&id) {
+                if returned {
+                    held.returned(now);
+                } else if let Some(probe) = &mut held.probed {
+                    probe.wait = ProbeWait::LinkLost;
+                }
             }
         }
     }
@@ -1712,11 +1748,22 @@ impl<H: Hosts> Running<H> {
             let Some(held) = self.sessions.get_mut(&id) else {
                 continue;
             };
-            let foreground = matches!(reason, ProbeReason::Foreground);
+            let foreground = matches!(
+                reason,
+                ProbeReason::Foreground | ProbeReason::ForegroundRenewal
+            );
             if reason.needs_ping(held.probed.as_mut(), now) {
                 self.probe_session(id, foreground, now);
             } else if let Some(line) = held.screen.clone() {
                 self.send(id, &line, now);
+            }
+            if matches!(
+                reason,
+                ProbeReason::Liveness | ProbeReason::Renewal | ProbeReason::ForegroundRenewal
+            ) {
+                if let Some(held) = self.sessions.get_mut(&id) {
+                    held.returned(now);
+                }
             }
         }
     }
@@ -2092,6 +2139,7 @@ impl<H: Hosts> Running<H> {
     /// The connection dropped: every session and every open with it.
     fn dropped(&mut self, why: &str) {
         self.preparing = None;
+        self.host.set_renewing(false);
         self.read_generation += 1;
         self.reading = false;
         self.read_again = None;
@@ -2595,6 +2643,7 @@ impl<H: Hosts> Running<H> {
                 }
             } else {
                 self.preparing = Some(reason);
+                self.host.set_renewing(true);
                 self.prepare(false);
             }
             return false;
@@ -2672,6 +2721,7 @@ impl<H: Hosts> Running<H> {
             }
         };
         self.preparing = None;
+        self.host.set_renewing(false);
         if let Some(ending) = self.up.as_ref()?.ended.as_ref().filter(|_| result.is_err()) {
             if *ending == Ending::NotAuthorized {
                 self.lookup.refused();
@@ -2729,7 +2779,7 @@ impl<H: Hosts> Running<H> {
                 self.probe(
                     None,
                     if foreground {
-                        ProbeReason::Foreground
+                        ProbeReason::ForegroundRenewal
                     } else {
                         ProbeReason::Renewal
                     },

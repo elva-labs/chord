@@ -406,7 +406,7 @@ fn idle_ping_and_blocked_write_have_independent_deadlines() {
 }
 
 #[test]
-fn phone_waits_thirty_seconds_after_three_submitted_checks() {
+fn a_failed_link_allows_the_quiet_interval_after_three_submitted_checks() {
     seeded(|r| {
         let now = r.join();
         send(&mut r.phone, 1, now);
@@ -420,15 +420,63 @@ fn phone_waits_thirty_seconds_after_three_submitted_checks() {
             let _check = relay(&mut r.phone, later + i * S);
         }
         r.phone.renew(None);
-        assert_eq!(r.phone.limit(), Some(later + 32 * S));
+        assert_eq!(r.phone.limit(), Some(later + 902 * S));
         send(&mut r.host, 1, later + 3 * S);
         let f = link(&mut r.host, later + 3 * S);
         assert_eq!(deliver(&mut r.phone, Direct, &f, later + 3 * S), [1]);
         assert_eq!(
-            r.phone.poll(later + 32 * S, later + 32 * S),
+            r.phone.poll(later + 902 * S, later + 902 * S),
             Err(Stop::Silent)
         );
     });
+}
+
+#[test]
+fn the_first_return_shortens_the_wait_for_a_missing_receipt() {
+    let mut r = Run::new(1167);
+    let now = r.join();
+    send(&mut r.phone, 1, now);
+    let _lost = link(&mut r.phone, now);
+    r.phone.failed(now).unwrap();
+    let _receipt = relay(&mut r.phone, now);
+    let _copy = relay(&mut r.phone, now);
+    for i in 1..=3 {
+        let _check = relay(&mut r.phone, now + i * S);
+    }
+    let back = now + 50 * S;
+    r.phone.poll(back, back).unwrap();
+    r.phone.returned(back);
+    r.phone.returned(back + 5 * S);
+    let due = back + 10 * S;
+    assert_eq!(r.phone.limit(), Some(due));
+    assert_eq!(r.phone.poll(due, due), Err(Stop::Silent));
+}
+
+#[test]
+fn only_the_hosts_own_successful_takeover_restarts_its_silence_clock() {
+    for success in [false, true] {
+        let mut r = Run::new(1167);
+        let now = r.join();
+        send(&mut r.host, 1, now);
+        let first = link(&mut r.host, now);
+        r.host.failed(now).unwrap();
+        r.host.set_renewing(true);
+        let back = now + 50 * S;
+        r.host.poll(back, back).unwrap();
+        r.host.set_renewing(false);
+        if !success {
+            assert_eq!(r.host.poll(back, back), Err(Stop::Silent));
+            continue;
+        }
+        r.host.reconnect(back);
+        r.host.renew(None);
+        assert_eq!(r.host.limit(), Some(back + 30 * S));
+        let _receipt = relay(&mut r.host, back);
+        assert_eq!(relay(&mut r.host, back), first);
+        assert_eq!(deliver(&mut r.phone, Relay, &first, back), [1]);
+        r.host.renew(Some(r.host.peer()));
+        assert_eq!(r.host.limit(), Some(back + 30 * S));
+    }
 }
 
 #[test]
@@ -717,7 +765,7 @@ fn an_advancing_receipt_clears_phone_uncertainty_even_after_only_the_host_joined
         let _batched_receipt = relay(&mut r.phone, now + ACK_DELAY);
         let _check = relay(&mut r.phone, now + S);
         let _check = relay(&mut r.phone, now + 2 * S);
-        let due = now + 32 * S;
+        let due = now + 902 * S;
         assert_eq!(r.phone.limit(), Some(due));
         let ack = r.host.control(ACK, 2);
         deliver(&mut r.phone, Relay, &ack, due);

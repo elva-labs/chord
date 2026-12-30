@@ -398,6 +398,75 @@ fn outlives(link: bool, event: impl Fn(&RelayClient)) {
 }
 
 #[test]
+fn removal_cuts_a_linked_session_before_renewal_can_finish() {
+    for mac in [false, true] {
+        let pair = devices(true);
+        let world = &pair.world;
+        let (connection, _) = world.open();
+        pair.linked();
+        let hold = world.opening_account.token_gate.hold();
+        world.opening.network_changed();
+        until("renewal awaiting credentials", || {
+            world.opening_account.token_gate.entered()
+        });
+        end_old_socket(world);
+        if mac {
+            save_removal(world, &world.hosting_account, &world.here, world.there.id);
+            until("the host detached", || world.hosting.attached().is_empty());
+        } else {
+            save_removal(world, &world.opening_account, &world.there, world.here.id);
+            until("the phone let go", || !connection.is_alive());
+        }
+        drop(hold);
+    }
+}
+
+#[test]
+fn an_idle_phone_outlives_a_long_renewal_with_its_old_socket_gone() {
+    let pair = devices(true);
+    let world = &pair.world;
+    let (connection, events) = world.open();
+    pair.linked();
+    let gate = &world.opening_account.token_gate;
+    let hold = gate.hold();
+    world.opening.network_changed();
+    until("renewal awaiting credentials", || gate.entered());
+    end_old_socket(world);
+    until("failure probe", || pair.phone.probes.load(SeqCst) == 1);
+    let (reply, count) = std::sync::mpsc::channel();
+    world
+        .opening
+        .tell(Event::DrainForTest(Duration::from_secs(50), reply));
+    assert_eq!(count.recv_timeout(PATIENCE).unwrap(), 1);
+    drop(hold);
+    pair.round(&connection, &events, 1);
+    connection.close();
+}
+
+#[test]
+fn a_successful_phone_renewal_starts_the_reply_clock_without_a_mac_announcement() {
+    let pair = devices(true);
+    let world = &pair.world;
+    let (connection, _) = world.open();
+    pair.linked();
+    world._broker.deafen(world.here.id);
+    let gate = &world.opening_account.token_gate;
+    let hold = gate.hold();
+    world.opening.network_changed();
+    until("renewal awaiting credentials", || gate.entered());
+    until("failure probe", || pair.phone.probes.load(SeqCst) == 1);
+    drop(hold);
+    let journal = world._scratch.path().join("there/remote/relay-events.log");
+    until("the phone renewed", || {
+        std::fs::read_to_string(&journal).is_ok_and(|log| log.contains("renewed"))
+    });
+    let (reply, count) = std::sync::mpsc::channel();
+    world.opening.tell(Event::DrainForTest(PROBE_WAIT, reply));
+    assert_eq!(count.recv_timeout(PATIENCE).unwrap(), 0);
+    until("the unanswered session ended", || !connection.is_alive());
+}
+
+#[test]
 fn a_linked_session_outlives_a_slow_renewal_at_either_end() {
     use crate::events::Sink;
     for mac in [true, false] {
@@ -439,9 +508,12 @@ fn a_linked_session_outlives_a_slow_renewal_at_either_end() {
         if !mac {
             end_old_socket(world);
         }
-        for runner in [&world.opening, &world.hosting] {
+        // The Mac has output outstanding. Only its own pending renewal
+        // can defer its silence clock.
+        for runner in [&world.hosting, &world.opening] {
             let (reply, count) = std::sync::mpsc::channel();
-            runner.tell(Event::DrainForTest(Duration::from_secs(25), reply));
+            let gap = if mac { 50 } else { 25 };
+            runner.tell(Event::DrainForTest(Duration::from_secs(gap), reply));
             assert_eq!(count.recv_timeout(PATIENCE).unwrap(), 1);
         }
         drop(hold);

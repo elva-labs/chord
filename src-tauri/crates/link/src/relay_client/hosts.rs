@@ -106,6 +106,8 @@ pub trait Hosts: Send + 'static {
     fn deadline(&mut self, now: Instant) -> Option<Instant>;
     /// The size of the frame waiting to be published next.
     fn waiting(&self, now: Instant) -> Option<usize>;
+    /// Credential preparation may outlast the old relay connection.
+    fn set_renewing(&mut self, _renewing: bool) {}
     /// The connection dropped. A failed retry does not start a new outage.
     fn disconnected(&mut self, _now: Instant) {}
     /// Takes the frame waiting to be published next, published at `now`,

@@ -188,7 +188,17 @@ fn lost_process(kill_phone: bool) {
         "the survivor's data or foreground probe reached the broker",
         || survivor.data().len() > before.len(),
     );
-    survivor.ask("expire");
+    if kill_phone {
+        survivor.ask("expire 30");
+    } else {
+        survivor.ask("alive 50");
+        let probe = survivor.data();
+        let _restarted = Endpoint::start(&broker, MAC, true);
+        until("the ping replayed after the Mac returned", || {
+            survivor.data().len() > probe.len()
+        });
+        survivor.ask("expire 10");
+    }
 }
 
 #[test]
@@ -374,14 +384,17 @@ fn child(port: u16, host: bool, direct: bool) {
                     && net.workers.load(SeqCst) == 0
                     && !net.linked.load(SeqCst)
             }),
-            "expire" => {
+            "alive" | "expire" => {
                 if !host {
                     assert_eq!(net.probes.load(SeqCst), 1);
                 }
                 let (reply, count) = mpsc::channel();
-                client.tell(Event::DrainForTest(Duration::from_secs(30), reply));
-                assert_eq!(count.recv_timeout(PATIENCE).unwrap(), 0);
-                if host {
+                client.tell(Event::DrainForTest(Duration::from_secs(n as u64), reply));
+                let alive = action == "alive";
+                assert_eq!(count.recv_timeout(PATIENCE).unwrap(), usize::from(alive));
+                if alive {
+                    assert!(connection.is_alive());
+                } else if host {
                     assert!(client.attached().is_empty());
                 } else {
                     ended.recv_timeout(PATIENCE).unwrap();
