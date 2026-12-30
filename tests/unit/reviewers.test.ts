@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { Core, ReviewerRoute, ReviewerStatus } from "$lib/core";
 import { accountChange, hostedAccounts, checkOutage, restoreOutage, current, modelPin, reviewerOutages, Reviewers } from "$lib/reviewers.svelte";
+import { heardState } from "$lib/reconnect.svelte";
 
 const route: ReviewerRoute = {
   route: "service:lab", name: "Lab", account: null, models: ["small"], binding: "version",
@@ -157,7 +158,6 @@ it("a cached check cannot discard the outage in a full read", async () => {
 });
 
 it("disconnecting forgets the settled outage read for that machine", async () => {
-  const { heardState } = await import("$lib/reconnect.svelte");
   const reviewerStatus = vi.fn().mockResolvedValueOnce(outage).mockResolvedValue(status);
   window.__CHORD_CORE__ = { reviewerStatus } as unknown as Core;
   const host = "chord://build-box";
