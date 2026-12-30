@@ -1017,13 +1017,15 @@ impl SessionData {
                 self.reads_only.insert(id.clone(), *on);
                 true
             }
-            Change::RemoveTokens { ids, .. } => {
+            Change::RemoveTokens { ids, expired } => {
                 let mut changed = false;
                 for id in ids {
+                    // Only an expired conversation is gone. The row of
+                    // another may be on its way back after a restart.
+                    changed |= *expired && self.run_modes.remove(id).is_some();
                     let removed = self.tokens.remove(id).is_some();
                     let lifted = self.quarantined.remove(id);
                     if removed || lifted {
-                        self.run_modes.remove(id);
                         self.bump_token_version(id);
                         changed = true;
                     }
@@ -3684,7 +3686,7 @@ mod tests {
     }
 
     #[test]
-    fn removing_a_token_forgets_only_its_conversations_run_mode() {
+    fn a_run_mode_is_forgotten_only_with_an_expired_conversation() {
         let mut data = SessionData::default();
         for id in ["a", "b"] {
             data.apply(&bind(id, "shared", None, false));
@@ -3694,11 +3696,14 @@ mod tests {
                 mode: Some("plan".into()),
             });
         }
-        assert!(data.apply(&Change::RemoveTokens {
+        let remove = |expired| Change::RemoveTokens {
             ids: vec!["a".into()],
-            expired: true
-        }));
+            expired,
+        };
+        assert!(data.apply(&remove(false)));
         assert!(!data.tokens.contains_key("a"));
+        assert_eq!(data.run_modes["a"].mode, "plan");
+        assert!(data.apply(&remove(true)));
         assert!(!data.run_modes.contains_key("a"));
         assert_eq!(data.run_modes["b"].mode, "plan");
     }
