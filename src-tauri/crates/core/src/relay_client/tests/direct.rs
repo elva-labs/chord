@@ -2,14 +2,14 @@ use super::*;
 use chord_link::relay::direct::driver::TestNetwork;
 use std::sync::atomic::Ordering::SeqCst;
 
-struct Pair {
-    world: Desktops,
-    mac: TestNetwork,
-    phone: TestNetwork,
+pub(super) struct Pair {
+    pub(super) world: Desktops,
+    pub(super) mac: TestNetwork,
+    pub(super) phone: TestNetwork,
 }
 
 impl Pair {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let world = desktops();
         world.host();
         let phone = TestNetwork::default();
@@ -25,7 +25,7 @@ impl Pair {
         Self { world, mac, phone }
     }
 
-    fn linked(&self) {
+    pub(super) fn linked(&self) {
         until("both senders joined", || {
             self.phone.linked.load(SeqCst) && self.mac.linked.load(SeqCst)
         });
@@ -35,7 +35,7 @@ impl Pair {
         }
     }
 
-    fn empty(&self) {
+    pub(super) fn empty(&self) {
         until("each endpoint released its sockets and worker", || {
             [&self.mac, &self.phone].iter().all(|n| {
                 !n.linked.load(SeqCst) && n.sockets.load(SeqCst) == 0 && n.workers.load(SeqCst) == 0
@@ -43,7 +43,7 @@ impl Pair {
         });
     }
 
-    fn round(&self, connection: &Connection, events: &Heard, n: usize) {
+    pub(super) fn round(&self, connection: &Connection, events: &Heard, n: usize) {
         use crate::events::Sink;
         let before = self.phone.submissions.load(SeqCst);
         let direct = self.phone.linked.load(SeqCst);
@@ -68,7 +68,7 @@ impl Pair {
         }
     }
 
-    fn advance(&self) {
+    pub(super) fn advance(&self) {
         self.mac.advance.store(11, SeqCst);
         self.world.hosting.tell(Event::Direct);
         self.phone.advance.store(11, SeqCst);

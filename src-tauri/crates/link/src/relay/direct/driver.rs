@@ -23,6 +23,8 @@ use crate::relay::session::Received;
 mod testing;
 #[cfg(any(test, feature = "test-support"))]
 pub use testing::TestNetwork;
+#[cfg(test)]
+mod review;
 
 #[derive(Clone)]
 pub(crate) struct Access {
