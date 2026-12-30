@@ -509,10 +509,17 @@
       const width = entries.find((entry) => entry.target === scrolled)?.contentRect.width;
       if (width !== undefined && width !== across) {
         const first = across === 0;
+        const reflowed = entries.some((entry) => entry.target === column);
         across = width;
-        if (!first && !returning) remember();
+        // A change of font can have moved the rows at the old width
+        // already. Keep their place before taking the line, and finish
+        // both changes before another scroll can arrive.
+        if (!first && !returning) {
+          if (reflowed && windowed && !following()) keep();
+          remember();
+        }
         column.style.width = `${width}px`;
-        if (!first) return;
+        if (!reflowed) return;
       }
       const back = returning;
       returning = false;

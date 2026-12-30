@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { BUILD_AND_REVIEW, PROJECT, SETTINGS_FILE, WITH_WORKFLOW, installFakeCore, leaveRow, sessionRowOf, startNew, startWith, startIntegrated, startTerminal, openEarlier } from "./fake";
+import { BUILD_AND_REVIEW, PROJECT, SETTINGS_FILE, WITH_WORKFLOW, columnsAtRest, installFakeCore, leaveRow, sessionRowOf, startNew, startWith, startIntegrated, startTerminal, openEarlier } from "./fake";
 
 // An integrated session as the user meets it: the conversation the agent
 // pane draws in place of a terminal, driven by the fake core's scripted
@@ -4355,6 +4355,7 @@ test.describe("the conversation's width", () => {
     );
     await page.keyboard.press("ControlOrMeta+Shift+E");
     await expect(page.getByTestId("shell")).toHaveAttribute("data-mode", "editing");
+    await columnsAtRest(page);
     const at = await page.evaluate((agent) => {
       const pane = document.querySelector(agent)!.getBoundingClientRect();
       const thread = document.querySelector(`${agent} .thread`)!;
