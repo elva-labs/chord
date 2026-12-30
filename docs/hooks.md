@@ -210,7 +210,8 @@ The harness decides when to ask permission for this call.
 The entry lets some of the server's own tools run without asking, each by
 a line of its own, `tools.notify.approval_mode = "approve"`:
 
-- `notify`, which puts one line of text on the session's row;
+- `notify`, which puts one line of text on the session's row
+- `needs_user`, which a conversation uses to say what the agent needs to go on
 - `name`, which a session drawn as a conversation calls once to name its
   row, offered to such a session only (see
   [names](reference/sessions.md#names));
@@ -576,34 +577,49 @@ run its own commands itself.
 
 ![The agent types npm run dev into a new terminal; the user presses Enter and the server comes up under the panes.](tools-terminal.gif)
 
+In a conversation, `needs_user` takes one line in `text`. An agent calls it
+when the requested work depends on the user's answer, approval or action.
+Progress, completed work and offers of more help need no such call.
+
+The last `needs_user` call supplies the [question on the row](reference/sessions.md#what-a-row-says)
+when the turn finishes successfully. Answering a permission or question
+card clears earlier statements in that turn. A call made after the
+answer still counts. An interruption or failure discards the statement.
+A failed turn can still send its usual finished alert. A question mark
+in the answer has no effect. A [phone alert](reference/phone.md#phone-notifications)
+follows the settings for questions.
+
 `notify` leaves one line under the session's name in the sessions pane and
 marks the row as wanting attention, unless the user is already looking at
-that session: why the agent stopped, what it needs, what is done. The row
+that session. The line says what is done or why the agent stopped. The row
 has room for a few words on one line and cuts the rest off, which the agent
 is told. Looking at the session clears it. A line from an agent run by
 hand in the project's directory, which has the same tools but no row of
 its own, goes nowhere. What the agent is told follows where the user reads
 it, which Chord puts in the agent's environment for the tool server
-to read.
+to read. A `notify` call never sends a phone alert or changes a question
+left with `needs_user`.
 
-In a terminal the agent is told to call notify in every turn it hands back,
-just before its final message rather than after it. What an agent writes
-there before a tool call is folded into one line on screen, whatever the
+In a terminal, with or without hooks, the agent gets only `notify` for
+the row. A direct call to `needs_user` there leaves the same line and
+unread mark immediately. The reply explains that no question or phone
+alert was created.
+
+The agent is told to call `notify` once just before its final message.
+What an agent writes there before a tool call is folded into one line on screen, whatever the
 call is, and only the message after the last call of the turn shows in
 full; so the agent is told that its answer belongs in that message, written
 again there when a call had to follow it, and that a notify after the
 answer would fold the answer away. It cannot tell whether the user is
-watching, so it calls regardless, and never for progress. A turn that ends
-without the call leaves a line all the same: the stop hook brings the
-agent's last message, and the row takes its first line.
+watching, so it calls regardless, and never for progress. When a stop
+hook reports the agent's last message and the agent left no line, the
+row takes the first line of that message.
 
 A session drawn as a conversation is not asked to call notify. Chord sees each of its turns end, puts the first line of the turn's
 final message on the row and marks the row as wanting attention itself, so
 the agent is told to open that message with the line that matters, to write
-its answer whole there, after the work it reports, and to make no call
-after it or just before it. A call there would stand between its thinking
-and its answer, and an agent that has said its answer while thinking keeps
-only a closing line for the message. It is told that its thinking is never
+its answer whole there and to make no call after it. Only `needs_user`
+belongs just before the answer. It is told that its thinking is never
 shown, so whatever the user should read goes in a message's text, and that
 a note is made alongside a call made while working, never between its
 thinking and its answer. A notify it makes all the same puts its words on

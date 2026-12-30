@@ -497,6 +497,41 @@ describe("a machine that is back", () => {
     expect(awayNote("a")).toBeNull();
   });
 
+  it("allows a new alert after a phone reply while away, even for the same words", () => {
+    sessions.all = [row("a", { token: "one", needsUser: "East?", questionId: 7, questionTold: true, questionTurn: 2 })];
+    handles.a = `${HOST}#int-1`;
+    const reconnectWith = (id: number, line: string) => {
+      dropped();
+      heardState({
+        host: HOST, state: "connected", resumed: false, ended: [],
+        questions: { one: { id, line } },
+        sessions: { integrated: [], stopped: [] },
+      });
+    };
+    reconnectWith(7, "West?");
+    expect(sessions.all[0]).toMatchObject({ questionTold: true, questionTurn: 2 });
+    reconnectWith(8, "West?");
+    expect(sessions.all[0].questionTold).toBe(false);
+    expect(sessions.all[0].questionTurn).toBeDefined();
+    expect(sessions.all[0].questionTurn).not.toBe(2);
+    sessions.all[0].questionTold = true;
+    reconnectWith(9, "North?");
+    expect(sessions.all[0]).toMatchObject({ needsUser: "North?", questionTold: false });
+  });
+
+  it("takes the host's questions after a replay gap, including an answer while away", () => {
+    sessions.all = [row("a", { token: "one", needsUser: "East?" }), row("b", { token: "two" })];
+    handles.a = `${HOST}#int-1`;
+    handles.b = `${HOST}#int-2`;
+    dropped();
+    heardState({
+      host: HOST, state: "connected", resumed: false, ended: [],
+      questions: { two: { id: 8, line: "West?" } },
+      sessions: { integrated: [], stopped: [] },
+    });
+    expect(sessions.all.map(s => s.needsUser)).toEqual([undefined, "West?"]);
+  });
+
   it("keeps a requested stop distinct from an exit even after a replay gap", () => {
     sessions.all = [row("a"), row("b")];
     handles.a = `${HOST}#int-1`;

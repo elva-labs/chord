@@ -41,6 +41,8 @@ mod notes_0001_as_released;
 mod notes_0002_brief_history;
 mod notifications_0001_waits;
 mod notifications_0002_chat_tokens;
+mod notifications_0003_turn_question;
+mod notifications_0004_question_identity;
 pub static NOTIFICATIONS: Store = Store::new(
     "notifications",
     "notifications could not be read or written",
@@ -56,6 +58,18 @@ pub static NOTIFICATIONS: Store = Store::new(
             name: "chat tokens",
             breaking: false,
             run: notifications_0002_chat_tokens::run,
+        },
+        Migration {
+            number: 3,
+            name: "turn question",
+            breaking: false,
+            run: notifications_0003_turn_question::run,
+        },
+        Migration {
+            number: 4,
+            name: "question identity",
+            breaking: false,
+            run: notifications_0004_question_identity::run,
         },
     ],
 );

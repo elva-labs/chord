@@ -2,6 +2,7 @@
 command = "HOME/.chord/bin/chord-remote"
 args = ["mcp"]
 tools.notify.approval_mode = "approve"
+tools.needs_user.approval_mode = "approve"
 tools.name.approval_mode = "approve"
 tools.note.approval_mode = "approve"
 tools.notes.approval_mode = "approve"

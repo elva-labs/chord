@@ -5283,6 +5283,7 @@ function restWay(session: Session): RestWay {
 function restText(session: Session, rest: RestWay = restWay(session)): string {
   if (reviewTakeovers.has(session.token)) return `${namedAs(session)}: the gate manages continuation on a saved reviewer choice. See the gate for its state.`;
   const name = namedAs(session);
+  const question = session.asksStarter ? `asks you: ${quotedLine(session.asksStarter)}` : null;
   const last = lastLine(session);
   switch (rest.way) {
     case "ended": {
@@ -5309,11 +5310,11 @@ function restText(session: Session, rest: RestWay = restWay(session)): string {
     case "cut":
       return `Session ${name} stopped: the user interrupted its turn. ${last}`;
     case "background":
-      return `Session ${name} ended its turn with ${rest.running}. ${last}`;
+      return `Session ${name} ended its turn with ${rest.running}. ${question ? `It ${question}` : last}`;
     case "wakeUp":
-      return `Session ${name} ended its turn with ${WAKE_UP_WORDS}. ${last}`;
+      return `Session ${name} ended its turn with ${WAKE_UP_WORDS}. ${question ? `It ${question}` : last}`;
     case "done":
-      return `Session ${name} stopped working. ${last}`;
+      return question ? `Session ${name} ${question}` : `Session ${name} stopped working. ${last}`;
   }
 }
 

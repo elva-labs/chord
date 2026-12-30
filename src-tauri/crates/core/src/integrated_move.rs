@@ -208,6 +208,7 @@ pub(crate) fn replay(
         images,
         &[],
         None,
+        crate::integrated::Author::of(sender.as_ref()),
         sender,
         request,
         None,

@@ -91,8 +91,10 @@ The [account settings reference](reference/phone.md#account-settings)
 explains device names, appearance and signing out.
 
 When the account service offers notifications, open Settings › This phone
-› Notifications to choose which sessions can reach this phone. A request
-alert opens the session that asked, even inside a closed fold. When an
+› Notifications to choose which sessions can reach this phone. Questions
+include those the agent leaves at the end of a conversation turn. Open
+one and type your reply. The session stays under **Needs you** until you
+write, stop it or close it. A request alert opens the session that asked, even inside a closed fold. When an
 agent shows files and asks about them, the alert opens the files with
 the question underneath. A finished turn can open the same files with
 the agent’s closing words and a reply field. The

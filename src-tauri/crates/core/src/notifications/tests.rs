@@ -1136,9 +1136,9 @@ fn conduct_waits_are_permissions_in_the_callers_conversation_until_closed() {
 
 #[test]
 fn presentation_is_bound_at_the_wait_and_user_input_breaks_the_link() {
-    use crate::integrated::{MessageState, Outcome};
+    use crate::integrated::{CommandState, MessageState, Outcome};
     for mode in [
-        "ask", "message", "finish", "answered", "wide", "next", "conduct",
+        "ask", "message", "finish", "answered", "wide", "next", "conduct", "taken", "command",
     ] {
         let (home, host, _) = setup();
         host.start(
@@ -1168,6 +1168,9 @@ fn presentation_is_bound_at_the_wait_and_user_input_breaks_the_link() {
             });
             drain(&host, |_| Answer::Ok);
         }
+        if mode == "taken" {
+            emit(Event::message("more", MessageState::Queued, None));
+        }
         crate::presentations::present(
             &home,
             &crate::show::PresentRequest {
@@ -1178,13 +1181,20 @@ fn presentation_is_bound_at_the_wait_and_user_input_breaks_the_link() {
             },
         )
         .unwrap();
+        if mode == "taken" {
+            emit(Event::message("more", MessageState::Taken, None));
+        }
+        if mode == "command" {
+            emit(Event::command("c", CommandState::Queued, "ls"));
+            emit(Event::command("c", CommandState::Running, "ls"));
+        }
         if mode == "message" {
             emit(Event::message("more", MessageState::Queued, None));
         }
         if mode == "next" {
             emit(Event::TurnStarted { messages: vec![] });
         }
-        if matches!(mode, "finish" | "answered" | "wide") {
+        if matches!(mode, "finish" | "answered" | "wide" | "taken") {
             emit(Event::Text {
                 complete_reply: false,
                 may_offer_command: false,
@@ -1232,14 +1242,17 @@ fn presentation_is_bound_at_the_wait_and_user_input_breaks_the_link() {
             .unwrap();
             assert_eq!(
                 notice.presentation.is_some(),
-                matches!(mode, "ask" | "finish" | "answered" | "wide"),
+                matches!(
+                    mode,
+                    "ask" | "finish" | "answered" | "wide" | "taken" | "command"
+                ),
                 "{mode}"
             );
             if let Some(p) = notice.presentation {
                 assert_eq!(p["about"], "2 mockups");
                 assert_eq!(p["row"]["files"][0]["name"], "a.html");
                 assert_eq!(p["row"]["id"], p["id"]);
-                if matches!(mode, "finish" | "answered" | "wide") {
+                if matches!(mode, "finish" | "answered" | "wide" | "taken") {
                     if mode == "wide" {
                         let words = p["closing"].as_str().unwrap();
                         assert!(words.starts_with('…') && words.ends_with("Which?"));
@@ -1334,6 +1347,7 @@ fn team_approval_replaces_finished_and_only_notifies_once() {
             },
         )
         .unwrap();
+        crate::needs_user::say(&home, "lead", "Which region?").unwrap();
         host.integrated(
             "agent",
             &Event::TurnEnded {
@@ -1390,4 +1404,435 @@ impl Host {
             sent.get()
         }
     }
+}
+
+fn end_turn(outcome: crate::integrated::Outcome) -> Event {
+    Event::TurnEnded {
+        outcome,
+        error: None,
+        total_cost_usd: None,
+        duration_ms: None,
+        usage: None,
+        activity: None,
+    }
+}
+
+#[test]
+fn the_last_statement_is_a_single_turn_question_seen_without_an_answer() {
+    use crate::integrated::{MessageState, Outcome};
+    let (home, host, clock) = setup();
+    phones(&host, json!([{"on":true,"finished":false}]));
+    host.start(
+        "agent", "token", "/project", None, None, None, false, "codex",
+    );
+    let emit = |event| host.integrated("agent", &event).unwrap();
+    emit(Event::message("user", MessageState::Sent, None));
+    emit(Event::TurnStarted {
+        messages: vec!["user".into()],
+    });
+    crate::needs_user::say(&home, "token", "First?").unwrap();
+    crate::needs_user::say(&home, "token", "Which\n  region?").unwrap();
+    assert_eq!(count(&host), 0);
+    assert_eq!(
+        emit(end_turn(Outcome::Done)).unwrap().line.as_str(),
+        "Which region?"
+    );
+    assert_eq!(count(&host), 1);
+    drain(&host, |op| {
+        let body = open(&host, &create(op));
+        assert_eq!(body.kind, NotificationKind::Question);
+        assert_eq!(body.text.as_deref(), Some("Which region?"));
+        assert_eq!(body.turn, Some(NOW));
+        assert!(body.request.is_none());
+        Answer::Ok
+    });
+    let mut row: crate::sessions_held::HeldRow =
+        serde_json::from_value(json!({"token":"token","project":"/project","harness":"test"}))
+            .unwrap();
+    host.seen("token", Some(NOW), &[]).unwrap();
+    assert_eq!(
+        host.unseen("token").unwrap(),
+        json!({"turn":null,"requests":[]})
+    );
+    drop(host);
+    let host = configured(&home, &clock);
+    host.reconcile(std::slice::from_ref(&row)).unwrap();
+    host.annotate(std::slice::from_mut(&mut row)).unwrap();
+    assert_eq!(row.waits, Some(crate::sessions_held::Waits::Question));
+    assert_eq!(row.waits_for.unwrap().as_str(), "Which region?");
+    assert!(row.requests.is_empty());
+    host.start(
+        "resumed", "token", "/project", None, None, None, false, "codex",
+    );
+    host.integrated("resumed", &Event::TurnStarted { messages: vec![] })
+        .unwrap();
+    host.integrated("resumed", &end_turn(Outcome::Done))
+        .unwrap();
+    assert!(host.turn_question("resumed").is_some());
+    host.integrated(
+        "resumed",
+        &Event::message("more", MessageState::Queued, None),
+    )
+    .unwrap();
+    assert!(host.turn_question("resumed").is_none());
+}
+
+#[test]
+fn a_statement_dies_with_a_cut_failed_or_delegated_turn() {
+    use crate::integrated::{MessageState, Outcome};
+    for outcome in [Outcome::Interrupted, Outcome::Failed, Outcome::Done] {
+        let (home, host, _) = setup();
+        let starter = (outcome == Outcome::Done).then_some("lead");
+        host.start(
+            "agent", "token", "/project", None, starter, None, false, "claude",
+        );
+        let emit = |event| host.integrated("agent", &event).unwrap();
+        emit(Event::message("user", MessageState::Sent, None));
+        emit(Event::TurnStarted {
+            messages: vec!["user".into()],
+        });
+        crate::needs_user::say(&home, "token", "Which region?").unwrap();
+        let line = emit(end_turn(outcome));
+        assert_eq!(line.is_some(), starter.is_some());
+        assert_eq!(count(&host), i64::from(outcome == Outcome::Failed));
+        drain(&host, |op| {
+            let body = open(&host, &create(op));
+            assert_eq!(body.kind, NotificationKind::Finished);
+            assert!(body.text.is_none());
+            Answer::Ok
+        });
+        assert!(host.turn_question("agent").is_none());
+        assert!(crate::needs_user::take(&home, "token").is_none());
+    }
+}
+
+#[test]
+fn conversation_questions_follow_the_phones_choices() {
+    for (questions, finished, text, expected) in [
+        (true, true, true, Some(NotificationKind::Question)),
+        (false, true, true, Some(NotificationKind::Finished)),
+        (true, false, false, Some(NotificationKind::Question)),
+        (false, false, true, None),
+    ] {
+        let (home, host, _) = setup();
+        phones(
+            &host,
+            json!([{"on":true,"question":questions,"finished":finished,"text":text}]),
+        );
+        host.start(
+            "agent", "token", "/project", None, None, None, false, "codex",
+        );
+        crate::needs_user::say(&home, "token", "Choose a region").unwrap();
+        host.integrated("agent", &end_turn(crate::integrated::Outcome::Done))
+            .unwrap();
+        assert_eq!(count(&host), i64::from(expected.is_some()));
+        drain(&host, |op| {
+            let body = open(&host, &create(op));
+            assert_eq!(Some(body.kind), expected);
+            assert_eq!(
+                body.text.as_deref(),
+                (questions && text).then_some("Choose a region")
+            );
+            Answer::Ok
+        });
+        assert!(host.turn_question("agent").is_some());
+    }
+}
+
+#[test]
+fn a_turn_question_obeys_quiet_time_and_a_requested_stop_settles_it() {
+    use crate::integrated::Outcome;
+    for (idle, expected) in [(179_999, 0), (180_000, 1)] {
+        let (home, host, _) = setup();
+        host.quiet.lock().unwrap().idle = Some(Arc::new(move || idle));
+        host.start(
+            "agent", "token", "/project", None, None, None, false, "codex",
+        );
+        crate::needs_user::say(&home, "token", "East or west?").unwrap();
+        host.integrated("agent", &end_turn(Outcome::Done)).unwrap();
+        host.flush().unwrap();
+        assert_eq!(count(&host), expected);
+        assert!(host.turn_question("agent").is_some());
+        host.stopped("agent", false, true);
+        host.start(
+            "next", "token", "/project", None, None, None, false, "codex",
+        );
+        assert!(host.turn_question("next").is_none());
+        assert_eq!(count(&host), 0);
+    }
+}
+
+#[test]
+fn repeated_statements_replace_only_the_line_until_the_user_writes() {
+    use crate::integrated::{MessageState, Outcome};
+    let (home, host, _) = setup();
+    host.start(
+        "agent", "token", "/project", None, None, None, false, "codex",
+    );
+    let emit = |event| host.integrated("agent", &event).unwrap();
+    let ask = |text| {
+        emit(Event::TurnStarted { messages: vec![] });
+        crate::needs_user::say(&home, "token", text).unwrap();
+        assert_eq!(emit(end_turn(Outcome::Done)).unwrap().line.as_str(), text);
+        assert_eq!(host.turn_question("agent").unwrap().line.as_str(), text);
+    };
+    ask("East?");
+    drain(&host, |op| {
+        assert_eq!(open(&host, &create(op)).text.as_deref(), Some("East?"));
+        Answer::Ok
+    });
+    ask("East?");
+    ask("West?");
+    assert_eq!(host.questions().unwrap()["token"].id, Some(NOW as i64));
+    assert_eq!(host.unseen("token").unwrap()["turn"], NOW);
+    host.seen("token", Some(NOW), &[]).unwrap();
+    ask("North?");
+    assert!(host.unseen("token").unwrap()["turn"].is_null());
+    drain(&host, |op| {
+        assert!(matches!(op, Operation::Seen(_)));
+        Answer::Ok
+    });
+    emit(Event::message("reply", MessageState::Sent, None));
+    ask("South?");
+    assert_eq!(host.questions().unwrap()["token"].id, Some(NOW as i64 + 1));
+    assert_eq!(host.unseen("token").unwrap()["turn"], NOW + 1);
+}
+
+#[test]
+fn an_answer_or_taken_message_settles_only_an_earlier_statement() {
+    use crate::integrated::{MessageState, Outcome};
+    for card in [false, true] {
+        for after in [false, true] {
+            let (home, host, _) = setup();
+            host.start(
+                "agent", "token", "/project", None, None, None, false, "codex",
+            );
+            let emit = |event| host.integrated("agent", &event).unwrap();
+            emit(Event::TurnStarted { messages: vec![] });
+            emit(Event::message("queued", MessageState::Queued, None));
+            crate::needs_user::say(&home, "token", "East?").unwrap();
+            if card {
+                emit(Event::Answered {
+                    request: "r".into(),
+                    choice: crate::integrated::Choice::Allow,
+                    answers: None,
+                    message: None,
+                    in_chat: None,
+                    by: None,
+                });
+            } else {
+                emit(Event::message("queued", MessageState::Taken, None));
+            }
+            if after {
+                crate::needs_user::say(&home, "token", "West?").unwrap();
+            }
+            let line = emit(end_turn(Outcome::Done));
+            assert_eq!(
+                line.as_ref().map(|l| l.line.as_str()),
+                after.then_some("West?")
+            );
+            assert_eq!(host.turn_question("agent"), line);
+            drain(&host, |op| {
+                let body = open(&host, &create(op));
+                assert_eq!(
+                    body.kind,
+                    if after {
+                        NotificationKind::Question
+                    } else {
+                        NotificationKind::Finished
+                    }
+                );
+                Answer::Ok
+            });
+        }
+    }
+}
+
+#[test]
+fn a_main_session_answering_another_session_stays_silent_everywhere() {
+    use crate::integrated::{MessageSender, MessageState, Outcome};
+    let (home, host, _) = setup();
+    host.start(
+        "agent", "token", "/project", None, None, None, false, "codex",
+    );
+    let mut message = Event::message("other", MessageState::Sent, None);
+    if let Event::Message { sender, .. } = &mut message {
+        *sender = Some(Some(MessageSender::Session {
+            token: "other".into(),
+            name: "other".into(),
+        }));
+    }
+    host.integrated("agent", &message).unwrap();
+    host.integrated(
+        "agent",
+        &Event::TurnStarted {
+            messages: vec!["other".into()],
+        },
+    )
+    .unwrap();
+    crate::needs_user::say(&home, "token", "East?").unwrap();
+    assert!(host
+        .integrated("agent", &end_turn(Outcome::Done))
+        .unwrap()
+        .is_none());
+    assert!(host.turn_question("agent").is_none());
+    assert_eq!(count(&host), 0);
+}
+
+#[test]
+fn a_mixed_turn_can_ask_in_either_order() {
+    use crate::integrated::{MessageSender, MessageState, Outcome};
+    for first in ["user", "other"] {
+        let (home, host, _) = setup();
+        host.start(
+            "agent", "token", "/project", None, None, None, false, "codex",
+        );
+        let emit = |event| host.integrated("agent", &event).unwrap();
+        let second = if first == "user" { "other" } else { "user" };
+        for id in [first, second] {
+            let mut message = Event::message(id, MessageState::Sent, None);
+            if id == "other" {
+                if let Event::Message { sender, .. } = &mut message {
+                    *sender = Some(Some(MessageSender::Session {
+                        token: "other".into(),
+                        name: "other".into(),
+                    }));
+                }
+            }
+            emit(message);
+            if id == first {
+                emit(Event::TurnStarted {
+                    messages: vec![id.into()],
+                });
+            } else {
+                emit(Event::message(id, MessageState::Taken, None));
+            }
+        }
+        crate::needs_user::say(&home, "token", "East?").unwrap();
+        assert!(emit(end_turn(Outcome::Done)).is_some());
+        assert!(host.turn_question("agent").is_some());
+        assert_eq!(count(&host), 1);
+    }
+}
+
+#[test]
+fn quiet_time_leaves_one_alert_for_a_later_ask() {
+    use crate::integrated::Outcome;
+    let (home, host, _) = setup();
+    host.start(
+        "agent", "token", "/project", None, None, None, false, "codex",
+    );
+    for (idle, text, expected) in [
+        (0, "East?", 0),
+        (180_001, "West?", 1),
+        (200_000, "North?", 1),
+    ] {
+        host.quiet.lock().unwrap().idle = Some(Arc::new(move || idle));
+        crate::needs_user::say(&home, "token", text).unwrap();
+        host.integrated("agent", &end_turn(Outcome::Done)).unwrap();
+        host.flush().unwrap();
+        assert_eq!(count(&host), expected);
+        assert_eq!(host.questions().unwrap()["token"].id, Some(NOW as i64));
+    }
+    drain(&host, |op| {
+        assert_eq!(open(&host, &create(op)).text.as_deref(), Some("West?"));
+        Answer::Ok
+    });
+}
+
+#[test]
+fn answering_a_card_preserves_a_question_from_an_earlier_turn() {
+    use crate::integrated::{Choice, Outcome};
+    let (home, host, _) = setup();
+    host.start(
+        "agent", "token", "/project", None, None, None, false, "codex",
+    );
+    let emit = |event| host.integrated("agent", &event).unwrap();
+    crate::needs_user::say(&home, "token", "East?").unwrap();
+    emit(end_turn(Outcome::Done));
+    emit(Event::TurnStarted { messages: vec![] });
+    crate::needs_user::say(&home, "token", "Push?").unwrap();
+    emit(Event::Answered {
+        request: "r".into(),
+        choice: Choice::Allow,
+        answers: None,
+        message: None,
+        in_chat: None,
+        by: None,
+    });
+    assert!(emit(end_turn(Outcome::Done)).is_none());
+    assert_eq!(host.turn_question("agent").unwrap().line.as_str(), "East?");
+
+    // The card answer earns a Finished alert alongside the question.
+    let alerts = Mutex::new(Vec::new());
+    drain(&host, |op| {
+        alerts.lock().unwrap().push(open(&host, &create(op)).kind);
+        Answer::Ok
+    });
+    assert_eq!(
+        alerts.into_inner().unwrap(),
+        [NotificationKind::Question, NotificationKind::Finished]
+    );
+    emit(Event::message(
+        "reply",
+        crate::integrated::MessageState::Sent,
+        None,
+    ));
+    drain(&host, |op| {
+        assert!(matches!(op, Operation::Resolve(_)));
+        Answer::Ok
+    });
+    assert_eq!(count(&host), 0);
+}
+
+#[test]
+fn the_host_reports_only_still_unanswered_questions_after_idle_shutdown() {
+    let (home, host, _) = setup();
+    for token in ["left", "answered"] {
+        host.start(token, token, "/project", None, None, None, false, "codex");
+        crate::needs_user::say(&home, token, "East?").unwrap();
+        host.integrated(token, &end_turn(crate::integrated::Outcome::Done))
+            .unwrap();
+        if token == "answered" {
+            let mut settles = None;
+            host.integrated_event(
+                token,
+                &Event::message("reply", crate::integrated::MessageState::Sent, None),
+                &mut settles,
+            )
+            .unwrap();
+            assert_eq!(settles, Some(true));
+        }
+        host.stopped(token, true, false);
+    }
+    assert_eq!(
+        host.questions().unwrap(),
+        BTreeMap::from([(
+            "left".into(),
+            crate::integrated::TurnQuestion {
+                id: Some(NOW as i64),
+                line: chord_link::wait_line::WaitLine::of("East?").unwrap()
+            }
+        )])
+    );
+}
+
+#[test]
+fn reconnect_does_not_share_a_quick_chat_question() {
+    let (home, host, _) = setup();
+    host.start(
+        "agent",
+        "chat",
+        crate::chats::path(&home).to_str().unwrap(),
+        None,
+        None,
+        None,
+        false,
+        "codex",
+    );
+    crate::needs_user::say(&home, "chat", "East?").unwrap();
+    host.integrated("agent", &end_turn(crate::integrated::Outcome::Done))
+        .unwrap();
+    assert!(host.turn_question("agent").is_some());
+    assert!(host.questions().unwrap().is_empty());
 }

@@ -429,6 +429,7 @@ impl Reader {
         let harness_command = text.trim_start().starts_with('/');
         self.end();
         self.push_content(Event::Message {
+            author: None,
             sender: None,
             message: id.clone(),
             state: MessageState::Sent,

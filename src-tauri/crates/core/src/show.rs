@@ -297,6 +297,7 @@ pub const CONTAINED_TOOLS: &[&str] = &[
     "present_app",
     "selection",
     "notify",
+    "needs_user",
     "name",
     "note",
     "notes",

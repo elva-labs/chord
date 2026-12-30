@@ -99,7 +99,7 @@
   let current = $derived(quickChats.key === null ? null : byKey(quickChats.key));
   let dropId = $derived(!list && current ? quickDropId(current.key) : "");
   let target = $derived(clickChat());
-  let asking = $derived(target?.needs === "permission");
+  let asking = $derived(!!target?.needsUser || target?.needs === "permission");
   let title = $derived(target === null ? "New chat" : shownName(target));
   /** Whether a name holds every word searched for. */
   function found(name: string): boolean {
@@ -107,7 +107,7 @@
     return query.toLowerCase().split(/\s+/).every(word => text.includes(word));
   }
   let rows = $derived(chatRows().filter(s => found(shownName(s))).sort((a, b) => {
-    const rank = (session: Session) => session.needs === "permission" ? 0 : session.unread ? 1 : session.key === current?.key ? 2 : 3;
+    const rank = (session: Session) => session.needsUser || session.needs === "permission" ? 0 : session.unread ? 1 : session.key === current?.key ? 2 : 3;
     return rank(a) - rank(b);
   }));
   let allPast = $derived(pastChats().filter(s => found(historyLabel(s))));
@@ -344,9 +344,9 @@
           {#if rows.length > 0}<p class="group-heading">Open</p>{/if}
           {#each rows as row, at}
             <button class={["chat-row", { selected: at === selected }]} data-testid="quick-chat-row" onclick={() => choose(row)}>
-              <span class="mark-slot"><SessionDot session={row} {now} current={row.key === current?.key}/></span><span class={["chat-name", { strong: row.needs === "permission" || row.unread }]}>{shownName(row)}</span>
+              <span class="mark-slot"><SessionDot session={row} {now} current={row.key === current?.key}/></span><span class={["chat-name", { strong: !!row.needsUser || row.needs === "permission" || row.unread }]}>{shownName(row)}</span>
               {#if chats.dir && row.account !== accountOf(chats.dir)}<span class="account-tag">{accountLabel(row.account)}</span>{/if}
-              {#if row.needs === "permission"}<span class="asking-word">asks</span>{/if}
+              {#if !!row.needsUser || row.needs === "permission"}<span class="asking-word">asks</span>{/if}
               <span class="when">{row.key === current?.key ? "on screen" : since(activeShown(row, now), now)}</span>
             </button>
             {@render finishedChats(row)}

@@ -1055,6 +1055,14 @@ export type MessageSender =
   | { kind: "chord" }
   | { kind: "session"; token: string; name: string };
 
+export interface TurnQuestion {
+  /** The first host turn that asked. A child reports only to its starter. */
+  id: number | null;
+  line: string;
+}
+
+export type MessageAuthor = "user" | "chord" | "session";
+
 /** A session's news, by `type`. Text, thinking, tool calls, plans and
     requests carry `parent`: the tool call that started the subagent they
     belong to, or null in the main conversation. */
@@ -1129,6 +1137,8 @@ export type IntegratedEventBody =
       window can draw it; the others carry neither. */
   | {
       type: "message";
+      author?: MessageAuthor;
+      settlesQuestion?: boolean;
       sender?: MessageSender | null;
       message: string;
       state: "sent" | "queued" | "taken" | "dropped" | "withdrawn";
@@ -1160,6 +1170,7 @@ export type IntegratedEventBody =
       why. */
   | {
       type: "command";
+      settlesQuestion?: boolean;
       command: string;
       state: IntegratedCommandState;
       text: string;
@@ -1174,13 +1185,14 @@ export type IntegratedEventBody =
   | { type: "commandOutput"; command: string; delta: string }
   /** The messages the turn answers, by the ids they were sent with; one
       turn may answer several. Empty for a turn the agent began itself. */
-  | { type: "turnStarted"; messages: string[] }
+  | { type: "turnStarted"; messages: string[]; settlesQuestion?: boolean }
   /** `totalCostUsd` is the agent's running total for its process, not the
       turn's cost; `durationMs` and `usage` are the turn's own. `activity`
       is the core's count of what the session took up, which its goal loop
       uses and the window does not. */
   | {
       type: "turnEnded";
+      needsUser?: TurnQuestion;
       outcome: "done" | "interrupted" | "failed";
       error: string | null;
       totalCostUsd: number | null;
@@ -1433,7 +1445,7 @@ export type IntegratedEventBody =
       message: string;
     }
   /** The process is gone; nothing follows. */
-  | { type: "ended"; stopped?: boolean; code: number | null; clean: boolean; by?: By }
+  | { type: "ended"; needsUser?: TurnQuestion; stopped?: boolean; code: number | null; clean: boolean; by?: By }
   /** The session went back to before `message`, a message of the user's:
       with `conversation`, the message and everything after it left the
       conversation; `files` are those put back as they were before it, none
@@ -1532,6 +1544,7 @@ export interface CurrentPlan {
     the order sent, a running one with its output so far, absent from a
     core that does not say. */
 export interface IntegratedSnapshot {
+  needsUser?: TurnQuestion | null;
   /** Supplied on a phone connection for command offers in this run. */
   phoneFolder?: string | null;
   phoneRecords?: boolean;
@@ -2525,6 +2538,8 @@ export type RemoteState =
   | {
       host: string;
       state: "connected";
+      /** Standing questions by session token, including runs that have ended. */
+      questions?: Record<string, TurnQuestion>;
       /** Everything missed was sent. */
       resumed: boolean;
       /** What runs there, where everything missed could not be sent. */

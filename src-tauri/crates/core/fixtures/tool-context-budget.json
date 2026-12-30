@@ -1,23 +1,23 @@
 {
   "conversation": {
-    "instructions": 3015,
-    "tools": 39031
+    "instructions": 2907,
+    "tools": 39435
   },
   "conversation, orchestrator": {
-    "instructions": 3820,
-    "tools": 39031
+    "instructions": 3712,
+    "tools": 39435
   },
   "conversation, run lead": {
-    "instructions": 3820,
-    "tools": 44383
+    "instructions": 3712,
+    "tools": 44787
   },
   "conversation, run member": {
-    "instructions": 3015,
-    "tools": 40764
+    "instructions": 2907,
+    "tools": 41168
   },
   "conversation, run reviewer": {
-    "instructions": 3015,
-    "tools": 43162
+    "instructions": 2907,
+    "tools": 43566
   },
   "terminal": {
     "instructions": 2871,

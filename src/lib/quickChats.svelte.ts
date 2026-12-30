@@ -6,7 +6,7 @@ export const quickChats = $state({ open: false, focused: false, key: null as str
 
 /** A click resolves attention before the last conversation used. */
 export function clickChat(rows: Session[] = chatRows(), last = quickChats.key): Session | null {
-  return rows.find(s => s.needs === "permission") ?? rows.find(s => s.unread) ??
+  return rows.find(s => s.needsUser || s.needs === "permission") ?? rows.find(s => s.unread) ??
     rows.find(s => s.key === last) ?? rows[0] ?? null;
 }
 

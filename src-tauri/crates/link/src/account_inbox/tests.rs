@@ -907,3 +907,40 @@ fn android_notification_wakes() {
     assert_eq!(tap["request"], "r1");
     println!("android-notifications {}", json!({"wakes":wakes,"tap":tap}));
 }
+
+#[test]
+fn a_turn_question_opens_the_composer_and_uses_one_channel() {
+    for (questions, finished, channel) in [
+        (true, false, "question"),
+        (true, true, "question"),
+        (false, true, "finished"),
+        (false, false, ""),
+    ] {
+        let b = ready();
+        choices(
+            &b,
+            json!({"on":true,"question":questions,"finished":finished}),
+        );
+        let event = event_with(&b, 23, |body| {
+            body.turn = Some(42);
+            body.request = None;
+            body.text = Some("Which region?".into());
+        });
+        let mut delivery = receive(&b.client, Some(event.id));
+        if channel.is_empty() {
+            assert!(delivery.show.is_none());
+            continue;
+        }
+        let details = delivery.details.as_ref().unwrap();
+        assert_eq!(details["kind"], channel);
+        assert_eq!(
+            details["text"].as_str(),
+            questions.then_some("Which region?")
+        );
+        let tap = destination(&b.client, event.id);
+        assert_eq!(tap["token"], "private session");
+        assert!(tap["request"].is_null());
+        delivery.suppress_visible(|_, _, alert| alert == &Alert::Finished);
+        assert!(delivery.show.is_none());
+    }
+}

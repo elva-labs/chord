@@ -63,6 +63,8 @@ import {
   turnReadsOnly,
   unspoken,
   workAs,
+  waitsOn,
+  waitsFor,
 } from "$lib/integrated.svelte";
 import { going, lineage, resetGoingOn, wentOn, wholeOf } from "$lib/goingOn.svelte";
 import {
@@ -1838,6 +1840,62 @@ describe("an integrated session behind its row", () => {
     fake.endTurn(handle);
     expect(session.working).toBe(false);
     expect(session.note).toBe("Done");
+  });
+
+  it("settles the question when a new turn takes an earlier queued reply", async () => {
+    const { session, handle } = await started();
+    fake.startTurn(handle, []);
+    const reply = send(session.key, "West")!;
+    expect(conversationOf(session.key).messages[reply].state).toBe("queued");
+    fake.emit(handle, { type: "turnEnded", outcome: "done", needsUser: { id: 7, line: "East?" }, error: null, usage: null, durationMs: null, totalCostUsd: null });
+    expect(waitsOn(session)).toBe("question");
+    fake.startTurn(handle, [reply]);
+    expect(conversationOf(session.key).messages[reply].state).toBe("taken");
+    expect(waitsOn(session)).toBeNull();
+    fake.endTurn(handle);
+    expect(waitsFor(session)).toBeNull();
+  });
+
+  it("takes the host question on a replayed idle end", async () => {
+    const { session, handle } = await started();
+    session.needsUser = "East?";
+    fake.emit(handle, { type: "ended", clean: false, code: null, needsUser: { id: 7, line: "West?" } });
+    expect(waitsFor(session)).toBe("West?");
+  });
+
+  it("keeps an earlier question after a card answer", async () => {
+    const { session, handle } = await started();
+    session.needsUser = "East?";
+    fake.startTurn(handle, []);
+    const request = fake.ask(handle, "Bash", { command: "pwd" });
+    fake.answer(handle, request, "allow");
+    fake.endTurn(handle);
+    expect(waitsFor(session)).toBe("East?");
+  });
+
+  it.each([false, true])("keeps the question when the remote run goes away unless stopped (%s)", async stopped => {
+    const { session, handle } = await started();
+    fake.startTurn(handle, []);
+    fake.emit(handle, { type: "turnEnded", outcome: "done", needsUser: { id: 7, line: "East?" }, error: null, usage: null, durationMs: null, totalCostUsd: null });
+    viewed(session.key);
+    endedAway(session.key, stopped);
+    expect(waitsFor(session)).toBe(stopped ? null : "East?");
+  });
+
+  it("keeps a turn question after a look and settles it on a message from another device", async () => {
+    const { session, handle } = await started();
+    send(session.key, "go");
+    fake.startTurn(handle);
+    noted(session.key, "Build ready");
+    fake.emit(handle, { type: "turnEnded", outcome: "done", needsUser: { id: 7, line: "Which region?" }, error: null, usage: null, durationMs: null, totalCostUsd: null });
+    viewed(session.key);
+    expect(session.unread).toBe(false);
+    expect(waitsOn(session)).toBe("question");
+    expect(waitsFor(session)).toBe("Which region?");
+    expect(conversationOf(session.key).open).toHaveLength(0);
+    fake.emit(handle, { type: "message", message: "other", state: "sent", text: "West", error: null, images: [] });
+    expect(waitsOn(session)).toBeNull();
+    expect(waitsFor(session)).toBeNull();
   });
 
   it("keeps a line the agent left of its own over its last words", async () => {
@@ -4400,6 +4458,16 @@ describe("a session reopened the other way", () => {
       await reopening;
       expect(byKey(row.key)!.resumedFrom).toBe(from);
     }
+  });
+
+  it("clears a conversation question when stopping to reopen in a terminal", async () => {
+    const { session, key } = await spoken();
+    session.needsUser = "East?";
+    session.questionTold = true;
+    await reopenOtherWay(key);
+    expect(session.kind).toBe("terminal");
+    expect(session.needsUser).toBeUndefined();
+    expect(session.questionTold).toBeUndefined();
   });
 
   it("goes on with a conversation in a terminal once its agent has ended, in the same row", async () => {

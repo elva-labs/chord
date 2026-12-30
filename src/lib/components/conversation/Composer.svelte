@@ -23,7 +23,7 @@
     run,
     send,
     teamTakesNow,
-    waitsOn,
+    waitingRequest,
     workAs,
     turnReadsOnly,
   } from "$lib/integrated.svelte";
@@ -1924,7 +1924,7 @@
   let teamsNow = $derived(fresh || (menu === "agent" && ready && teamTakesNow(sessionKey)));
   /** The agent waits on an answer, which a team change would leave
       unanswered with the run it lets go. */
-  let waits = $derived(!fresh && row !== null && waitsOn(row) !== null);
+  let waits = $derived(!fresh && row !== null && waitingRequest(row) !== null);
   let agentChoices = $derived.by(() => {
     if (menu !== "agent") return [];
     const listed = allAgents(projectPath).map((role) => ({

@@ -1648,8 +1648,12 @@ fn keeps(connection: &Connection) -> bool {
 /// instance than the one before are none of the window's.
 fn back(host: &str, answer: &Value, resumed: bool, same: bool, ended: &[String]) -> Value {
     let ended: Vec<String> = ended.iter().map(|id| with_host_id(host, id)).collect();
+    let mut news = json!({ "state": "connected", "resumed": resumed, "ended": ended });
+    if let Some(questions) = answer.get("questions") {
+        news["questions"] = questions.clone();
+    }
     if resumed {
-        return json!({ "state": "connected", "resumed": true, "ended": ended });
+        return news;
     }
     let listed = |key: &str| -> Vec<Value> {
         if !same {
@@ -1674,12 +1678,8 @@ fn back(host: &str, answer: &Value, resumed: bool, same: bool, ended: &[String])
         .filter_map(Value::as_str)
         .map(|id| with_host_id(host, id))
         .collect();
-    json!({
-        "state": "connected",
-        "resumed": false,
-        "sessions": { "integrated": listed("integrated"), "stopped": listed("stopped"), "requestedStops": requested },
-        "ended": ended,
-    })
+    news["sessions"] = json!({ "integrated": listed("integrated"), "stopped": listed("stopped"), "requestedStops": requested });
+    news
 }
 
 /// How long to wait after `tries` failed tries: twice as long each time,
@@ -2535,6 +2535,15 @@ mod tests {
             told,
             json!({"state": "connected", "resumed": true, "ended": ["chord://lab#pty-3"]})
         );
+    }
+
+    #[test]
+    fn a_reconnected_window_gets_questions_even_for_stopped_runs() {
+        let answer = json!({"questions":{"token":{"id":7,"line":"West?"}}});
+        for resumed in [true, false] {
+            let news = back("chord://lab", &answer, resumed, true, &[]);
+            assert_eq!(news["questions"], answer["questions"]);
+        }
     }
 
     #[test]

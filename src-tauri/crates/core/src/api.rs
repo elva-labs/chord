@@ -4458,6 +4458,7 @@ impl Core {
         request: Option<&str>,
     ) -> Result<(), String> {
         let request = request.filter(|_| sender.is_none());
+        let author = crate::integrated::Author::of(sender.as_ref());
         let sender = sender.and_then(crate::integrated::MessageSender::trusted);
         if crate::integrated::given(&self.integrated, id, message) {
             return Err("that message was sent already".into());
@@ -4479,6 +4480,7 @@ impl Core {
             text,
             images,
             answering,
+            author,
             sender,
             request,
             written,

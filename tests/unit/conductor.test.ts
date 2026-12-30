@@ -95,6 +95,8 @@ import {
   pickedForStart,
   toldAtStart,
   exact,
+  turnQuestion,
+  noted,
   failed,
   forProject,
   historyFor,
@@ -3735,6 +3737,37 @@ describe("telling a starter as the user writes to it", () => {
     call("prompt", own === null ? {} : { agentSession: own }, { session: "caller-1", ...extra });
   const prompt = (extra: Partial<ConductRequest> = {}, own: string | null = "caller-1") =>
     handle(ask(extra, own));
+
+  it("reports a terminal child's notify line once to its starter", async () => {
+    const row = own(A, "pty-1", "sid-1", "caller-1");
+    exact("sid-1", "prompt");
+    flushSync();
+    noted(row.key, "East or west?");
+    exact("sid-1", "stop", "Done");
+    flushSync();
+    await prompt();
+    expect(last().content).toBe(`${REPORTS_HEAD}\nSession sid-1 stopped working. Its last line: "East or west?"`);
+    expect(row.unread).toBe(false);
+    await prompt();
+    expect(last().content).toBe("");
+  });
+
+  it("reports a conversation child's question alongside its running server", async () => {
+    const row = own(A, "pty-1", "sid-1", "caller-1");
+    row.kind = "integrated";
+    row.working = true;
+    flushSync();
+    turnQuestion(row, { id: null, line: "East or west?" });
+    row.background = ["dev server"];
+    row.turnEnd = "done";
+    row.working = false;
+    flushSync();
+    await prompt();
+    expect(last().content).toContain('asks you: "East or west?"');
+    expect(last().content).toContain("dev server");
+    expect(row.needsUser).toBeUndefined();
+    expect(row.unread).toBe(false);
+  });
 
   it("tells a stop the caller has not heard, once, ahead of the user's words", async () => {
     stoppedOne("pty-1", "sid-1", "the cache is fixed");

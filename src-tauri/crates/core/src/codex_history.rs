@@ -806,6 +806,7 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
                 &mut out,
                 now,
                 Event::Message {
+                    author: None,
                     sender: None,
                     message: id.clone(),
                     state: MessageState::Sent,
@@ -846,6 +847,7 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
                         &mut out,
                         started,
                         Event::Message {
+                            author: None,
                             sender: None,
                             message: id,
                             state: MessageState::Taken,

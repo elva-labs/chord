@@ -1942,10 +1942,10 @@ export async function installFakeCore(
           text: string,
           images?: Parameters<FakeIntegrated["send"]>[3],
           answering?: string[],
-          _sender?: unknown,
+          sender?: Parameters<FakeIntegrated["send"]>[6],
           userRequest?: string,
         ) => {
-          const sent = integrated().send(id, message, text, images, answering, userRequest);
+          const sent = integrated().send(id, message, text, images, answering, userRequest, sender);
           forkSaid(id);
           return sent;
         },

@@ -1414,6 +1414,7 @@ impl Reader {
             .is_some_and(|turn| !turn.spoken && !turn.over)
         {
             self.push(Event::Message {
+                author: None,
                 sender: None,
                 message: id,
                 state: MessageState::Taken,
@@ -1429,6 +1430,7 @@ impl Reader {
         }
         self.end();
         self.push(Event::Message {
+            author: None,
             sender: None,
             message: id.clone(),
             state: MessageState::Sent,
@@ -1849,6 +1851,7 @@ impl Reader {
         };
         match &self.turn {
             Some(_) => self.push(Event::Message {
+                author: None,
                 sender: None,
                 message: id,
                 state: MessageState::Taken,

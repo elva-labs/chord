@@ -502,7 +502,7 @@ fn a_text_turn_streams_and_ends_and_the_session_stops_cleanly() {
     assert_eq!(
         events[3],
         json!({"id": h.id, "type": "message", "message": message, "state": "sent",
-               "error": null, "text": "say hello", "images": [], "sender": null})
+               "error": null, "text": "say hello", "images": [], "sender": null, "author": "user"})
     );
     assert_eq!(events[5]["messages"], json!([message]));
     assert_eq!(events[6]["model"], "claude-haiku");

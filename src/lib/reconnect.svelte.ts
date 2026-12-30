@@ -28,7 +28,7 @@
 import { windowStorage } from "$lib/windowStorage";
 import { untrack } from "svelte";
 import { core, type IdleStopped, type RemoteState, type StopPreview } from "$lib/core";
-import { activeSession, byKey, ended as sessionEnded, retakeTerminals, sessions, type Session } from "$lib/sessions.svelte";
+import { activeSession, byKey, ended as sessionEnded, hostQuestion, retakeTerminals, sessions, type Session } from "$lib/sessions.svelte";
 import { ended as shellEnded, retakeShells, terminals } from "$lib/terminals.svelte";
 import {
   dropKept,
@@ -519,7 +519,7 @@ export function onHost(host: string) {
   return {
     sessions: live.length,
     working: live.filter((session) => session.working && session.needs === null).length,
-    waiting: live.filter((session) => session.needs !== null).length,
+    waiting: live.filter((session) => session.needs !== null || session.needsUser).length,
     shells: shells.length,
   };
 }
@@ -818,6 +818,12 @@ function back(news: Extract<RemoteState, { state: "connected" }>) {
     if (!sessionEnded({ id, code: null, clean: false, stopped: requested.has(id) })) shellEnded({ id, code: null, clean: false });
     if (goes) void goOnInTerminal(row.key, (going) => wentAfterUpdate(row.key, going));
   }
+  if (news.questions !== undefined) {
+    for (const session of sessions.all) {
+      if (session.kind !== "integrated" || !on(session.project)) continue;
+      hostQuestion(session, news.questions[session.token]);
+    }
+  }
   if (restarted !== undefined) takeUpAfterRestart(host, restarted, news);
   else if (!news.resumed) {
     const running = new Map((news.sessions?.integrated ?? []).map((entry) => [entry.id, entry]));
@@ -919,7 +925,7 @@ export function updateNote(key: string): string | null {
   if (away?.why !== "update") return null;
   if (away.going?.on !== true) return stoppedForUpdate(away.going);
   const row = byKey(key);
-  if (row !== null && (row.needs !== null || (row.unread && row.note !== null))) return null;
+  if (row !== null && (row.needsUser || row.needs !== null || (row.unread && row.note !== null))) return null;
   return "Went on after the update";
 }
 

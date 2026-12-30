@@ -530,6 +530,7 @@ impl Told {
         let images = std::mem::take(&mut self.images);
         self.harness_command = text.trim_start().starts_with('/');
         self.push(Event::Message {
+            author: None,
             sender: None,
             message: id.clone(),
             state: MessageState::Sent,

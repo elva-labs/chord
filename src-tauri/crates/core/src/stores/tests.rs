@@ -132,6 +132,20 @@ const WRITTEN: &[(&str, i64, &str, &str, &str)] = &[
     ),
     (
         "notifications",
+        4,
+        "question identity",
+        "08dc8f2a37046267",
+        "88c67dd3d3b3a94a",
+    ),
+    (
+        "notifications",
+        3,
+        "turn question",
+        "5e77df7ad3dae816",
+        "ba6191ece847d55f",
+    ),
+    (
+        "notifications",
         2,
         "chat tokens",
         "ff697c48165bc5e8",

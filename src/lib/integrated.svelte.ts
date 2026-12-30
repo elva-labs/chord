@@ -86,6 +86,7 @@ import {
   type IntegratedEventBody,
   type IntegratedImage,
   type IntegratedQuestion,
+  type TurnQuestion,
   type IntegratedState,
   type Joining,
   type LedNone,
@@ -159,6 +160,8 @@ import {
   renamed,
   titled,
   newTurnLine,
+  turnQuestion,
+  hostQuestion,
   lineComing,
   userWrote,
   leaveRun,
@@ -556,23 +559,22 @@ export function readsOnlyNext(session: Session): boolean | null {
 
 /** What a session waits on from the user: a question its agent asked, a
     permission request, or nothing. A question is said over a permission
-    request. A terminal's questions are not seen, only the permission its
-    hooks say it is blocked on. */
+    request. A turn question has no open request. */
 export function waitsOn(session: Session): "question" | "permission" | null {
   if (session.kind !== "integrated") return session.needs;
   const first = waitingRequest(session);
-  return first === null ? null : first.asked.type === "questionAsked" ? "question" : "permission";
+  if (!first) return session.needsUser ? "question" : null;
+  return first.asked.type === "questionAsked" ? "question" : "permission";
 }
 
 onWaitingCheck(waitsOn);
 onResumeRun((key) => void resume(key));
 
-/** What an integrated session waits for, in one line, or null where it
-    waits on nothing. Null for a terminal, whose hooks say only that it is
-    blocked. */
+/** The words of the open request or the question left at turn end. */
 export function waitsFor(session: Session): string | null {
-  const first = session.kind === "integrated" ? waitingRequest(session) : null;
-  if (first === null) return null;
+  if (session.kind !== "integrated") return null;
+  const first = waitingRequest(session);
+  if (first === null) return session.needsUser ?? null;
   const call = first.asked.type === "permissionAsked" ? first.asked.call : null;
   const conversation = linkOf(session.key)?.conversation;
   return waitLine(
@@ -584,7 +586,7 @@ export function waitsFor(session: Session): string | null {
 
 /** The first question an integrated session waits on, or where there is
     none the first permission request. */
-function waitingRequest(session: Session): Request | null {
+export function waitingRequest(session: Session): Request | null {
   const open = linkOf(session.key)?.conversation.open ?? [];
   return (
     open.find((request) => request.asked.type === "questionAsked") ??
@@ -774,8 +776,8 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   heardAnswer(link, body);
   // A turn started by a notification can take a user's message midway.
   // Main-thread output also means the agent has gone on by itself.
+  const taken = body.type === "message" && body.state === "taken" && senderOf(link.conversation.messages[body.message]) === null;
   if (autoResume.limited[key] !== undefined) {
-    const taken = body.type === "message" && body.state === "taken" && senderOf(link.conversation.messages[body.message]) === null;
     const worked = (body.type === "text" || body.type === "thinking" || body.type === "toolStarted") && body.parent === null;
     if (taken || worked) turnMoved(key, true);
   }
@@ -855,6 +857,13 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   const session = byKey(key);
   if (session === null) return;
   if (usedElsewhere) usedOnScreen(session.token);
+  if (session.needsUser && (body.type === "message" || body.type === "command")) {
+    // Older hosts report only the sender and delivery state.
+    const settles = body.settlesQuestion ?? (body.type === "command"
+      ? body.state === "queued" || body.state === "running"
+      : body.author ? body.author === "user" : usedElsewhere || taken);
+    if (settles) userWrote(key);
+  }
   if (body.type === "conversationPolicy" && body.policy.effective === "auto" && previousPolicy !== "auto")
     void restoreOutage(session.project, previousPolicy !== undefined);
   if (body.type === "notice" && body.reviewerOutage) void checkOutage(session.project);
@@ -941,18 +950,22 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       // A rest a subagent held is weighed once it is done.
       void weighFigure(key);
       break;
-    case "turnStarted":
+    case "turnStarted": {
       session.turnEnd = null;
       link.limitReached = null;
       // A reviewer taken up again after its limit answers for itself.
       reviewTakeovers.delete(session.token);
-      turnMoved(key, true, body.messages.every((id) => senderOf(link.conversation.messages[id]) !== null));
+      const automatic = body.messages.every((id) => senderOf(link.conversation.messages[id]) !== null);
+      if (session.needsUser && (body.settlesQuestion ?? !automatic)) userWrote(key);
+      turnMoved(key, true, automatic);
       beganTurn(session);
       break;
+    }
     case "turnEnded":
       // Interrupted is the user's stop; a turn that failed ended on an
       // error, a usage limit among them, which is said for what it is.
       session.turnEnd = body.outcome === "done" ? "done" : body.outcome === "interrupted" ? "cut" : "failed";
+      if (body.outcome === "done" && body.needsUser) turnQuestion(session, body.needsUser);
       session.background = body.outcome === "done" ? leftRunning(link.conversation.tasks) : [];
       session.failure = body.outcome === "failed" ? failureOf(null, body.error === null ? null : shown(body.error)) : null;
       logUsage(session, "turn", {
@@ -978,7 +991,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
     case "ended":
       link.limitReached = null;
       runOver(key);
-      ended(session, link, body.code, body.clean, body.stopped);
+      ended(session, link, body.code, body.clean, { stopped: body.stopped, question: body.needsUser });
       break;
   }
 }
@@ -1116,18 +1129,19 @@ function lastSaid(parts: Part[]): string | null {
   return null;
 }
 
-function ended(session: Session, link: Link, code: number | null, clean: boolean, stopped = false) {
+function ended(session: Session, link: Link, code: number | null, clean: boolean, { stopped, question }: { stopped?: boolean; question?: TurnQuestion } = {}) {
   if (link.handle !== null) byHandle.delete(link.handle);
   link.handle = null;
   link.startedHere = null;
   // A run a reopen stopped goes on the other way, and its row never ends.
   if (runEnded(session.key)) return;
   session.status = clean && !link.conversation.notLoggedIn ? "exited" : "crashed";
+  hostQuestion(session, stopped ? undefined : question);
   session.exitCode = code;
   session.working = false;
   session.needs = null;
   session.changedAt = Date.now();
-  if (!stopped) rang(session.key);
+  if (!stopped && !session.needsUser) rang(session.key);
   // The transcript is complete now, so the history it belongs in moved.
   void loadHistory(session.project);
 }
@@ -2423,6 +2437,7 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
       session.status = "running";
       for (const body of before) deliver(key, link, body);
       const was = link.conversation.state;
+      if (snapshot.needsUser !== undefined) hostQuestion(session, snapshot.needsUser);
       link.conversation.restore(snapshot, marked ? [] : heard.slice(unbrokenFrom));
       // The state as the snapshot, and the events heard with it, leave it.
       const state = link.conversation.state ?? snapshot.state;
@@ -2591,7 +2606,8 @@ function endedThere(session: Session, link: Link, stopped = false) {
   link.announced = null;
   link.conversation.apply({ type: "state", state: "idle" });
   link.conversation.endedUnheard();
-  ended(session, link, null, false, stopped);
+  const question = session.needsUser ? { line: session.needsUser, id: session.questionId ?? null } : undefined;
+  ended(session, link, null, false, { stopped, question });
 }
 
 /** What goes ahead of the user's words in a message to a session, and

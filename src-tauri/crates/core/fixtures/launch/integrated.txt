@@ -68,6 +68,7 @@ arg --session-id
 arg 5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e2f
 arg --allowedTools
 arg mcp__chord__notify
+arg mcp__chord__needs_user
 arg mcp__chord__name
 arg mcp__chord__note
 arg mcp__chord__notes
@@ -147,6 +148,7 @@ arg --resume-session-at
 arg 6a1d3c2f-8b5e-4d2c-8f40-3b7c9d1e2f30
 arg --allowedTools
 arg mcp__chord__notify
+arg mcp__chord__needs_user
 arg mcp__chord__name
 arg mcp__chord__note
 arg mcp__chord__notes

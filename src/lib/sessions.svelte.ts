@@ -21,6 +21,7 @@ import {
   type PastSessions,
   type Settings,
   type Transcript,
+  type TurnQuestion,
   type Workflow,
 } from "$lib/core";
 import {
@@ -271,6 +272,14 @@ export interface Session {
   exact: boolean;
   /** What the agent is blocked on, when its hooks say so. */
   needs: "permission" | null;
+  /** A question at rest, settled by writing, with no request to answer. */
+  needsUser?: string;
+  /** A new notice key for each ask until a notification goes out. */
+  questionTurn?: number;
+  questionId?: number;
+  questionTold?: boolean;
+  /** A child addresses its question to its starter, even when the row is read. */
+  asksStarter?: string;
   /** The agent ended its turn with subagents of its own still running,
       whose report starts its next one: working, with a still screen. */
   delegated: boolean;
@@ -378,9 +387,12 @@ const OPEN_KEY = "chord.open";
 /** What an unread row is brought back with after a restart or a reload,
     by its session's id: that it waits on the user, the line under its
     name, the line it last showed, when it last changed, a mark the user
-    made on it, and when the record last saw the row. A row that is read
-    has no record, and none of its lines is kept. */
+    made on it, and when the record last saw the row. A question at rest
+    stays after the row is read. */
 export interface KeptWaiting {
+  questionId?: number;
+  questionTold?: boolean;
+  needsUser?: string;
   project?: string;
   unread: boolean;
   note: string | null;
@@ -3543,10 +3555,12 @@ function marksChanged() {
 
 function isKeptWaiting(value: unknown): value is KeptWaiting {
   if (typeof value !== "object" || value === null) return false;
-  const { unread, note, notice, at, mark, seen, turn, version } = value as Record<string, unknown>;
+  const { unread, note, notice, at, mark, seen, turn, version, needsUser, questionId } = value as Record<string, unknown>;
   const line = (text: unknown) => text === null || typeof text === "string";
   return (
     typeof unread === "boolean" &&
+    (questionId === undefined || typeof questionId === "number") &&
+    (needsUser === undefined || typeof needsUser === "string") &&
     (seen === undefined || typeof seen === "number") &&
     (turn === undefined || (typeof turn === "number" && Number.isFinite(turn))) &&
     (version === undefined || (typeof version === "number" && Number.isFinite(version))) &&
@@ -3579,7 +3593,7 @@ export function loadWaiting(snapshot?: SessionStoreData["desktop"]) {
     if (typeof stored !== "object" || stored === null) return;
     const now = Date.now();
     for (const [id, kept] of Object.entries(stored)) {
-      if (!isKeptWaiting(kept) || !kept.unread) continue;
+      if (!isKeptWaiting(kept) || (!kept.unread && !kept.needsUser)) continue;
       const seen = kept.seen ?? now;
       waitingBack.set(id, { ...kept, seen });
     }
@@ -3599,7 +3613,12 @@ function backAsItWas(session: Session) {
   if (kept === undefined) return;
   waitingBack.delete(session.id);
   restoredWaiting.set(session.key, { turn: kept.turn ?? kept.at, at: kept.at, version: kept.version ?? 0, manual: kept.mark !== undefined });
-  session.unread = true;
+  if (session.kind === "integrated") {
+    session.needsUser = kept.needsUser;
+    session.questionTold = kept.questionTold === true;
+    session.questionId = kept.questionId;
+  }
+  session.unread = kept.unread;
   session.note = kept.note;
   session.notice = kept.notice;
   session.changedAt = kept.at;
@@ -3664,7 +3683,7 @@ export function checkRestoredWaiting(
 /** Whether a row is one that comes back after a restart: one whose
     process runs, or one left from the last quit. */
 function comesBack(session: Session): boolean {
-  return session.id !== null && (session.unread || session.status === "dormant" || session.status === "starting" || session.status === "running");
+  return session.id !== null && (session.unread || !!session.needsUser || session.status === "dormant" || session.status === "starting" || session.status === "running");
 }
 
 /** What is kept now: each row that comes back and waits on the user, and
@@ -3676,11 +3695,12 @@ export function waitingRecord(): Record<string, KeptWaiting> {
     if (!comesBack(session)) continue;
     const id = session.id!;
     record.delete(id);
-    if (!session.unread) continue;
+    if (!session.unread && !session.needsUser) continue;
     const mark = marks.get(session.key);
     record.set(id, {
       project: session.project,
-      unread: true,
+      unread: session.unread,
+      ...(session.needsUser ? { needsUser: session.needsUser, questionTold: session.questionTold, questionId: session.questionId } : {}),
       note: session.note,
       notice: session.notice,
       at: session.changedAt,
@@ -4328,7 +4348,11 @@ function swap(row: Session, to: SessionKind, bySetting: boolean) {
   // A conversation nothing was said in has no record of its agent's to
   // resume from, and starts afresh the other way.
   const spoken = row.kind === "integrated" ? saidIn(row) : saidInTerminal(row);
-  if (row.kind === "integrated") stopIntegrated(row);
+  if (row.kind === "integrated") {
+    stopIntegrated(row);
+    hostQuestion(row, undefined);
+    row.asksStarter = undefined;
+  }
   // The row keeps the name it showed.
   if (spoken) row.title ??= knownName(row);
   row.kind = to;
@@ -4671,6 +4695,7 @@ export function statusLabel(session: Session | null): string {
       return "starting";
     case "running":
       if (session.needs === "permission") return "needs permission";
+      if (session.needsUser) return "asks you";
       // At rest is idle where the app knows the turn ended: an integrated
       // session's events say so, and so do the hooks of a terminal session
       // they report the turns of. Where activity is guessed, it is running.
@@ -5117,6 +5142,7 @@ export function onTurn(handler: ((session: Session) => void) | null) {
 
 /** A session's agent began a turn: what ended the last one is past. */
 export function beganTurn(session: Session) {
+  session.asksStarter = undefined;
   session.turns += 1;
   session.failure = null;
   session.background = [];
@@ -5149,7 +5175,7 @@ function unseen(session: Session, asking = false, reminder = false) {
   }
   if (reminder && rested.has(session.key)) return;
   rested.delete(session.key);
-  if (!asking && directed(session)) return;
+  if (!asking && (session.asksStarter || directed(session))) return;
   // A mark the user made is no news to the user, so the first thing that
   // happens over it is, and brings its own line rather than the mark's.
   const mark = marks.get(session.key);
@@ -5258,7 +5284,10 @@ export function lineComing(key: string) {
 /** The user wrote to the session: it is read, and a mark on it ends. */
 export function userWrote(key: string) {
   const session = byKey(key);
-  if (session !== null) read(session);
+  if (session !== null) {
+    if (session.needsUser) hostQuestion(session, undefined);
+    read(session);
+  }
 }
 
 /** The session on screen is now this one, or none: a mark held on
@@ -5315,6 +5344,34 @@ export function readForNow(key: string): () => void {
   };
 }
 
+/** The host can have taken a reply and received a new question while
+    this window was away. Rewording an unanswered question keeps its id. */
+export function hostQuestion(session: Session, question: TurnQuestion | null | undefined, asked = false) {
+  if (!question) {
+    session.needsUser = undefined;
+    session.questionId = undefined;
+    session.questionTurn = undefined;
+    session.questionTold = undefined;
+    return;
+  }
+  const fresh = !session.needsUser || session.questionId !== (question.id ?? undefined);
+  if (fresh) session.questionTold = false;
+  if (fresh || (asked && !session.questionTold)) session.questionTurn = (session.questionTurn ?? 0) + 1;
+  session.questionId = question.id ?? undefined;
+  session.needsUser = shown(question.line);
+}
+
+/** A child leaves the line for its starter's next report. */
+export function turnQuestion(session: Session, question: TurnQuestion) {
+  if (reopening.has(session.key)) return;
+  if (directed(session) || rowStarter(session) !== null) {
+    session.asksStarter = shown(question.line);
+    return;
+  }
+  hostQuestion(session, question, true);
+  leaveLine(session, shown(question.line));
+}
+
 /** The line the row shows under the name, kept as its notice too. */
 function leaveLine(session: Session, line: string) {
   session.note = line;
@@ -5324,6 +5381,7 @@ function leaveLine(session: Session, line: string) {
 /** A new turn begins: the line the last one left, and its notice, are
     stale. */
 export function newTurnLine(session: Session) {
+  session.asksStarter = undefined;
   session.note = null;
   session.notice = null;
 }
@@ -5534,7 +5592,7 @@ export function exact(
 
 /** How many sessions are waiting for the user. */
 export function unreadCount(): number {
-  return sessions.all.filter((session) => session.unread).length;
+  return sessions.all.filter((session) => session.unread || session.needsUser).length;
 }
 
 /**
@@ -5556,7 +5614,7 @@ export function groupOf(
   session: Session,
   atWork: (session: Session) => boolean = (candidate) => candidate.working,
 ): StatusGroup {
-  if (session.unread || session.needs === "permission") return "needs";
+  if (session.unread || session.needsUser || session.needs === "permission") return "needs";
   if (isLive(session) && atWork(session)) return "working";
   return "active";
 }
@@ -5583,7 +5641,7 @@ export function waitingOnYou(): Session[] {
   return sessions.all
     .filter((session) => groupOf(session) === "needs")
     .sort((a, b) => {
-      const asking = Number(b.needs === "permission") - Number(a.needs === "permission");
+      const asking = Number(!!b.needsUser || b.needs === "permission") - Number(!!a.needsUser || a.needs === "permission");
       return asking !== 0 ? asking : a.changedAt - b.changedAt;
     });
 }

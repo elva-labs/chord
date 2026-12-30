@@ -351,7 +351,8 @@ at most 160 characters saying for what: the question, or what its agent wants
 to do with the command or file it names, worded as the ask card words it. As
 that line may hold a command or a path, it goes only over the encrypted
 connection and is in no record the account's service keeps. A terminal's row
-has no such line.
+has no such line. A question left at the end of a conversation turn names
+the turn and has no request id. Opening it reports the turn as seen.
 
 The computer recognises a phone by its verified Android or iOS platform
 on the relay or by `phoneList` in its greeting. This includes older phone
@@ -818,8 +819,15 @@ A client may ask for a longer limit in its hello, and the daemon keeps the
 longest any client asked for. A client that connects afterwards hears an
 `idle_stopped` event for each session and terminal the limit ended, or finds
 them listed in the hello's answer, and the window says on each row that it was
-stopped after the limit. With nothing running and nobody connected for ten
-minutes, a daemon the service did not start exits.
+stopped after the limit. On reconnect the window takes the standing
+questions from that machine. An idle stop keeps a conversation's question.
+An answer sent from a phone while the window was away clears it. The
+first turn that asked identifies the question. A change of wording keeps
+that identity. A new question after an answer can alert the desktop even
+when it has the same words.
+
+With nothing running and nobody connected for ten minutes, a daemon the
+service did not start exits.
 
 ### Stopping it
 
