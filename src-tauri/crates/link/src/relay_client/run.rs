@@ -22,6 +22,7 @@ use crate::account_crypto::wire::{
 use crate::relay::connect::{connection_number, same_endpoint, Backoff};
 use crate::relay::mqtt::{Carrier, ConnectError, Connection, Ending, Heard as Got};
 use crate::relay::pace::{Side, Turns};
+use crate::relay::paths::Paths;
 use crate::relay::records::{Incoming, Outgoing};
 use crate::relay::resend::{Sent, RESEND_WINDOW};
 use crate::relay::session::{
@@ -214,6 +215,7 @@ pub(super) fn start<H: Hosts>(
                 connections: HashMap::new(),
                 opening: HashMap::new(),
                 sessions: HashMap::new(),
+                paths: HashMap::new(),
                 quiet_interval: Duration::from_secs(15 * 60),
                 seen: SeenOpens::default(),
                 checks: Checks::new(records),
@@ -544,6 +546,7 @@ struct Running<H: Hosts> {
     connections: HashMap<Id, u64>,
     opening: HashMap<Id, Pending>,
     sessions: HashMap<Id, Held>,
+    paths: HashMap<Id, Paths>,
     quiet_interval: Duration,
     /// The session ids devices opened with while it does not host.
     seen: SeenOpens,
@@ -1463,14 +1466,8 @@ impl<H: Hosts> Running<H> {
         if let Some(since) = self.up.as_ref().and_then(|up| up.upload) {
             self.sent.retain_from(since, now);
         }
-        let again = self.sent.again(now, to);
-        self.prepend(again);
-    }
-
-    fn prepend(&mut self, again: Vec<(Id, Vec<u8>)>) {
-        for frame in again.into_iter().rev() {
-            self.outbox.push_front(frame);
-        }
+        self.sent
+            .renew(&mut self.outbox, self.paths.values_mut(), to, now);
     }
 
     /// Successive foreground checks share the outstanding ping until its reply arrives.
@@ -1654,7 +1651,7 @@ impl<H: Hosts> Running<H> {
         }
         if let Some(frame) = received.retry {
             if self.sent.retry(from, &frame) {
-                self.prepend(vec![(from, frame)]);
+                self.outbox.push_front((from, frame));
             } else if let Some(i) = self
                 .outbox
                 .iter()
@@ -1727,7 +1724,7 @@ impl<H: Hosts> Running<H> {
                 continue;
             }
             if held.probe_expired(blocked, drained) {
-                self.purge_session(id);
+                self.sent.purge(&mut self.outbox, id);
                 self.end(
                     id,
                     End::Close(CloseReason::Done),
@@ -1750,16 +1747,6 @@ impl<H: Hosts> Running<H> {
         if self.up.as_ref().is_none_or(|up| up.upload.is_none()) {
             self.sent.forget_old(now);
         }
-    }
-
-    fn purge_session(&mut self, session: Id) {
-        self.outbox.retain(|(to, frame)| {
-            if FrameHeader::parse(frame).is_ok_and(|(header, _)| header.session == session) {
-                self.sent.discard_queued(*to, frame);
-                return false;
-            }
-            true
-        });
     }
 
     /// Ends a session: a `close` goes when this side ends it, and the
@@ -1785,7 +1772,7 @@ impl<H: Hosts> Running<H> {
             end,
             End::Closed(CloseReason::Removed | CloseReason::NotAllowed)
         ) {
-            self.purge_session(session);
+            self.sent.purge(&mut self.outbox, session);
         }
         if let End::Close(reason) = end {
             let frame = held.session.close(reason);

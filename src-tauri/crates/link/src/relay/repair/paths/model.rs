@@ -43,6 +43,9 @@ enum Ev {
     Written(usize, u32),
     Error(usize, u32),
     Leave(usize),
+    Renew(usize),
+    Close(usize),
+    Other(usize),
     Dial,
     Answer(usize),
     Probe,
@@ -54,6 +57,13 @@ enum Ev {
 
 struct Endpoint {
     p: Paths,
+    sent: Sent,
+    outbox: VecDeque<(Id, Vec<u8>)>,
+    ref_sent: Sent,
+    ref_out: VecDeque<(Id, Vec<u8>)>,
+    others: u64,
+    closing: Option<Instant>,
+    stopped_at: Option<Instant>,
     host: bool,
     joined: Option<u32>,
     relay_free: Instant,
@@ -103,7 +113,7 @@ fn units(frame: &[u8]) -> usize {
     frame.len().div_ceil(5120)
 }
 
-fn greeted(now: Instant) -> (Session, Session) {
+pub(super) fn greeted(now: Instant) -> (Session, Session) {
     let (client, host) = session_keys();
     let mut phone = Session::new(client, now);
     let mut host = Session::new(host, now);
@@ -148,6 +158,13 @@ impl World {
                     .map(|f| f.1.clone())
                     .unwrap_or_default()],
                 p: Paths::new(s),
+                sent: Sent::default(),
+                outbox: VecDeque::new(),
+                ref_sent: Sent::default(),
+                ref_out: VecDeque::new(),
+                others: 0,
+                closing: None,
+                stopped_at: None,
                 host,
                 joined: None,
                 relay_free: now,
@@ -196,6 +213,40 @@ impl World {
             let i = w.rng.draw(2) as usize;
             w.at(d, Ev::Sleep(i, long));
         }
+        // Preserve the exact schedules of the silent-cut regressions.
+        if CUTS.contains(&seed) {
+            return w;
+        }
+        for _ in 0..w.rng.draw(6) {
+            let i = w.rng.draw(2) as usize;
+            let d = w.rng.ms(500, talk.as_millis() as u64);
+            w.at(d, Ev::Renew(i));
+            if w.rng.hit(300) {
+                let e = w.rng.ms(0, 300);
+                w.at(d + e, Ev::Renew(1 - i));
+            }
+            if w.rng.hit(500) {
+                let e = w.rng.ms(0, 60);
+                w.at(d + e, Ev::Dial);
+            }
+        }
+        for i in 0..2 {
+            w.at(Duration::ZERO, Ev::Other(i));
+        }
+        if w.rng.hit(700) {
+            let i = w.rng.draw(2) as usize;
+            let d = w.rng.ms(1000, talk.as_millis() as u64);
+            w.at(d, Ev::Close(i));
+            if w.rng.hit(500) {
+                let e = w.rng.ms(0, 400);
+                w.at(d + e, Ev::Close(1 - i));
+            }
+            if w.rng.hit(500) {
+                let e = w.rng.ms(0, 900);
+                let j = w.rng.draw(2) as usize;
+                w.at(d + e, Ev::Renew(j));
+            }
+        }
         w
     }
 
@@ -207,6 +258,29 @@ impl World {
     fn stop(&mut self, i: usize, stop: Stop) {
         if self.ends[i].stopped.is_none() {
             self.ends[i].stopped = Some(stop);
+            self.ends[i].stopped_at = Some(self.now);
+            let e = &mut self.ends[i];
+            e.sent.purge(&mut e.outbox, e.p.id());
+            e.sent.forget_session(e.p.id());
+            if let Some(frames) = e.p.take_close() {
+                let mut closed = false;
+                for (frame, link) in frames {
+                    assert!(!closed);
+                    let header = FrameHeader::parse(&frame).unwrap().0;
+                    closed = header.kind == FrameKind::Close;
+                    if closed && stop == (Stop::Finished { interrupted: false }) {
+                        assert_eq!(header.counter, self.ends[i].highest + 1);
+                    }
+                    if let Some(message) = link {
+                        assert!(message == Message::Frame(frame.clone()));
+                        self.wire(i, Wire::Msg(message));
+                    }
+                    let e = &mut self.ends[i];
+                    e.outbox.push_back((e.p.peer(), frame));
+                }
+                assert!(closed);
+                self.drain(i);
+            }
             if stop == Stop::Silent {
                 // Never early. The model knows when progress was last made.
                 let e = &self.ends[i];
@@ -280,9 +354,10 @@ impl World {
                         self.at(Duration::ZERO, Ev::Answer(i));
                     }
                 }
-                assert_ne!(received.end, Some(End::Closed(CloseReason::Done)));
-                if let Some(end) = received.end {
-                    self.stop(i, Stop::Session(end));
+                if received.end.is_some() {
+                    let stop = self.ends[i].p.stopped().unwrap();
+                    assert!(self.ends[i].p.take_close().is_none());
+                    self.stop(i, stop);
                     return;
                 }
                 let delivered = self.ends[i].p.session.next() > next;
@@ -349,42 +424,79 @@ impl World {
     }
 
     fn drain(&mut self, i: usize) {
-        if self.ends[i].stopped.is_some() || self.now < self.ends[i].asleep {
+        if self.now < self.ends[i].asleep {
             return;
         }
-        if let Err(stop) = self.ends[i].p.poll(self.now, self.now) {
-            return self.stop(i, stop);
-        }
-        match self.ends[i].p.take_link(self.now) {
-            Err(stop) => return self.stop(i, stop),
-            Ok(None) => {}
-            Ok(Some(message)) => {
-                if let Message::Frame(frame) = &message {
-                    self.handed(i, Path::Link, frame);
-                }
-                if self.alive && self.quiet[i] && self.rng.hit(500) {
-                    // A blocked write: it ends when the way opens.
-                    self.ends[i].waiting_link = Some(message);
-                } else {
-                    self.wire(i, Wire::Msg(message));
-                    let d = self.rng.ms(0, 3);
-                    let g = self.generation;
-                    self.at(d, Ev::Written(i, g));
+        if self.ends[i].stopped.is_none() {
+            if let Err(stop) = self.ends[i].p.poll(self.now, self.now) {
+                return self.stop(i, stop);
+            }
+            match self.ends[i].p.take_link(self.now) {
+                Err(stop) => return self.stop(i, stop),
+                Ok(None) => {}
+                Ok(Some(message)) => {
+                    if let Message::Frame(frame) = &message {
+                        self.handed(i, Path::Link, frame);
+                    }
+                    if self.alive && self.quiet[i] && self.rng.hit(500) {
+                        // A blocked write: it ends when the way opens.
+                        self.ends[i].waiting_link = Some(message);
+                    } else {
+                        self.wire(i, Wire::Msg(message));
+                        let d = self.rng.ms(0, 3);
+                        let g = self.generation;
+                        self.at(d, Ev::Written(i, g));
+                    }
                 }
             }
         }
         while self.now >= self.ends[i].relay_free {
-            let size = match self.ends[i].p.relay_waiting(self.now) {
-                Err(stop) => return self.stop(i, stop),
-                Ok(None) => break,
-                Ok(Some(size)) => size,
+            let now = self.now;
+            let e = &mut self.ends[i];
+            let id = e.p.id();
+            let budget = e.p.has_budget();
+            let at = e
+                .outbox
+                .iter()
+                .position(|(_, f)| budget || FrameHeader::parse(f).unwrap().0.session != id);
+            let frame = if let Some(at) = at {
+                let (to, f) = e.outbox.remove(at).unwrap();
+                let (h, _) = FrameHeader::parse(&f).unwrap();
+                e.sent.sent(now, to, &f);
+                if h.session != id {
+                    // The other session sees exactly what it would alone.
+                    let (rto, rf) = e.ref_out.pop_front().expect("one too many");
+                    assert!(rf == f, "the other session was disturbed");
+                    e.ref_sent.sent(now, rto, &rf);
+                    let pace = Duration::from_micros(12_500);
+                    e.relay_free = now + pace;
+                    self.at(pace, Ev::Wake(i));
+                    continue;
+                }
+                if e.stopped.is_none() {
+                    assert!(!e.p.had_link, "a shared copy after the join");
+                    e.p.charge_copy(&f);
+                }
+                f
+            } else if e.stopped.is_some() {
+                return;
+            } else {
+                let size = match self.ends[i].p.relay_waiting(now) {
+                    Err(stop) => return self.stop(i, stop),
+                    Ok(None) => break,
+                    Ok(Some(size)) => size,
+                };
+                let e = &mut self.ends[i];
+                let frame = match e.sent.take_relay(&mut e.p, now) {
+                    Err(stop) => return self.stop(i, stop),
+                    Ok(frame) => frame.expect("the slot was asked for"),
+                };
+                assert_eq!(frame.len(), size);
+                frame
             };
-            let frame = match self.ends[i].p.take_relay(self.now) {
-                Err(stop) => return self.stop(i, stop),
-                Ok(frame) => frame.expect("the slot was asked for"),
-            };
-            assert_eq!(frame.len(), size);
-            self.handed(i, Path::Relay, &frame);
+            if self.ends[i].stopped.is_none() {
+                self.handed(i, Path::Relay, &frame);
+            }
             let pace = Duration::from_micros(12_500)
                 .max(Duration::from_secs_f64(frame.len() as f64 / 409_600.0));
             self.ends[i].relay_free = self.now + pace;
@@ -400,6 +512,9 @@ impl World {
                     self.at(d, Ev::Relay(1 - i, frame.clone()));
                 }
             }
+        }
+        if self.ends[i].stopped.is_some() {
+            return;
         }
         // The queue may never outgrow its bounds.
         let e = &mut self.ends[i];
@@ -488,7 +603,8 @@ impl World {
                         Outgoing::Message(line)
                     };
                     match self.ends[i].p.send(&record, self.now) {
-                        Ok(()) => self.ends[i].said = n,
+                        Ok(true) => self.ends[i].said = n,
+                        Ok(false) => assert!(self.ends[i].closing.is_some()),
                         Err(stop) => self.stop(i, stop),
                     }
                 }
@@ -552,6 +668,69 @@ impl World {
                     self.drain(i);
                 }
             }
+            Ev::Renew(i) => {
+                // What was in flight on the replaced connection can vanish.
+                if self.rng.hit(700) && self.conditions.loss > 0 {
+                    let part = [300, 1000][self.rng.draw(2) as usize];
+                    let mut rng = Rng(self.rng.draw(u64::MAX));
+                    self.events
+                        .retain(|_, ev| !matches!(ev, Ev::Relay(_, _)) || !rng.hit(part));
+                }
+                for j in [i, 1 - i] {
+                    let now = self.now;
+                    let e = &mut self.ends[j];
+                    let to = (i != j).then(|| e.p.peer());
+                    let limit = e.p.limit();
+                    let units = e.p.session.repair.units;
+                    e.sent.renew(&mut e.outbox, [&mut e.p], to, now);
+                    e.ref_sent.renew(&mut e.ref_out, [], to, now);
+                    assert_eq!((limit, units), (e.p.limit(), e.p.session.repair.units));
+                    self.drain(j);
+                }
+            }
+            Ev::Other(i) => {
+                let e = &mut self.ends[i];
+                e.others += 1;
+                let f = FrameHeader {
+                    kind: FrameKind::Data,
+                    session: Id::from([9; 16]),
+                    counter: e.others,
+                }
+                .frame(&[7; 30])
+                .unwrap();
+                let to = e.p.peer();
+                e.outbox.push_back((to, f.clone()));
+                e.ref_out.push_back((to, f));
+                let d = self.rng.ms(20, 900);
+                self.at(d, Ev::Other(i));
+                self.drain(i);
+            }
+            Ev::Close(i) => {
+                if self.ends[i].stopped.is_some() || self.ends[i].closing.is_some() {
+                    return;
+                }
+                if late(self, i) {
+                    let d = self.ends[i].asleep - self.now;
+                    return self.at(d, Ev::Close(i));
+                }
+                // A last line in the batch.
+                for _ in 0..2 {
+                    let n = self.ends[i].said + 1;
+                    match self.ends[i]
+                        .p
+                        .send(&Outgoing::Event(format!("{n}|last")), self.now)
+                    {
+                        Ok(true) => self.ends[i].said = n,
+                        Ok(false) => panic!(),
+                        Err(stop) => return self.stop(i, stop),
+                    }
+                }
+                match self.ends[i].p.close(self.now) {
+                    Ok(()) => self.ends[i].closing = Some(self.now),
+                    Err(stop) => return self.stop(i, stop),
+                }
+                self.drain(i);
+            }
             Ev::Leave(i) => {
                 if self.ends[i].stopped.is_none() && !late(self, i) {
                     if let Err(stop) = self.ends[i].p.leave(self.now) {
@@ -608,7 +787,8 @@ impl World {
             .p
             .send(&Outgoing::Message(format!("{n}{mark}")), self.now)
         {
-            Ok(()) => self.ends[i].said = n,
+            Ok(true) => self.ends[i].said = n,
+            Ok(false) => assert!(self.ends[i].closing.is_some()),
             Err(stop) => self.stop(i, stop),
         }
         self.drain(i);
@@ -660,7 +840,9 @@ impl World {
     }
 
     fn join(&mut self, i: usize) -> bool {
-        match self.ends[i].p.join(self.now) {
+        let now = self.now;
+        let e = &mut self.ends[i];
+        match e.sent.join(&mut e.outbox, &mut e.p, now) {
             Err(stop) => {
                 self.stop(i, stop);
                 false
@@ -676,16 +858,49 @@ impl World {
         }
     }
 
-    fn run(&mut self) -> Option<Stop> {
+    // Reopen over a working relay and read from the last delivered position.
+    fn catch_up(&mut self) {
+        let (mut host, mut phone) = greeted(self.now);
+        for i in 0..2 {
+            let (from, to) = if i == 0 {
+                (&mut host, &mut phone)
+            } else {
+                (&mut phone, &mut host)
+            };
+            let last = self.ends[i].said;
+            let heard = &mut self.ends[1 - i].heard;
+            assert!(*heard <= last);
+            for n in *heard + 1..=last {
+                let line = Outgoing::Message(n.to_string());
+                let frame = from.send(&line, self.now).unwrap().pop().unwrap();
+                let (header, body) = FrameHeader::parse(&frame).unwrap();
+                let received = to.receive(&header, body, self.now);
+                assert_eq!(received.end, None);
+                *heard += 1;
+                assert_eq!(received.incoming, [Incoming::Line(heard.to_string())]);
+            }
+        }
+    }
+
+    fn run(&mut self, tally: &mut BTreeMap<String, u32>) {
         let end = self.until + 60 * S;
         let mut steps = 0u32;
+        let mut over = None;
         while let Some(((at, _), ev)) = self.events.pop_first() {
             assert!(at >= self.now);
             self.now = at;
             steps += 1;
             assert!(steps <= 400_000, "event loop stalled");
             self.step(ev);
-            if self.ends.iter().any(|e| e.stopped.is_some()) {
+            let stopped = self.ends.iter().filter(|e| e.stopped.is_some()).count();
+            if stopped == 2 {
+                break;
+            }
+            let closing = self
+                .ends
+                .iter()
+                .any(|e| e.closing.is_some() && e.stopped.is_none());
+            if stopped == 1 && self.now > *over.get_or_insert(self.now + 5 * S) && !closing {
                 break;
             }
             let settled = |a: &Endpoint, b: &Endpoint| {
@@ -693,7 +908,8 @@ impl World {
                     && a.p.session.repair.retained.is_empty()
                     && a.p.waiting.is_empty()
             };
-            if self.now > self.until
+            if !closing
+                && self.now > self.until + S
                 && settled(&self.ends[0], &self.ends[1])
                 && settled(&self.ends[1], &self.ends[0])
             {
@@ -701,43 +917,79 @@ impl World {
             }
             assert!(self.now <= end, "traffic did not settle");
         }
-        let stop = self.ends.iter().find_map(|e| e.stopped);
-        let c = &self.conditions;
-        if c.loss + c.sleeps + c.pauses == 0 {
-            assert_eq!(stop, None, "interrupted over a lossless relay");
-        }
-        if stop.is_none() {
-            for i in 0..2 {
-                assert_eq!(self.ends[i].said, self.ends[1 - i].heard);
+        for i in 0..2 {
+            let missing = self.ends[i].said - self.ends[1 - i].heard;
+            let e = &self.ends[i];
+            if e.closing.is_some() && missing > 0 {
+                assert!(
+                    matches!(
+                        e.stopped,
+                        Some(
+                            Stop::Silent
+                                | Stop::Finished { interrupted: true }
+                                | Stop::Session(End::Close(_))
+                        )
+                    ),
+                    "closer lost {missing} lines with {:?}",
+                    e.stopped
+                );
+            }
+            *tally.entry(format!("{:?}", e.stopped)).or_default() += 1;
+            if let (Some(Stop::Finished { interrupted }), Some(from)) = (e.stopped, e.closing) {
+                let took = e.stopped_at.unwrap() - from;
+                assert!(interrupted || missing == 0);
+                assert!(took <= S + 13 * S * self.conditions.sleeps as u32);
             }
         }
-        stop
+        let c = &self.conditions;
+        if c.loss + c.sleeps + c.pauses == 0 && self.ends.iter().all(|e| e.closing.is_none()) {
+            assert!(
+                self.ends.iter().all(|e| e.stopped.is_none()),
+                "interrupted over a lossless relay"
+            );
+        }
+        // Nothing stays reserved once what waits has gone.
+        for e in &mut self.ends {
+            let id = e.p.id();
+            e.sent.purge(&mut e.outbox, id);
+            for (to, f) in e.outbox.drain(..) {
+                e.sent.sent(self.now, to, &f);
+            }
+            assert!(!e.sent.has_reservations());
+        }
+        if self.ends.iter().any(|e| e.stopped.is_some()) {
+            self.catch_up();
+        }
+        for i in 0..2 {
+            assert_eq!(self.ends[i].said, self.ends[1 - i].heard);
+        }
     }
 }
 
 fn simulate(seeds: impl Iterator<Item = u64>) {
-    let (mut complete, mut silent, mut gaps) = (0, 0, 0);
+    let mut tally = BTreeMap::new();
     for seed in seeds {
         eprintln!("seed {seed}");
-        match World::new(seed).run() {
-            None => complete += 1,
-            Some(Stop::Silent) => silent += 1,
-            Some(Stop::Session(End::Close(CloseReason::Gap))) => gaps += 1,
-            other => panic!("unexpected stop {other:?}"),
-        }
+        World::new(seed).run(&mut tally);
     }
-    eprintln!("{complete} complete, {silent} silent, {gaps} gaps");
+    eprintln!("{tally:?}");
 }
+
+// Silent cuts before the first link delivery, with a working relay.
+const CUTS: [u64; 6] = [10487, 10899, 11554, 11717, 20642, 20896];
 
 #[test]
 fn two_ends_over_two_paths_that_fail() {
-    // Silent cuts before the first link delivery, with a working relay.
-    let cuts = [10487, 10899, 11554, 11717, 20642, 20896];
-    simulate((1..=12).chain(cuts));
+    simulate((1..12).chain(CUTS));
+}
+
+#[test]
+fn renewals_and_closes_at_any_moment() {
+    simulate([12, 13, 16, 24, 25, 48, 67, 72].into_iter());
 }
 
 #[test]
 #[ignore = "extended virtual-time run"]
 fn twenty_thousand_seeds() {
-    simulate(1001..=21_000);
+    simulate(1..=20_000);
 }
