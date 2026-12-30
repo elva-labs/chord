@@ -1023,6 +1023,7 @@ impl SessionData {
                     let removed = self.tokens.remove(id).is_some();
                     let lifted = self.quarantined.remove(id);
                     if removed || lifted {
+                        self.run_modes.remove(id);
                         self.bump_token_version(id);
                         changed = true;
                     }
@@ -3680,6 +3681,26 @@ mod tests {
         assert_eq!(data.tokens["c1"].token, "fresh");
         assert!(!data.quarantined.contains("c1"));
         assert_eq!(data.token_version_of("c1"), 2);
+    }
+
+    #[test]
+    fn removing_a_token_forgets_only_its_conversations_run_mode() {
+        let mut data = SessionData::default();
+        for id in ["a", "b"] {
+            data.apply(&bind(id, "shared", None, false));
+            data.apply(&Change::RunMode {
+                id: id.into(),
+                harness: "one".into(),
+                mode: Some("plan".into()),
+            });
+        }
+        assert!(data.apply(&Change::RemoveTokens {
+            ids: vec!["a".into()],
+            expired: true
+        }));
+        assert!(!data.tokens.contains_key("a"));
+        assert!(!data.run_modes.contains_key("a"));
+        assert_eq!(data.run_modes["b"].mode, "plan");
     }
 
     #[test]
