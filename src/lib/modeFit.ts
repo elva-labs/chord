@@ -76,6 +76,13 @@ function heldAt(agent: HarnessId, mode: string | null): number | null {
   return harnessDescriptor(agent)?.conversationPolicies?.find((each) => each.id === mode)?.standing ?? standing(agent, mode);
 }
 
+/** Whether `mode` is known to go no further than `than`, by the harness's
+    modes or policies. False where either stands nowhere. */
+export function knownWithin(agent: HarnessId, mode: string, than: string): boolean {
+  const at = heldAt(agent, mode), most = heldAt(agent, than);
+  return at !== null && most !== null && at <= most;
+}
+
 /** The policy a kept mode names, for a harness that goes by policies. */
 export function policyKept(agent: HarnessId, mode: string | null): Policy | null {
   return harnessDescriptor(agent)?.conversationPolicies?.find((each) => each.id === mode)?.id ?? null;

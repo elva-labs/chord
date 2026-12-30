@@ -61,6 +61,11 @@ export function recordedHarness(id: string, project: string): HarnessId | undefi
   return run?.project === project ? run.agent : undefined;
 }
 
+/** The harness this window last saw the conversation run in. */
+export function harnessSeen(id: string): HarnessId | undefined {
+  return read().get(id)?.agent;
+}
+
 export function choseDefault(id: string, agent: HarnessId) {
   const run = read().get(id);
   return run?.agent === agent && run.choseDefault === true;
