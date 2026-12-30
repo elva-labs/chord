@@ -149,6 +149,10 @@ impl Local for HereLocal {
         self.settings.load()
     }
 
+    fn untouched(&self) -> bool {
+        self.settings.untouched()
+    }
+
     fn update(
         &self,
         change: &mut dyn FnMut(&Settings, bool) -> Result<Value, String>,

@@ -76,6 +76,7 @@ import { handOver, sessionClosed as closeShells } from "$lib/terminals.svelte";
 import { isReady } from "$lib/harness.svelte";
 import { claim, resetExits } from "$lib/exits";
 import { canIntegrate, kindFor, type SessionKind } from "$lib/sessionKind.svelte";
+import { loadPickedWays, wayToStart } from "$lib/pickedWays.svelte";
 import { hearsTurns } from "$lib/hook.svelte";
 import { keepRun, ranOn, pruneModels, recordedHarness, choseDefault } from "$lib/sessionModels";
 import { holdMode, modeOf, terminalEnded } from "$lib/sessionModes";
@@ -987,12 +988,12 @@ export function defaultAgent(project: string): HarnessId {
   return installedAt(project)[0] ?? HARNESSES[0] ?? "";
 }
 
-/** How New session in the project runs: the way the setting of the agent
-    it starts says, the workflow's orchestrator's under the project's
-    workflow. */
+/** How New session in the project runs: the way last picked there for the
+    agent it starts, else as its setting says, and as the setting of the
+    workflow's orchestrator says under the project's workflow. */
 export function newSessionKind(project: string): SessionKind {
   const workflow = workflowOf(project);
-  return kindFor(workflow !== null ? workflow.orchestrator.agent : defaultAgent(project));
+  return workflow !== null ? kindFor(workflow.orchestrator.agent) : wayToStart(project, defaultAgent(project));
 }
 
 /** The other way to start one session in the project, for the agent New
@@ -1051,6 +1052,7 @@ export function loadRemembered() {
   loadPicked();
   loadPickedProfiles();
   loadPickedAgents();
+  loadPickedWays();
   const presence = { any: false, mine: false, names: false, tokens: false };
   try {
     const raw = readSessionValue(MINE_KEY);

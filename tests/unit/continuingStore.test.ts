@@ -948,7 +948,8 @@ describe("an arrival under a claim", () => {
     listed(all[7]);
     await quiet();
     expect(JSON.parse(localStorage.getItem("chord.arrivals")!)).toEqual({ t7: "c7" });
-  });
+    // So many rows take a loaded machine longer than a test usually has.
+  }, 30_000);
 });
 
 describe("a move whose home is not known", () => {

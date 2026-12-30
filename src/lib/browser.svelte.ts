@@ -21,6 +21,7 @@
  * last rectangle once the last cover lifts.
  */
 
+import { hintSettled } from "$lib/hints.svelte";
 import {
   core,
   type BrowserOwner,
@@ -132,6 +133,7 @@ export function applySnapshot(snapshot: BrowserSnapshot) {
   applied = snapshot.revision;
   const activeChanged = browser.active !== snapshot.active;
   browser.tabs = snapshot.tabs;
+  if (snapshot.tabs.length > 0) hintSettled("browser");
   browser.owner = snapshot.owner;
   browser.active = snapshot.active;
   if (activeChanged) browser.addressError = null;

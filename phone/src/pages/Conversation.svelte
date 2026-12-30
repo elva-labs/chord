@@ -15,7 +15,7 @@
    * catches up once the screen is back.
    */
   import { onDestroy, setContext, tick, untrack } from "svelte";
-  import { innerWidth } from "svelte/reactivity/window";
+  import { innerHeight, innerWidth } from "svelte/reactivity/window";
   import { HISTORY_IMAGE_POLICY, type HistoryImagePolicy } from "$lib/historyImages";
   import { SETTLE } from "$lib/components/AskChoices.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
@@ -68,6 +68,8 @@
   });
 
   import { followPresence } from "../presence.svelte";
+  import HintRow from "../components/HintRow.svelte";
+  import { firstSeen, hintMayCome } from "../hints.svelte";
   import {message,type Destination} from "../notifications.svelte";
   let { machine, token, notice, unsent, first }: { first?: { id: string; text: string }; notice?:Destination; machine: string; token: string; unsent?: string } = $props();
 
@@ -289,7 +291,8 @@
       screen so a lock or a way back to the list loses none of it. */
   const outbox = $derived(outboxOf(machine, token));
 
-  $effect(() => { page.writing = !!outbox.text || outbox.attachments.images.length > 0; });
+  const writing = $derived(!!outbox.text || outbox.attachments.images.length > 0);
+  $effect(() => { page.writing = writing; });
 
   // The thread can recycle the tile that opened the full-size image.
   setContext<OpenPicture>(openPicture, (image, thumbnail) => {
@@ -526,6 +529,17 @@
   // It stays until the user leaves the conversation or writes again.
   onDestroy(() => { if (conversation !== null) outbox.answers.seen(); });
 
+  /** A phone on its side has no room to spare over the composer. */
+  const low = $derived((innerHeight.current ?? 0) <= 500);
+  /** The row the last message sent brought, by its number, 0 for none. */
+  let hinted = $state(0);
+  let messages = 0;
+  function messageSent() {
+    hinted = !low && hintMayCome(where) ? ++messages : 0;
+  }
+  // A session started here opens with its first message just sent.
+  untrack(() => { if (first && firstSeen(first.id)) messageSent(); });
+
   let chosen = $state<string | null>(null);
   const target = $derived(notice?.request && !focused ? notice.request : null);
   const asked = $derived(target ? toAnswer.find(ask => ask.request === target) ?? null : toAnswer.find((ask) => ask.request === chosen) ?? toAnswer.find((ask) => !onlyOnTheMachine(conversation!, ask)) ?? toAnswer[0] ?? null);
@@ -620,6 +634,9 @@
       waits: live.waits,
     };
   }, () => talk?.run ?? null));
+
+  /** Something lies over the composer. */
+  const covering = $derived(menu || media || !!page.sheet || !!page.picture || !!page.viewer);
 
   let settled = $state(false);
   $effect(() => {
@@ -795,6 +812,13 @@
       {:else if asked !== null}
         {#if !docked}{@render question(false)}{/if}
       {:else if answered.length === 0 && !plain}
+        <div role="status">
+          {#key hinted}
+            {#if hinted > 0 && !low && !waitRow}
+              <HintRow {writing} inView={visibility === "visible" && !covering} onLeft={toCard} />
+            {/if}
+          {/key}
+        </div>
         {#if waitRow && !typing}
           <button class="wait-row" aria-haspopup="dialog" data-testid="approval-waits" onclick={() => (page.run = [waitsForYou.length === 1 ? `gate:${waitsForYou[0].id}` : "run"])}>
             <i class="hole"></i><span><b>{waitRow.who}</b><em>{waitRow.rest}</em></span><Icon name="chev" size={14} />
@@ -857,6 +881,7 @@
       onStop={() => void talk?.stop()}
       onSend={(said, attached, request) => {
         void talk?.send(said, attached, undefined, outbox.mixedDraft ? undefined : request);
+        messageSent();
         if (inside) sent();
       }}
       onConfigure={(change) => void talk?.configure(change)}

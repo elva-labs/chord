@@ -73,11 +73,13 @@
   document.addEventListener("touchstart", tellSelecting, { capture: true, passive: true });
 
   let enabled = false;
+  // Whether iOS has asked to allow notifications, null until Swift says.
+  let asked = null;
   let pending = "";
   let consumed = "";
   const send = (action) => window.webkit.messageHandlers.chordNotices.postMessage(action);
   window.ChordSystem = {
-    noticeState: () => JSON.stringify({ enabled, services: true, blocked: [] }),
+    noticeState: () => JSON.stringify({ enabled, asked, services: true, blocked: [] }),
     allowNotices: () => send("allow"),
     retryNotices: () => send("retry"),
     noticeSettings: () => send("settings"),
@@ -87,8 +89,9 @@
       if (pending === id) pending = "";
       send(id);
     },
-    notices(allowed, id) {
+    notices(allowed, id, decided = null) {
       enabled = allowed;
+      asked = decided;
       // A permission update queued before Swift heard the acknowledgement
       // can still carry the tap the page just finished opening.
       pending = id === consumed ? "" : id;

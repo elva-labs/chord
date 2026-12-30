@@ -3,9 +3,10 @@
  * a pty, or integrated, the agent driven in messages with the conversation
  * drawn by the window.
  *
- * It is a setting per agent, kept with the others for the machine, and a
- * terminal unless the user says otherwise. Only an agent the core says it
- * can drive in messages runs integrated; the rest always run in a terminal.
+ * It is a setting per agent, kept with the others for the machine: in Chord
+ * on a new install, and a terminal where nothing says otherwise. Only an
+ * agent the core says it can drive in messages runs integrated; the rest
+ * always run in a terminal.
  */
 
 import { HARNESSES, harnesses } from "$lib/harness.svelte";
@@ -39,6 +40,24 @@ export function otherKind(id: HarnessId): SessionKind | null {
   return kindFor(id) === "integrated" ? "terminal" : "integrated";
 }
 
+const told: ((id: HarnessId, kind: SessionKind) => void)[] = [];
+
+/** `handler` is told each time the setting of an agent is switched, here or
+    in the file, and to what. The first word of the core is no switch. */
+export function onKindSwitched(handler: (id: HarnessId, kind: SessionKind) => void) {
+  told.push(handler);
+}
+
+/** Takes the harnesses that run integrated, and tells of each switched. */
+function become(integrated: HarnessId[], switched: boolean) {
+  const before = sessionKinds.integrated;
+  sessionKinds.integrated = integrated;
+  if (!switched) return;
+  for (const id of HARNESSES)
+    if (before.includes(id) !== integrated.includes(id))
+      for (const handler of told) handler(id, integrated.includes(id) ? "integrated" : "terminal");
+}
+
 /** This part of the settings. */
 export function sessionKindSettings(): Pick<Settings, "integrated"> {
   return { integrated: [...sessionKinds.integrated] };
@@ -49,7 +68,7 @@ export function sessionKindSettings(): Pick<Settings, "integrated"> {
     a terminal until it can. */
 export function adoptSessionKinds(integrated: unknown) {
   const named = Array.isArray(integrated) ? integrated : [];
-  sessionKinds.integrated = HARNESSES.filter((id) => named.includes(id));
+  become(HARNESSES.filter((id) => named.includes(id)), sessionKinds.known);
   sessionKinds.known = true;
 }
 
@@ -58,8 +77,7 @@ export function adoptSessionKinds(integrated: unknown) {
 export function setKind(id: HarnessId, kind: SessionKind) {
   if (!canIntegrate(id) || kindFor(id) === kind) return;
   const others = sessionKinds.integrated.filter((known) => known !== id);
-  sessionKinds.integrated =
-    kind === "integrated" ? HARNESSES.filter((known) => known === id || others.includes(known)) : others;
+  become(kind === "integrated" ? HARNESSES.filter((known) => known === id || others.includes(known)) : others, true);
   persist({ integrated: [...sessionKinds.integrated] });
 }
 
