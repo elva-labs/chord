@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import type { IntegratedEventBody, IntegratedHistory } from "../../src/core";
 import { relaySnapshot, said } from "../conversations";
 import { NOW, STUDIO, machine, session } from "../lists";
@@ -12,11 +12,11 @@ import { installFakePhone, moveInsets, tellEvent } from "./fake";
 
 const TURNS = 600;
 
-function longHistory(): IntegratedHistory {
+function longHistory(turns = TURNS): IntegratedHistory {
   const items: IntegratedHistory["items"] = [];
-  let at = NOW - TURNS * 60_000;
+  let at = NOW - turns * 60_000;
   const push = (event: IntegratedEventBody) => items.push({ at: (at += 1000), event, ...(event.type === "turnStarted" ? { model: "opus" } : {}) });
-  for (let turn = 0; turn < TURNS; turn += 1) {
+  for (let turn = 0; turn < turns; turn += 1) {
     push(said(`m${turn}`, `Question ${turn}: what does the relay do with frame ${turn}?`));
     push({ type: "turnStarted", messages: [`m${turn}`] });
     push({ type: "text", block: `a${turn}`, parent: null, text: `Looking at frame ${turn} in \`relay/frames.rs\`.`, done: true });
@@ -63,16 +63,45 @@ test("a conversation of a few thousand parts draws only what is near the view", 
   expect(await drawn()).toBeLessThan(120);
 });
 
+async function openTurns(page: Page, turns: number) {
+  await installFakePhone(page, {
+    sessions: { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio")], sessions: [session("long", "Conversation", { harness: "claude-code", running: true })] },
+    conversations: { long: { snapshot: relaySnapshot(), history: longHistory(turns) } },
+  });
+  await page.goto("/");
+  await page.locator('[data-testid="session-row"][data-token="long"]').click();
+  await expect(page.getByText(`Answer ${turns - 1}.`)).toBeInViewport();
+}
+
+for (const turns of [12, 200]) {
+  test(`a touch scroll holds when text arrives before the movement, ${turns} turns`, async ({ page }) => {
+    await openTurns(page, turns);
+    await tellEvent(page, { type: "turnStarted", messages: [] });
+    const thread = page.getByTestId("thread");
+    const write = (text: string) => tellEvent(page, { type: "text", block: "live", parent: null, text, done: false });
+    await write("Beginning.\n\n");
+    await expect(thread.getByText("Beginning.")).toBeInViewport();
+    await expect.poll(() => thread.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+    // The browser delivers the touch, lays out more of the reply, then
+    // moves the view and tells the page about that scroll.
+    await thread.evaluate(el => el.dispatchEvent(new Event("touchmove", { bubbles: true })));
+    await write("Between touch and scroll.\n\n");
+    await expect(thread).toContainText("Between touch and scroll.");
+    const top = await thread.evaluate(el => {
+      el.scrollTop -= 300;
+      return el.scrollTop;
+    });
+    await write("More words below.\n\n");
+    await expect(page.getByTestId("jump-latest")).toBeVisible();
+    await expect.poll(() => thread.evaluate(el => el.scrollTop)).toBeCloseTo(top, 0);
+    await page.getByTestId("jump-latest").tap();
+    await expect(thread.getByText("More words below.")).toBeInViewport();
+  });
+}
+
 for (const turns of [8, TURNS]) {
   test(`composer resizing keeps the foot with ${turns} turns`, async ({ page }) => {
-    const history = longHistory();
-    history.items = history.items.slice(-turns * 11);
-    await installFakePhone(page, {
-      sessions: { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio")], sessions: [session("long", "Conversation", { harness: "claude-code", running: true })] },
-      conversations: { long: { snapshot: relaySnapshot(), history } },
-    });
-    await page.goto("/");
-    await page.locator('[data-testid="session-row"][data-token="long"]').click();
+    await openTurns(page, turns);
     const field = page.getByTestId("composer-field");
     const foot = async () => {
       await expect.poll(() => page.getByTestId("thread").evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);

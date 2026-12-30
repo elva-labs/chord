@@ -925,6 +925,7 @@
         bind:this={thread}
         room={finding ? 28 : 0}
         inView={active && (floating || agentVisible())}
+        editing={!floating && layout.mode === "editing"}
         {conversation}
         stalled={offLine !== null}
         root={folder}

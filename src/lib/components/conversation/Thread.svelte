@@ -112,6 +112,8 @@
         size chosen for conversations and keeps the reader's place as that
         changes. Absent where the text has no such size. */
     inView?: boolean;
+    /** The editor shares the window, changing the width of the thread. */
+    editing?: boolean;
     /** What the messages that wait can do: be sent now, all of them, or
         each of the user's own be taken back. Absent where a thread offers
         neither. */
@@ -218,6 +220,7 @@
     onImage,
     room = 0,
     inView,
+    editing = false,
     waiting,
     marked = null,
     onGoBack = null,
@@ -419,9 +422,6 @@
   }
 
   let col = $state<HTMLDivElement | null>(null);
-  /** When the user last pressed or clicked in the thread: the thread
-      growing then is a fold they opened, not something new to follow. */
-  let touched = Number.NEGATIVE_INFINITY;
   /** The user opened a fold at the foot, and the thread has not gone on to
       its foot since. */
   let foldOpened = false;
@@ -462,7 +462,6 @@
     }
     held.away = false;
     scroller.scrollTop += held.node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - held.top;
-    ownTop = scroller.scrollTop;
     lastTop = scroller.scrollTop;
     pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 2;
     footTop = pinned ? scroller.scrollTop : Number.NEGATIVE_INFINITY;
@@ -482,7 +481,7 @@
       if (!pinned || holding !== null) behind = true;
       // In a long thread its size changes as rows are drawn around the
       // view, so new content is followed here rather than by its size.
-      else if (windowed)
+      else if (windowed || foldOpened)
         void tick().then(() => {
           if (pinned && scroller !== null) toEnd(scroller);
         });
@@ -497,26 +496,19 @@
   $effect(() => {
     if (col === null || scroller === null) return;
     const scrolled = scroller;
-    const inner = col;
-    const observer = new ResizeObserver((seen) => {
-      // Out of view, the thread has no size to follow. Back in view, the
-      // browser puts the view where it was, and from there it goes on as
-      // for any change of size: to the foot, if it followed its foot.
+    const observer = new ResizeObserver(() => {
       if (!shown()) {
         if (holding !== null) holding.away = true;
         return;
       }
-      const back = resized;
-      resized = false;
+      const back = returning;
+      returning = false;
       if (holding !== null && (holding.away || scrolled.clientWidth !== across) && settle(holding)) {
         across = scrolled.clientWidth;
         if (windowed) requestAnimationFrame(look);
         return;
       }
-      if (back) {
-        if (!following()) putBack();
-      }
-      reflowed();
+      if (back && !following()) putBack();
       heard();
       // Which rows to draw is worked out again a frame on: drawing them
       // now would change the size this has just been told of.
@@ -532,11 +524,7 @@
         }
         return;
       }
-      // A fold the user opened in the thread grows it; the space shrinking
-      // under it is never the user's doing in the thread.
-      const grew = seen.some((entry) => entry.target === inner);
-      const shrank = seen.some((entry) => entry.target === scrolled);
-      if (shrank || (grew && performance.now() - touched > 400)) toEnd(scrolled);
+      toEnd(scrolled);
     });
     observer.observe(col);
     observer.observe(scroller);
@@ -549,6 +537,7 @@
     const now = conversation.sentHere;
     untrack(() => {
       if (now > lastSent && scroller !== null) {
+        scrolledBy = Number.NEGATIVE_INFINITY;
         holding = null;
         pinned = true;
         behind = false;
@@ -584,42 +573,23 @@
     });
   });
 
-  /** Where the thread last scrolled itself to, or the browser left it to
-      keep the reader's place across a change of width: a scroll that lands
-      there says nothing of where the user wants to be. */
-  let ownTop = Number.NEGATIVE_INFINITY;
-  /** Where the thread last put the view at its foot, the one place in
-      `ownTop` that is the foot: only `toEnd` sets it, with `ownTop`, and
-      keeping the view's place moves it along while the view is there. An
-      entry `reveal` brings into view is not the foot, the last one
-      included: the thread goes on to the foot from there for what comes
-      next. */
+  /** The last position seen or set here. A delayed scroll event for a
+      position we set tells us nothing about the reader. */
+  let lastTop = 0;
+  /** Where the thread last put the view at its foot. */
   let footTop = Number.NEGATIVE_INFINITY;
 
   function toEnd(node: HTMLDivElement) {
     if (!shown()) return;
+    heard();
+    if (!pinned || dragging) return;
     node.scrollTop = node.scrollHeight;
-    ownTop = node.scrollTop;
-    footTop = node.scrollTop;
+    lastTop = footTop = node.scrollTop;
     foldOpened = false;
-    // The thread has the view now: a scroll that comes after this is the
-    // user's only once they scroll again.
-    scrolledBy = Number.NEGATIVE_INFINITY;
   }
 
   /** The width the thread was last seen at. */
   let across = 0;
-
-  /** Takes in a change of the thread's width. A thread drawn whole leaves
-      the reader's place to the browser, which scrolls to keep it as the
-      rows reflow: where that leaves the view is not the user's doing. */
-  function reflowed() {
-    if (scroller === null) return;
-    const width = scroller.clientWidth;
-    // Not `footTop`: a thread drawn whole follows by its size, not `atFoot`.
-    if (across > 0 && width !== across && !windowed) ownTop = scroller.scrollTop;
-    across = width;
-  }
 
   /** Whether the thread is laid out. A session not in front is not, so
       the conversations behind it cost nothing when the window is laid
@@ -629,22 +599,13 @@
     return scroller !== null && scroller.getClientRects().length > 0;
   }
 
-  /** Whether a long thread is at its foot to follow it: it follows, and it
-      has not been laid out yet, or the view is where the thread last put
-      it at its foot or within two screens of the foot. A view something
-      else moved far from the foot, a screen reader, a find bar or a
-      selection being dragged, has the rows around it drawn, keeps its
-      place there as they reflow, and goes back to the foot only for what
-      comes next. */
-  function atFoot(): boolean {
-    if (!pinned || scroller === null) return false;
-    if (anchor === null || scroller.scrollTop === footTop) return true;
-    return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < Math.max(800, 2 * scroller.clientHeight);
-  }
-
-  /** Whether the thread goes on to its foot as it grows. */
+  /** While a fold opens or a screen reader has moved the view far from
+      the last rows, layout keeps the place in view. The next reply still
+      takes a pinned thread to its foot. */
   function following(): boolean {
-    return pinned && (!windowed || atFoot());
+    if (!pinned || foldOpened || scroller === null) return false;
+    if (!windowed || anchor === null || scroller.scrollTop === footTop) return true;
+    return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < Math.max(800, 2 * scroller.clientHeight);
   }
 
   /** When the user last scrolled the thread themselves: the wheel, a
@@ -653,6 +614,7 @@
   let scrolledBy = Number.NEGATIVE_INFINITY;
   /** The scroll bar is held down, for as long as it is. */
   let dragging = false;
+  let finger: number | undefined;
   const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 
   /** Where the foot was when the user last scrolled: a scroll can be heard
@@ -660,56 +622,50 @@
       short of the foot there is now. */
   let footThen = Number.POSITIVE_INFINITY;
 
-  function userScrolls() {
-    holding = null;
-    scrolledBy = performance.now();
-    // From here on a scroll is the user's, wherever it lands.
-    ownTop = Number.NEGATIVE_INFINITY;
-    footTop = Number.NEGATIVE_INFINITY;
-    if (scroller !== null) footThen = scroller.scrollHeight - scroller.clientHeight;
-  }
-
-  /** Where the thread was last heard to be, to tell a scroll down from
-      one up. */
-  let lastTop = 0;
-
-  /** Takes in where the user has scrolled before the thread moves on its
-      own: a browser can tell of a scroll only after more has come. */
-  function heard() {
-    if (scroller !== null && shown() && scroller.scrollTop !== lastTop) onscroll();
-  }
-
-  function onscroll() {
+  /** A wheel or key can arrive a frame before its movement. Writing
+      scrollTop in between can cancel the browser's scroll altogether. */
+  function userScrolls(up = false, target?: EventTarget | null) {
     if (scroller === null) return;
-    reflowed();
-    const top = scroller.scrollTop;
-    const down = top >= lastTop - 1;
-    lastTop = top;
-    // Only the user decides whether the thread follows. The thread's own
-    // scroll to its foot can be heard after more has come, and the browser
-    // moves the view itself to keep its place while text is drawn again;
-    // neither is the user leaving the foot. A move nobody here made, such
-    // as a screen reader bringing what it reads into view, stays where it
-    // was put.
-    if (performance.now() - scrolledBy > 1000) return;
-    if (Math.abs(top - ownTop) < 2) return;
+    // A scroll inside a step's own output can leave the thread still.
+    if (up) {
+      for (let node = target; node instanceof Element && node !== scroller; node = node.parentElement)
+        if (node.scrollTop > 0) return;
+    }
+    holding = null;
+    returning = false;
     scrolledBy = performance.now();
-    if (scroller.scrollHeight - top - scroller.clientHeight < 32) {
-      pinned = true;
-      behind = false;
-      return;
-    }
-    // Scrolling down to the foot as it stood when the user scrolled is
-    // going back to the foot, and scrolling down never leaves it: either
-    // way the thread follows, and goes on to the foot there is now.
-    if (down && (pinned || footThen - top < 32)) {
-      pinned = true;
-      behind = false;
-      toEnd(scroller);
-      return;
-    }
-    pinned = false;
+    const foot = scroller.scrollHeight - scroller.clientHeight;
+    footThen = up ? Number.POSITIVE_INFINITY : foot;
+    if (up && foot > 0) pinned = false;
     foldOpened = false;
+  }
+
+  /** Takes in a movement even before the browser delivers its scroll
+      event. Only a downward movement to the foot resumes following. */
+  function heard() {
+    if (scroller === null || !shown()) return;
+    const top = scroller.scrollTop;
+    // The browser can move the view to keep the reader's place as the
+    // rows reflow. A held file name takes precedence in the resize observer.
+    if (across !== scroller.clientWidth) {
+      if (holding === null) across = scroller.clientWidth;
+      lastTop = top;
+    }
+    if (top === lastTop) return;
+    const down = top > lastTop;
+    lastTop = top;
+    if (!dragging && performance.now() - scrolledBy > 1000) return;
+    scrolledBy = performance.now();
+    const foot = scroller.scrollHeight - scroller.clientHeight;
+    if (!down && top < foot) pinned = false;
+    else if (down && Math.min(foot, footThen) - top < 1) {
+      // Momentum ends at the foot. A layout change can clamp the view up
+      // again as soon as the composer or keyboard shrinks.
+      scrolledBy = Number.NEGATIVE_INFINITY;
+      pinned = true;
+      behind = false;
+      if (foot - top >= 1) toEnd(scroller);
+    }
   }
 
   /** What the arrows walk in the thread: its folds, steps and links, and
@@ -737,10 +693,7 @@
       scroll scroll it. What is not drawn is drawn as the walk comes to it. */
   async function onThreadKey(e: KeyboardEvent) {
     // A shortcut of the app's opens no fold, and leaves a name held.
-    if (!e.metaKey && !e.ctrlKey) {
-      touched = performance.now();
-      holding = null;
-    }
+    if (!e.metaKey && !e.ctrlKey) holding = null;
     if (scroller === null) return;
     // Escape gives the keyboard back to the composer, as it does from the
     // palette, when there is one to type in.
@@ -774,7 +727,10 @@
     }
     const walk = ["ArrowDown", "ArrowUp"].includes(e.key) || (at !== -1 && ["Home", "End"].includes(e.key));
     if (!walk || all.length === 0 || e.metaKey || e.ctrlKey || e.altKey) {
-      if (SCROLL_KEYS.has(e.key)) userScrolls();
+      if (SCROLL_KEYS.has(e.key)) {
+        const up = e.key === "PageUp" || e.key === "Home" || e.key === "ArrowUp" || (e.key === " " && e.shiftKey);
+        userScrolls(up, e.target);
+      }
       return;
     }
     e.preventDefault();
@@ -845,6 +801,7 @@
     if (scroller === null) return;
     holding = null;
     moves += 1;
+    scrolledBy = Number.NEGATIVE_INFINITY;
     pinned = true;
     behind = false;
     scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
@@ -1112,7 +1069,7 @@
     // before the place is taken again. A browser tells of a scroll at the
     // frame after it, and rows can move in between: a type size, a font or
     // a width coming in.
-    if (!atFoot()) keep();
+    if (!following()) keep();
     for (const node of mark()) {
       const drawnAt = node.getBoundingClientRect();
       if (drawnAt.height > 0) heights.set(node.dataset.row!, drawnAt.height);
@@ -1134,7 +1091,7 @@
     let to: number;
     // The foot is drawn while the thread follows it and the view is there;
     // anywhere else, what is drawn is what is around the view.
-    if (atFoot()) {
+    if (following()) {
       to = count;
       from = count;
       let filled = 0;
@@ -1252,7 +1209,7 @@
     }
     const was = scroller.scrollTop;
     scroller.scrollTop += moved;
-    ownTop = scroller.scrollTop;
+    lastTop = scroller.scrollTop;
     if (footTop === was) footTop = scroller.scrollTop;
     lookedTop += scroller.scrollTop - was;
   }
@@ -1261,8 +1218,8 @@
       how far below the top, when the text size last changed or the thread
       last went out of view. */
   let line: { text: Text; at: number; offset: number } | null = null;
-  /** The text size changed while the thread was out of view. */
-  let resized = false;
+  /** The next layout has a line to put back. */
+  let returning = false;
 
   /** How far below the top of the view a character's line stands, or null
       where it is not drawn. */
@@ -1321,19 +1278,23 @@
       keep();
     } else {
       scroller.scrollTop += now - line.offset;
-      ownTop = scroller.scrollTop;
+      lastTop = scroller.scrollTop;
     }
     mark();
   }
 
-  // Out of layout nothing can be measured, so the line read is noted right
-  // before the thread leaves the screen.
+  // Measure before the pane disappears or trades widths with the editor.
+  // WebKit can clamp the narrower layout's offset to the wider one's foot.
   $effect.pre(() => {
-    if (inView !== false) return;
+    if (inView === undefined) return;
+    void editing;
     untrack(() => {
       if (!shown()) return;
       heard();
-      if (!following()) noteLine();
+      if (!following() && holding === null) {
+        noteLine();
+        returning = true;
+      }
     });
   });
 
@@ -1344,53 +1305,37 @@
   $effect(() => {
     const view = scroller;
     if (!sized || view === null) return;
-    // Whether what is pressed is a fold that stands closed.
-    const pressed = (e: MouseEvent) => {
-      const fold = (e.target as Element).closest("summary, [aria-expanded]:not([aria-haspopup])");
-      if (fold === null) return;
-      const open = fold.matches("summary")
-        ? (fold.parentElement as HTMLDetailsElement).open
-        : fold.getAttribute("aria-expanded") === "true";
-      foldOpened = pinned && !open;
-    };
-    view.addEventListener("click", pressed, true);
-    const stop = aroundTextSize(() => {
-      if (!shown()) {
-        resized = true;
-        return () => {};
-      }
+    return aroundTextSize(() => {
+      if (!shown()) return () => {};
       heard();
       const held = holding;
       if (held !== null && view.contains(held.node)) return () => void settle(held);
-      const away = view.scrollHeight - view.scrollTop - view.clientHeight >= 32;
-      if (following() && !(foldOpened && away)) {
-        // What was pressed before opened no fold: the thread follows its
-        // foot as the text and the field under it take their size.
-        touched = Number.NEGATIVE_INFINITY;
-        return () => toEnd(view);
-      }
-      if (foldOpened) pinned = false;
+      if (following()) return () => toEnd(view);
       if (view.scrollTop <= 0)
         return () => {
           view.scrollTop = 0;
-          ownTop = 0;
+          lastTop = 0;
           mark();
         };
       noteLine();
       return putBack;
     });
-    return () => {
-      view.removeEventListener("click", pressed, true);
-      stop();
-    };
   });
+
+  // A fold opened at the foot stays in view until more comes.
+  function pressed(e: MouseEvent) {
+    const fold = (e.target as Element).closest("summary, [aria-expanded]:not([aria-haspopup])");
+    if (fold === null) return;
+    const open = fold.matches("summary")
+      ? (fold.parentElement as HTMLDetailsElement).open
+      : fold.getAttribute("aria-expanded") === "true";
+    foldOpened = pinned && !open;
+  }
 
   // Once the rows drawn or the entries change: the foot while the thread
   // follows, what the reader looked at otherwise; then the rows for where
   // that leaves the view.
   let settling = 0;
-  /** The last row when the rows drawn last changed. */
-  let footThenKey: string | null = null;
   $effect(() => {
     void drawn;
     void win;
@@ -1412,12 +1357,7 @@
       paint();
       // Where the user has scrolled counts before the thread moves.
       heard();
-      // At its foot, the thread goes on to it, but not as a fold the user
-      // opened there grows.
-      const foot = rows[rows.length - 1]?.key ?? null;
-      const came = foot !== footThenKey;
-      footThenKey = foot;
-      if (atFoot() && (came || performance.now() - touched > 400)) toEnd(scroller);
+      if (following()) toEnd(scroller);
       else keep();
       // Drawing rows can call for others; a few rounds settle it.
       if (settling++ < 8) look();
@@ -1477,13 +1417,13 @@
         // it are the ones around it.
         const top = box.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
         scroller.scrollTop = top + topOf(at, gapOf());
-        ownTop = scroller.scrollTop;
+        lastTop = scroller.scrollTop;
         look();
         await tick();
       }
       const row = find();
       ((inside === null ? null : row?.querySelector<HTMLElement>(inside)) ?? row)?.scrollIntoView({ block });
-      ownTop = scroller.scrollTop;
+      lastTop = scroller.scrollTop;
     } finally {
       sought = null;
     }
@@ -1525,7 +1465,7 @@
     const row = await reveal(key, "start");
     if (row === null || scroller === null) return;
     scroller.scrollTop += row.getBoundingClientRect().bottom - was;
-    ownTop = scroller.scrollTop;
+    lastTop = scroller.scrollTop;
     look();
   }
 
@@ -1542,7 +1482,6 @@
       scroller.style.setProperty("--room", `${now}px`);
       if (top <= 0) return;
       scroller.scrollTop = top + by;
-      if (ownTop === top) ownTop = scroller.scrollTop;
       if (footTop === top) footTop = scroller.scrollTop;
       if (lookedTop === top) lookedTop = scroller.scrollTop;
       lastTop = scroller.scrollTop;
@@ -1586,7 +1525,6 @@
     behind = false;
     const offset = same === undefined ? 0 : to.offset;
     scroller.scrollTop += node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - offset;
-    ownTop = scroller.scrollTop;
     lastTop = scroller.scrollTop;
     if (windowed) mark();
     look();
@@ -1637,7 +1575,7 @@
     if (Math.abs(by) < 1) return false;
     pinned = false;
     const top = Math.max(0, Math.min(scroller.scrollHeight - scroller.clientHeight, scroller.scrollTop + by));
-    ownTop = top;
+    lastTop = top;
     // While it glides, rows drawn above the view take up their own
     // difference in height, as while the user scrolls, so nothing set
     // stops the glide.
@@ -1741,12 +1679,11 @@
   class={["thread", { foot: conversation.earlier === "loading" || conversation.earlier === "read", windowed }]}
   bind:this={scroller}
   onscroll={() => {
-    onscroll();
+    heard();
     look();
     if (autoEarlier && scroller !== null && scroller.scrollTop < 200 && !conversation.earlierMoreLoading && conversation.earlierMore) void showEarlier();
   }}
   onpointerdown={(e) => {
-    touched = performance.now();
     // A press on the scrollbar itself scrolls, until it is let go. The
     // scrollbar is at the thread's right edge, over it where it overlays;
     // a press on the thread's own margin elsewhere scrolls nothing.
@@ -1754,8 +1691,9 @@
       userScrolls();
       dragging = true;
       const up = () => {
+        heard();
         dragging = false;
-        userScrolls();
+        if (pinned && scroller !== null) toEnd(scroller);
         window.removeEventListener("pointerup", up);
         window.removeEventListener("pointercancel", up);
       };
@@ -1769,8 +1707,14 @@
     if (e.detail < 2) holding = null;
   }}
   onkeydown={onThreadKey}
-  onwheel={userScrolls}
-  ontouchmove={userScrolls}
+  onclickcapture={pressed}
+  onwheel={(e) => { if (!e.ctrlKey) userScrolls(e.deltaY < 0, e.target); }}
+  ontouchstart={(e) => { finger = e.touches?.[0]?.clientY; }}
+  ontouchmove={(e) => {
+    const y = e.touches?.[0]?.clientY;
+    userScrolls(y !== undefined && finger !== undefined && y > finger, e.target);
+    finger = y;
+  }}
   role="log"
   aria-live={windowed ? "off" : undefined}
   aria-label="The conversation"

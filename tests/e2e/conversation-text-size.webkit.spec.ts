@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { NO_WORKFLOW, PROJECT, installFakeCore, startNew } from "./fake";
+import { NO_WORKFLOW, PROJECT, columnsAtRest, installFakeCore, startNew } from "./fake";
 
 // What the size of the conversations' text does to what is on screen: the
 // reader's place stays, and every answer of a card can still be reached.
@@ -59,12 +59,12 @@ const PAST = "past-sized";
 
 /** A conversation of `turns` turns, whose replies run over many lines with
     code among their words. */
-async function openTurns(page: Page, turns: number) {
+async function openTurns(page: Page, turns: number, wordsPerTurn = 150) {
   const now = Date.now();
   const items: unknown[] = [];
   let at = now - turns * 60_000 - 3_600_000;
   for (let turn = 1; turn <= turns; turn++) {
-    const words = Array.from({ length: 150 }, (_, n) => (n % 23 === 22 ? `\`w${turn}x${n}\`` : `w${turn}x${n}`));
+    const words = Array.from({ length: wordsPerTurn }, (_, n) => (n % 23 === 22 ? `\`w${turn}x${n}\`` : `w${turn}x${n}`));
     const text = `${words.slice(0, 100).join(" ")}\n\n${words.slice(100).join(" ")}`;
     items.push({ at, event: { type: "message", message: `m-${turn}`, state: "sent", error: null, text: `Question ${turn}`, images: [] } });
     items.push({ at, event: { type: "turnStarted", messages: [`m-${turn}`] } });
@@ -104,6 +104,92 @@ async function scrollUp(page: Page, by: number) {
     })
     .toBeLessThanOrEqual(3);
   await drawn(page);
+}
+
+for (const turns of [12, 200]) {
+  test(`a wheel up holds through a streaming reply, ${turns} turns`, async ({ page }) => {
+    await openTurns(page, turns);
+    await agent(page, `
+      f.startTurn("int-1");
+      f.emit("int-1", { type: "text", block: "burst", parent: null, text: "Beginning.\\n\\n", done: false });
+    `);
+    await expect(thread(page).getByText("Beginning.")).toBeInViewport();
+    await expect.poll(() => fromFoot(page)).toBeLessThan(2);
+    await thread(page).hover();
+    const start = await thread(page).evaluate(node => node.scrollTop);
+    // Start the burst on the wheel itself, before the browser reports
+    // the movement. Keep writing as it lands.
+    await agent(page, `
+      const view = document.querySelector('[data-testid="thread"]');
+      view.addEventListener("wheel", () => {
+        let n = 0;
+        function write() {
+          f.emit("int-1", { type: "text", block: "burst", parent: null, text: "Line " + ++n + "\\n\\n", done: false });
+          if (n < 20) requestAnimationFrame(write);
+          else view.dataset.written = "yes";
+        }
+        write();
+      }, { once: true });
+    `);
+    await page.mouse.wheel(0, -1500);
+    await expect(thread(page)).toHaveAttribute("data-written", "yes");
+    await expect.poll(() => thread(page).evaluate(node => node.scrollTop)).toBeLessThanOrEqual(start - 1499);
+    await expect(page.getByTestId("jump-latest")).toBeVisible();
+    const read = await topWord(page);
+    await agent(page, `f.endTurn("int-1"); f.turn("int-1", "Another reply");`);
+    await drawn(page);
+    await expect.poll(async () => Math.abs(((await wordAt(page, read.word)) ?? Infinity) - read.at)).toBeLessThan(3);
+  });
+
+  for (const input of ["PageUp", "scrollbar", "small wheel"]) {
+    test(`${input} leaves the foot while text arrives, ${turns} turns`, async ({ page }) => {
+      await openTurns(page, turns);
+      const view = thread(page);
+      await view.focus();
+      const start = await view.evaluate(node => node.scrollTop);
+      const write = () => agent(page, `f.turn("int-1", "Another reply below.");`);
+      if (input === "scrollbar") {
+        await view.evaluate(node => {
+          const edge = node.getBoundingClientRect();
+          node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: edge.right - 4, clientY: edge.bottom - 20 }));
+        });
+        await write();
+        await drawn(page);
+        await view.evaluate(node => {
+          node.scrollTop -= 300;
+          window.dispatchEvent(new PointerEvent("pointerup"));
+        });
+      } else if (input === "PageUp") {
+        await page.keyboard.press("PageUp");
+      } else {
+        await view.hover();
+        await page.mouse.wheel(0, -8);
+      }
+      await expect.poll(() => view.evaluate(node => node.scrollTop)).toBeLessThan(start - 4);
+      await write();
+      await expect(page.getByTestId("jump-latest")).toBeVisible();
+      await expect.poll(() => view.evaluate(node => node.scrollTop)).toBeLessThan(start - 4);
+    });
+  }
+
+  test(`the same line returns after hiding the agent beside the editor, ${turns} turns`, async ({ page }) => {
+    // At the editor's width the place being read lies beyond the entire
+    // height of the wider thread.
+    await openTurns(page, turns, 450);
+    await scrollUp(page, 1500);
+    const read = await topWord(page);
+    await page.getByTestId("mode-editor").click();
+    await columnsAtRest(page);
+    await page.getByTestId("toggle-right").click();
+    await columnsAtRest(page);
+    await expect(page.getByTestId("thread")).toBeHidden();
+    await page.getByTestId("toggle-right").click();
+    await columnsAtRest(page);
+    await expect(thread(page)).toBeVisible();
+    await page.getByTestId("mode-agent").click();
+    await columnsAtRest(page);
+    await expect.poll(async () => Math.abs(((await wordAt(page, read.word)) ?? Infinity) - read.at)).toBeLessThan(3);
+  });
 }
 
 for (const turns of [12, 30, 200])
@@ -421,6 +507,9 @@ test("a fold opened at the foot stays where it is as the size changes", async ({
   await step(page, LARGER, "1.1");
   expect(await fromFoot(page)).toBeGreaterThan(foot - 50);
   expect(Math.abs((await wordAt(page, read.word))! - read.at)).toBeLessThan(12);
+  await agent(page, `f.turn("int-1", "After the fold.");`);
+  await expect(thread(page).getByText("After the fold.")).toBeInViewport();
+  await expect.poll(() => fromFoot(page)).toBeLessThan(2);
 });
 
 for (const look of ["modern", "terminal"])
