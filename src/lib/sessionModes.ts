@@ -98,6 +98,9 @@ function store(modes: Map<string, Kept>) {
 export function takeRunModes(incoming: SessionStoreData["runModes"], previous: SessionStoreData["runModes"]) {
   if (!incoming) return;
   const modes = read();
+  // On first load, unfamiliar conversations are older than all the
+  // window's choices, so they fall out first when the record is full.
+  const older: [string, Kept][] = [];
   let changed = false;
   for (const [id, run] of Object.entries(incoming)) {
     const seen = previous?.[id];
@@ -107,11 +110,19 @@ export function takeRunModes(incoming: SessionStoreData["runModes"], previous: S
     const limit = local && local.mode !== (local.most ? run.most : run.window) ? local.mode : null;
     const { mode } = modeGoesOn(run.harness, limit, run.harness, run.mode);
     if (!mode || (mode === local?.mode && !local.most)) continue;
+    if (!local && !previous) {
+      older.push([id, { mode, held: false }]);
+      continue;
+    }
     modes.delete(id);
     modes.set(id, { mode, held: false });
     changed = true;
   }
-  if (changed) {
+  const room = MOST - modes.size;
+  if (older.length && room > 0) {
+    kept = new Map([...older.slice(-room), ...modes]);
+    write(kept);
+  } else if (changed) {
     while (modes.size > MOST) modes.delete(modes.keys().next().value!);
     write(modes);
   }

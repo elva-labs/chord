@@ -5,7 +5,7 @@ import { modeGoesOn } from "$lib/modeFit";
 import { readsOnlyByHand, resetReadsOnly, tellReadsOnly, turnedByHand } from "$lib/readsOnly.svelte";
 import { agentOfRow, pickAgent, resetSessionAgents } from "$lib/sessionAgents.svelte";
 import { limitRecords, limitsGoOn, takeStoredReadsOnly } from "$lib/sessionLimits";
-import { keepMode, modeOf, mostOf, resetModes } from "$lib/sessionModes";
+import { keepMode, modeOf, modesKept, mostOf, resetModes, takeRunModes } from "$lib/sessionModes";
 import { emptySessionStore } from "$lib/sessionStore";
 import { movedForward, reopened, reset as resetSessions, sessions } from "$lib/sessions.svelte";
 import { describeMadeUp } from "../madeUpHarness";
@@ -217,4 +217,16 @@ it("limitsGoOn keeps what a run the row takes up reads", () => {
   expect(readsOnlyByHand("r", "b")).toBe(true);
   // Its agent was told in that run.
   expect(tellReadsOnly("r", "b", true, null, false)).toBeNull();
+});
+
+it("keeps the window's choices ahead of a large first batch of unknown conversations", () => {
+  const own = Array.from({ length: 20 }, (_, i) => `mine-${i}`);
+  for (const id of own) keepMode(id, "plan", true);
+  const run = { harness: claude, mode: "bypassPermissions", window: null, most: null };
+  const incoming = Object.fromEntries(Array.from({ length: 600 }, (_, i) => [`other-${i}`, run]));
+  takeRunModes(incoming, undefined);
+  resetModes();
+  expect([...modesKept()]).toHaveLength(500);
+  for (const id of own) expect(modeOf(id)).toBe("plan");
+  expect(modeOf("other-599")).toBe("bypassPermissions");
 });
