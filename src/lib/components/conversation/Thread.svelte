@@ -433,8 +433,8 @@
   }
 
   /** Puts the name held back at its height once the thread has another
-      width, or is back in view. The thread follows its foot from there only if that is where
-      the view then stands. */
+      width, or is back in view. The thread follows its foot from there
+      only if that is where the view then stands. */
   function settle(held: { node: HTMLElement; top: number }) {
     if (scroller === null || !scroller.contains(held.node)) return;
     scroller.scrollTop += held.node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - held.top;

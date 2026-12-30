@@ -1,24 +1,14 @@
 import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Part, ToolCall } from "$lib/conversation.svelte";
-import type { DiffLine, IntegratedFileChange } from "$lib/core";
-import { contentBefore, editLines, editsOf, holds, turnChange } from "$lib/turnChange";
+import type { IntegratedFileChange } from "$lib/core";
+import { contentBefore, editLines, editsOf, turnChange } from "$lib/turnChange";
 
-const git = {
-  content: [] as string[],
-  commits: [] as { sha: string; subject: string; time: number }[],
-  diffs: {} as Record<string, DiffLine[]>,
-  asked: [] as string[],
-};
+const git = { content: [] as string[], truncated: false };
 
 vi.mock("$lib/core", () => ({
   core: () => withLoginCore({
-    gitContent: async () => ({ lines: git.content, binary: false, truncated: false }),
-    gitReviewTargets: async () => ({ branch: null, defaultBranch: null, branches: [], commits: git.commits }),
-    gitRangeDiff: async (_root: string, range: { sha: string }) => {
-      git.asked.push(range.sha);
-      return { lines: git.diffs[range.sha] ?? [], binary: false, truncated: false };
-    },
+    gitContent: async () => ({ lines: git.content, binary: false, truncated: git.truncated }),
   }),
 }));
 
@@ -37,23 +27,21 @@ const create = (path: string, content: string): IntegratedFileChange => ({ path,
 const edit = (changes: IntegratedFileChange[], over: Partial<ToolCall> = {}) =>
   ({ kind: "tool", tool: "edit", error: false, at: 60_000, changes, ...over }) as unknown as Part;
 const is = (path: string) => path === "/a";
-const line = (kind: DiffLine["kind"], text: string): DiffLine => ({ kind, text, old: null, new: null });
 /** Lines enough before what is looked at for it to stand where it is said to. */
 const filler = (count: number) => Array.from({ length: count }, (_, n) => `line ${n + 1}`);
 
-beforeEach(() => Object.assign(git, { content: [], commits: [], diffs: {}, asked: [] }));
+beforeEach(() => Object.assign(git, { content: [], truncated: false }));
 
 describe("the edits a turn made to one file", () => {
   it("are every call's that changed it, in order and with their numbers", () => {
     const edits = editsOf(
       [
-        edit([update("/a", [" keep", "-old", "+new"]), update("/b", ["+other"])], { at: 7 }),
-        edit([update("/a", ["+last"], 30, true)], { at: 9 }),
+        edit([update("/a", [" keep", "-old", "+new"]), update("/b", ["+other"])]),
+        edit([update("/a", ["+last"], 30, true)]),
       ],
       is,
     );
-    expect(edits.at).toBe(7);
-    expect(editLines(edits.changes).map(({ kind, text, old, new: now }) => [kind, text, old, now])).toEqual([
+    expect(editLines(edits).map(({ kind, text, old, new: now }) => [kind, text, old, now])).toEqual([
       ["hunk", expect.any(String), null, null],
       ["ctx", "keep", 10, 10],
       ["del", "old", 11, null],
@@ -64,8 +52,8 @@ describe("the edits a turn made to one file", () => {
   });
 
   it("are none for a call that failed or a file no call changed", () => {
-    expect(editsOf([edit([update("/a", ["+x"])], { error: true })], is).changes).toEqual([]);
-    expect(editsOf([edit([update("/b", ["+x"])])], is).changes).toEqual([]);
+    expect(editsOf([edit([update("/a", ["+x"])], { error: true })], is)).toEqual([]);
+    expect(editsOf([edit([update("/b", ["+x"])])], is)).toEqual([]);
   });
 });
 
@@ -118,44 +106,63 @@ describe("what a file held before the edits", () => {
   it("does not trip on line ends", () => {
     expect(before([update("/a", ["-old", "+new\r", "\\ No newline at end of file"], 1)], ["new"])).toEqual(["old"]);
   });
-});
 
-describe("a change held by commits", () => {
-  it("has each of its lines in them, as many times", () => {
-    expect(holds([line("add", "new"), line("del", "old")], ["old"], ["new"])).toBe(true);
-    expect(holds([line("add", "new")], ["old"], ["new"])).toBe(false);
-    expect(holds([line("add", "new")], [], ["new", "new"])).toBe(false);
-    expect(holds([line("add", "new")], ["same"], ["same"])).toBe(false);
+  it("is told when a later edit changed a line close by", () => {
+    const change = update("/a", [" a", " b", " c", "-old", "+new", " d", " e", " f"], 1);
+    expect(before([change], ["a", "b", "c", "new", "d", "later", "f"])).toEqual(["a", "b", "c", "old", "d", "later", "f"]);
+    // Moved as well, beside a line the file has once.
+    expect(before([change], ["top", "a", "b", "c", "new", "d", "later", "f"])).not.toBeNull();
+    // The nearest line itself is another's now.
+    expect(before([change], ["a", "b", "c", "new", "later", "e", "f"])).toBeNull();
+  });
+
+  it("takes each run of changed lines in a hunk with its own nearest lines", () => {
+    const change = update("/a", [" a", "-old", "+new", "+more", " b", " c", " d", "-gone", " e"], 1);
+    expect(before([change], ["a", "new", "more", "b", "later", "d", "e"])).toEqual(["a", "old", "b", "later", "d", "gone", "e"]);
+    // One of them undone, the turn's change is not what the file holds.
+    expect(before([change], ["a", "old", "b", "later", "d", "e"])).toBeNull();
+  });
+
+  it("does not take another's lines for its own by the nearest lines", () => {
+    const change = update("/a", [" fn a", " {", "-  return x", "+  return null", " }", " end a"], 1);
+    const other = ["fn b", "{", "  return null", "}", "end b"];
+    // Undone, with the same lines written elsewhere.
+    expect(before([change], ["fn a", "{", "  return x", "}", "end a", ...other])).toBeNull();
+    // Written over since, with the same lines elsewhere.
+    expect(before([change], ["fn a", "{", "  return y", "}", "end a", ...other])).toBeNull();
+    // At its own line, but in two places.
+    expect(before([change], ["fn z", "{", "  return null", "}", "end z", ...other])).toBeNull();
+  });
+
+  it("does not take a repeated line undone for one still there", () => {
+    const change = update("/a", ["  0", "  0", "  0", "+ 0", "  0", "  0", "  0"], 1);
+    expect(before([change], [" 0", " 0", " 0", " 0", " 0", " 0"])).toBeNull();
+  });
+
+  it("is not told of a place past where the content is cut", () => {
+    const gone = update("/a", ["-old"], 5);
+    expect(contentBefore([gone], ["one", "two"], true)).toBeNull();
+    expect(contentBefore([gone], ["one", "two"])).not.toBeNull();
+    expect(contentBefore([update("/a", ["-old"], 1)], ["one", "two"], true)).not.toBeNull();
+    // The same lines before the cut are another's.
+    const past = update("/a", [" keep", "-old", "+new", " end"], 9);
+    expect(contentBefore([past], ["keep", "new", "end"], true)).toBeNull();
   });
 });
 
 describe("what a turn did to a file without uncommitted changes", () => {
-  const change = update("/a", ["-old", "+new"], 1);
-  const asked = (renamed = false) => turnChange("/repo", "a", [edit([change])], is, renamed);
-  beforeEach(() => {
+  const asked = (change = update("/a", ["-old", "+new"], 1)) => turnChange("/repo", "a", [edit([change])], is);
+
+  it("is its edits, while the file holds them", async () => {
     git.content = ["new"];
-    git.commits = [{ sha: "c2", subject: "", time: 90 }, { sha: "c1", subject: "", time: 50 }];
-    git.diffs = { c2: [line("del", "old"), line("add", "new")] };
-  });
-
-  it("is said to be committed when a commit since holds it", async () => {
-    expect(await (await asked())?.committed).toBe(true);
-    expect(git.asked).toEqual(["c2"]);
-  });
-
-  it("is shown without that when no commit since does, or it was before the edit", async () => {
-    git.diffs = { c1: git.diffs.c2 };
-    const change = await asked();
-    expect(change?.lines).toHaveLength(3);
-    expect(await change?.committed).toBe(false);
-  });
-
-  it("is never said to be committed while a rename is not", async () => {
-    expect(await (await asked(true))?.committed).toBe(false);
-  });
-
-  it("is nothing once the file no longer holds it", async () => {
+    expect((await asked())?.lines).toHaveLength(3);
     git.content = ["old"];
     expect(await asked()).toBeNull();
+  });
+
+  it("is nothing when the place is past what was read of the file", async () => {
+    git.content = ["one"];
+    git.truncated = true;
+    expect(await asked(update("/a", ["-old"], 9))).toBeNull();
   });
 });

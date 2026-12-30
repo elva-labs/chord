@@ -650,10 +650,10 @@ describe("the search field", () => {
       expect(layout.mode).toBe("reviewing");
     });
 
-    it("shows what the turn did to one that was committed since", async () => {
+    it("shows what the turn did to one without uncommitted changes", async () => {
       await refresh();
       const lines = [{ kind: "add" as const, text: "one", old: null, new: 1 }];
-      await showNamed("src/main.rs", named({ turn: async () => ({ lines, truncated: false, committed: Promise.resolve(true) }) }));
+      await showNamed("src/main.rs", named({ turn: async () => ({ lines, truncated: false }) }));
       expect(effectiveView()).toBe("diff");
       await vi.waitFor(() => expect(files.diff?.lines).toEqual(lines));
       expect(fake.diffCalls).toBe(0);

@@ -235,7 +235,7 @@
   {/if}
   {#if view === "diff" && turnOf(entry) !== null && !files.loading && files.error === null}
     <p class="said" data-testid="viewer-turn">
-      {#await turnOf(entry)!.committed then committed}{committed ? "Committed since. " : ""}{/await}This is what this turn changed.
+      {knownClean() ? "No uncommitted changes. " : ""}This is what this turn changed.
     </p>
   {/if}
   {#if files.pluginView !== null}

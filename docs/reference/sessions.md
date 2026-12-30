@@ -2179,9 +2179,9 @@ A click, or <kbd>Enter</kbd> on the name, opens the file in the
 changes, at the line or lines named after a colon, as in
 `src/cache.rs:40-52`. When the file has no uncommitted changes but still
 holds what the turn left in it, the diff is that turn's change, under a line
-saying so. The line adds that the change was committed since when one of the
-latest commits, made after it, holds it. While a rename is not committed that
-is left out, because git names a renamed file by the path it had. Any other
+saying that there are no uncommitted changes and that this is what the turn
+changed. While a rename is not committed it says only the second, because git
+names a renamed file by the path it had. Any other
 file opens whole, with the tree showing all files. A Markdown file without
 changes opens rendered, or as its source when a line is named. In editor mode
 the file opens as a tab and the keyboard stays on the name.

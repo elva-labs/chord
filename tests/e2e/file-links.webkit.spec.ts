@@ -22,20 +22,6 @@ function answers(page: Page, text: string, edits = "") {
   );
 }
 
-/** The commits the core lists, each with the lines its diff has, made a
-    moment from now, or `ago` seconds before. */
-function commits(page: Page, diffs: Record<string, [kind: "add" | "del", text: string][]>, ago = -1) {
-  return page.evaluate(
-    ([diffs, ago]) => {
-      const w = window as unknown as { __reviewTargets: unknown; __commitDiffs: unknown };
-      const time = Math.floor(Date.now() / 1000) - ago;
-      w.__reviewTargets = { branch: "b", defaultBranch: "main", branches: [], commits: Object.keys(diffs).map((sha) => ({ sha, subject: sha, time })) };
-      w.__commitDiffs = Object.fromEntries(Object.entries(diffs).map(([sha, lines]) => [sha, lines.map(([kind, text]) => ({ kind, text, old: null, new: null }))]));
-    },
-    [diffs, ago] as const,
-  );
-}
-
 /** Changes the working tree, as something other than the agent would. */
 function tree(page: Page, change: { status?: unknown[]; files?: string[] }) {
   return page.evaluate(({ status, files }) => {
@@ -199,16 +185,15 @@ test("walks the switch with Ctrl off macOS, and says so on it", async ({ page })
   await expect(view(page, "content")).toHaveAttribute("aria-checked", "true");
 });
 
-test("shows what the turn did to a file committed since, and not a change that was undone", async ({ page }) => {
+test("shows what the turn did to a file without uncommitted changes, and not a change that was undone", async ({ page }) => {
   await open(page);
   await answers(
     page,
     "`src/git/diff.rs` and `src/git/status.rs`.",
     EDIT(`${PROJECT}/src/git/diff.rs`, ["-gone", "+// src/git/diff.rs"], 3) + EDIT(`${PROJECT}/src/git/status.rs`, ["-old", "+undone since"]),
   );
-  await commits(page, { sha1: [["del", "gone"], ["add", "// src/git/diff.rs"]] });
   await link(page, "src/git/diff.rs").click();
-  await expect(page.getByTestId("viewer-turn")).toHaveText("Committed since. This is what this turn changed.");
+  await expect(page.getByTestId("viewer-turn")).toHaveText("No uncommitted changes. This is what this turn changed.");
   await expect(page.getByTestId("viewer").locator("tr.add")).toHaveAttribute("data-line", "3");
   await expect(page.getByTestId("viewer").locator("tr.del")).toContainText("gone");
   await view(page, "content").click();
@@ -291,24 +276,15 @@ test("keeps the file's name whole in a narrow viewer", async ({ page }) => {
 
 const TURN = "This is what this turn changed.";
 
-test("does not say committed of a file that may be the new end of a rename", async ({ page }) => {
+test("does not say there are no uncommitted changes in a file that may be the new end of a rename", async ({ page }) => {
   await open(page, ["src/renamed.rs"], [{ path: "src/before.rs", status: "R", add: 1, del: 1, binary: false }]);
   await answers(page, "`src/renamed.rs` and `src/main.rs`", EDIT(`${PROJECT}/src/renamed.rs`, ["-gone", "+// src/renamed.rs"], 3));
-  await commits(page, { sha1: [["del", "gone"], ["add", "// src/renamed.rs"]] });
   await link(page, "src/renamed.rs").click();
   await expect(path(page)).toHaveText("src/renamed.rs");
   await expect(page.getByTestId("viewer-turn")).toHaveText(TURN);
   await link(page, "src/main.rs").click();
   await expect(path(page)).toHaveText("src/main.rs");
   await expect(view(page, "diff")).toHaveAttribute("title", "No diff to show");
-});
-
-test("says no more than that the turn changed it when no commit since is seen to hold it", async ({ page }) => {
-  await open(page);
-  await answers(page, "`src/git/diff.rs`", EDIT(`${PROJECT}/src/git/diff.rs`, ["-gone", "+// src/git/diff.rs"], 3));
-  await commits(page, { sha1: [["del", "gone"], ["add", "// src/git/diff.rs"]] }, 60);
-  await link(page, "src/git/diff.rs").click();
-  await expect(page.getByTestId("viewer-turn")).toHaveText(TURN);
 });
 
 test("does not show a change that was undone for a line the file has elsewhere", async ({ page }) => {
@@ -325,9 +301,8 @@ test("shows what the turn left of a line it changed twice", async ({ page }) => 
   await open(page);
   const file = `${PROJECT}/src/git/diff.rs`;
   await answers(page, "`src/git/diff.rs`", EDIT(file, ["-gone", "+first try"], 3) + EDIT(file, ["-first try", "+// src/git/diff.rs"], 3));
-  await commits(page, { sha1: [["del", "gone"], ["add", "// src/git/diff.rs"]] });
   await link(page, "src/git/diff.rs").click();
-  await expect(page.getByTestId("viewer-turn")).toHaveText(`Committed since. ${TURN}`);
+  await expect(page.getByTestId("viewer-turn")).toHaveText(`No uncommitted changes. ${TURN}`);
   await expect(view(page, "diff")).toHaveAttribute("aria-checked", "true");
 });
 
@@ -447,6 +422,29 @@ test("takes a double click for one, with the name where it stands and the keyboa
   await still(page, name);
   expect(Math.abs((await top(name)) - before)).toBeLessThan(2);
 });
+
+for (const width of [560, 760])
+  for (const delay of [0, 60, 200])
+    test(`does nothing on the second press of a double click at ${width} px, ${delay} ms after the first`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await open(page);
+      await answers(page, NAMED);
+      const name = link(page, "src/cache/mod.rs:5");
+      await placed(page, name);
+      const box = (await name.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.up();
+      await page.waitForTimeout(delay);
+      await page.mouse.down({ clickCount: 2 });
+      await page.mouse.up({ clickCount: 2 });
+      // Long enough for the press to have closed the viewer.
+      await page.waitForTimeout(300);
+      await expect(path(page)).toHaveText("src/cache/mod.rs");
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("viewer")).toHaveCount(0);
+      await expect(name).toBeFocused();
+    });
 
 test("counts hiding the pane as closing the viewer", async ({ page }) => {
   await open(page);

@@ -750,7 +750,7 @@ export function isChanged(path: string): boolean {
 
 /** Whether a rename is not committed. Git names it by the path the file
     had, so any other file may be the one renamed. */
-export function renaming(): boolean {
+function renaming(): boolean {
   return files.changed.some((file) => file.status === "R");
 }
 

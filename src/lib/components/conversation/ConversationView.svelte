@@ -72,7 +72,7 @@
   import { fileLinks, type FileLinks } from "$lib/fileLinks";
   import { cameAndWent, fileNamed, namesRead, paneReads, readNames } from "$lib/fileNames.svelte";
   import { turnChange } from "$lib/turnChange";
-  import { files, renaming, setScope, showDiff, showPicture, showRangeChanges } from "$lib/files.svelte";
+  import { files, setScope, showDiff, showPicture, showRangeChanges } from "$lib/files.svelte";
   import { reviewedChanges, type ReviewedChanges } from "$lib/review";
   import { unsent } from "$lib/mention";
   import { mentionsOf } from "$lib/mentioned.svelte";
@@ -251,7 +251,7 @@
     const run = conversation.entries.find((entry) => entry.key === row);
     if (run?.kind !== "agent" || filesRoot === null) return null;
     const parts = conversation.entries.flatMap((entry) => (entry.kind === "agent" && entry.turn === run.turn ? entry.parts : []));
-    return turnChange(filesRoot, path, parts, (named) => fileNamed(named, filesRoot!, runsIn)?.path === path, renaming());
+    return turnChange(filesRoot, path, parts, (named) => fileNamed(named, filesRoot!, runsIn)?.path === path);
   }
 
   setContext<FileLinks>(fileLinks, {
@@ -274,12 +274,13 @@
   let clickOpened = false;
 
   /** A second press of that click, as of a double click, does nothing of
-      its own, wherever the name has moved to under it: the keyboard stays
-      in the viewer. */
+      its own, whatever stands under it by then: the name moved, or in a
+      narrow window the file tree. The keyboard stays in the viewer. */
   function onPressAgain(e: MouseEvent) {
     if (e.detail < 2) clickOpened = false;
     if (!clickOpened) return;
     e.preventDefault();
+    e.stopPropagation();
     if (layout.mode === "reviewing") focusPane("changes");
   }
 
@@ -740,10 +741,9 @@
   </div>
 {/snippet}
 
-<!-- svelte-ignore a11y_no_static_element_interactions -->
+<svelte:window onmousedowncapture={onPressAgain} onclickcapture={onClickAgain} />
+
 <div
-  onmousedowncapture={onPressAgain}
-  onclickcapture={onClickAgain}
   class={["conv", { active, tight: width > 0 && width <= 420 }]}
   inert={covered}
   bind:this={view}
