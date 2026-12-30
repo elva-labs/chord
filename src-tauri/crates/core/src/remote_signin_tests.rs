@@ -76,6 +76,7 @@ struct World {
     fake: Fake,
     server: Server,
     key: AccountKey,
+    keychain: MemoryKeychain,
     store: AccountStore,
     client: Client,
     holder: Client,
@@ -150,13 +151,15 @@ fn world(with_keys: bool) -> World {
     let holder = Client::new(BASE, fake.clone(), holder_store).unwrap();
 
     let home = Scratch::new("remote-signin");
-    let store = AccountStore::new(MemoryKeychain::default(), &crate::home::dir(home.path()));
+    let keychain = MemoryKeychain::default();
+    let store = AccountStore::new(keychain.clone(), &crate::home::dir(home.path()));
     let client = Client::remote(BASE, fake.clone(), store.clone()).unwrap();
     World {
         _homes: vec![holder_home, home],
         fake,
         server,
         key,
+        keychain,
         store,
         client,
         holder,
@@ -453,6 +456,32 @@ fn a_name_another_machine_gave_is_kept_when_the_host_lists_the_devices() {
     host.devices().unwrap();
 
     assert_eq!(name_to_register(&folder, &id(1)), "Build box in the attic");
+}
+
+#[test]
+fn naming_the_machine_preserves_its_local_access_watch() {
+    let w = world(true);
+    w.signed_in();
+    let host = NamingAccount::new(w.client.clone(), w.store.folder().to_owned());
+    let mut authority = chord_link::relay_client::Authority::default();
+    authority.watch(&host, &host.identity().unwrap(), || {});
+    w.store.wipe().unwrap();
+    assert!(matches!(
+        authority.apply_local(&mut Default::default()),
+        Err(Unready::SignedOut)
+    ));
+}
+
+#[test]
+fn a_failed_local_read_is_not_an_empty_removal_list() {
+    let w = world(true);
+    w.signed_in();
+    let host = NamingAccount::new(w.client.clone(), w.store.folder().to_owned());
+    let me = host.identity().unwrap();
+    w.keychain.refuse(Some(
+        chord_link::account_store::keychain::KeychainError::Failed("unavailable".into()),
+    ));
+    assert!(matches!(host.local_removals(&me), Err(Unready::Failed(_))));
 }
 
 #[test]
