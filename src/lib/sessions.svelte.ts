@@ -105,6 +105,7 @@ import {
   broughtForward,
   hiddenConversations,
   asksWhole,
+  resumeInPlace,
   orderOf,
   settleOrder,
   standingApart,
@@ -3487,6 +3488,19 @@ const UNDECIDED = {
 /** Whether a row stays at rest until the user starts it. */
 export function restsUndecided(key: string): boolean {
   return undecided.has(key) && byKey(key)?.status === "dormant";
+}
+
+/** Only the user can choose the row's conversation while the latest is unknown. */
+export function canStartHere(row: Session): boolean {
+  return row.status === "dormant" && row.id !== null && row.id === row.resumedFrom &&
+    undecided.get(row.key) === "unknown" && !heldLive(row.token, row.key) && heldHere(row) === null;
+}
+
+export function startHere(key: string) {
+  const row = byKey(key);
+  if (row === null || !canStartHere(row)) return;
+  resumeInPlace(key);
+  wake(key);
 }
 
 /** The rows left at rest as nothing said which conversation their session

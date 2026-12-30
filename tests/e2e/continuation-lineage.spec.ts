@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { PROJECT, SESSION_STORE_FILE, installFakeCore } from "./fake";
 
 test("saved ancestors remain visible beyond the legacy limit", async ({ page }) => {
@@ -131,9 +131,10 @@ test("of two saved rows of one session, only the one on its latest conversation 
   const spawned = () => page.evaluate(() => ((window as unknown as { __spawns?: { session?: string }[] }).__spawns ?? []).map(({ session }) => session));
   await expect.poll(spawned).toEqual(["second"]);
   await expect(page.getByTestId("agent-status")).toContainText("went on in another row");
+  await expect(page.getByTestId("start-here")).toHaveCount(0);
 });
 
-test("a session whose latest conversation cannot be told is not started until it can", async ({ page }) => {
+async function waitingForConversation(page: Page) {
   await installFakeCore(page, { open: [PROJECT], transcripts: [] });
   await page.clock.install();
   await page.addInitScript(({ project, file }) => {
@@ -151,8 +152,26 @@ test("a session whose latest conversation cannot be told is not started until it
   const status = page.getByTestId("agent-status");
   await expect(status).toContainText("could not tell which conversation");
   expect(await page.evaluate(() => (window as unknown as { __spawns?: unknown[] }).__spawns ?? [])).toEqual([]);
+  return status;
+}
+
+test("a session whose latest conversation cannot be told is not started until it can", async ({ page }) => {
+  const status = await waitingForConversation(page);
   await page.evaluate(() => delete (window as unknown as { __settleRow?: string }).__settleRow);
   await page.getByTestId("start-undecided").click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __spawns?: unknown[] }).__spawns?.length ?? 0)).toBe(1);
   await expect(status).toHaveCount(0);
+});
+
+test("the user can resume the conversation on the row while the latest is unknown", async ({ page }) => {
+  const status = await waitingForConversation(page);
+  const here = page.getByTestId("start-here");
+  await expect(here).toBeVisible();
+  await expect(page.getByTestId("start-undecided")).toBeVisible();
+  await here.click();
+  await expect(status).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { __spawns?: { session: string }[] }).__spawns?.map(s => s.session),
+  )).toEqual(["first"]);
+  await expect(page.getByTestId("session-row").filter({ hasText: "Checkout" })).toHaveCount(1);
 });

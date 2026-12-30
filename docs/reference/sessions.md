@@ -441,7 +441,7 @@ end the record can name a conversation the session has since
 conversation the session has now, unless the user opened the earlier one by
 hand.
 
-A row starts only on the conversation its session has now. Where the links
+An automatic start uses the conversation the session has now. Where the links
 between the session's conversations do not say which that is, the start
 waits while the core settles it. The core first looks for the briefing at
 the head of each conversation, which names the one before, and then compares
@@ -450,11 +450,12 @@ each from the harness and the login folder recorded for it. One the project
 no longer holds, such as an archived one, is left out. One whose harness is
 not there or cannot say counts as unread, not as gone. Where the core cannot
 say, the project's history can settle it. If neither has within five
-seconds, the row stays at rest, says so and offers Try again, and starts by
-itself once it is known. Where another row already has the session's
-conversation, the row stays at rest and says that instead, so a session never
-runs twice. A row whose links say that it is on the latest conversation
-starts without this.
+seconds, the row stays at rest and starts by itself once it is known.
+**Try again** repeats the check. **Resume this conversation** starts on
+the conversation the row shows, just this once. Where another row already
+has the session's conversation, the row stays at rest and says that instead,
+so a session never runs twice. A row whose links say it is on the latest
+conversation starts without this check.
 
 What limits a session goes with it to the conversation it has now, and is
 never less than what either of the two was held by. It reads only where the
@@ -463,18 +464,20 @@ it reads only if one the session had in between did. It starts in the
 narrower of the two permission modes. For a harness whose permissions
 [Chord judges](../integrated.md#chord-permission-modes), this is the
 selected policy. Reading only can hold the run in Plan without changing
-that choice. Where the mode of that conversation is
-not known, a row in a mode that cannot edit or asks before anything changes
-keeps it. Any other mode is the most the session starts in: it takes the mode
-its harness recorded for that conversation where that goes no further, and
-the row's own otherwise. On another harness the mode is the nearest that goes
+that choice. Where the new conversation has no known policy, the row
+keeps its policy or takes the nearest one that goes no further. Where a
+harness's own mode is unknown, a row in a mode that cannot edit or asks
+before anything changes keeps it. Any other mode sets an upper limit.
+The session takes the mode its harness recorded for that conversation
+where that goes no further, and the row's own otherwise. On another harness the mode is the nearest that goes
 no further, and a session that could not edit reads only where that harness
 has no such mode. This holds in a terminal as in Chord. That limit lasts
 until a run in Chord says the mode it is in, or a terminal run started under
 it shuts down by itself, after which the harness's own record decides. One
 that was killed leaves the limit, and so does one on a machine whose Chord
 does not know of it. A terminal does not use or clear a policy Chord
-keeps for a conversation.
+keeps for a conversation. Codex does not report its terminal's last mode to
+Chord. After a normal shutdown, its configuration decides the next start.
 
 A session resumed from a phone or another computer is checked the same way,
 and starts on the conversation it has now, with the same limits. A machine

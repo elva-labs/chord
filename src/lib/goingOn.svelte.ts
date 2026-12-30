@@ -1275,12 +1275,17 @@ export function forgetWent(key: string) {
   delete going.runs[key];
 }
 
+/** Resume the named conversation once, leaving its links intact. */
+export function resumeInPlace(key: string) {
+  whole.add(key);
+}
+
 /** The row's next start resumes whole, and its run no longer counts as
     one that went on: the fresh run it leaves no longer goes on from the
     conversation it resumes, which takes its place, and what is kept by
     the fresh run follows that conversation back. */
 export function askWhole(key: string) {
-  whole.add(key);
+  resumeInPlace(key);
   const went = going.runs[key];
   letGo(went);
   delete going.runs[key];

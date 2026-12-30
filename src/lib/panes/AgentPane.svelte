@@ -57,6 +57,8 @@
     titled,
     waitingForMachine,
     restsUndecided,
+    canStartHere,
+    startHere,
     wake,
   } from "$lib/sessions.svelte";
   import { referenced } from "$lib/show.svelte";
@@ -792,7 +794,12 @@
     {:else if restsUndecided(current.key)}
       <div class="overlay" data-testid="agent-status">
         <p class="message">{statusMessage(current)}</p>
-        <button class="without" onclick={() => wake(current!.key)} data-testid="start-undecided">Try again</button>
+        <div class="starts">
+          <button onclick={() => wake(current!.key)} data-testid="start-undecided">Try again</button>
+          {#if canStartHere(current)}
+            <button onclick={() => startHere(current!.key)} data-testid="start-here">Resume this conversation</button>
+          {/if}
+        </div>
       </div>
     {:else if current.kind === "integrated"}
       <!-- The conversation says itself how it stands. -->
@@ -1004,7 +1011,8 @@
     max-width: 64ch;
   }
 
-  .overlay > button {
+  .overlay > button,
+  .overlay > .starts {
     margin-left: auto;
   }
 
@@ -1051,6 +1059,7 @@
 
   .starts {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
   }

@@ -37,6 +37,7 @@ import {
   started,
   statusLabel,
   statusMessage,
+  startHere,
   wake,
 } from "$lib/sessions.svelte";
 import {
@@ -1581,6 +1582,28 @@ describe("a record from before the app ended without warning", () => {
         settling.answer = async () => ({ current: "a", conversations: { a: stored(2), b: stored(1) } });
         expect(await start(wokenRow().key)).toBe(true);
         expect(spawned.map((one) => one.session)).toEqual(["a"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("starts on the row only when asked after the latest conversation could not be read", async () => {
+      vi.useFakeTimers();
+      try {
+        await store(["a", "b"], {});
+        onRecord([entry("a", { ran: true })], null);
+        stop = reopen();
+        const row = wokenRow();
+        const starting = start(row.key);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await starting).toBe(false);
+        startHere(row.key);
+        const chosen = start(row.key);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await chosen).toBe(true);
+        expect(settling.asked).toHaveLength(1);
+        expect(spawned.map(one => one.session)).toEqual(["a"]);
+        expect(ids()).toEqual(["a"]);
       } finally {
         vi.useRealTimers();
       }
