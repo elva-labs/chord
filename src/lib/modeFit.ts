@@ -102,8 +102,10 @@ export function modeGoesOn(
   const own = heldAt(to, kept);
   const offered = holds(to);
   const within = (at: number) => (from === to ? mode : (offered.find((each) => each.standing <= at) ?? offered.at(-1))?.id) ?? null;
-  if (at === null || (own === null ? at > ASKS : own <= at)) {
-    const open = at !== null && kept === null && harnessDescriptor(to)?.conversationPolicies === undefined;
+  // A policy has no transcript mode to consult at start.
+  const judged = harnessDescriptor(to)?.conversationPolicies !== undefined;
+  if (at === null || (own === null ? !judged && at > ASKS : own <= at)) {
+    const open = at !== null && kept === null && !judged;
     const most = open ? within(at) : null;
     return { mode: kept, readsOnly: false, ...(most === null ? {} : { most }) };
   }

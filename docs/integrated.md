@@ -952,7 +952,9 @@ agent takes silently can bypass these checks in every mode.
 | Allow in project | Allows project work including network access and publishing. Asks about outside paths, secrets and uncertain effects. |
 
 Chord remembers an explicit choice per harness except Plan, which lasts
-for the session. A child can choose only within its parent's limit. A
+for the session. Each conversation keeps its own choice, including Plan,
+when resumed from a window or a phone. A child can choose only within
+its parent's limit. A
 read-only role holds the session in Plan until the role releases it.
 
 For a recursive search, Chord checks the selected names again when you

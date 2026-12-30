@@ -163,6 +163,7 @@ describe("the mode as a row moves on", () => {
     ] });
     expect(modeGoesOn(claude, "default", "judged", null)).toEqual({ mode: "askFirst", readsOnly: false });
     expect(modeGoesOn(claude, "plan", "judged", null)).toEqual({ mode: "plan", readsOnly: false });
+    expect(modeGoesOn("judged", "auto", "judged", null)).toEqual({ mode: "auto", readsOnly: false });
     expect(modeGoesOn("judged", "askFirst", claude, "auto")).toEqual({ mode: "default", readsOnly: false });
   });
 

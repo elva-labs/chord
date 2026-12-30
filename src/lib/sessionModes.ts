@@ -3,6 +3,9 @@
  * conversation's id, so that one resumed or reopened, after a restart too,
  * starts in it again.
  *
+ * Where Chord judges permissions, the mode is the selected policy, even
+ * while reading only holds the session in Plan.
+ *
  * An integrated run keeps its conversation's record as the agent says it
  * runs: a mode is kept only while it is one the agent offers, and one
  * taken from the agent's own settings that a session cannot switch to is

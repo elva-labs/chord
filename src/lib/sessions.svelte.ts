@@ -82,7 +82,7 @@ import { hearsTurns } from "$lib/hook.svelte";
 import { keepRun, ranOn, pruneModels, recordedHarness, choseDefault } from "$lib/sessionModels";
 import { holdMode, modeOf, mostOf, terminalEnded } from "$lib/sessionModes";
 import { chosenFor, modelOffered, modelToStart, narrowTo } from "$lib/lastChosen.svelte";
-import { carriedOver, nativeMode } from "$lib/modeFit";
+import { carriedOver, nativeMode, policyKept } from "$lib/modeFit";
 import { limitsGoOn } from "$lib/sessionLimits";
 import { delegated, launchWithTrust, LiveRun, stoppedTerminal, stoppingTerminal } from "$lib/delegatedStart";
 import { starterOf } from "$lib/senders.svelte";
@@ -3948,7 +3948,7 @@ export async function launch(
   const mode =
     session.resumedFrom !== null
       ? nativeMode(session.agent, modeOf(session.resumedFrom))
-      : (session.modeGiven ?? (session.id === null ? null : modeOf(session.id)) ?? carried?.mode ?? null);
+      : (session.modeGiven ?? (session.id === null ? null : nativeMode(session.agent, modeOf(session.id))) ?? carried?.mode ?? null);
   // Where the mode of the conversation is not known, the core holds the start
   // to the mode it goes no further than.
   const most = mode !== null || session.resumedFrom === null ? null : mostOf(session.resumedFrom);
@@ -4080,7 +4080,7 @@ export function started(
     session.id = sessionId;
     // A run in the mode kept for the conversation, or held to it, holds that
     // record until it ends.
-    holdMode(sessionId, under);
+    if (policyKept(session.agent, modeOf(sessionId)) === null) holdMode(sessionId, under);
     // A terminal that was given no effort runs at its settings'.
     keepRanOn(session, sessionId, effort);
     keepToken(session);

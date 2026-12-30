@@ -163,7 +163,8 @@ export interface CommandReview {
   usage?: { input?: number; output?: number; total?: number };
 }
 export interface PolicyState {
-  selected: Policy;
+  /** Cleared while a row moves, until the new run reports its choice. */
+  selected: Policy | null;
   effective: Policy;
   parentStanding: number | null;
   readsOnly: boolean;

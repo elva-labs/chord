@@ -120,6 +120,7 @@ import {
   ended as endedTerminal,
   label,
   midTurn,
+  movedForward,
   otherWayFor,
   reopenOtherWay,
   reopeningRow,
@@ -595,6 +596,68 @@ describe("a row at rest whose conversation went cold and large", () => {
     await turnReadsOnly(key, true);
     expect(readsOnlyNext(session)).toBe(true);
     expect(readsOnlyByHand("another", next.sessionId!)).toBe(true);
+  });
+
+  describe("a harness whose permissions Chord judges", () => {
+    const agent = "judged";
+    beforeEach(() => {
+      describeMadeUp(agent, { integrated: true, resumable: true }, { conversationPolicies: [
+        { id: "plan", label: "Plan", description: "", standing: 0 },
+        { id: "askFirst", label: "Ask first", description: "", standing: 1 },
+        { id: "auto", label: "Auto", description: "", standing: 4 },
+      ] });
+      onTestFinished(resetHarnesses);
+      onTestFinished(resetModes);
+    });
+
+    it("keeps the selected policy through a restart, even while reading only", async () => {
+      const { handle, session } = await started({ agent });
+      fake.emit(handle, { type: "conversationPolicy", policy: {
+        selected: "askFirst", effective: "plan", parentStanding: null, readsOnly: true,
+      } });
+      resetModes();
+      expect(modeOf(session.id!)).toBe("askFirst");
+    });
+
+    it("leaves the selected policy alone when a terminal shuts down", () => {
+      const row = reopened(PROJECT, "terminal-judged", agent, null, null, null, "terminal");
+      keepMode(row.id!, "askFirst", true);
+      wake(row.key);
+      startedTerminal(row.key, "pty-judged", row.id);
+      endedTerminal({ id: "pty-judged", code: 0, clean: true });
+      resetModes();
+      expect(modeOf(row.id!)).toBe("askFirst");
+    });
+
+    it("takes the narrower policy on a move and keeps the parent limit", async () => {
+      const { handle, session, key } = await started({ agent });
+      fake.emit(handle, { type: "conversationPolicy", policy: {
+        selected: "auto", effective: "auto", parentStanding: 4, readsOnly: false,
+      } });
+      fake.end(handle, true);
+      await settled();
+      storedOnly(() => WARM).kept.add("next");
+      keepMode("next", "askFirst", true);
+      movedForward(session, { id: "next", agent, account: null });
+      await resume(key);
+      const start = fake.calls.filter(call => call.method === "start").at(-1);
+      expect(start).toMatchObject({ options: { policy: { selected: "askFirst", parentStanding: 4 } } });
+    });
+
+    it("resumes in a policy chosen since the kept one", async () => {
+      const { handle, session, key } = await started({ agent });
+      keepMode(session.id!, "plan", true);
+      fake.emit(handle, { type: "conversationPolicy", policy: {
+        selected: "askFirst", effective: "askFirst", parentStanding: null, readsOnly: false,
+      } });
+      fake.end(handle, true);
+      await settled();
+      storedOnly(() => WARM).kept.add(session.id!);
+      await resume(key);
+      expect(fake.calls.filter(call => call.method === "start").at(-1)).toMatchObject({
+        options: { policy: { selected: "askFirst" } },
+      });
+    });
   });
 
   it("a start on a conversation whose mode is not known names how far it goes", async () => {
