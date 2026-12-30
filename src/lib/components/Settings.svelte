@@ -102,6 +102,7 @@
   import { compact, setCompact } from "$lib/compact.svelte";
   import { wrap, setWrap } from "$lib/wrap.svelte";
   import { notify, setChime, setNotifications } from "$lib/notify.svelte";
+  import { hintsOn, setHintsOn } from "$lib/hints.svelte";
   import { editStarts, setAskEveryStart, startAsk } from "$lib/startAsk.svelte";
   import {
     FEWEST_COMPACT_AT,
@@ -1637,7 +1638,7 @@
             </div>
           {:else if tab === "notifications"}
             <div class="s-grp">
-              <UnreadEntries field={["notifications", "chime"]} />
+              <UnreadEntries field={["notifications", "chime", "hints", "hintsShown"]} />
               <div class="s-card">
                 <div data-setting="notifications" class="s-row">
                   <span class="s-name" id="notifications-label">System notifications</span>
@@ -1654,6 +1655,14 @@
                   <span class="s-name" id="chime-label">Chime</span>
                   <div class="s-ctl">
                     <Switch on={notify.chime} onchange={setChime} labelledby="chime-label" testid="chime" />
+                  </div>
+                </div>
+                <div data-setting="hints" class="s-row">
+                  <span class="s-name"
+                    ><span id="hints-label">Hints</span><small id="hints-about">A line now and then about something Chord can do. Each shows once.</small></span
+                  >
+                  <div class="s-ctl">
+                    <Switch on={hintsOn()} onchange={setHintsOn} labelledby="hints-label" describedby="hints-about" testid="hints" />
                   </div>
                 </div>
               </div>

@@ -418,12 +418,60 @@
       its foot since. */
   let foldOpened = false;
 
+  /** The name of a file the user opened or came back from, kept at the
+      height it stands at as the viewer beside the thread changes the
+      thread's width or the text changes size, until they scroll or
+      anything else moves the thread. While there is one, it is the place
+      kept, and not the line at the top of the view.
+      `away` once the thread has gone out of view with it, where the viewer
+      took its place or another session came to the front. */
+  let holding: { node: HTMLElement; top: number; away: boolean } | null = null;
+
+  /** Keeps `node` at the height it stands at while the thread's width
+      changes, or at the one it is held at already; false when it is out of
+      view. Out of view itself, the thread keeps what it held. */
+  export function hold(node: HTMLElement): boolean {
+    if (scroller === null || !scroller.contains(node)) return false;
+    if (holding?.node === node) return true;
+    if (!shown()) return false;
+    holding = null;
+    heard();
+    const view = scroller.getBoundingClientRect();
+    const box = node.getBoundingClientRect();
+    if (box.bottom <= view.top || box.top >= view.bottom) return false;
+    holding = { node, top: box.top - view.top, away: false };
+    return true;
+  }
+
+  /** Puts the name held back at its height once the thread has another
+      width or text size, or is back in view. The thread follows its foot
+      from there only if that is where the view then stands. False, and
+      nothing is held, where the name is no longer drawn. */
+  function settle(held: NonNullable<typeof holding>): boolean {
+    if (scroller === null || !scroller.contains(held.node)) {
+      holding = null;
+      return false;
+    }
+    held.away = false;
+    scroller.scrollTop += held.node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - held.top;
+    ownTop = scroller.scrollTop;
+    lastTop = scroller.scrollTop;
+    pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 2;
+    footTop = pinned ? scroller.scrollTop : Number.NEGATIVE_INFINITY;
+    if (pinned) behind = false;
+    if (windowed) mark();
+    return true;
+  }
+
   // Marks new content as come while the user is scrolled up.
   $effect(() => {
     pulse();
     untrack(() => {
       heard();
-      if (!pinned) behind = true;
+      // What comes moves the thread only where it follows its foot, and
+      // not while it is out of view.
+      if (pinned && shown()) holding = null;
+      if (!pinned || holding !== null) behind = true;
       // In a long thread its size changes as rows are drawn around the
       // view, so new content is followed here rather than by its size.
       else if (windowed)
@@ -446,9 +494,18 @@
       // Out of view, the thread has no size to follow. Back in view, the
       // browser puts the view where it was, and from there it goes on as
       // for any change of size: to the foot, if it followed its foot.
-      if (!shown()) return;
-      if (resized) {
-        resized = false;
+      if (!shown()) {
+        if (holding !== null) holding.away = true;
+        return;
+      }
+      const back = resized;
+      resized = false;
+      if (holding !== null && (holding.away || scrolled.clientWidth !== across) && settle(holding)) {
+        across = scrolled.clientWidth;
+        if (windowed) requestAnimationFrame(look);
+        return;
+      }
+      if (back) {
         if (!following()) putBack();
       }
       reflowed();
@@ -484,6 +541,7 @@
     const now = conversation.sentHere;
     untrack(() => {
       if (now > lastSent && scroller !== null) {
+        holding = null;
         pinned = true;
         behind = false;
         void tick().then(() => {
@@ -595,6 +653,7 @@
   let footThen = Number.POSITIVE_INFINITY;
 
   function userScrolls() {
+    holding = null;
     scrolledBy = performance.now();
     // From here on a scroll is the user's, wherever it lands.
     ownTop = Number.NEGATIVE_INFINITY;
@@ -646,12 +705,21 @@
   }
 
   /** What the arrows walk in the thread: its folds, steps and links, and
-      the folds an agent wrote, in the order they stand, while they are drawn. */
+      the folds an agent wrote, in the order they stand, while they are
+      drawn. A file an answer names more than once is one stop, where it is
+      named first, but for the one the keyboard is on. */
   function items(): HTMLElement[] {
     if (col === null) return [];
-    return [...col.querySelectorAll<HTMLElement>("[data-thread-item], a[href], summary")].filter(
-      (item) => item.getClientRects().length > 0 && !(item as HTMLButtonElement).disabled,
-    );
+    const named = new Set<string>();
+    return [...col.querySelectorAll<HTMLElement>("[data-thread-item], a[href], summary, [data-file-link]")].filter((item) => {
+      if (item.getClientRects().length === 0 || (item as HTMLButtonElement).disabled) return false;
+      const file = item.dataset.fileLink;
+      if (file === undefined) return true;
+      const once = `${item.closest<HTMLElement>("[data-row]")?.dataset.row}\n${file}`;
+      const first = !named.has(once);
+      named.add(once);
+      return first || item === document.activeElement;
+    });
   }
 
   /** The thread is one stop for Tab, as a list is. Up and Down move
@@ -660,8 +728,11 @@
       last, and Escape goes back to the composer. The other keys that
       scroll scroll it. What is not drawn is drawn as the walk comes to it. */
   async function onThreadKey(e: KeyboardEvent) {
-    // A shortcut of the app's opens no fold.
-    if (!e.metaKey && !e.ctrlKey) touched = performance.now();
+    // A shortcut of the app's opens no fold, and leaves a name held.
+    if (!e.metaKey && !e.ctrlKey) {
+      touched = performance.now();
+      holding = null;
+    }
     if (scroller === null) return;
     // Escape gives the keyboard back to the composer, as it does from the
     // palette, when there is one to type in.
@@ -757,8 +828,14 @@
     }
   }
 
+  /** Whether the end of the thread is what is on screen. */
+  export function endShows(): boolean {
+    return scroller !== null && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 2;
+  }
+
   export function toFoot() {
     if (scroller === null) return;
+    holding = null;
     moves += 1;
     pinned = true;
     behind = false;
@@ -1253,7 +1330,8 @@
   });
 
   // A change of the conversations' text size leaves the reader where they
-  // were: at the foot, at the very top, or at the line they read.
+  // were: at the name held, at the foot, at the very top, or at the line
+  // they read.
   const sized = $derived(inView !== undefined);
   $effect(() => {
     const view = scroller;
@@ -1274,6 +1352,8 @@
         return () => {};
       }
       heard();
+      const held = holding;
+      if (held !== null && view.contains(held.node)) return () => void settle(held);
       const away = view.scrollHeight - view.scrollTop - view.clientHeight >= 32;
       if (following() && !(foldOpened && away)) {
         // What was pressed before opened no fold: the thread follows its
@@ -1375,6 +1455,7 @@
   ): Promise<HTMLElement | null> {
     const at = rowAt.get(key);
     if (at === undefined || scroller === null || box === null) return null;
+    holding = null;
     moves += 1;
     if (at < rows.length - 1 || inside !== null) {
       pinned = false;
@@ -1673,6 +1754,11 @@
       window.addEventListener("pointerup", up);
       window.addEventListener("pointercancel", up);
     }
+  }}
+  onmousedown={(e) => {
+    // The second press of a double click is no new one: the thread may be
+    // on its way to the width the first one gave it.
+    if (e.detail < 2) holding = null;
   }}
   onkeydown={onThreadKey}
   onwheel={userScrolls}

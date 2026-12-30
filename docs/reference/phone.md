@@ -160,6 +160,14 @@ the previous name intact and offers another attempt. The Added row shows
 the registration date and the desktop that added the phone when known.
 The year is shown only when the registration is from another year.
 
+Hints, under This phone, is the [switch for hints](settings.md#notifications)
+that all your devices share. It works on the phone at once, also offline,
+and reaches the account when the phone does. It can be changed once the
+phone has read the account's hints. The phone keeps what it has not sent
+yet encrypted, and deletes it when you sign out. That its own hint was shown
+stays on the phone, also after you sign out, so the hint does not come back.
+That holds the hint's name and nothing of the account.
+
 ## Signing out on the phone
 
 One confirmation explains that the phone's key is removed and another
@@ -2021,6 +2029,27 @@ For a finished turn, the page must show the turn as finished. An alert
 that arrives while the page is still catching up can appear. On iPhone,
 when the check fails or takes more than eight seconds, iOS can show the
 fixed alert even for the conversation on screen.
+
+Settings is the way to that page. A [hint](sessions.md#hints) also leads
+there, once: **Get a notification when it is done**, in a row over the
+composer. The row comes with a message you send from the phone, when
+everything moves. The words open the page and the × dismisses the hint. It
+leaves at the first letter you type, but its row stays, empty, until you
+send again, so nothing moves while you write.
+
+Five seconds on screen count as shown, and so do a tap and a dismissal. The
+hint is then over on all your devices, and so it is once you have opened the
+Notifications page or turned notifications on. It does not come:
+
+- where notifications cannot work: a build without them, no Google Play
+  services, an account service that cannot send them, or a session on a
+  computer whose Chord is too old for them.
+- where Chord or its finished turns are blocked in the phone's settings. A
+  phone that has never asked for permission is not blocked, and the app
+  tells the two apart.
+- on a phone on its side, which has no room for the row.
+- in the first five conversations of somebody new, with hints off, or
+  before the phone has read the account's hints.
 
 ### Messages not sent
 

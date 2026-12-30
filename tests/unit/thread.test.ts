@@ -153,6 +153,7 @@ describe("the line a stretch of work folds into", () => {
       head: "Worked for 2s",
       detail:
         "changed 2 files, ran 2 commands, read 2 files, searched once, looked on the web once, started 1 subagent, started 1 session, used 1 tool, 1 failed",
+      files: ["/a", "/b"],
     });
   });
 

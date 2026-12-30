@@ -33,11 +33,7 @@
   import Splitter from "$lib/components/Splitter.svelte";
   import { onMount, tick, untrack } from "svelte";
   import {
-    canDiff,
-    canPreview,
-    effectiveView,
     nextScope,
-    nextView,
     clear,
     leaveRange,
     rangeSaid,
@@ -49,13 +45,11 @@
     search,
     searchingLines,
     pickFile,
-    selectedEntry,
     setMode,
     setQuery,
     setScope,
     newBrowserTab,
     openBrowser,
-    setView,
     unchanged,
     showBrowser,
     shownChanged,
@@ -171,11 +165,6 @@
   /** A page that asked for the whole pane has it: the tree stands down
       while it shows, and comes back with its folds and its selection. */
   let fullView = $derived(files.pluginView?.width === "full");
-  let diffable = $derived(canDiff(selectedEntry()));
-  let renderable = $derived(canPreview(selectedEntry()));
-  let view = $derived(effectiveView());
-  /** One key walks the views: the menu names it on the one it goes to. */
-  let viewNext = $derived(nextView());
   let root = $derived(watchRoot());
   let worktree = $derived(followedWorktree());
   /** Another session's worktree, read for a file an agent asked to open. */
@@ -1765,8 +1754,8 @@
      editing. -->
 {#snippet fieldRow()}
   <!-- The field is the toolbar: what you type narrows the tree, or searches
-       inside the files. Scope and view moved into the menu at the end, with
-       their chords beside them. -->
+       inside the files. The scope is in the menu at the end, with its chord
+       beside it; the views are in the viewer's own bar. -->
   <div class="head">
     <label class={["field", { lines: files.mode === "lines" }]}>
       <span class="glyph" aria-hidden="true">⌕</span>
@@ -1837,38 +1826,6 @@
           >
             <span>All files</span>{#if nextScope() === "all"}<kbd>{describe(chordFor("scope"))}</kbd>{/if}
           </button>
-          {#if !editing}
-            <!-- The viewer's views: in editor mode the tab's own control
-                 has them. -->
-          <hr />
-          <button
-            role="menuitemradio"
-            aria-checked={view === "diff"}
-            disabled={!diffable}
-            onclick={() => choose(() => setView("diff"))}
-            data-testid="menu-view-diff"
-          >
-            <span>Diff</span>{#if viewNext === "diff"}<kbd>{describe(chordFor("view"))}</kbd>{/if}
-          </button>
-          <button
-            role="menuitemradio"
-            aria-checked={view === "content"}
-            disabled={files.selected === null || files.range !== null}
-            onclick={() => choose(() => setView("content"))}
-            data-testid="menu-view-content"
-          >
-            <span>Whole file</span>{#if viewNext === "content"}<kbd>{describe(chordFor("view"))}</kbd>{/if}
-          </button>
-          <button
-            role="menuitemradio"
-            aria-checked={view === "rendered"}
-            disabled={!renderable}
-            onclick={() => choose(() => setView("rendered"))}
-            data-testid="menu-view-rendered"
-          >
-            <span>Rendered</span>{#if viewNext === "rendered"}<kbd>{describe(chordFor("view"))}</kbd>{/if}
-          </button>
-          {/if}
           <hr />
           <button role="menuitem" onclick={() => choose(() => refresh())} data-testid="menu-reload">
             <span>Reload</span>

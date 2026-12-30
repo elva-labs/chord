@@ -149,7 +149,7 @@ fn the_first_refresh_lists_what_the_account_holds() {
     bench.reader.refresh().unwrap();
     assert_eq!(palette(&bench.reader), "dusk");
     assert_eq!(bench.reader.read().unwrap().themes.len(), 1);
-    assert_eq!(bench.asked().0, 2);
+    assert_eq!(bench.asked().0, KINDS.len());
 }
 
 #[test]
@@ -157,7 +157,7 @@ fn later_refreshes_read_only_what_changed() {
     let bench = Bench::new();
     bench.put_look(1, "dusk");
     bench.reader.refresh().unwrap();
-    assert_eq!(bench.asked(), (2, 0));
+    assert_eq!(bench.asked(), (KINDS.len(), 0));
     assert_eq!(bench.reader.refresh().unwrap(), Refreshed::default());
 
     bench.desk.server.state().page = 1;
@@ -166,7 +166,7 @@ fn later_refreshes_read_only_what_changed() {
     let reader = bench.restarted();
     let refreshed = reader.refresh().unwrap();
     assert!(refreshed.records && !refreshed.devices);
-    assert_eq!(bench.asked(), (2, 2));
+    assert_eq!(bench.asked(), (KINDS.len(), 2));
 }
 
 #[test]
@@ -228,15 +228,41 @@ fn an_expired_position_lists_again_and_drops_what_is_gone() {
     // An older version than the one held is not taken.
     bench.put_look(2, "noon");
     assert!(bench.reader.refresh().unwrap().records);
-    assert_eq!(bench.asked().0, 4);
+    assert_eq!(bench.asked().0, 2 * KINDS.len());
     assert_eq!(palette(&bench.reader), "dusk");
     assert_eq!(bench.reader.read().unwrap().themes, []);
     // It goes on from the new position, after a restart too.
     bench.put_look(4, "dawn");
     let reader = bench.restarted();
     reader.refresh().unwrap();
-    assert_eq!(bench.asked().0, 4);
+    assert_eq!(bench.asked().0, 2 * KINDS.len());
     assert_eq!(palette(&reader), "dawn");
+}
+
+#[test]
+fn records_kept_by_a_build_that_read_fewer_kinds_are_listed_again() {
+    let bench = Bench::new();
+    bench.put_look(1, "dusk");
+    bench.put(bench.sealed(HINTS, MAIN, 1, 1, json!({"on": false})));
+    bench.reader.refresh().unwrap();
+    let mut kept: Value = serde_json::from_slice(&fs::read(bench.file()).unwrap()).unwrap();
+    kept.as_object_mut().unwrap().remove("kinds");
+    kept["records"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|record| record["kind"] != HINTS);
+    fs::write(bench.file(), kept.to_string()).unwrap();
+
+    let reader = bench.restarted();
+    assert_eq!(palette(&reader), "dusk");
+    assert_eq!(reader.hints().unwrap(), None);
+    reader.refresh().unwrap();
+    let hints = reader.hints().unwrap().unwrap();
+    assert_eq!(hints.fields["on"].value, false);
+    assert_eq!(bench.asked().0, 2 * KINDS.len());
+    // Once is enough.
+    assert_eq!(reader.refresh().unwrap(), Refreshed::default());
+    assert_eq!(bench.asked().0, 2 * KINDS.len());
 }
 
 #[test]

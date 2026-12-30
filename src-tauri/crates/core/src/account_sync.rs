@@ -27,6 +27,7 @@ pub mod approval;
 pub use chord_link::account_sync::{body, clock};
 pub mod dialog;
 pub mod engine;
+pub mod hints;
 pub mod items;
 pub mod join;
 pub mod kinds;

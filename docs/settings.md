@@ -42,7 +42,7 @@ Let sessions talk to Chord, in the Sessions tab. Off, the app learns what a sess
 
 ## Sessions
 
-- **Run**, for each harness, Claude Code, Codex or Antigravity CLI: In Chord, a conversation the window draws, or In a terminal, the harness's own interface. In a terminal to begin with. [Sessions](sessions.md#sessions-in-chord) says what the difference is.
+- **Run**, for each harness, Claude Code, Codex or Antigravity CLI: In Chord, a conversation the window draws, or In a terminal, the harness's own interface. In Chord to begin with on a new install. [Sessions](sessions.md#sessions-in-chord) says what the difference is.
 - **Start on**, for each harness: the model, effort and mode you last chose for it. Use defaults puts back the harness's own.
 - **Ask before a session starts another**: Outside its project to begin with, so a session may start one in its own project without asking. Every time puts every start to you. You can remove a [saved answer](reference/settings.md#sessions) below this choice.
 - **Keep listed**: how long past sessions stay listed, forever, 30 days, 7 days or 1 day. Older ones are still there to resume behind the project's Earlier line.
@@ -104,7 +104,7 @@ The whole table of shortcuts, with two presets and room for your own. A shortcut
 
 ## Notifications
 
-While the window is in the background, a system notification says when a session starts waiting for you or asks you something. A chime can go with it. Notifications are on and the chime off to begin with. See [notifications](reference/settings.md#notifications).
+While the window is in the background, a system notification says when a session starts waiting for you or asks you something. A chime can go with it. Notifications are on and the chime off to begin with. Hints turns off the lines that tell now and then of something Chord can do. See [notifications](reference/settings.md#notifications).
 
 ## An agent changing them
 

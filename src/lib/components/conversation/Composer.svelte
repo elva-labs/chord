@@ -1265,7 +1265,32 @@
     return went;
   }
 
+  /** The team waiting with the message is being taken up. */
+  let takingUp = false;
+
+  /** Takes up the team that waits with the message, with what is not
+      committed now as its change, and then sends the message. A session
+      that could not take it up keeps both, unsent. */
+  async function takeUpAndSend(team: string) {
+    takingUp = true;
+    try {
+      const folder = row?.startIn ?? row?.project ?? root;
+      const count = folder === null ? null : await uncommittedIn(folder);
+      if (link.teamWaiting !== team) return;
+      // A start that failed leaves the row leading it already.
+      if (row?.team !== team && !(await leadFromHere(sessionKey, team, count))) {
+        notice = `Could not take up ${team}. The message is not sent.`;
+        return;
+      }
+      link.teamWaiting = null;
+    } finally {
+      takingUp = false;
+    }
+    submit(true);
+  }
+
   function sendWritten(again: boolean): boolean {
+    if (takingUp) return true;
     if (hasWords && holdSend(sessionKey)) return false;
     const judged = again && heldJudged;
     heldJudged = false;
@@ -1324,6 +1349,10 @@
         if (!done && held.draft === "") held.draft = typed;
       });
       return false;
+    }
+    if (link.teamWaiting !== null) {
+      void takeUpAndSend(link.teamWaiting);
+      return true;
     }
     const sent = outgoing(
       link.draft,
@@ -1818,6 +1847,9 @@
   );
   /** The team the session leads, by name, or null for none. */
   let leading = $derived(row?.team ?? null);
+  /** The team the chip names: the one the session leads, or the one that
+      waits for the message. */
+  let chipTeam = $derived(leading ?? link.teamWaiting);
   /** New agent's value, which no agent's key is. */
   const NEW_AGENT = "new";
   /** What a team's value starts with, which no agent's key does. */
@@ -1900,7 +1932,7 @@
       name: role.title,
       about: role.runsAs !== undefined && role.harness === harness ? "Runs as itself" : null,
       lock: role.readsOnly,
-      on: leading === null && role.key === working?.key,
+      on: leading === null && link.teamWaiting === null && role.key === working?.key,
     }));
     const later = waits ? "Answer the agent first" : "Once this turn ends";
     const led = teamsFor(projectPath).map((team) => ({
@@ -1908,12 +1940,12 @@
       name: team.name,
       about: teamsNow || team.name === leading ? teamSummary(team) : later,
       icon: "team",
-      on: team.name === leading,
+      on: team.name === (leading ?? link.teamWaiting),
       off: !teamsNow && team.name !== leading,
       section: "Teams",
     }));
-    const none = { value: "", name: "No agent", about: null, on: working === null && leading === null };
-    if (fresh) return [none, ...listed, ...led];
+    const none = { value: "", name: "No agent", about: null, on: working === null && leading === null && link.teamWaiting === null };
+    if (fresh || link.teamWaiting !== null) return [none, ...listed, ...led];
     if (leading === null) return [...listed, ...led];
     // A team that leads is left for no agent as well as for an agent.
     const leaving = (choice: { value: string; name: string; about: string | null }) =>
@@ -1951,6 +1983,12 @@
     }
     const team = value.startsWith(TEAM) ? value.slice(TEAM.length) : null;
     const agent = team !== null || value === "" ? null : (allAgents(projectPath).find((role) => role.key === value) ?? null);
+    const waited = link.teamWaiting;
+    if (team === null || team !== waited) link.teamWaiting = null;
+    if (waited !== null && (value === "" || team === waited)) {
+      field?.focus();
+      return;
+    }
     if (fresh) {
       if (team !== null) {
         if (working !== null) workAs(sessionKey, null);
@@ -2006,7 +2044,7 @@
       the session does not run on it yet. An agent and a workflow are
       not both chosen: either one leaves the other off the plus. */
   let away = $derived<Record<string, boolean>>({
-    agent: (working !== null || leading !== null) && workflow === null,
+    agent: (working !== null || chipTeam !== null) && workflow === null,
     mode: mode !== null && (readsOnly || !asksFirst(harness, mode)),
     effort: effort !== null,
     workflow: choosable && workflow !== null,
@@ -2105,16 +2143,21 @@
       list.push({
         key: "agent",
         name: "Agent",
-        value: leading ?? working?.title ?? "None",
-        text: leading ?? working?.title ?? "No agent",
-        icon: leading === null ? "agent" : "team",
-        label: leading === null ? `Agent: ${working?.title ?? "none"}` : `Team: ${leading}`,
-        title: leading === null ? (workingAgent?.firstLine ?? "Who the session works as") : "The team this session leads",
+        value: chipTeam ?? working?.title ?? "None",
+        text: chipTeam ?? working?.title ?? "No agent",
+        icon: chipTeam === null ? "agent" : "team",
+        label: chipTeam === null ? `Agent: ${working?.title ?? "none"}` : `Team: ${chipTeam}`,
+        title:
+          chipTeam === null
+            ? (workingAgent?.firstLine ?? "Who the session works as")
+            : leading === null
+              ? "The team this session takes up as the message is sent"
+              : "The team this session leads",
         shows: away.agent || kept.agent,
         set: away.agent,
         offered: workflow === null,
         disabled: !ready,
-        data: { "data-team": leading ?? undefined },
+        data: { "data-team": chipTeam ?? undefined },
       });
     if (effort !== null)
       list.push({

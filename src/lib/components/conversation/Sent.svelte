@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { getContext } from "svelte";
+  import { linkOpened } from "$lib/linkOpened";
   import { core } from "$lib/core";
   import { sentHtml } from "$lib/markdown";
   import { sentParts, type Sent } from "$lib/mention";
@@ -18,6 +20,7 @@
   }
 
   let { text, mentions, find, opener }: Props = $props();
+  const opened = getContext<((href: string) => void) | undefined>(linkOpened);
 
   const parts = $derived(sentParts(text, mentions));
   const html = $derived(secretsDrawn(sentHtml(parts, (path) => (opener?.(path) ?? null) !== null)));
@@ -46,7 +49,9 @@
     if (!anchor) return;
     e.preventDefault();
     const href = anchor.getAttribute("href") ?? "";
-    if (/^https?:\/\//i.test(href)) core().openUrl(href).catch(() => {});
+    if (!/^https?:\/\//i.test(href)) return;
+    core().openUrl(href).catch(() => {});
+    opened?.(href);
   }
 </script>
 

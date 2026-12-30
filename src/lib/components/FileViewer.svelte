@@ -4,16 +4,23 @@
   import PluginView from "$lib/components/PluginView.svelte";
   import {
     absolute,
+    canDiff,
+    canPreview,
     closeViewer,
     effectiveView,
     files,
     isPicture,
+    knownClean,
     pick,
     selectedEntry,
+    setView,
     treeRoot,
+    turnOf,
+    type View,
   } from "$lib/files.svelte";
   import { lastSegment } from "$lib/paths";
   import { editAt } from "$lib/editor.svelte";
+  import { chordFor, describe } from "$lib/keys.svelte";
 
   interface Props {
     /** No bar of its own: the editor's column shows a file's diff and its
@@ -36,6 +43,34 @@
   let content = $derived(files.content);
 
   let viewer: HTMLDivElement;
+
+  /** The switch in the bar: every way a file is shown, the one on screen
+      marked and one this file does not have dimmed, with why. A picture is
+      only ever itself; a file that cannot be shown has no switch. */
+  let choices = $derived.by((): { view: View; label: string; why: string | null }[] => {
+    if (entry === null) return [];
+    const picture = isPicture(entry);
+    if (entry.binary && !picture) return [];
+    const changed = canDiff(entry);
+    return [
+      { view: "diff", label: "Diff", why: picture ? "A picture has no diff" : changed ? null : knownClean() ? "No uncommitted changes" : "No diff to show" },
+      {
+        view: "content",
+        label: "Whole file",
+        why: picture
+          ? "A picture has no text"
+          : entry.status === "D"
+            ? "Deleted"
+            : files.range !== null
+              ? "Only the change is shown here"
+              : null,
+      },
+      ...(picture || canPreview(entry) ? [{ view: "rendered" as const, label: "Rendered", why: null }] : []),
+    ];
+  });
+  let shownView = $derived(entry !== null && isPicture(entry) ? "rendered" : view);
+  /** The folder is let go before the name when the bar is narrow. */
+  let folder = $derived(entry === null ? "" : entry.path.slice(0, entry.path.lastIndexOf("/") + 1));
 
   /** The place asked for, when it is this file's: a line or a range. */
   let target = $derived(
@@ -88,6 +123,18 @@
     return () => document.removeEventListener("selectionchange", onSelectionChange);
   });
 
+  /** The line drawn nearest to one a diff leaves out. */
+  function nearest(line: number): HTMLElement | null {
+    if (line <= 0) return null;
+    let best: HTMLElement | null = null;
+    let away = Infinity;
+    for (const row of viewer.querySelectorAll<HTMLElement>("tr[data-line]")) {
+      const off = Math.abs(Number(row.dataset.line) - line);
+      if (off < away) [best, away] = [row, off];
+    }
+    return best;
+  }
+
   // Once the lines are there, bring the target into view. Bound to what is
   // rendered, so it runs again when the content arrives after the target.
   $effect(() => {
@@ -95,8 +142,9 @@
     content;
     diff;
     if (target === null || !viewer) return;
+    const { line } = target;
     queueMicrotask(() =>
-      viewer.querySelector(".target")?.scrollIntoView({ block: "center" }),
+      (viewer.querySelector(".target") ?? nearest(line))?.scrollIntoView({ block: "center" }),
     );
   });
 </script>
@@ -133,7 +181,30 @@
     </div>
   {:else if entry !== null}
     <div class="bar">
-      <span class="path" title={entry.path}>{entry.path}</span>
+      <span class="path file" title={entry.path}
+        ><span class="dir"><bdi>{folder}</bdi></span><span class="name">{lastSegment(entry.path)}</span></span
+      >
+      {#if choices.length > 0}
+        <span
+          class="views"
+          role="radiogroup"
+          aria-label="How the file is shown"
+          title="Switch the view ({describe(chordFor('view'))})"
+          data-testid="viewer-views"
+        >
+          {#each choices as choice (choice.view)}
+            <button
+              role="radio"
+              aria-checked={shownView === choice.view}
+              class={{ on: shownView === choice.view }}
+              disabled={choice.why !== null}
+              title={choice.why}
+              onclick={() => setView(choice.view)}
+              data-testid="view-{choice.view}">{choice.label}</button
+            >
+          {/each}
+        </span>
+      {/if}
       {#if entry.status !== "D" && !entry.binary}
         <!-- To the editor at the line the viewer marks, or the first. -->
         <button
@@ -161,6 +232,11 @@
         {target.rev ? `No changes in ${target.rev}.` : "No uncommitted changes."}
       </p>
     {/if}
+  {/if}
+  {#if view === "diff" && turnOf(entry) !== null && !files.loading && files.error === null}
+    <p class="said" data-testid="viewer-turn">
+      {knownClean() ? "No uncommitted changes. " : ""}This is what this turn changed.
+    </p>
   {/if}
   {#if files.pluginView !== null}
     <PluginView page={files.pluginView} />
@@ -253,6 +329,81 @@
     color: var(--ink-2);
   }
 
+  /* The name is always whole: the folder gives way from its left end, and
+     where the name and the buttons do not fit beside each other the
+     buttons go to a line of their own. */
+  .bar:has(.file) {
+    flex-wrap: wrap;
+    container-type: inline-size;
+  }
+
+  .bar .file {
+    display: grid;
+    grid-template-columns: minmax(0, max-content) auto;
+    justify-content: start;
+    flex: 1 1 0;
+    min-width: min-content;
+    max-width: 100%;
+  }
+
+  .dir {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    direction: rtl;
+  }
+
+  .views {
+    flex: none;
+    display: inline-flex;
+    gap: 2px;
+    margin-left: auto;
+  }
+
+  .views button {
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: none;
+    font-family: var(--chrome);
+    font-size: var(--label-size);
+    letter-spacing: var(--label-track-tight);
+    text-transform: var(--label-case);
+    white-space: nowrap;
+    color: var(--ink-3);
+    padding: 1px 4px;
+    cursor: pointer;
+  }
+
+  .views button.on {
+    color: var(--accent);
+    background: var(--paint-surface);
+    border-color: var(--rule);
+  }
+
+  .views button:hover:not(.on, :disabled) {
+    color: var(--ink);
+  }
+
+  .views button:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  @container (max-width: 330px) {
+    .dir {
+      display: none;
+    }
+
+    .views button {
+      padding-inline: 2px;
+    }
+
+    .close,
+    .edit {
+      padding-inline: 7px;
+    }
+  }
+
   .close,
   .edit {
     flex: none;
@@ -277,6 +428,26 @@
 
   tr.target td {
     background: var(--accent-soft);
+  }
+
+  /* The place asked for stands between two rules, and a line the diff adds
+     keeps the colour that says so. */
+  tr.target.add td {
+    background: none;
+  }
+
+  tr.target:not(tr.target + tr.target) td {
+    box-shadow: inset 0 1px 0 var(--accent);
+  }
+
+  tr.target:not(:has(+ tr.target)) td {
+    box-shadow: inset 0 -1px 0 var(--accent);
+  }
+
+  tr.target:not(tr.target + tr.target):not(:has(+ tr.target)) td {
+    box-shadow:
+      inset 0 1px 0 var(--accent),
+      inset 0 -1px 0 var(--accent);
   }
 
   /* The lines the user selected, kept marked after the selection itself

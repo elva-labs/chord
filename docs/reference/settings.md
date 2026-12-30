@@ -110,7 +110,8 @@ row has a button for smaller and one for larger, and the
 said, what stands beside it, the questions an agent asks and the field a
 message is written in. The controls under that field keep their size.
 A change of size leaves the line at the top of the view where it is, and a
-conversation at its foot stays there. Terminals and the editor have sizes of
+conversation at its foot stays there. The name of a file opened from an answer
+stays where it is instead, until you scroll or press in the thread. Terminals and the editor have sizes of
 their own. The size is kept in the
 window's storage and not in the settings file, so each machine has its own.
 
@@ -351,14 +352,18 @@ tools they bring the agent, is in [hooks](../hooks.md).
 ## Sessions
 
 How each harness's sessions run: in a terminal, the harness's own
-interface, or in Chord, the conversation drawn by the window, a terminal to
-begin with. A harness the core says it can drive in messages offers the
+interface, or in Chord, the conversation drawn by the window. A new install
+begins with every harness that can in Chord, written down at its first launch.
+An install that was used before the choice was written, its welcome gone
+through or a session kept, begins with a terminal. A harness the core says it can drive in messages offers the
 choice, and the tab says a harness that runs only in a terminal does. A
 session that follows a workflow runs the way its orchestrator's harness is
 set, as any other does. A change moves the sessions already open as well, each
 once it is at rest and opened, as [sessions](sessions.md#when-the-setting-is-switched)
 describes, and the tab says so under the choice. A single new session can be
-started the other way from a project's ⋯ menu or the palette. What an
+started the other way under Change, as [the palettes](../focus-model.md#the-palettes)
+describes, and the project's next ones start that way until this choice is
+switched. What an
 in-Chord session is like is in
 [sessions](sessions.md#sessions-in-chord), and the mode it starts in,
 which is the one the harness's own settings name as for a terminal session,
@@ -977,7 +982,7 @@ About is a small window of its own over the main window, with the mark, which dr
 
 ## Chord account
 
-The Chord account is optional and signed in with GitHub through the browser. It keeps the look (the theme, palette, fonts, background and custom styles) and the agents and preferences (agents, teams, workflows, settings, hooks, key chords, which plugins are on and the harness manifest files, each arriving off) the same on every machine signed in to it. What syncs is encrypted on the machine before it is sent.
+The Chord account is optional and signed in with GitHub through the browser. It keeps the look (the theme, palette, fonts, background and custom styles) and the agents and preferences (agents, teams, workflows, settings, hooks, key chords, which plugins are on and the harness manifest files, each arriving off) the same on every machine signed in to it. A switch turns each of the two off for a machine. The [hints](#notifications) shown and their switch follow the account whatever those say. What syncs is encrypted on the machine before it is sent.
 
 The account shows only in a development build, a beta build and a build made with `VITE_CHORD_ACCOUNT=1`. In any other build there is no mark, no tab and no way to sign in, and the app does not follow the account. The welcome asks you to sign in once; see [the account's ask](#the-accounts-ask). A machine that went through the welcome before opens it again for the ask only in a build made with `VITE_CHORD_ACCOUNT=1`, as beta builds are.
 
@@ -999,7 +1004,7 @@ Your data, the tab's last group, exports and deletes the account. Export my data
 
 A change made on another machine to an agent, a team, a workflow, the hooks or the plugins waits for a yes before it is used here. Each waits as a row that Look opens to the change itself, with the answer to use it here and the answer to keep this machine's. An answered row says what was kept and offers Undo, which puts the change back to wait, until Settings closes. Once per new change, an offer over the session says what waits and from which machine. A theme, style sheet, agent, team, workflow or harness manifest that is gone from the account without a deletion this machine can check stays here and joins the same list, with Remove here too and Write it back. Remove here too asks in the row before removing the copy from this machine.
 
-Signing in on a machine that has settings of its own, when the account has others, opens a dialog once: which settings go on, the account's or this machine's, and for each name both sides use for different things, which to keep, or both, with this machine's copy renamed after the machine. Each copy of an agent, team or workflow shows as a few lines: an agent's description, a workflow's starting model and steps, a team's lead, who plans and who builds, its members and its gates. When those lines show every way the two copies differ, keeping the account's copy, or both, counts as approving the account's copy, so it is not asked about again until it changes. When a copy runs past the lines shown, or differs in something they leave out, such as an agent's model or whether it only reads, the account's copy waits for your approval with the other changes. So does the account's copy when keeping both could not rename this machine's.
+Signing in on a machine that has settings of its own, when the account has others, opens a dialog once: which settings go on, the account's or this machine's, and for each name both sides use for different things, which to keep, or both, with this machine's copy renamed after the machine. Each copy of an agent, team or workflow shows as a few lines: an agent's description, a workflow's starting model and steps, a team's lead, who plans and who builds, its members and its gates. When those lines show every way the two copies differ, keeping the account's copy, or both, counts as approving the account's copy, so it is not asked about again until it changes. When a copy runs past the lines shown, or differs in something they leave out, such as an agent's model or whether it only reads, the account's copy waits for your approval with the other changes. So does the account's copy when keeping both could not rename this machine's. A new install where nobody has changed a setting takes the account's without the dialog, unless a style sheet, a plugin or a harness manifest on it differs from the account's.
 
 The mark at the right end of the status bar is a person in outline signed out, the account's picture signed in, greyed while offline, and a plain disc until the app has read the keychain. It has words beside it only while sync is not happening or something waits: Offline, Sign in again, a count of changes to approve, Update to sync, Choose to sync, Not set up, Save your key, A machine asks to join. The count stays beside any other words until nothing waits. A turning ring shows while it syncs. Its popover names the account and where the sync stands, with the way out of a state that has one, and leads to the Chord account tab.
 
@@ -1356,6 +1361,16 @@ asks. The chime is off to begin with: a short,
 quiet tone, played once as it is turned on. Each is kept with the rest of
 the settings.
 
+A third switch, Hints, is for the lines Chord shows now and then about
+something it can do, as [hints](sessions.md#hints) describes. It is on to
+begin with, and it is one switch for all your devices: the account keeps it,
+with which hints were shown. Without an account the machine keeps both. When
+you sign in the two are joined and nothing is asked: a hint shown on either
+side stays shown, and hints turned off on either side stay off. This syncs
+on every machine signed in to the account, also one where Agents and
+preferences is off. Two devices that are offline, or that show the same hint
+in the same moment, can both show it.
+
 ## An agent changing them
 
 An agent can read the settings and ask to change them, with tools Chord offers it alongside the others in [hooks](../hooks.md). They are for
@@ -1372,7 +1387,7 @@ agent is told why without the user being troubled. The agent hooks, the
 plugins, the accounts, which workflow a project follows, how long past
 sessions stay listed, how long a project stays active, whether every
 start of a session is asked about, whether notes are kept, whether list tools are offered, whether agents
-and teams are offered, the notifications and the chime are refused
+and teams are offered, the notifications, the chime and hints are refused
 outright, as the user's to change. Compact mode is a matter of how the
 window looks, as the look is, and the agent may ask for it.
 
@@ -1473,7 +1488,7 @@ on, whichever machine the agent runs on.
 The appearance, the look, compact mode, word wrap, the palette, the fonts, the shortcuts, the answer
 on hooks, the accounts, your own agents, the workflows and the projects' choices among them, the teams,
 how long past sessions stay listed, how long a project stays active, what
-new sessions start on, the notes, list tools and agents switches, the notifications, your own themes, the backgrounds and the cards' shares are kept for the machine, in `settings.json` under `~/.chord`, and every
+new sessions start on, the notes, list tools and agents switches, the notifications, the hints shown and their switch, your own themes, the backgrounds and the cards' shares are kept for the machine, in `settings.json` under `~/.chord`, and every
 window on the machine follows the same file.
 The window reads it at start and hears of every change to it, whether made
 in the settings, by another window, or by an edit to the file itself, which

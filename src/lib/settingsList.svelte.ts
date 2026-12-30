@@ -15,6 +15,7 @@ import { NO_COMPACT_AT, STARTED_COMPACT_AT, compactAt, type CompactChoice } from
 import { compact } from "$lib/compact.svelte";
 import type { HarnessId } from "$lib/core";
 import { HARNESSES, capsOf, harnessLabel, listedInSettings } from "$lib/harness.svelte";
+import { hintsOn } from "$lib/hints.svelte";
 import { hook } from "$lib/hook.svelte";
 import { PRESET_LABELS, keys } from "$lib/keys.svelte";
 import { chosenFor } from "$lib/lastChosen.svelte";
@@ -222,6 +223,7 @@ function rows(): Row[] {
     ["keys", "preset", "Preset", keys.preset === "custom" ? "Custom" : PRESET_LABELS[keys.preset], "vim shortcut keyboard"],
     ["notifications", "notifications", "System notifications", onOff(notify.notifications), "alert banner message"],
     ["notifications", "chime", "Chime", onOff(notify.chime), "sound bell mute"],
+    ["notifications", "hints", "Hints", onOff(hintsOn()), "tips"],
   ];
 }
 

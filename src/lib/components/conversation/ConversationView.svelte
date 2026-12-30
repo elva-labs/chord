@@ -1,5 +1,10 @@
 <script lang="ts">
   import HostingOffer from "$lib/components/HostingOffer.svelte";
+  import HintLine from "./HintLine.svelte";
+  import { linkOpened } from "$lib/linkOpened";
+  import { open as openInBrowser } from "$lib/browser.svelte";
+  import { hintSettled } from "$lib/hints.svelte";
+  import { browserMoment, LocalPage, teamKnown, teamMoment } from "$lib/sessionHints.svelte";
   import MoveLine from "$lib/components/MoveLine.svelte";
   import { continuing, onItsWay, undoMove } from "$lib/continuing.svelte";
   import { hearUndo, sentOf, undoSent, wentOnThere } from "$lib/sending.svelte";
@@ -68,8 +73,11 @@
     forkLinesOf,
     isForking,
   } from "$lib/forks.svelte";
-  import { mentionOpener } from "$lib/show.svelte";
-  import { files, setScope, showDiff, showPicture, showRangeChanges } from "$lib/files.svelte";
+  import { mentionOpener, openNamed } from "$lib/show.svelte";
+  import { fileLinks, type FileLinks } from "$lib/fileLinks";
+  import { cameAndWent, fileNamed, namesRead, paneReads, readNames } from "$lib/fileNames.svelte";
+  import { turnChange } from "$lib/turnChange";
+  import { files, setScope, showBrowser, showDiff, showPicture, showRangeChanges } from "$lib/files.svelte";
   import { reviewedChanges, type ReviewedChanges } from "$lib/review";
   import { unsent } from "$lib/mention";
   import { mentionsOf } from "$lib/mentioned.svelte";
@@ -103,7 +111,7 @@
   import Icon from "./Icon.svelte";
   import Thread from "./Thread.svelte";
   import Plain from "./Plain.svelte";
-  import { tick, untrack, type Snippet } from "svelte";
+  import { flushSync, tick, untrack, type Snippet } from "svelte";
   import { agentHeld, agentVisible, enterReview, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import { switches } from "$lib/switches.svelte";
   import { chats, isChat, isChatsFolder, lookAgain } from "$lib/chats.svelte";
@@ -211,6 +219,115 @@
   function toComposer() {
     view?.querySelector<HTMLTextAreaElement>("[data-testid='composer-input']")?.focus();
   }
+
+  /** The folder the session's files are listed from, which the names in
+      its answers are looked up in, and where in it the agent runs. */
+  let filesRoot = $derived(sessionRoot(session));
+  let runsIn = $derived(session.cwd ?? session.startIn ?? session.project);
+
+  /** What the names were last read for: the folder, and the files that had
+      come and gone in it. */
+  let readFor: { root: string; moved: string | null } | null = null;
+  // The names are the pane's own listing while it has one. Otherwise they
+  // are read as the conversation comes to the front, as a turn ends, and as
+  // files come and go, though not while the agent works: what it makes is
+  // known from the pane's list of changes.
+  $effect(() => {
+    const root = filesRoot;
+    if (!active || floating || root === null || conversation.entries.length === 0) {
+      readFor = null;
+      return;
+    }
+    const moved = cameAndWent(root);
+    if (paneReads(root) || (conversation.current !== null && namesRead(root))) {
+      readFor = null;
+      return;
+    }
+    const was = readFor;
+    readFor = { root, moved };
+    // The pane's first word of what had come and gone is no change of it.
+    if (was?.root === root && (was.moved === moved || was.moved === null)) return;
+    untrack(() => void readNames(root));
+  });
+
+  /** What the turn of the run `row` did to a file, while the file still
+      holds it. */
+  async function changeIn(row: string, path: string) {
+    const run = conversation.entries.find((entry) => entry.key === row);
+    if (run?.kind !== "agent" || filesRoot === null) return null;
+    const parts = conversation.entries.flatMap((entry) => (entry.kind === "agent" && entry.turn === run.turn ? entry.parts : []));
+    return turnChange(filesRoot, path, parts, (named) => fileNamed(named, filesRoot!, runsIn)?.path === path);
+  }
+
+  setContext<FileLinks>(fileLinks, {
+    find: (text) => (floating || filesRoot === null ? null : fileNamed(text, filesRoot, runsIn)),
+    open: (file, row, from) => {
+      clickOpened = true;
+      void openNamed(session.key, file, () => changeIn(row, file.path), {
+        hold: () => thread?.hold(from) === true,
+        focus: () => {
+          // The conversation is drawn again where the viewer had its place.
+          if (from.getClientRects().length === 0) flushSync();
+          layout.focus = "agent";
+          from.focus({ preventScroll: true });
+        },
+      });
+    },
+  });
+
+  /** The last click opened a file from its name. */
+  let clickOpened = false;
+
+  /** A second press of that click, as of a double click, does nothing of
+      its own, whatever stands under it by then: the name moved, or in a
+      narrow window the file tree. The keyboard stays in the viewer. */
+  function onPressAgain(e: MouseEvent) {
+    if (e.detail < 2) clickOpened = false;
+    if (!clickOpened) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (layout.mode === "reviewing") focusPane("changes");
+  }
+
+  function onClickAgain(e: MouseEvent) {
+    if (!clickOpened || e.detail < 2) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  /** The turn that ended while this window watched, until the next. */
+  let ended = $state<number | null>(null);
+  $effect(() => {
+    const running = conversation.current;
+    if (running === null) return;
+    return () => (ended = running);
+  });
+
+  const page = new LocalPage();
+  setContext(linkOpened, (href: string) => {
+    if (remote === null) page.opened(href);
+  });
+  $effect(() => {
+    if (!active || conversation.current !== null) untrack(() => page.forget());
+  });
+
+  /** The one-time hint whose moment has come here. */
+  let moment = $derived.by(() => {
+    if (!active || covered || floating || over || conversation.current !== null || docked.length > 0) return null;
+    if (link.draft !== "" || link.images.length > 0 || link.files.length > 0) return null;
+    return (
+      browserMoment(page.back, (url) => void openInBrowser(url).then(showBrowser)) ??
+      teamMoment(session, ended, (team) => {
+        link.draft = "Have this change reviewed, and fix what the review finds.";
+        link.teamWaiting = team;
+        void tick().then(toComposer);
+      })
+    );
+  });
+
+  $effect(() => {
+    if (teamKnown(session, ended)) untrack(() => hintSettled("team"));
+  });
 
   let dock = $state<Dock | null>(null);
   let thread = $state<Thread | null>(null);
@@ -653,6 +770,13 @@
   }
 </script>
 
+<svelte:window
+  onblur={() => page.left()}
+  onfocus={() => page.returned()}
+  onmousedowncapture={onPressAgain}
+  onclickcapture={onClickAgain}
+/>
+
 {#snippet command()}
   <div class="cmd">
     <code data-testid="login-command">{signInCommand}</code>
@@ -841,6 +965,7 @@
     {/if}
     <div class="foot" data-foot style:--conv-width={width > 0 ? `${width}px` : null}>
       {#if active && !covered && !floating}
+        <HintLine {moment} atEnd={() => thread?.endShows() ?? false} {toComposer} />
         <HostingOffer />
       {/if}
       <MoveLine token={session.token} />

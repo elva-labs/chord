@@ -294,6 +294,11 @@ export function pickAgentIn(project: string, key: string | null) {
   }
 }
 
+/** The projects an agent was picked in for a new session. */
+export function projectsPickedIn(): string[] {
+  return Object.keys(picked.byProject);
+}
+
 /** The picks kept from the last run. One that does not read is dropped. */
 export function loadPickedAgents() {
   try {

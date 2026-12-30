@@ -116,6 +116,7 @@ describe("the settings by name", () => {
     const first = (query: string) => findSettings(query)[0]?.label;
     expect(first("dark")).toBe("Light or dark");
     expect(first("chime")).toBe("Chime");
+    expect(first("hints")).toBe("Hints");
     expect(first("key")).toBe("Keys");
     expect(first("phone")).toBe("Your machines");
     expect(first("server")).toBe("Your machines");

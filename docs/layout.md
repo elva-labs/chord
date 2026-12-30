@@ -45,7 +45,7 @@ Folds at the foot of the tree's column hold what the agent has presented (Media)
 
 ## The viewer
 
-The viewer shows a file's diff or its source, and renders Markdown, HTML, Mermaid and SVG, images and PDFs. <kbd>Cmd</kbd><kbd>E</kbd> switches between the views. See [inside the viewer](reference/layout.md#inside-the-viewer).
+The viewer shows a file's diff or its source, and renders Markdown, HTML, Mermaid and SVG, images and PDFs. The switch in its bar, or <kbd>Cmd</kbd><kbd>E</kbd>, goes between the views. A file an agent's answer names [opens here](reference/sessions.md#files-an-answer-names) with a click on its name. See [inside the viewer](reference/layout.md#inside-the-viewer).
 
 ## Editor mode
 

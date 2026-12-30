@@ -918,7 +918,7 @@ takes over those of its `config.toml`. Where the account a new Codex
 session starts under has profiles on the project's machine, the session's
 line in the palette names the profile it starts under, and Change asks
 which, under `With which Codex profile`, after the account and the
-harness, and before the agent the session works as.
+harness.
 No profile comes first, with the model and the effort the session would
 start on without one, where those are known. Each profile follows by name,
 with its file's name and the model, the effort and the provider the file
@@ -1034,21 +1034,23 @@ worktree.
 
 ## Sessions in Chord
 
-How a harness's sessions run is a setting per harness, a terminal to begin
-with; see [settings](settings.md#sessions). Switching it moves the
+How a harness's sessions run is a setting per harness, in Chord to begin with
+on a new install; see [settings](settings.md#sessions). Switching it moves the
 sessions already open, as [when the setting is
 switched](#when-the-setting-is-switched) describes. A harness runs
 in Chord only where the core says it can drive it in messages, and the
 rest run in a terminal. A session under a
 [workflow](../orchestrator.md#following-a-workflow) runs the way the setting
 of its orchestrator's harness says, as any session does, and is told the
-workflow either way; so does a resumed one. A single new
-session can be started the other way from New session's, for the harness the
-project used last: from the project's ⋯ menu, under its New session; and from
-the palette, beside New session in the project on screen.
-Started the other way, a session is a pick, as a harness picked is, and
-runs alone whatever the project follows. The + and
-New session start the harness's own way, or with agents and teams off the project's workflow, so
+workflow either way; so does a resumed one. The line a
+new session starts from says which way it runs, and Change on it, with the way
+in use under the cursor, starts it the other way. The way picked is the
+project's for that harness from then on, until the harness's setting is
+switched. The palette also has a command, beside New session in the project on
+screen, that starts one at once the other way than the line would, for the
+harness the project used last. Started either way, a session is a pick, as a
+harness picked is, and runs alone whatever the project follows. The + and
+New session start the way the line says, or with agents and teams off the project's workflow, so
 nothing is asked of someone who never changes it. An in-Chord session is
 driven through the core in messages, as [sessions in Chord](../integrated.md)
 describes, and is a row like any other: it is listed, stopped from its menu,
@@ -1322,7 +1324,9 @@ What the agent did between two things it said folds into one line, such as
 Worked for 3m, changed 3 files, ran 1 command, which opens into the steps:
 each tool call with what it did to what, its input, a command's output as it
 came, the files it changed as diffs, and a subagent's own run under the call
-that started it. The changes pane stays the place to review changes. While a
+that started it. When the work changed one file, "changed 1 file" opens
+[that file](#files-an-answer-names) and the rest of the line the steps. The
+changes pane stays the place to review changes. While a
 turn runs, a line at its foot says what the agent is doing now: running a
 command, reading a file, thinking, waiting for an answer. The time a stretch
 of work counts stands still while the agent waits for your answer, and leaves
@@ -2161,6 +2165,40 @@ run began. That holds for an orchestrator's sessions and for an in-Chord
 session another session started, which comes back under its starter, as
 after a restart, when it waits to be resumed like any other.
 
+### Files an answer names
+
+A file's name in an agent's answer, written as code, is a link when the file
+is in the folder the session works in, on this computer or another, or has
+uncommitted changes there. It looks as code does, with a thin underline that
+darkens under the pointer. The name can be a path from where the agent runs
+or from the folder itself, the whole path, or the end of a path that only
+one file has. A path within a command stays text, and so does the name of a
+file that is not there or that fits two files. Names in the agent's thinking,
+in a subagent's own run, in a plan and in quick chats stay text.
+
+A click, or <kbd>Enter</kbd> on the name, opens the file in the
+[viewer](layout.md#inside-the-viewer): its diff when it has uncommitted
+changes, at the line or lines named after a colon, as in
+`src/cache.rs:40-52`. When the file has no uncommitted changes but still
+holds what the turn left in it, the diff is that turn's change, under a line
+saying that there are no uncommitted changes and that this is what the turn
+changed. While a rename is not committed it says only the second, because git
+names a renamed file by the path it had. Any other
+file opens whole, with the tree showing all files. A Markdown file without
+changes opens rendered, or as its source when a line is named. In editor mode
+the file opens as a tab and the keyboard stays on the name.
+
+"changed 1 file" in the line work folds into opens that file the same way.
+With several files changed the whole line opens the steps.
+
+The name stays at the height it was clicked at while the viewer takes its
+part of the window. The keyboard goes to the changes pane, and
+<kbd>Esc</kbd> there closes the viewer and gives the keyboard back to the
+name, at the same height, if it is still in view. In a window too narrow for
+both, the viewer takes the conversation's place, and the name is back where
+it was when the viewer closes. Another session in between changes nothing of
+this: each session's viewer leads back to its own name.
+
 ### When a page stops answering
 
 A script in a presented HTML page or an MCP app can keep the whole window
@@ -2357,6 +2395,50 @@ chat that cannot take files ignore the drop. Dialogs and the palette also
 ignore drops. Elsewhere, including the status bar, a drop goes to the
 active shell when the terminal panel has focus or to the active session
 otherwise.
+
+## Hints
+
+Now and then a conversation shows one line about something Chord can do,
+just above the composer, in the gap that is always there, so nothing moves.
+Its words are the link: a click does what they say. The × beside it
+dismisses it and puts the cursor back in the composer. Tab reaches both, and
+the line never takes the keyboard by itself.
+
+There are two in the window:
+
+- **Have a team review this before you commit** comes after a turn that
+  ended well and changed five files or more. What is not committed in the
+  folder must be this conversation's own work and nothing else, and nothing
+  in it may look like a review already. It does not come when the answer ends
+  in a question, in a session another session started, in one that follows a
+  workflow or leads a team, or with
+  [agents and teams](settings.md#agents-and-teams) off. The click writes a
+  request in the composer and shows the team on the agent chip: Solo with a
+  review, or the first team where the lead builds and somebody always
+  approves the change. Nothing else happens until the message is sent. The
+  session then takes the team up, as picking one partway through does, and
+  the message goes to it. Emptying the composer or picking No agent leaves
+  the team out. A team that could not be taken up leaves the message unsent.
+- **Open localhost:5173 beside this conversation**, with the link's own host
+  and port, comes when you return to Chord from a link to `localhost` or
+  `127.0.0.1` in the conversation. The click opens the page in a browser tab
+  of the session. It does not come in a session on another machine.
+
+A line comes once Chord has been in front and untouched for three seconds,
+with the composer empty, the end of the thread on screen, and no menu,
+dialog or question open. It never comes while the pointer is where it would
+stand. It leaves at the first letter you type, when a turn starts and when
+you go to another session.
+
+Each hint is shown once. Five seconds on screen, with Chord in front and
+nothing open over the line, count as shown, and so do a click and a
+dismissal; one that left sooner can come again. The machine keeps the names
+of the hints that are over beside the settings too, so one stays over when
+the settings could not be written. A device shows at most one a day. Whoever has led or set up a team never sees the first, and
+whoever has had a tab in Chord's browser never sees the second. Somebody new
+to Chord sees none in the first five conversations. A session in a terminal
+shows none. The phone has [one of its own](phone.md#phone-notifications).
+[Settings](settings.md#notifications) turns them all off.
 
 ## Secrets
 

@@ -316,7 +316,7 @@ test("walks the settings, every section and its controls, and never leaves them"
     await page.keyboard.press("Enter");
     expect(await walk(page, "Tab", stops.length), tab).toEqual([...stops]);
   }
-  expect(await walk(page, "Tab", 3)).toEqual(["chime", "settings-tab-notifications", "settings-close"]);
+  expect(await walk(page, "Tab", 4)).toEqual(["chime", "hints", "settings-tab-notifications", "settings-close"]);
   // Enter on a button presses it.
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("settings")).toHaveCount(0);
@@ -400,7 +400,7 @@ for (const platform of PLATFORMS)
     await tree(page, "lib.rs").click();
     await expect(page.locator("[data-testid='viewer']")).toBeVisible();
     await page.locator(TREE).focus();
-    expect(await walk(page, "Tab", 3)).toEqual(["Resize the file tree", "viewer-edit", "Close the viewer"]);
+    expect(await walk(page, "Tab", 4)).toEqual(["Resize the file tree", "view-diff", "viewer-edit", "Close the viewer"]);
     // The menu button, where the app draws one, heads the folded column,
     // over the button the column is.
     await page.getByTestId("start-agent").focus();

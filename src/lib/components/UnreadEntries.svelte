@@ -14,6 +14,8 @@
     inactiveAfter: "span a project stays active",
     notifications: "notifications choice",
     chime: "chime choice",
+    hints: "hints choice",
+    hintsShown: "list of hints shown",
     askEveryStart: "choice on asking before every start",
     notesOn: "notes choice",
     stepTools: "step tools choice",
