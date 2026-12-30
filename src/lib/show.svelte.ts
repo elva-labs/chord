@@ -27,10 +27,22 @@ import type {
   TerminalRequest,
 } from "$lib/core";
 import { openFile } from "$lib/editor.svelte";
-import { cannotShow, settled, showDiff, showRange } from "$lib/files.svelte";
+import type { NamedFile } from "$lib/fileLinks";
+import {
+  cannotShow,
+  comeBackTo,
+  files,
+  isChanged,
+  settled,
+  showDiff,
+  showNamed,
+  showRange,
+  type WayBack,
+} from "$lib/files.svelte";
 import { core } from "$lib/core";
-import { enterReview, focusPane, layout, terminalVisible, toggleTerminal } from "$lib/layout.svelte";
+import { changesVisible, enterReview, focusPane, layout, terminalVisible, togglePane, toggleTerminal } from "$lib/layout.svelte";
 import { lastSegment } from "$lib/paths";
+import type { TurnChange } from "$lib/turnChange";
 import {
   agentNamed,
   byKey,
@@ -358,6 +370,43 @@ export function mentionOpener(key: string, path: string): (() => void) | null {
   const homes = [session.worktree, session.project].filter((home) => home !== null);
   if (!homes.some((home) => within(absolute, home))) return null;
   return () => void diffRequested({ path: absolute, note: null, cwd: base, session: session.token });
+}
+
+/** Opens a file an answer of the session on screen names, by its path in
+    the folder the session works in: in the viewer, in the view the user has
+    on, or in editor mode as a tab, on its diff when it has changed. The
+    keyboard goes to the viewer's pane, where Escape closes it and `back`
+    leads the keyboard to the name again; in editor mode it stays on the
+    name. The name is held once, before anything moves it. Does nothing once
+    the user has gone to another session. */
+export async function openNamed(
+  key: string,
+  file: NamedFile,
+  turn: () => Promise<TurnChange | null>,
+  back: WayBack,
+) {
+  const wanted = () => sessions.active === key;
+  if (layout.mode !== "editing") back.hold();
+  unfollow();
+  await settled();
+  if (!wanted()) return;
+  if (layout.mode === "editing") {
+    const diff = isChanged(file.path);
+    await openFile(file.path, { view: diff ? "diff" : "edit", line: file.lines?.from, to: file.lines?.to });
+    if (diff && file.lines !== null && files.selected === file.path)
+      files.target = { path: file.path, line: file.lines.from, to: file.lines.to };
+    return;
+  }
+  // A pane that is not drawn comes out first: it reads its folder as it
+  // comes, and holds nothing before that.
+  if (!changesVisible()) {
+    if (!layout.changesChosen) togglePane("changes");
+    enterReview();
+    await settled();
+  }
+  if (!(await showNamed(file.path, { lines: file.lines, turn, wanted }))) return;
+  comeBackTo(back);
+  focusPane("changes");
 }
 
 /** A reference in a session's output was clicked: a path the agent wrote,

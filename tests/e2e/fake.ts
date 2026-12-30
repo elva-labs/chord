@@ -3861,14 +3861,18 @@ export async function installFakeCore(
           };
         },
         // As the core does: the index and what is untracked, so a file
-        // deleted from the tree but not from the index is still listed.
-        gitFiles: async () =>
-          [
+        // deleted from the tree but not from the index is still listed. The
+        // reads are counted in `__filesReads`.
+        gitFiles: async () => {
+          const w = window as unknown as { __filesReads?: number };
+          w.__filesReads = (w.__filesReads ?? 0) + 1;
+          return [
             ...new Set([
               ...state.fixture.files,
               ...state.fixture.status.filter((file) => file.status === "D").map((file) => file.path),
             ]),
-          ].sort(),
+          ].sort();
+        },
         // As the core does: what changed since the versions the window
         // holds, or everything when it holds another. The entries sent are
         // counted, for a spec to see what a refresh carried.

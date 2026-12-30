@@ -155,14 +155,15 @@
 
 /* Files against lines is one control with two halves, so the pair sits on a
    surface of its own, clear of the field beside it, and the half in force is
-   filled rather than outlined. */
+   filled rather than outlined, as is the one in the viewer's switch. */
 :root[data-look="modern"] [data-pane="changes"] .modes {
   gap: 0;
   padding: 2px;
   background: var(--paint-surface);
 }
 
-:root[data-look="modern"] [data-pane="changes"] .modes button.on {
+:root[data-look="modern"] [data-pane="changes"] .modes button.on,
+:root[data-look="modern"] [data-pane="changes"] .views button.on {
   border-color: transparent;
   background: var(--accent-soft);
 }

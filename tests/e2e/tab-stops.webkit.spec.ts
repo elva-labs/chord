@@ -398,7 +398,7 @@ for (const platform of PLATFORMS)
     await tree(page, "lib.rs").click();
     await expect(page.locator("[data-testid='viewer']")).toBeVisible();
     await page.locator(TREE).focus();
-    expect(await walk(page, "Tab", 3)).toEqual(["Resize the file tree", "viewer-edit", "Close the viewer"]);
+    expect(await walk(page, "Tab", 4)).toEqual(["Resize the file tree", "view-diff", "viewer-edit", "Close the viewer"]);
     // The menu button, where the app draws one, heads the folded column,
     // over the button the column is.
     await page.getByTestId("start-agent").focus();
