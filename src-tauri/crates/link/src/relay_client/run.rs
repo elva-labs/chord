@@ -158,6 +158,12 @@ pub enum Event<H: Hosts> {
     #[cfg(any(test, feature = "test-support"))]
     SessionsForTest(mpsc::Sender<Vec<Id>>),
     #[cfg(any(test, feature = "test-support"))]
+    OldEndedForTest(mpsc::Sender<bool>),
+    #[cfg(any(test, feature = "test-support"))]
+    ExpireCheckForTest,
+    #[cfg(any(test, feature = "test-support"))]
+    EndDiscoveryForTest,
+    #[cfg(any(test, feature = "test-support"))]
     PollHostForTest(Duration),
     #[cfg(any(test, feature = "test-support"))]
     PollClientForTest(Duration),
@@ -229,7 +235,8 @@ pub(super) fn start<H: Hosts>(
                 reread_due: false,
                 reading: false,
                 read_generation: 0,
-                read_again: false,
+                read_again: None,
+                deferred: Vec::new(),
                 shared,
                 changed,
                 events,
@@ -268,6 +275,8 @@ pub(super) fn start<H: Hosts>(
 /// The connection that is up.
 struct Up {
     seq: u64,
+    /// An end heard during takeover still matters if the replacement fails.
+    ended: Option<Ending>,
     connection: Connection,
     number: u64,
     renew_at: Option<Instant>,
@@ -542,9 +551,19 @@ enum Ended {
 /// applying removals saved since this read began.
 pub struct Devices {
     generation: u64,
+    announce: bool,
+    checking_head: bool,
     started: Option<Duration>,
     result: Result<(Peers, bool, bool), Unready>,
 }
+
+enum Read {
+    Look,
+    Refresh,
+    Head(Id, RemovalHead),
+}
+
+type OpenReply = mpsc::Sender<Result<Carried, String>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reason {
@@ -580,7 +599,9 @@ struct Running<H: Hosts> {
     reread_due: bool,
     reading: bool,
     read_generation: u64,
-    read_again: bool,
+    read_again: Option<Read>,
+    /// Opens wait for a current device list and a usable broker.
+    deferred: Vec<(Id, OpenReply)>,
     shared: Arc<Mutex<Shared>>,
     changed: Arc<dyn Fn() + Send + Sync>,
     events: mpsc::Sender<Event<H>>,
@@ -843,6 +864,7 @@ impl<H: Hosts> Running<H> {
         });
         Up {
             seq,
+            ended: None,
             connection,
             number: self.number,
             renew_at: Some(opened.renew_at),
@@ -951,11 +973,15 @@ impl<H: Hosts> Running<H> {
                         self.heard(&topic, &frame, now);
                     }
                     Got::Ended(ending) => {
-                        if self.up.as_ref().is_some_and(|up| up.seq == seq) {
-                            self.up = None;
-                            return Ended::Dropped(ending);
+                        if let Some(up) = self.up.as_mut().filter(|up| up.seq == seq) {
+                            if self.preparing.is_none() {
+                                self.up = None;
+                                return Ended::Dropped(ending);
+                            }
+                            up.ended = Some(ending);
+                        } else {
+                            self.replaced.retain(|(of, _)| *of != seq);
                         }
-                        self.replaced.retain(|(of, _)| *of != seq);
                     }
                 },
                 Ok(Event::Stop { deadline, done }) => {
@@ -977,10 +1003,7 @@ impl<H: Hosts> Running<H> {
                     if self.lookup.retry_now() {
                         self.schedule_lookup(true);
                     }
-                    self.reread(None);
-                    if let Some(number) = self.up.as_ref().map(|up| up.number) {
-                        self.say_here(number, false);
-                    }
+                    self.reread(Read::Look);
                 }
                 Ok(Event::Host(hosting)) => self.set_hosting(hosting),
                 Ok(Event::HostLine(session, line)) => {
@@ -1081,6 +1104,22 @@ impl<H: Hosts> Running<H> {
                     let _ = reply.send(self.sessions.keys().copied().collect());
                 }
                 #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::OldEndedForTest(reply)) => {
+                    let _ = reply.send(self.up.as_ref().is_some_and(|up| up.ended.is_some()));
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::ExpireCheckForTest) => {
+                    if let Some(check) = self.up.as_mut().and_then(|up| up.check_due.as_mut()) {
+                        check.issued = true;
+                        check.hard = now;
+                    }
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::EndDiscoveryForTest) => {
+                    self.discovery = None;
+                    lock(&self.shared).discovering = false;
+                }
+                #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::PollHostForTest(offset)) => self.host_poll(Instant::now() + offset),
                 #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::PollClientForTest(offset)) => {
@@ -1136,11 +1175,13 @@ impl<H: Hosts> Running<H> {
                     self.drive();
                     let now = Instant::now();
                     self.host_poll_through(now, drained);
-                    if self.up.as_ref().is_some_and(|up| {
-                        up.upload_progress()
-                            .is_some_and(|at| drained >= at + CONNECT_TIMEOUT)
-                            || up.check_deadline().is_some_and(|due| drained >= due)
-                    }) {
+                    if self.preparing.is_none()
+                        && self.up.as_ref().is_some_and(|up| {
+                            up.upload_progress()
+                                .is_some_and(|at| drained >= at + CONNECT_TIMEOUT)
+                                || up.check_deadline().is_some_and(|due| drained >= due)
+                        })
+                    {
                         self.up = None;
                         self.replaced.clear();
                         self.journal.record(Recorded::CheckExpired);
@@ -1167,7 +1208,7 @@ impl<H: Hosts> Running<H> {
                     if now >= self.peers_read + PEERS_EVERY
                         || (self.reread_due && now >= self.peers_read + REREAD_SOONEST)
                     {
-                        self.reread(None);
+                        self.reread(Read::Refresh);
                     }
                     match self.discovery.as_mut().and_then(|burst| burst.take(now)) {
                         Some(true) => {
@@ -1183,6 +1224,11 @@ impl<H: Hosts> Running<H> {
                         None => {}
                     }
                     self.poll(Instant::now(), drained);
+                }
+            }
+            if !self.deferred.is_empty() && !self.reading && self.preparing.is_none() {
+                for (device, reply) in std::mem::take(&mut self.deferred) {
+                    self.open(device, reply, Instant::now());
                 }
             }
             self.drive();
@@ -1281,7 +1327,8 @@ impl<H: Hosts> Running<H> {
             } else {
                 PEERS_EVERY
             };
-        if let Some(up) = &self.up {
+        // An expired check on the old socket cannot decide a takeover.
+        if let Some(up) = self.up.as_ref().filter(|_| self.preparing.is_none()) {
             if let Some(due) = up.renew_at {
                 deadline = deadline.min(due);
             }
@@ -1570,7 +1617,7 @@ impl<H: Hosts> Running<H> {
                     self.keep_removals(me, self.peers.removals());
                 }
             } else {
-                self.reread(Some((from, head)));
+                self.reread(Read::Head(from, head));
             }
         }
     }
@@ -1673,15 +1720,19 @@ impl<H: Hosts> Running<H> {
     }
 
     /// Sends `device` an `open`, when the account lets it be opened.
-    fn open(&mut self, device: Id, reply: mpsc::Sender<Result<Carried, String>>, now: Instant) {
+    fn open(&mut self, device: Id, reply: OpenReply, now: Instant) {
         if self.reread_due {
-            self.reread(None);
+            self.reread(Read::Refresh);
+        }
+        if self.reading || self.preparing.is_some() {
+            self.deferred.push((device, reply));
+            return;
         }
         let (Some(me), true) = (&self.me, self.up.is_some()) else {
             let _ = reply.send(Err(unreachable_why(&lock(&self.shared).standing)));
             return;
         };
-        if self.withheld || (self.reading && !self.wanted.is_empty()) {
+        if self.withheld {
             let _ = reply.send(Err(WITHHELD.into()));
             return;
         }
@@ -2027,7 +2078,8 @@ impl<H: Hosts> Running<H> {
         self.preparing = None;
         self.read_generation += 1;
         self.reading = false;
-        self.read_again = false;
+        self.read_again = None;
+        self.fail_deferred(why);
         if let Some(driver) = &mut self.direct {
             driver.invalidate();
         }
@@ -2062,9 +2114,9 @@ impl<H: Hosts> Running<H> {
     /// Upload and foreground checks use the same subscription. Only one
     /// may be outstanding, so each reply belongs to exactly one check.
     fn waiting_for_broker(&self) -> bool {
-        self.up
-            .as_ref()
-            .is_some_and(|up| broker_blocks(up.upload.is_some(), up.check_due))
+        self.up.as_ref().is_some_and(|up| {
+            up.ended.is_some() || broker_blocks(up.upload.is_some(), up.check_due)
+        })
     }
 
     fn client_waiting(&self, now: Instant) -> Option<(Option<Id>, usize)> {
@@ -2187,13 +2239,14 @@ impl<H: Hosts> Running<H> {
         .unwrap_or_else(|| Err(ConnectError::Network("relay access ended".into())))
     }
 
-    /// Reads the device list and the removals again, wanting `wanted` too
+    /// Reads the device list and the removals again, wanting the new head too
     /// when a device said it holds that head, and ends the sessions of
     /// every device the account no longer lets this one open.
-    fn reread(&mut self, wanted: Option<(Id, RemovalHead)>) {
+    fn reread(&mut self, request: Read) {
         self.peers_read = Instant::now();
         self.reread_due = false;
-        if let Some((from, head)) = wanted {
+        let announce = matches!(request, Read::Look);
+        if let Read::Head(from, head) = request {
             self.wanted.insert(from, head);
         }
         let Some(me) = self.me.as_ref() else { return };
@@ -2203,7 +2256,9 @@ impl<H: Hosts> Running<H> {
                 self.keep_removals(me, &log);
             }
             if self.reading {
-                self.read_again = true;
+                if announce || self.read_again.is_none() {
+                    self.read_again = Some(if announce { Read::Look } else { Read::Refresh });
+                }
                 return;
             }
             self.reading = true;
@@ -2211,12 +2266,15 @@ impl<H: Hosts> Running<H> {
             let account = self.account.clone();
             let events = self.events.clone();
             let mut wanted = self.wanted.clone();
+            let checking_head = !wanted.is_empty();
             let generation = self.read_generation;
             thread::spawn(move || {
                 let started = account.authority_now();
                 let result = super::peers::read_list(&*account, &me, log, &mut wanted);
                 let _ = events.send(Event::Devices(Box::new(Devices {
                     generation,
+                    announce,
+                    checking_head,
                     started,
                     result,
                 })));
@@ -2226,7 +2284,7 @@ impl<H: Hosts> Running<H> {
         let read = self
             .authority
             .read(&*self.account, me, log, &mut self.wanted);
-        self.apply_read(read);
+        self.apply_read(read, !self.wanted.is_empty(), announce);
     }
 
     fn devices(&mut self, devices: Devices) {
@@ -2239,22 +2297,29 @@ impl<H: Hosts> Running<H> {
             self.wanted.retain(|from, head| {
                 peers.counted(from).is_some() && !peers.removals().holds(head)
             });
+            // Only a head known when this read began can be withheld by it.
+            // A later head has its own read pending.
             let withheld = self.authority.checked(
                 me,
                 &mut peers,
-                withheld || !self.wanted.is_empty(),
-                complete,
+                withheld,
+                complete && self.wanted.is_empty(),
                 devices.started,
             )?;
             Ok((peers, withheld))
         });
-        self.apply_read(read);
-        if std::mem::take(&mut self.read_again) {
-            self.reread(None);
+        self.apply_read(read, devices.checking_head, devices.announce);
+        if let Some(next) = self.read_again.take() {
+            self.reread(next);
         }
     }
 
-    fn apply_read(&mut self, read: Result<(Peers, bool), Unready>) {
+    fn apply_read(
+        &mut self,
+        read: Result<(Peers, bool), Unready>,
+        checking_head: bool,
+        announce: bool,
+    ) {
         let Some(me) = &self.me else { return };
         let held = read.as_ref().map_or(&self.peers, |(peers, _)| peers);
         self.keep_removals(me, held.removals());
@@ -2278,15 +2343,21 @@ impl<H: Hosts> Running<H> {
             }
             Err(Unready::SignedOut) => {
                 self.force_end("this app signed out of your account");
+                return;
             }
             Err(Unready::RelayUnavailable(_)) => (),
             Err(Unready::Failed(why)) => {
                 eprintln!("reading the account's devices: {why}");
-                if !self.wanted.is_empty() {
+                if checking_head {
                     // A head another device holds is not checked yet.
                     self.replace_peers(self.peers.clone(), true);
                     self.host_withhold(Instant::now());
                 }
+            }
+        }
+        if announce {
+            if let Some(number) = self.up.as_ref().map(|up| up.number) {
+                self.say_here(number, false);
             }
         }
     }
@@ -2349,7 +2420,14 @@ impl<H: Hosts> Running<H> {
         }
     }
 
+    fn fail_deferred(&mut self, why: &str) {
+        for (_, reply) in self.deferred.drain(..) {
+            let _ = reply.send(Err(why.to_owned()));
+        }
+    }
+
     fn force_end(&mut self, why: &str) {
+        self.fail_deferred(why);
         if let Some(driver) = &mut self.direct {
             driver.invalidate();
         }
@@ -2556,7 +2634,11 @@ impl<H: Hosts> Running<H> {
             Ok(prepared) => {
                 let access = prepared.access.clone();
                 match self.lookup.finish(prepared, &mut self.carrier) {
-                    Ok(opened) => Ok(self.activate(opened)),
+                    Ok(Some(opened)) => Ok(self.activate(opened)),
+                    Ok(None) => {
+                        self.prepare(credentials.retried);
+                        return None;
+                    }
                     Err(ConnectError::NotAuthorized) => {
                         if let Some(access) = access {
                             let account = self.account.clone();
@@ -2574,6 +2656,17 @@ impl<H: Hosts> Running<H> {
             }
         };
         self.preparing = None;
+        if let Some(ending) = self.up.as_ref()?.ended.as_ref().filter(|_| result.is_err()) {
+            if *ending == Ending::NotAuthorized {
+                self.lookup.refused();
+            }
+            self.journal.record(Recorded::RenewalFailed);
+            self.up = None;
+            self.replaced.clear();
+            return Some(Ended::Reconnect(
+                "the old relay connection ended during renewal",
+            ));
+        }
         self.replace(reason, result)
             .then_some(Ended::Reconnect("the network changed"))
     }
@@ -2583,7 +2676,7 @@ impl<H: Hosts> Running<H> {
         let foreground = old.check_due.is_some();
         let replaying = old.upload.is_some();
         let previous = old.config.clone();
-        let uninterrupted = reason == Reason::Timed && !old.renewal_failed;
+        let uninterrupted = reason == Reason::Timed && !old.renewal_failed && old.ended.is_none();
         match result {
             Ok(mut up) => {
                 let moved = !same_endpoint(&previous, &up.config);
@@ -2608,7 +2701,7 @@ impl<H: Hosts> Running<H> {
                         lock(&self.shared).discovering = true;
                         self.sync_host();
                         (self.changed)();
-                    } else {
+                    } else if old.ended.is_none() {
                         self.replaced.push((old.seq, old.connection));
                     }
                 }
@@ -2665,6 +2758,7 @@ impl<H: Hosts> Running<H> {
             return;
         }
         self.host_quit(Instant::now());
+        self.fail_deferred("this app's relay client stopped");
         let ids: Vec<Id> = self.sessions.keys().copied().collect();
         for id in ids {
             self.end(

@@ -107,6 +107,7 @@ struct Live {
     link: Link,
     since: Instant,
     joined: bool,
+    leaving: bool,
     write: Option<oneshot::Receiver<()>>,
     tail: VecDeque<Message>,
 }
@@ -206,18 +207,24 @@ impl Driver {
         }
         self.cancel();
         self.delay = super::ASK_INTERVAL;
-        self.retry = self
-            .asked_at
-            .map(|at| at + super::ASK_INTERVAL + Duration::from_millis(250));
+        self.retry = self.next_ask();
         if let Some(id) = self.selected {
             self.select(id, now);
         }
     }
 
+    fn next_ask(&self) -> Option<Instant> {
+        self.asked_at
+            .map(|at| at + super::ASK_INTERVAL + Duration::from_millis(250))
+    }
+
     pub(crate) fn deselect(&mut self) {
         self.selected = None;
         self.request = None;
-        if self.live.is_none() {
+        if let Some(live) = &mut self.live {
+            live.leaving = true;
+            self.retry = self.retry.max(self.next_ask());
+        } else {
             self.cancel();
         }
     }
@@ -316,9 +323,10 @@ impl Driver {
         }
         self.client = true;
         self.selected = Some(id);
+        let staying = self.current.is_some_and(|s| s.session == id)
+            && !self.live.as_ref().is_some_and(|live| live.leaving);
         self.request =
-            (self.foreground && !self.sleeping && self.current.is_none_or(|s| s.session != id))
-                .then_some(self.retry.unwrap_or(now));
+            (self.foreground && !self.sleeping && !staying).then_some(self.retry.unwrap_or(now));
     }
 
     pub fn change(&mut self, change: Change, now: Instant) {
@@ -468,9 +476,11 @@ impl Driver {
             }
             Record::Offer { .. } if self.current == Some(ends) && self.endpoint.ask.is_some() => {
                 self.ready = self.network.dial(&mut self.endpoint, ends, record);
-                if self.ready.is_none() && self.endpoint.ask.is_none() {
+                if self.endpoint.ask.is_none() {
                     self.asked_at = Some(now);
-                    self.failed(now);
+                    if self.ready.is_none() {
+                        self.failed(now);
+                    }
                 }
             }
             _ => {}
@@ -576,6 +586,7 @@ impl Driver {
                 link,
                 since: now,
                 joined: false,
+                leaving: false,
                 write: None,
                 tail: VecDeque::new(),
             });
@@ -672,7 +683,8 @@ impl Driver {
         if received.is_some() && paths.deadline(now).is_none_or(|due| now >= due) {
             return Ok(received);
         }
-        if !self.foreground || (self.client && self.selected != Some(paths.id())) {
+        if live.leaving || !self.foreground || (self.client && self.selected != Some(paths.id())) {
+            live.leaving = true;
             paths.leave(now)?;
         }
         if !paths.linked() {

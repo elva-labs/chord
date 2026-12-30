@@ -291,11 +291,13 @@ impl Lookup {
         }
     }
 
+    /// A newer discovery answer can arrive while credentials wait in the
+    /// runner's queue. In that case prepare again from the new answer.
     pub(super) fn finish(
         &self,
         prepared: Prepared,
         index: &mut usize,
-    ) -> Result<Opened, ConnectError> {
+    ) -> Result<Option<Opened>, ConnectError> {
         let Prepared {
             options,
             endpoint,
@@ -303,12 +305,18 @@ impl Lookup {
             access,
             discovered,
         } = prepared;
-        if !lock(&self.cache)
-            .saved
-            .as_ref()
-            .is_some_and(|saved| Arc::ptr_eq(saved, &endpoint))
         {
-            return Err(ConnectError::Network("the relay address changed".into()));
+            let cache = lock(&self.cache);
+            let Some(saved) = cache
+                .saved
+                .as_ref()
+                .filter(|_| cache.device == Some(options.device))
+            else {
+                return Err(ConnectError::Network("the relay address changed".into()));
+            };
+            if !Arc::ptr_eq(saved, &endpoint) {
+                return Ok(None);
+            }
         }
         let connection = Connection::connect(&options).inspect_err(|error| {
             if matches!(error, ConnectError::NotAuthorized) {
@@ -317,13 +325,13 @@ impl Lookup {
                 *index += 1;
             }
         })?;
-        Ok(Opened {
+        Ok(Some(Opened {
             connection,
             config: endpoint.config.clone(),
             renew_at,
             access,
             discovered,
-        })
+        }))
     }
 
     /// Every MQTT attempt takes its address and password from one answer.
@@ -348,7 +356,8 @@ impl Lookup {
             )?;
             let access = prepared.access.clone();
             match self.finish(prepared, index) {
-                Ok(opened) => return Ok(opened),
+                Ok(Some(opened)) => return Ok(opened),
+                Ok(None) => continue,
                 Err(ConnectError::NotAuthorized) => {
                     if let Some(access) = access {
                         let _ = api.token(Some(&access));

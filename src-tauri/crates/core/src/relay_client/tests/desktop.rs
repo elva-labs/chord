@@ -64,6 +64,8 @@ struct FakeAccount {
     wall: Mutex<std::time::SystemTime>,
     signed_out: Mutex<bool>,
     token_gate: AccountReadGate,
+    fail_token: std::sync::atomic::AtomicBool,
+    labels_gate: AccountReadGate,
     clock: Mutex<Option<Instant>>,
     authority: Mutex<Duration>,
     /// Turns of the serving loop, which reads this clock once each.
@@ -76,6 +78,7 @@ struct FakeAccount {
     state: Mutex<RelayState>,
     devices: Mutex<DeviceList>,
     removals: Vec<RemovalStatement>,
+    later: Mutex<Vec<RemovalStatement>>,
 }
 
 impl HostAccount for FakeAccount {
@@ -100,6 +103,12 @@ impl HostAccount for FakeAccount {
 
     fn token(&self, _stale: Option<&str>) -> Result<Token, Unready> {
         self.token_gate.pass();
+        if self
+            .fail_token
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(Unready::Failed("token read failed".into()));
+        }
         Ok(Token {
             access: Zeroizing::new(self.token.clone()),
             iat: UNIX,
@@ -137,6 +146,11 @@ impl HostAccount for FakeAccount {
         })
     }
 
+    fn labels(&self, _: &DeviceList) -> std::collections::HashMap<Id, String> {
+        self.labels_gate.pass();
+        Default::default()
+    }
+
     fn devices(&self) -> Result<DeviceList, Unready> {
         self.account_gate.pass();
         Ok(self.devices.lock().unwrap().clone())
@@ -147,6 +161,7 @@ impl HostAccount for FakeAccount {
             removals: self
                 .removals
                 .iter()
+                .chain(self.later.lock().unwrap().iter())
                 .filter(|statement| statement.seq > after)
                 .cloned()
                 .collect(),
@@ -177,6 +192,8 @@ fn fake(
         wall: Mutex::new(std::time::SystemTime::now()),
         signed_out: Mutex::new(false),
         token_gate: AccountReadGate::default(),
+        fail_token: Default::default(),
+        labels_gate: AccountReadGate::default(),
         clock: Mutex::new(None),
         authority: Mutex::default(),
         turns: Default::default(),
@@ -192,6 +209,7 @@ fn fake(
         state: Mutex::new(state),
         devices: Mutex::new(devices),
         removals: Vec::new(),
+        later: Mutex::default(),
     }
 }
 

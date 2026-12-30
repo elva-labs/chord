@@ -139,10 +139,10 @@ impl<H: Hosts> Running<H> {
                     self.journal.record(reason);
                     attached = true;
                 }
-                Hosted::ReadRemovals { from, head } => self.reread(Some((from, head))),
+                Hosted::ReadRemovals { from, head } => self.reread(super::Read::Head(from, head)),
                 Hosted::ReadDevices => {
                     if self.peers_read.elapsed() >= super::REREAD_SOONEST {
-                        self.reread(None);
+                        self.reread(super::Read::Refresh);
                     }
                 }
                 Hosted::Done => {}

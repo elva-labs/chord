@@ -325,3 +325,217 @@ fn sleep_offline_and_a_check_with_both_drivers_allow_new_links() {
     connection.close();
     pair.empty();
 }
+
+/// The phone has a driver in both cases. An older Mac uses the relay alone.
+fn devices(link: bool) -> Pair {
+    let pair = if link {
+        Pair::new()
+    } else {
+        let world = desktops();
+        world.host();
+        let phone = TestNetwork::default();
+        world.opening.tell(Event::DirectForTest {
+            host: false,
+            network: phone.clone(),
+        });
+        Pair {
+            world,
+            mac: TestNetwork::default(),
+            phone,
+        }
+    };
+    for client in [&pair.world.opening, &pair.world.hosting] {
+        client.tell(Event::EndDiscoveryForTest);
+        barrier(client);
+    }
+    pair
+}
+
+fn barrier(client: &RelayClient) {
+    let (send, wait) = std::sync::mpsc::channel();
+    client.tell(Event::SessionsForTest(send));
+    wait.recv_timeout(PATIENCE).unwrap();
+}
+
+fn end_old_socket(world: &Desktops) {
+    world._broker.drop_socket(world.there.id);
+    until("the runner heard the old connection end", || {
+        let (send, wait) = std::sync::mpsc::channel();
+        world.opening.tell(Event::OldEndedForTest(send));
+        wait.recv_timeout(PATIENCE).unwrap()
+    });
+}
+
+fn outlives(link: bool, event: impl Fn(&RelayClient)) {
+    let pair = devices(link);
+    let world = &pair.world;
+    let (connection, _) = world.open();
+    if link {
+        pair.linked();
+    }
+    let gate = &world.opening_account.token_gate;
+    let hold = gate.hold();
+    event(&world.opening);
+    until("the token read", || gate.entered());
+    end_old_socket(world);
+    world.opening.check();
+    world.opening.tell(Event::ExpireCheckForTest);
+    world.opening.tell(Event::Poll);
+    let (reply, result) = std::sync::mpsc::channel();
+    world.opening.tell(Event::Open(world.here.id, reply));
+    barrier(&world.opening);
+    assert!(matches!(
+        result.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    ));
+    drop(hold);
+    let _extra = result.recv_timeout(PATIENCE).unwrap().unwrap();
+    connection
+        .call_within("ping", Value::Null, PATIENCE)
+        .unwrap();
+    connection.close();
+}
+
+#[test]
+fn round11_sessions_outlive_a_network_change() {
+    for linked in [false, true] {
+        outlives(linked, |c| c.network_changed());
+    }
+}
+
+#[test]
+fn round11_sessions_outlive_a_wake() {
+    for linked in [false, true] {
+        outlives(linked, |c| c.woke());
+    }
+}
+
+#[test]
+fn round11_failed_wake_reconnects_only_if_the_old_socket_ended() {
+    for lost in [false, true] {
+        let pair = devices(false);
+        let world = &pair.world;
+        let (connection, _) = world.open();
+        let api = &world.opening_account;
+        let hold = api.token_gate.hold();
+        world.opening.woke();
+        until("preparing renewal", || api.token_gate.entered());
+        if lost {
+            end_old_socket(world);
+        }
+        api.fail_token.store(true, SeqCst);
+        drop(hold);
+        let path = world._scratch.path().join("there/remote/relay-events.log");
+        until("failed renewal", || {
+            std::fs::read_to_string(&path).is_ok_and(|log| log.contains("renewal-failed"))
+        });
+        let live = if lost {
+            until("new broker connection", || {
+                !connection.is_alive() && world.opening.standing() == Standing::Connected
+            });
+            world.open().0
+        } else {
+            connection
+        };
+        live.call_within("ping", Value::Null, PATIENCE).unwrap();
+        live.close();
+    }
+}
+
+#[test]
+fn round11_another_conversation_on_the_same_mac_gets_a_link() {
+    let pair = Pair::new();
+    let (connection, events) = pair.world.open();
+    pair.linked();
+    pair.advance();
+    pair.world.opening.tell(Event::Viewing(None));
+    pair.world
+        .opening
+        .tell(Event::Viewing(Some(pair.world.here.id)));
+    until("another ask", || pair.phone.asks.load(SeqCst) >= 2);
+    pair.linked();
+    pair.round(&connection, &events, 1);
+    connection.close();
+}
+
+fn removal_of_a_third(world: &Desktops) -> chord_link::account_crypto::wire::RemovalHead {
+    use crate::account_crypto::removals::statement_hash;
+    let gone = removal(&world.there, &id(0x77));
+    let head = gone.head(statement_hash(&account(), &gone));
+    for of in [&world.hosting_account, &world.opening_account] {
+        of.later.lock().unwrap().push(gone.clone());
+        of.devices.lock().unwrap().removals = head;
+    }
+    head
+}
+
+#[test]
+fn round11_a_look_tells_of_a_removal_even_when_a_read_is_in_progress() {
+    for overlap in [false, true] {
+        let pair = devices(false);
+        let world = &pair.world;
+        let gate = &world.opening_account.labels_gate;
+        let hold = overlap.then(|| gate.hold());
+        if overlap {
+            world.opening.look();
+            until("the earlier list and log were read", || gate.entered());
+        }
+        let head = removal_of_a_third(world);
+        let path = super::removals_path(&world._scratch.path().join("here"));
+        world.opening.look();
+        barrier(&world.opening);
+        drop(hold);
+        until("the other device reads the removal", || {
+            crate::relay_host::load_removals(&path, &account())
+                .is_some_and(|k| k.log.head() == head)
+        });
+    }
+}
+
+#[test]
+fn round11_a_newer_head_is_not_withheld_by_an_earlier_read() {
+    let pair = devices(true);
+    let world = &pair.world;
+    let (connection, _) = world.open();
+    pair.linked();
+    let gate = &world.hosting_account.labels_gate;
+    let hold = gate.hold();
+    world.hosting.look();
+    until("the host has the earlier list and log", || gate.entered());
+    let head = removal_of_a_third(world);
+    let path = super::removals_path(&world._scratch.path().join("here"));
+    world.opening.look();
+    until("the new head is pending", || {
+        crate::relay_host::load_removals(&path, &account())
+            .is_some_and(|k| k.wanted.get(&world.there.id) == Some(&head))
+    });
+    drop(hold);
+    until("the next read includes the head", || {
+        crate::relay_host::load_removals(&path, &account()).is_some_and(|k| k.log.head() == head)
+    });
+    connection
+        .call_within("ping", Value::Null, PATIENCE)
+        .unwrap();
+    connection.close();
+}
+
+#[test]
+fn round11_an_open_waits_for_the_read_with_direct_on() {
+    let pair = devices(true);
+    let world = &pair.world;
+    let hold = world.account_gate.hold();
+    removal_of_a_third(world);
+    world.opening.look();
+    until("the read for the head", || world.account_gate.entered());
+    let (answer, answered) = std::sync::mpsc::channel();
+    world.hosting.tell(Event::Open(world.there.id, answer));
+    barrier(&world.hosting);
+    assert!(matches!(
+        answered.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    ));
+    drop(hold);
+    // The other device does not host.
+    let why = answered.recv_timeout(PATIENCE).unwrap().err().unwrap();
+    assert_eq!(why, "the machine does not let this one open it");
+}

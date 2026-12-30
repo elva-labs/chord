@@ -70,9 +70,14 @@ impl Driver {
     pub(super) fn test_turn(&mut self, paths: &mut Paths, now: Instant) -> Result<(), Stop> {
         if let Some(test) = &self.endpoint.testing {
             let advance = Duration::from_secs(test.advance.swap(0, SeqCst) as u64);
-            for at in [&mut self.until, &mut self.request, &mut self.retry]
-                .into_iter()
-                .flatten()
+            for at in [
+                &mut self.until,
+                &mut self.request,
+                &mut self.retry,
+                &mut self.asked_at,
+            ]
+            .into_iter()
+            .flatten()
             {
                 *at -= advance;
             }
