@@ -78,7 +78,7 @@ function nameOf(row: Element): string {
     found by its tab or heading, or a way to add to one. */
 const NOT_LISTED: Record<string, RegExp> = {
   appearance: /^$/,
-  sessions: /^(By project|Starts (in|from) .*|Keep listed)$/,
+  sessions: /^(By project|Starts (in|from) .*)$/,
   setup: /^None added$/,
   harnesses: /^(Default|\+ Add account|Every project|Chats|By project|When the rules can’t tell)$/,
   plugins: /^Add a source…$/,

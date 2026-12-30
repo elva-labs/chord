@@ -107,17 +107,19 @@ A visit started with a screen lock continues after locking and unlocking.
 
 ## Install
 
-1. Open the releases page above in the phone's browser and choose the newest
-   beta. Expand **Assets** and download
-   `Chord.Android.preview.<version>.arm64.apk`.
+1. On the desktop, open Settings › Your machines and the steps under
+   **A phone**, and scan the QR code there with the phone's camera. It
+   downloads `Chord.Android.preview.<version>.arm64.apk` of the desktop's
+   version. Where it opens the releases page instead, choose the newest beta,
+   expand **Assets** and download that file.
 2. Open the downloaded APK. Android may ask to allow this browser or file
    manager to install unknown apps. Allow it for this installation, then
    choose **Install**. The permission can be turned off afterwards.
 3. Open **Chord** and unlock it with the phone's fingerprint, face or screen
    lock. A phone without a screen lock asks for one first.
-4. On the desktop, open Settings › Your machines › Add a computer, server or phone… and show
-   the code. On the phone, scan it or type the eight characters. Check the
-   six digits on both devices and choose **Add** in Chord account on the desktop.
+4. On the desktop, choose **Show code** in the same steps. On the phone, scan
+   it or type the eight characters. Check the six digits on both devices and
+   choose **Add** on the desktop.
 
 Android may display an additional installation check. Follow the phone's
 instructions. A work or school administrator may prevent APK installation.
@@ -474,7 +476,7 @@ underlying moves, so socket failure and foreground checks remain necessary.
 | --- | --- | --- |
 | Idle broker stops replying | Normally the next 60-second ping and following 60-second response window; blocked TCP writes can take longer | Reconnect begins and retains rows during grace. |
 | Foreground broker check | 3 seconds after check, extended by reads within the 30-second limit above | Retry retains the rows and their colours. |
-| Silent peer after a broker reply | 10 seconds after its probe leaves the outbox | The phone retries and keeps the conversation and draft open. |
+| Silent peer after a broker reply | 10 seconds from the first handoff of the ping's frame to the relay writer | The phone retries and keeps the conversation and draft open. |
 | Interrupted relay or computer connection | 12 seconds from the first interrupted list | The list and conversation report continuing trouble. |
 | Discovery after broker return | 31 seconds | An unheard computer shows as offline. |
 | Missing frame exposed by a later frame | 2 seconds without in-order progress, 4 seconds per held frame | An unrepaired gap ends the session and starts a retry. |
@@ -2103,7 +2105,7 @@ Notifications page or turned notifications on. It does not come:
   phone that has never asked for permission is not blocked, and the app
   tells the two apart.
 - on a phone on its side, which has no room for the row.
-- in the first five conversations of somebody new, with hints off, or
+- until somebody new has begun their fifth conversation, with hints off, or
   before the phone has read the account's hints.
 
 ### Messages not sent

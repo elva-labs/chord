@@ -157,6 +157,7 @@ import {
   type TreeRead,
   type UserStyles,
   type Worktree,
+  type QrCode,
 } from "$lib/coreTypes";
 
 /**
@@ -760,6 +761,7 @@ const tauriCore: Core = {
     invoke<AccountOverview>("account_request_approve", { pairing, code }),
   accountRequestNotMe: (pairing) => invoke<AccountOverview>("account_request_not_me", { pairing }),
   accountAnswerDismiss: (pairing) => invoke<AccountOverview>("account_answer_dismiss", { pairing }),
+  qrCode: (text) => invoke<QrCode | null>("qr_code", { text }),
   accountPhoneStart: () => invoke<AccountOverview>("account_phone_start"),
   accountPhoneCancel: (pairing) => invoke<AccountOverview>("account_phone_cancel", { pairing }),
   accountPhoneAdd: (pairing, password) =>
@@ -1609,6 +1611,9 @@ const detachedCore: Core = {
   },
   async accountAnswerDismiss() {
     return SIGNED_OUT;
+  },
+  async qrCode() {
+    return null;
   },
   async accountPhoneStart() {
     throw new Error("no core");

@@ -2229,6 +2229,9 @@ test.describe("word wrap in the editor", () => {
     await page.keyboard.type(query);
   }
 
+  /** The command's own row: the setting of the same switch is found too. */
+  const command = (page: Page) => page.getByTestId("palette-label").filter({ hasText: /word wrap/i });
+
   test.beforeEach(async ({ page }) => {
     await open(page, 1728);
     await flip(page);
@@ -2236,16 +2239,16 @@ test.describe("word wrap in the editor", () => {
 
   test("is offered with a file open and not without, and its label says what it does", async ({ page }) => {
     await palette(page, "word wrap");
-    await expect(page.getByTestId("palette-label")).toHaveCount(0);
+    await expect(command(page)).toHaveCount(0);
     await page.keyboard.press("Escape");
 
     await treeRow(page, "README.md").click();
     await expect.poll(() => editorText(page)).toContain("// README.md");
     await palette(page, "word wrap");
-    await expect(page.getByTestId("palette-label")).toHaveText([/Turn word wrap on/]);
+    await expect(command(page)).toHaveText([/Turn word wrap on/]);
     await page.keyboard.press("Enter");
     await palette(page, "word wrap");
-    await expect(page.getByTestId("palette-label")).toHaveText([/Turn word wrap off/]);
+    await expect(command(page)).toHaveText([/Turn word wrap off/]);
   });
 
   test("breaks long lines at once, keeps the caret, and is kept across a restart", async ({ page }) => {
@@ -2269,6 +2272,6 @@ test.describe("word wrap in the editor", () => {
     await treeRow(page, "Cargo.toml").click();
     await expect.poll(() => editorText(page)).toContain("// Cargo.toml");
     await palette(page, "word wrap");
-    await expect(page.getByTestId("palette-label")).toHaveText([/Turn word wrap off/]);
+    await expect(command(page)).toHaveText([/Turn word wrap off/]);
   });
 });

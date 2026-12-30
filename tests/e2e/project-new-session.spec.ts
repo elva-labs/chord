@@ -226,7 +226,8 @@ test("a project made inactive folds at once, and picking it brings it back", asy
   await expect(filed).toContainText("demo");
   await expect(filed).toBeInViewport();
   await filed.click();
-  await expect(head(page, "demo")).toBeVisible();
+  await page.mouse.move(1000, 400);
+  await expect(order(page)).toHaveText(["other", "demo"]);
   await expect(head(page, "demo")).toHaveClass(/\bon\b/);
   await expect(page.getByTestId("inactive-fold")).toHaveCount(0);
 });

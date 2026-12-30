@@ -88,6 +88,8 @@
     root: string | null;
     /** What stands above a thread with nothing in it yet. */
     intro: string | null;
+    /** A quieter line under it. */
+    introMore?: string | null;
     /** The agent's own name, for a run on its default model. */
     agent: string;
     /** Whether each run goes under the model its turn ran on; else under
@@ -211,6 +213,7 @@
     root,
     reviewerNotice,
     intro,
+    introMore = null,
     agent,
     models = true,
     onPutBack,
@@ -1772,7 +1775,7 @@
          as long as the thread is drawn, above whatever comes after. -->
     {#if (conversation.late && conversation.earlier !== "loading") || (intro !== null && (conversation.earlier === "unread" || (conversation.entries.length === 0 && conversation.below.length === 0 && conversation.began === null && conversation.earlier !== "loading")))}
       <p class="intro" data-testid="thread-intro">
-        {conversation.late ? `Earlier messages of this session ${notRead(conversation.earlierWhy)}` : intro}
+        {conversation.late ? `Earlier messages of this session ${notRead(conversation.earlierWhy)}` : intro}{#if introMore !== null && !conversation.late}<span class="can" data-testid="thread-intro-more">{introMore}</span>{/if}
       </p>
     {/if}
     {#if conversation.earlier === "loading"}
@@ -2554,6 +2557,12 @@
     font-size: var(--conv-small);
     color: var(--ink-2);
     text-align: center;
+  }
+
+  .can {
+    display: block;
+    margin-top: 4px;
+    color: var(--ink-3);
   }
 
   .msg {

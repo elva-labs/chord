@@ -350,7 +350,7 @@
     >
     {#if choice.about}<span class={["about", {
       under: choice.icon !== undefined,
-      loose: opensAside && asides(choice.value),
+      loose: opensAside,
       unseen: roomBeside && asides(choice.value),
     }]}><Plain text={choice.about} /></span>{/if}
     {#if choice.on}<span class="tick"><Icon name="check" size={12} /></span>{/if}
@@ -365,6 +365,7 @@
     leadingChecks,
     fitted: !below && at === null,
     placed: at !== null,
+    opensAside,
     end,
     below,
     pointing,
@@ -498,6 +499,10 @@
   .menu.fitted {
     width: max-content;
     max-width: min(330px, calc(var(--conv-width, 100vw) - 32px));
+  }
+
+  .menu.fitted.opensAside {
+    min-width: min(240px, calc(var(--conv-width, 100vw) - 32px));
   }
 
   .highlightSelection .name { font-weight: 600; }
@@ -735,9 +740,9 @@
   }
 
   /* Said by what shows beside the menu, and still read aloud. */
-  /* The line of a choice that can show beside the menu instead wraps in the
-     width the rest of the menu takes, so it never takes the room of what
-     would replace it. */
+  /* Where a choice can show something beside the menu, the lines under the
+     names wrap in the menu's width and never widen it, so they do not take
+     the room beside it. */
   .about.loose {
     contain: inline-size;
   }

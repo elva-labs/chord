@@ -158,11 +158,17 @@ export const chordAccount = $state({
   keyAsk: null as KeyAsk | null,
   /** The machine asking to join whose answer is on its way. */
   answeringRequest: null as string | null,
+  /** The machines asking to join whose code is being typed here. */
+  codeTyped: [] as string[],
+  /** Those of them that went before they were answered, until put away. */
+  requestsGone: [] as AnswerShown[],
   /** Why the last answer to a machine asking to join did not go through. */
   requestError: null as { pairing: string; text: string } | null,
   /** What was asked of the core for the phone being added, while it is on
       its way. */
   phoneBusy: null as "start" | "cancel" | "add" | "notMe" | null,
+  /** A phone started to ask this moment, while the window was open. */
+  phoneJustAsked: false,
   /** Why the last of those did not go through. */
   phoneError: null as string | null,
   /** The call `phoneError` is of. A code that was not made is said by its
@@ -332,6 +338,9 @@ export function adoptOverview(overview: AccountOverview): boolean {
   if (overview.joining?.status === "declined") chordAccount.declined = true;
   chordAccount.overview = overview;
   seeAnswers(overview, Date.now());
+  seeRequests(held, overview, Date.now());
+  if (overview.answers.some((one) => one.state === "joined" && held.answers.some((was) => was.pairing === one.pairing && was.state !== "joined")))
+    void loadMachines();
   seePhone(held.phone ?? null, overview.phone ?? null);
   if (!overview.signedIn) {
     chordAccount.machines = null;
@@ -1371,10 +1380,66 @@ function seeAnswers(overview: AccountOverview, now: number) {
   chordAccount.answersSeen = seen;
 }
 
+/** How a machine that asked to join went: an answer given here, or one
+    that went by itself while its code was typed, which only the window
+    knows of. */
+export type AnswerShown = Omit<AccountAnswer, "state"> & { state: AccountAnswer["state"] | "ranOut" | "gone" };
+
+/** What there is to say of the machines that asked, until put away. */
+export function answersShown(): AnswerShown[] {
+  return [...chordAccount.requestsGone, ...chordAccount.overview.answers];
+}
+
+/** Notes that the code of a machine asking to join is being typed, or was
+    taken out again. */
+export function typesCode(pairing: string, code: string) {
+  const others = chordAccount.codeTyped.filter((one) => one !== pairing);
+  chordAccount.codeTyped = code === "" ? others : [...others, pairing];
+}
+
+/** Keeps a request that went without an answer while its code was typed,
+    so the question does not only disappear. */
+function seeRequests(held: AccountOverview, overview: AccountOverview, now: number) {
+  if (!overview.signedIn) {
+    chordAccount.codeTyped = [];
+    chordAccount.requestsGone = [];
+    return;
+  }
+  const told = new Set([...overview.requests, ...overview.answers].map((one) => one.pairing));
+  const went = held.requests.filter((one) => !told.has(one.pairing) && chordAccount.codeTyped.includes(one.pairing));
+  chordAccount.requestsGone = [
+    ...chordAccount.requestsGone.filter((one) => !told.has(one.pairing)),
+    ...went.map((one): AnswerShown => ({
+      pairing: one.pairing,
+      state: now >= one.expires * 1000 ? "ranOut" : "gone",
+      label: null,
+      suggestNewKey: false,
+    })),
+  ];
+  const asking = new Set(overview.requests.map((one) => one.pairing));
+  chordAccount.codeTyped = chordAccount.codeTyped.filter((one) => asking.has(one));
+}
+
 /** How an answer given here to a machine asking to join stands, in words.
     `now` is in milliseconds. */
-export function answerSaid(answer: AccountAnswer, now: number = Date.now()): AnswerSaid {
+export function answerSaid(answer: AnswerShown, now: number = Date.now()): AnswerSaid {
   switch (answer.state) {
+    case "ranOut":
+      return {
+        icon: "info",
+        title: "The request ran out",
+        sub: "The machine was not let in from here",
+        body: "Nothing was shared from here. If it is yours, it can ask again and will show a new code.",
+        buttons: ["close"],
+      };
+    case "gone":
+      return {
+        icon: "info",
+        title: "The machine no longer asks",
+        sub: "The machine was not let in from here",
+        body: "It stopped asking, or another of your machines answered it. Nothing was shared from here.",
+        buttons: ["close"],
+      };
     case "waiting":
       return {
         icon: "turning",
@@ -1717,44 +1782,57 @@ export async function declinedTryAgain() {
 
 /** Approves a machine asking to join with the code it shows. */
 export async function approveRequest(pairing: string, code: string) {
-  await requestCall(pairing, async () => {
-    adoptOverview(await core().accountRequestApprove(pairing, codeDigits(code)));
-  });
+  await answerCall(pairing, () => core().accountRequestApprove(pairing, codeDigits(code)));
 }
 
 /** Not me: turns a machine asking to join away. */
 export async function notMe(pairing: string) {
-  await requestCall(pairing, async () => {
-    adoptOverview(await core().accountRequestNotMe(pairing));
-  });
+  await answerCall(pairing, () => core().accountRequestNotMe(pairing));
 }
 
 /** Forgets an answer once read. */
 export async function dismissAnswer(pairing: string) {
-  await requestCall(pairing, async () => {
-    adoptOverview(await core().accountAnswerDismiss(pairing));
-  });
+  if (chordAccount.requestsGone.some((one) => one.pairing === pairing)) {
+    chordAccount.requestsGone = chordAccount.requestsGone.filter((one) => one.pairing !== pairing);
+    return;
+  }
+  await requestCall(pairing, () => core().accountAnswerDismiss(pairing));
 }
 
-async function requestCall(pairing: string, call: () => Promise<void>) {
-  chordAccount.requestError = null;
+/** Answers a machine asking to join, one answer at a time: another press
+    while one is on its way sends nothing. */
+async function answerCall(pairing: string, call: () => Promise<AccountOverview>) {
+  if (chordAccount.answeringRequest !== null) return;
   chordAccount.answeringRequest = pairing;
+  await requestCall(pairing, call);
+  chordAccount.answeringRequest = null;
+}
+
+async function requestCall(pairing: string, call: () => Promise<AccountOverview>) {
+  chordAccount.requestError = null;
   try {
-    await call();
+    adoptOverview(await call());
   } catch (error) {
     chordAccount.requestError = { pairing, text: failedWords("request", error) };
-  } finally {
-    chordAccount.answeringRequest = null;
   }
 }
 
 // ---- Adding a phone ----
+
+/** How long Add waits on a phone that starts to ask. */
+const JUST_ASKED_MS = 500;
+let justAsked: ReturnType<typeof setTimeout> | undefined;
 
 /** Takes up what changed of the phone being added: one that no longer asks
     closes the password asked for it, and one added is in the list. */
 function seePhone(before: AccountPhone | null, phone: AccountPhone | null) {
   if (phone?.status !== "request" && chordAccount.keyAsk?.action === "add" && !chordAccount.keyAsk.busy) cancelKeyAsk();
   if (phone?.status !== before?.status || phone?.pairing !== before?.pairing) chordAccount.phoneError = null;
+  if (phone?.status === "request" && before !== null && before.status !== "request") {
+    chordAccount.phoneJustAsked = true;
+    clearTimeout(justAsked);
+    justAsked = setTimeout(() => (chordAccount.phoneJustAsked = false), JUST_ASKED_MS);
+  }
   if (phone?.status === "added" && before?.status !== "added") void loadMachines();
 }
 
@@ -2021,6 +2099,8 @@ export function reset() {
   chordAccount.answersSeen = {};
   chordAccount.keyError = null;
   chordAccount.answeringRequest = null;
+  chordAccount.codeTyped = [];
+  chordAccount.requestsGone = [];
   chordAccount.requestError = null;
   chordAccount.phoneBusy = null;
   chordAccount.phoneError = null;

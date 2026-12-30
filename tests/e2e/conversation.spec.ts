@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { BUILD_AND_REVIEW, PROJECT, SETTINGS_FILE, WITH_WORKFLOW, installFakeCore, leaveRow, sessionRowOf, startNew, startWith, startIntegrated, startTerminal } from "./fake";
+import { BUILD_AND_REVIEW, PROJECT, SETTINGS_FILE, WITH_WORKFLOW, installFakeCore, leaveRow, sessionRowOf, startNew, startWith, startIntegrated, startTerminal, openEarlier } from "./fake";
 
 // An integrated session as the user meets it: the conversation the agent
 // pane draws in place of a terminal, driven by the fake core's scripted
@@ -622,6 +622,24 @@ test.describe("an integrated session", () => {
     await expect(gate.locator("h2")).toHaveText("Trust this folder?");
     await expect(gate.locator("code")).toHaveText(PROJECT);
     await expect(gate.getByTestId("trust-scope")).toHaveText("This resolves to /real. This includes folders inside it.");
+  });
+
+  test("shows a folder timeout without a trust card and checks again on retry", async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] } });
+    await page.goto("/");
+    await agent(page, `f.untrusted.add("${PROJECT}");
+      const core = window.__CHORD_CORE__;
+      const status = core.integratedTrustStatus;
+      core.integratedTrustStatus = async () => {
+        core.integratedTrustStatus = status;
+        throw new Error("Folder did not answer in time. Check the drive and try again.");
+      };`);
+    await page.getByTestId("start-agent").click();
+    await startNew(page);
+    await expect(page.getByTestId("session-ended")).toContainText("Check the drive and try again.");
+    await expect(page.getByTestId("trust-gate")).toHaveCount(0);
+    await page.getByTestId("resume-session").click();
+    await expect(page.getByTestId("trust-folder")).toBeVisible();
   });
 
   test("asks before a folder that is not trusted, and starts once trusted", async ({ page }) => {
@@ -2736,6 +2754,7 @@ test.describe("a resumed conversation", () => {
 
   test("copies from what it said before as from what it says now", async ({ page }) => {
     await withPast(page);
+    await openEarlier(page);
     await page.getByTestId("past-session").click();
     await expect(page.getByTestId("user-message")).toHaveCount(2);
     await page.getByTestId("user-message").first().hover();
@@ -2762,6 +2781,7 @@ test.describe("a resumed conversation", () => {
     );
     await withPast(page, { keep: true });
     await agent(page, "f.keepsBriefings = true;");
+    await openEarlier(page);
     await page.getByTestId("past-session").click();
     await expect(page.getByTestId("run-began")).toBeVisible();
     await agent(page, `f.emit("${H}", { type: "message", message: "11111111-1111-4111-8111-111111111111", state: "queued", text: "Sent by phone", error: null, images: [] });`);
@@ -2788,6 +2808,7 @@ test.describe("a resumed conversation", () => {
       briefing,
     );
     await withPast(page, { keep: true });
+    await openEarlier(page);
     await page.getByTestId("past-session").click();
     // The earlier messages are drawn above, and the line says how it went on.
     await expect(page.getByTestId("user-message")).toHaveCount(2);
@@ -2840,6 +2861,7 @@ test.describe("a resumed conversation", () => {
       briefing,
     );
     await withPast(page, { keep: true });
+    await openEarlier(page);
     await page.getByTestId("past-session").click();
     await expect(page.getByTestId("run-began")).toHaveText(/^Went on from its notes here/);
     const input = page.getByTestId("composer-input");
@@ -2868,6 +2890,7 @@ test.describe("a resumed conversation", () => {
       briefing,
     );
     await withPast(page, { keep: true });
+    await openEarlier(page);
     await page.getByTestId("past-session").click();
     await expect(page.getByTestId("run-began")).toHaveText(/^Went on from its notes here/);
     // The old conversation is the row's from the moment it went on.
@@ -2916,6 +2939,7 @@ test.describe("a resumed conversation", () => {
 
   test("draws what it said before above what it says now, with a line where it resumed", async ({ page }) => {
     await withPast(page, { keep: true });
+    await openEarlier(page);
     await page.getByTestId("past-session").click();
     await expect(page.getByTestId("user-message")).toHaveCount(2);
     await expect(page.getByTestId("user-message").first()).toContainText("Count the files in src");
@@ -2961,6 +2985,7 @@ test.describe("a resumed conversation", () => {
 
   test("draws the line at once and keeps the live part in place while the earlier messages are read", async ({ page }) => {
     await withPast(page, { hold: true });
+    await openEarlier(page);
     await page.getByTestId("past-session").click();
     await expect(page.getByTestId("earlier-reading")).toHaveText("Reading the earlier messages");
     await expect(page.getByTestId("run-began")).toHaveText(/^Resumed here, today \d{1,2}:\d{2}/);
@@ -3103,6 +3128,7 @@ test.describe("a resumed conversation", () => {
 
     test("draws what it said before as it was, read from Codex's thread, with a line where it resumed", async ({ page }) => {
       await withThread(page, true);
+      await openEarlier(page);
       await page.getByTestId("past-session").click();
       await expect(page.getByTestId("user-message")).toHaveCount(2);
       const asked = (await calls(page)).filter((call) => call.method === "start" || call.method === "history");
@@ -3151,6 +3177,7 @@ test.describe("a resumed conversation", () => {
 
     test("says so, and can be written to, when Codex cannot read the thread", async ({ page }) => {
       await withThread(page, false);
+      await openEarlier(page);
       await page.getByTestId("past-session").click();
       await expect(page.getByTestId("thread-intro")).toHaveText(
         "This session was resumed. Its earlier messages could not be read: Codex does not have this conversation.",
@@ -3280,9 +3307,9 @@ test.describe("in the sessions pane, an integrated session", () => {
     await expect(page.getByTestId("inactive-fold")).toHaveCount(0);
     await own.click();
     await expect(page.getByTestId("session-ended")).toBeVisible();
-    // The other project went unused as long, so it is the one folded now.
-    await page.getByTestId("inactive-fold").click();
-    await page.getByTestId("inactive-project").click();
+    // The other project was on screen until now, so it has not folded.
+    await expect(page.getByTestId("inactive-fold")).toHaveCount(0);
+    await page.locator(`[data-row="project:${OTHER}"] .project-row`).click();
     await page.clock.fastForward(8 * 24 * 60 * 60 * 1000);
     await expect(page.getByTestId("inactive-fold")).toHaveText(/1 project/);
   });

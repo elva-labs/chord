@@ -643,65 +643,16 @@ configureSessionStore({
   },
 });
 
-/** The spans a past session may stay listed for, in the order they are
-    offered, with the seconds each stands for. Forever has no limit. */
-export const PAST_SESSIONS: {
-  choice: PastSessions;
-  label: string;
-  seconds: number | null;
-}[] = [
-  { choice: "forever", label: "Forever", seconds: null },
-  { choice: "month", label: "30 days", seconds: 30 * 24 * 60 * 60 },
-  { choice: "week", label: "7 days", seconds: 7 * 24 * 60 * 60 },
-  { choice: "day", label: "1 day", seconds: 24 * 60 * 60 },
-];
+const PAST_SESSIONS: PastSessions[] = ["forever", "month", "week", "day"];
 
-function isPastSessions(value: unknown): value is PastSessions {
-  return PAST_SESSIONS.some((span) => span.choice === value);
-}
-
-/** The past sessions' part of the settings. */
+/** The span the version before keeps past sessions listed for. Nothing here
+    goes by it; it is handed back as it was read. */
 export function pastSessionsSettings(): Pick<Settings, "pastSessions"> {
   return { pastSessions: sessions.pastSessions };
 }
 
-/** Takes the core's word for how long past sessions stay listed. A value
-    it does not know is forever, which lists everything as before. */
 export function adoptPastSessions(value: unknown) {
-  sessions.pastSessions = isPastSessions(value) ? value : "forever";
-  pruneDormant();
-}
-
-export function setPastSessions(value: PastSessions) {
-  if (sessions.pastSessions === value) return;
-  sessions.pastSessions = value;
-  persist({ pastSessions: value });
-  pruneDormant();
-}
-
-/** Whether a transcript has gone unchanged for longer than past sessions
-    stay listed. */
-export function aged(transcript: { modified: number; active?: number | null }): boolean {
-  const limit = PAST_SESSIONS.find(
-    (span) => span.choice === sessions.pastSessions,
-  )?.seconds;
-  if (limit === null || limit === undefined) return false;
-  return Date.now() - turnAt(transcript) > limit * 1000;
-}
-
-/** A row left from the last quit, with nothing running behind it, is a
-    past session that happens to be drawn as a row. A read one whose transcript has
-    aged past the limit goes behind the fold like the rest; the row goes,
-    and nothing is stopped, since nothing was running. */
-function pruneDormant(project: string | null = null) {
-  for (const session of [...sessions.all]) {
-    if (session.status !== "dormant" || session.id === null || heldHere(session)) continue;
-    if (project !== null && session.project !== project) continue;
-    const transcript = (sessions.history[session.project] ?? []).find(
-      (entry) => entry.id === session.id,
-    );
-    if (!session.unread && transcript !== undefined && aged(transcript)) close(session.key, false, true);
-  }
+  sessions.pastSessions = PAST_SESSIONS.find((span) => span === value) ?? "forever";
 }
 
 /** The directories a project's history is read from: every account's,
@@ -817,7 +768,6 @@ export async function loadHistories(projects: string[]) {
           readFrom.set(project, signature);
           const statuses = readingsBySource[at];
           const unread = unresolved.size > 0 || [...statuses.values()].includes("unread");
-          if (!unread) pruneDormant(project);
           pruneKept(project, (id) => {
             const login = owner(id, sessions.tokens[id]?.token, recordedHarness(id, project));
             if (login === null) return "keep";
@@ -2032,13 +1982,17 @@ export function mainOrActive(session: Session): boolean {
     isLive(session) || session.unread || session.needs !== null || rowStarter(session) === null;
 }
 
-function listed(project: string, transcript: HistoryEntry): boolean {
-  return isMine(project, transcript.id) && !aged(transcript);
+/** Past main sessions this app ran, ready to resume. */
+export function historyFor(project: string): HistoryEntry[] {
+  return pastIn(project).own;
 }
 
-/** Past main sessions this app ran lately, ready to resume. */
-export function historyFor(project: string): HistoryEntry[] {
-  return closed(project).filter(row => listed(project, row) && pastStarter(project, row.id) === null);
+/** A project's past main sessions, those this app ran apart from the rest. */
+export function pastIn(project: string): { own: HistoryEntry[]; outside: HistoryEntry[] } {
+  const own: HistoryEntry[] = [], outside: HistoryEntry[] = [];
+  for (const row of closed(project))
+    if (pastStarter(project, row.id) === null) (isMine(project, row.id) ? own : outside).push(row);
+  return { own, outside };
 }
 
 /** The resume dialog includes finished children only during a search. */
@@ -2058,7 +2012,7 @@ export function outsideFor(
   }
   return rows.filter(row =>
     (agent === null || row.agent === agent) &&
-    (pastStarter(project, row.id) === null ? !listed(project, row) : searching),
+    (pastStarter(project, row.id) === null ? !isMine(project, row.id) : searching),
   );
 }
 

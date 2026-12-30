@@ -28,9 +28,9 @@
 
 #[cfg(test)]
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard};
 
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -54,15 +54,15 @@ pub(crate) fn lock_state() -> MutexGuard<'static, ()> {
 /// A trust edit checks the folder without holding the shared state lock.
 /// Only proceed if the lock is immediately available after the check.
 /// Waiting behind another writer invalidates the check.
-fn checked_state(
-    check: &mut dyn FnMut() -> Result<(), String>,
-) -> Result<MutexGuard<'static, ()>, String> {
+fn checked_state<T>(
+    check: &mut impl FnMut() -> Result<T, String>,
+) -> Result<(MutexGuard<'static, ()>, T), String> {
     use std::sync::TryLockError;
     loop {
-        check()?;
+        let checked = check()?;
         match STATE.try_lock() {
-            Ok(guard) => return Ok(guard),
-            Err(TryLockError::Poisoned(err)) => return Ok(err.into_inner()),
+            Ok(guard) => return Ok((guard, checked)),
+            Err(TryLockError::Poisoned(err)) => return Ok((err.into_inner(), checked)),
             Err(TryLockError::WouldBlock) => drop(lock_state()),
         }
     }
@@ -333,16 +333,44 @@ pub(crate) fn read_settings(path: &Path) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-/// The file as it is, to change one entry of and write back. A file that
-/// is not there is empty; a file that is there and cannot be read as an
-/// object is left alone, since writing it back would keep only our entry
-/// and lose everything the agent kept in it.
-pub(crate) fn read_for_writing(path: &Path) -> Result<Map<String, Value>, String> {
-    settings_object(path, &read_text(path)?)
+/// Project writers take turns only with writers of the same file. Resolve
+/// the path before entering the table, which never covers filesystem work.
+static WRITING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+static AVAILABLE: Condvar = Condvar::new();
+
+pub(crate) struct FileWrite(PathBuf);
+
+impl FileWrite {
+    pub(crate) fn new(path: &Path) -> Self {
+        let path = canonical(path);
+        let mut writing = WRITING.lock().unwrap();
+        while writing.contains(&path) {
+            writing = AVAILABLE.wait(writing).unwrap();
+        }
+        writing.insert(path.clone());
+        Self(path)
+    }
 }
 
-fn read_text(path: &Path) -> Result<String, String> {
-    match std::fs::read_to_string(path) {
+impl Drop for FileWrite {
+    fn drop(&mut self) {
+        WRITING.lock().unwrap().remove(&self.0);
+        AVAILABLE.notify_all();
+    }
+}
+
+/// Keep the guard through the install or removal so a rename cannot
+/// replace the file between this read and the write.
+pub(crate) fn read_for_writing(path: &Path) -> Result<(FileWrite, Map<String, Value>), String> {
+    let guard = FileWrite::new(path);
+    Ok((guard, settings_object(path, &read_text(path)?)?))
+}
+
+pub(crate) fn read_text(path: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(path);
+    #[cfg(test)]
+    crate::trust::tests::before_lookup(path);
+    match text {
         Ok(text) => Ok(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(error) => Err(format!("could not read {}: {error}", path.display())),
@@ -579,8 +607,7 @@ pub fn status_many(
 /// worktree is the project's own files under another path: what the user
 /// said of the project holds for it. Each harness's installer copies the
 /// answer in its own records, under every account, in the order the
-/// harnesses are offered, and only where the project's says yes. The
-/// first that fails stops the rest.
+/// harnesses are offered, and only where the project's says yes.
 #[cfg(test)]
 pub(crate) fn test_trust_like(
     home: &Path,
@@ -607,22 +634,25 @@ pub fn trust_like(
     accounts: &[Dirs],
     env: &HashMap<String, String>,
 ) -> Result<(), String> {
-    let canonical = |path: &Path| {
-        dunce::canonicalize(path)
-            .unwrap_or_else(|_| path.to_path_buf())
-            .to_string_lossy()
-            .to_string()
-    };
-    let (from, to) = (canonical(project), canonical(worktree));
+    let from = crate::trust::Lookup::new().read(project, state_key)?;
+    let to = crate::trust::Lookup::new().read(worktree, state_key)?;
     let ctx = InstallCtx {
         home,
         accounts,
         env,
     };
-    for installer in installers(registry) {
-        installer.trust_like(&ctx, &from, &to)?;
+    copy_trust(installers(registry).map(|installer| installer.trust_like(&ctx, &from, &to)))
+}
+
+/// Each account and harness is independent. Return every failure for the
+/// worktree log after trying them all.
+pub(crate) fn copy_trust(copies: impl Iterator<Item = Result<(), String>>) -> Result<(), String> {
+    let errors: Vec<_> = copies.filter_map(Result::err).collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
     }
-    Ok(())
 }
 
 /// Adds the hooks, leaving every other setting and every other hook alone.
@@ -1097,20 +1127,48 @@ fn remove_hooks(
     Ok(())
 }
 
+/// Account edits share the state lock. Project edits read independently
+/// and take only the file's guard for the checked replacement.
+pub(crate) enum SettingsScope {
+    Account,
+    Project,
+}
+
 /// Each attempt applies the change to the agent's latest state.
 pub(crate) fn update_settings(
     path: &Path,
-    mut change: impl FnMut(&mut Map<String, Value>) -> Result<bool, String>,
+    change: impl FnMut(&mut Map<String, Value>) -> Result<bool, String>,
 ) -> Result<(), String> {
-    edit_checked_text(path, &mut || Ok(()), |text| {
-        #[cfg(test)]
-        tests::STATE_CHANGES.with(|changes| changes.set(changes.get() + 1));
-        let mut settings = settings_object(path, text)?;
-        if !change(&mut settings)? {
-            return Ok(None);
+    SettingsScope::Account.update(path, change)
+}
+
+impl SettingsScope {
+    pub(crate) fn update(
+        &self,
+        path: &Path,
+        mut change: impl FnMut(&mut Map<String, Value>) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        let edit = |text: &str, ()| {
+            #[cfg(test)]
+            tests::STATE_CHANGES.with(|changes| changes.set(changes.get() + 1));
+            let mut settings = settings_object(path, text)?;
+            if !change(&mut settings)? {
+                return Ok(None);
+            }
+            settings_text(&settings).map(Some)
+        };
+        match self {
+            Self::Account => edit_prepared_text(path, || Ok((None, ())), edit),
+            Self::Project => edit_text(
+                path,
+                || {
+                    let text = read_text(path)?;
+                    Ok((FileWrite::new(path), text, ()))
+                },
+                edit,
+            ),
         }
-        settings_text(&settings).map(Some)
-    })
+    }
 }
 
 /// How old a file of a write's own, beside the file it writes, must be to
@@ -1251,15 +1309,18 @@ pub(crate) fn edit_toml(
     edit_checked_toml(path, &mut || Ok(()), change)
 }
 
+pub(crate) fn parse_config(config: &Path, text: &str) -> Result<toml_edit::DocumentMut, String> {
+    text.parse()
+        .map_err(|e| format!("{} is not TOML ({e}); leaving it alone", config.display()))
+}
+
 pub(crate) fn edit_checked_toml(
     path: &Path,
     check: &mut dyn FnMut() -> Result<(), String>,
     change: impl Fn(&mut toml_edit::DocumentMut) -> Result<bool, String>,
 ) -> Result<(), String> {
     edit_checked_text(path, check, |text| {
-        let mut document = text
-            .parse::<toml_edit::DocumentMut>()
-            .map_err(|e| format!("{} is not TOML ({e}); leaving it alone", path.display()))?;
+        let mut document = parse_config(path, text)?;
         Ok(change(&mut document)?.then(|| document.to_string()))
     })
 }
@@ -1271,10 +1332,45 @@ pub(crate) fn edit_checked_text(
     check: &mut dyn FnMut() -> Result<(), String>,
     mut change: impl FnMut(&str) -> Result<Option<String>, String>,
 ) -> Result<(), String> {
+    edit_prepared_text(path, || Ok((None, check()?)), |text, ()| change(text))
+}
+
+/// A folder lookup may need a preview of the account file to find aliases.
+/// Use its result only with the same text read under the lock. A writer
+/// that finished during the lookup invalidates the preview, just as a
+/// writer still holding the lock invalidates the folder check.
+pub(crate) fn edit_prepared_text<T>(
+    path: &Path,
+    mut prepare: impl FnMut() -> Result<(Option<String>, T), String>,
+    change: impl FnMut(&str, T) -> Result<Option<String>, String>,
+) -> Result<(), String> {
+    edit_text(
+        path,
+        || loop {
+            let (guard, (preview, prepared)) = checked_state(&mut prepare)?;
+            #[cfg(test)]
+            if let Some(update) = tests::WRITE_BEFORE_LOCKED_READ.take() {
+                std::fs::write(path, update).unwrap();
+            }
+            let text = read_text(path)?;
+            if preview.is_none_or(|before| before == text) {
+                return Ok((guard, text, prepared));
+            }
+        },
+        change,
+    )
+}
+
+/// Keep the writer's guard through the final comparison and replacement.
+/// A change since the read gets one fresh attempt.
+fn edit_text<G, T>(
+    path: &Path,
+    mut read: impl FnMut() -> Result<(G, String, T), String>,
+    mut change: impl FnMut(&str, T) -> Result<Option<String>, String>,
+) -> Result<(), String> {
     for _ in 0..2 {
-        let _state = checked_state(check)?;
-        let text = read_text(path)?;
-        let Some(changed) = change(&text)? else {
+        let (_guard, text, prepared) = read()?;
+        let Some(changed) = change(&text, prepared)? else {
             return Ok(());
         };
         if write_whole_over(path, &changed, Some(&text))? {
@@ -1306,12 +1402,52 @@ pub(crate) mod tests {
         /// How many reads, changes and writes of a state file this thread
         /// has made.
         pub(super) static STATE_CHANGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(crate) static WRITE_BEFORE_LOCKED_READ: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
         static AGENT_WRITES: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    #[cfg(unix)]
+    thread_local! {
+        static RETARGET: std::cell::Cell<Option<(PathBuf, PathBuf)>> = const { std::cell::Cell::new(None) };
     }
 
     pub(super) fn agent_write(path: &Path) {
         if let Some(text) = AGENT_WRITES.with(|writes| writes.borrow_mut().pop()) {
             std::fs::write(path, text).unwrap();
+            #[cfg(unix)]
+            if let Some((link, target)) = RETARGET.take() {
+                std::fs::remove_file(&link).unwrap();
+                std::os::unix::fs::symlink(target, link).unwrap();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_trust_retry_refuses_a_retargeted_link() {
+        for (claude, confirmed) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (home, project) = fixture("trust-retarget");
+            let link = home.join("link");
+            let state = home.join("settings");
+            let expected = dunce::canonicalize(&project).unwrap();
+            std::os::unix::fs::symlink(&expected, &link).unwrap();
+            let other = home.join("other");
+            std::fs::create_dir(&other).unwrap();
+            let edit = if claude { "{}" } else { "# agent" };
+            AGENT_WRITES.with(|writes| writes.borrow_mut().push(edit));
+            RETARGET.set(Some((link.clone(), other)));
+            let answer = match (claude, confirmed) {
+                (true, true) => {
+                    crate::claude_install::confirm_trust(&home, &state, &link, &expected)
+                }
+                (true, false) => claude_trust(&state, &link),
+                (false, true) => {
+                    crate::codex_install::record_trust(&state, &link, Some((&home, &expected)))
+                }
+                (false, false) => crate::codex_install::codex_trust(&state, &link),
+            };
+            assert!(answer.unwrap_err().contains("folder to trust changed"));
+            assert_eq!(std::fs::read_to_string(&state).unwrap(), edit);
         }
     }
 
@@ -1596,6 +1732,38 @@ pub(crate) mod tests {
             .unwrap();
         drop(tree);
         repo
+    }
+
+    #[test]
+    fn copying_trust_reports_each_bad_account_and_continues_for_both_agents() {
+        let (home, project) = fixture("trust-copy-errors");
+        let tree = Scratch::new("trust-copy-tree");
+        let env = HashMap::new();
+        let accounts = [Dirs::each(&[
+            ("claude-code", "~/work"),
+            ("codex", "~/codex-work"),
+        ])];
+        let broken_claude = claude_json_path(&home);
+        let broken_codex = home.join(".codex").join("config.toml");
+        let claude = crate::claude_install::claude_json(&home, Some("~/work"), &env);
+        let codex = home.join("codex-work/config.toml");
+        for file in [&broken_codex, &claude, &codex] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        }
+        std::fs::write(&broken_claude, "{").unwrap();
+        std::fs::write(&broken_codex, "[").unwrap();
+        let state = json!({"projects": {state_key(&project): {"hasTrustDialogAccepted": true}}});
+        std::fs::write(&claude, state.to_string()).unwrap();
+        crate::codex_install::record_trust(&codex, &project, None).unwrap();
+
+        let errors = test_trust_like(&home, &project, &tree, &accounts, &env).unwrap_err();
+        assert!(errors.contains(broken_claude.to_str().unwrap()));
+        assert!(errors.contains(broken_codex.to_str().unwrap()));
+        assert_eq!(
+            read_settings(&claude)["projects"][state_key(&tree)]["hasTrustDialogAccepted"],
+            true
+        );
+        assert!(crate::codex_install::codex_trusts(&codex, &tree));
     }
 
     #[test]

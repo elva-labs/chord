@@ -202,7 +202,7 @@ collapsed. Click it to hide or show everything under the header. The
 session on screen stays there and nothing stops. Hold Option or Alt while
 clicking the arrow to do the same for all projects above Inactive. The
 header menu offers Collapse or Expand and Collapse all others. Clicking
-the name or its dot brings the project forward and opens it.
+the name or its dot brings the project forward and leaves it collapsed.
 
 A collapsed project has one dot after its name and tags. An asking
 session gives it a ring. Otherwise an unread answer gives it the accent,
@@ -221,12 +221,14 @@ the counts in words. Sessions under Earlier count, as do sessions under
 their starter, even when they run in another project. Finished sessions
 under Done do not count.
 
-Chord remembers collapsed projects across restarts. Collapsing a project
+Chord remembers collapsed projects across restarts, and every window of the
+app shows the same ones, as with the Earlier lines that are open. Collapsing a project
 leaves the folds inside it alone. New activity updates the dot without
-opening the project. Going to a session from a notification, go to or
-<kbd>Cmd</kbd><kbd>.</kbd> opens the project and the session that started
-it where needed. Forking opens the project containing the fork. Switching
-to a session hosted on another machine reveals its project in All or on its machine. [Inactive](#active-and-inactive) follows its own rules.
+opening the project, and so does going to a session in it: while no row in
+sight is the session on screen, the project's name carries the mark a
+session's row does. Starting or forking a session opens its project.
+Switching to a session hosted on another machine picks All or its machine in
+the list. [Inactive](#active-and-inactive) follows its own rules.
 
 ## Opening and creating projects
 
@@ -303,8 +305,8 @@ you choose the destination again. Dismiss removes the message.
 
 The projects split into two. A project is active while a
 session drawn under it is running or waiting for you, while it is the one
-on screen, and for a span
-after anything last happened in it; the span is a
+on screen, and for a span after it was last there or anything last happened
+in it; the span is a
 [setting](settings.md#sessions), a week to begin with, and Never keeps
 every project active. The active projects are the list. The rest fold
 under one row at the foot of the pane, Inactive with how many there are,
@@ -312,8 +314,10 @@ closed until it is opened and closed again on the next start. Open, it
 lists each with when it was last used, the latest first: `now`, `4m`, `1h`,
 a weekday within the week, then `3w`, `2mo`. Past seven of them the rest
 stand behind a row that says how many more. Picking one brings it forward,
-which is using it, and it is active again, and the pane scrolls to where it
-lands among the others. Its ⋯, in the place of its time while the pointer is
+which is using it, and it is active again, the last of the active ones.
+Clicked, it stays where it is, marked, until the pointer leaves the pane or
+a session of it is on screen. From the keyboard it moves at once. The pane
+scrolls to it. Its ⋯, in the place of its time while the pointer is
 on it, opens the same menu as a header's. Its New session does what a
 header's does, and the project stands among the active ones once the
 session starts.
@@ -359,9 +363,11 @@ drawn under. A project
 whose transcripts have not been read yet, and that nothing else keeps
 active, is drawn once they have been, in whichever half they put it.
 
-The order of the projects is the user's own: the order button on the title
-row is a menu of two, Last used, the latest first, which is where every
-setup starts, or Name. Last used is when the user last opened the project or
+The order button on the title row is a menu of two, Last used, the latest
+first, which is where every setup starts, or Name. By last use the projects
+are put in order when Chord starts and when Last used is picked, again as
+well. Between those each keeps its place, whatever is used. A project opened
+goes on top, and one that leaves Inactive because you use it goes last. Last used is when the user last opened the project or
 brought it forward, or started or picked a session in it, from the pane, the
 palette or the shortcut that goes to the next session needing them; for a
 project with no such record, when one of its own transcripts was last
@@ -372,11 +378,17 @@ window's own storage, as is when it was last filed, and both records go when
 it is closed. Filing leaves when it was last used as it was. The
 choice of order is kept there too, and Inactive is listed in the same order.
 The sessions inside a project are in the order they were last active, the
-latest first, with one exception: its past sessions come after every session
-still open, however lately they were active.
+latest first, running or not. Its past sessions are behind its
+[Earlier line](#what-a-row-says), in the same order.
+
+Looking moves nothing. Opening a session, a past session or a project, from
+the pane, go to or a shortcut, leaves every row and every fold as it is. The
+list scrolls to a row picked outside it, or to its project's name while the
+row is folded away. Writing in a session, or its agent working, moves it up
+inside its project.
 
 While the pointer is over the pane, or the keyboard is walking its rows,
-the order holds still: what is under the pointer or the cursor stays where
+that waits: what is under the pointer or the cursor stays where
 it is, rows still come and go, and the order settles once both have
 stopped. The keyboard holds it once it moves the cursor or arrives by the
 pane's shortcut, and until it leaves the pane; a click that only leaves the
@@ -606,30 +618,37 @@ with neither takes one line, and its dot says what it is doing. A row left
 from the last quit with nothing running behind it takes one line too, its
 name and its time, the one it had at the quit, or the time of the last turn in its transcript where that is later, as when the session went on outside the app or a turn ended while the window was away; for a row from a version that did not keep a time, that turn's time, or when the transcript was last written where it holds none, unless it
 came back unread with a line, as [after a restart](#after-a-restart)
-says. Those rows come after the running
-ones, and the project's past sessions after them. A row not active for more than 14 days folds away at once, unless it is unread, running or asking, or a session it started is. Once a project has more
+says. A row not active for more than 14 days folds away at once, unless it is unread, running or asking, or a session it started is. Once a project has more
 than three rows with nothing running, the first two stand and the rest fold
-away.
+away. The project's past sessions are folded away from the start. Opening a
+row starts its agent, which counts as neither running nor active until
+something is said or done in it, so the row stays on its side of the fold.
 
 A row moved into Earlier by its × folds away at once, running or not, one
 another session started included when it stands without its starter, and
-stays there across a restart or a reload until the session is active again
-or is opened from the fold. It keeps its place there when the session takes
+stays there across a restart or a reload until the session is active again.
+Opening it from the fold leaves it there. It keeps its place there when the session takes
 another id, as when it goes on as a fresh conversation, goes back to an
 earlier message or resumes the whole conversation; a fork is a new row and
 starts in its own place. While the session asks, is unread, or a session it
 started asks or is unread, the row stands out of Earlier like any other
 that needs the user, and goes back once that is over unless the session
-was active since the move. Every window of the app sees the same moves. A row that is unread never folds away, however old it is: it stands
+was active since the move or you opened it from there. Every window of the app sees the same moves. A row that is unread never folds away, however old it is: it stands
 and counts as one of the two until it is read, and with more than two
 unread, all of them stand. One quiet line at the end of the project's list counts what is out of
 sight, such as `Earlier · 8`, with a chevron like every other fold: the
-rows folded away and, under the project on screen, the
-[sessions not listed](#past-sessions) as well. Its chevron stands under the
+rows folded away, the past sessions among them, and the
+[sessions not listed](#past-sessions) as well. Every project has its line,
+on screen or not, and Chord remembers across restarts which are open. Its chevron stands under the
 rows' dots and its words where their names start. Opened, the line stays where
 it is with the rows it holds under it, then a row such as `1 more from
 before…` that opens the sessions not listed, and closes them away again. With nothing folded away, the line
-opens the sessions not listed itself. Every row's name starts at the same
+opens the sessions not listed itself. While the pointer or the keyboard's
+cursor is in the list, no row comes out of Earlier. A session behind it that
+asks or has an unread answer says so on its row, or while the line is closed
+on the line, with the ring or accent dot and the count a collapsed project
+has. Its row comes out once both have left. A quiet row that starts working
+brings no other row out in its place. Every row's name starts at the same
 place, past its dot. No row says which harness it runs.
 
 A row says what its agent is doing. Codex's turn-start, completion and
@@ -1709,7 +1728,8 @@ The plus on the composer offers Agent while the session works as none:
 one of the [agents](settings.md#agents) for it to work as. Once one is
 picked, its chip comes first after Attach and names it. Its menu lists the
 agents by title, with a lock on each that reads only, and typing narrows
-it; a long list shows its first rows and how many more there are. Before
+it; a long list shows its first rows and how many more there are. Under
+each title is the first line of the agent's description. Before
 the first message the list starts with No agent and ends with New agent,
 which opens the settings on a new agent's form. After it, the heading says
 the agent works from the next message, and the agents are offered with
@@ -1723,7 +1743,7 @@ set it. Its description goes ahead of the next message once, behind a fold
 that reads As, the agent's title and what it set, and the run that answers
 is headed by the title. An installed agent that [runs as
 itself](settings.md#agents) on the session's harness, which the menu says
-under its title, sets none of these and is told nothing: the session's run
+under its title in place of the description, sets none of these and is told nothing: the session's run
 is started as it. Picked before the first message, the run starts again as
 it at once; after, the run starts again on the same conversation before
 the next message goes, and the thread says so. A session started as such
@@ -2396,6 +2416,24 @@ ignore drops. Elsewhere, including the status bar, a drop goes to the
 active shell when the terminal panel has focus or to the active session
 otherwise.
 
+## What a new conversation says
+
+Before anything is said, a conversation's first line names the harness and
+the project, and says that the session has your own login and settings. A
+[chat](#a-chat-on-screen) and a session that follows a workflow say what they
+are instead. The line goes with the first message.
+
+On a machine that is new to Chord, the first five conversations have a second,
+quieter line under it: "Ask it to show you a file, open the app it builds
+beside you, or start another session." In a chat it reads "Ask it anything, or
+to start a session in one of your projects." It is text alone, with nothing to
+press. A conversation counts at its first message, so opening and closing one
+uses none of the five. A machine that already has sessions when Chord first
+counts never shows the line, and neither does a session on an [added
+harness](../manifests.md), which has none of Chord's tools. A [hint](#hints)
+can come from the fifth conversation's first message on, when the line has
+gone, so the two never show together.
+
 ## Hints
 
 Now and then a conversation shows one line about something Chord can do,
@@ -2436,7 +2474,7 @@ dismissal; one that left sooner can come again. The machine keeps the names
 of the hints that are over beside the settings too, so one stays over when
 the settings could not be written. A device shows at most one a day. Whoever has led or set up a team never sees the first, and
 whoever has had a tab in Chord's browser never sees the second. Somebody new
-to Chord sees none in the first five conversations. A session in a terminal
+to Chord sees none before the first message of the fifth conversation. A session in a terminal
 shows none. The phone has [one of its own](phone.md#phone-notifications).
 [Settings](settings.md#notifications) turns them all off.
 
@@ -3299,8 +3337,8 @@ Chord's does not.
 ### The goal line
 
 A conversation of a harness that runs goals is offered one once it has
-begun, from Goal under the composer's plus, which lists it while the
-conversation has none, and from `/goal`, which the slash menu lists for
+begun, from Goal under the composer's plus, which lists it with what a goal
+does while the conversation has none, and from `/goal`, which the slash menu lists for
 every such harness in place of any `/goal` of the harness's own. Either
 opens a form above the composer: the objective, a token budget where the
 harness keeps one for a goal, the words of who will check it, Cancel and
@@ -3461,18 +3499,16 @@ gives a different token.
 
 ## Past sessions
 
-Under the live sessions sit the ones the harness has already had in this
-project, read from the harness's own transcripts or index. Clicking one opens
-it as another live session through the harness's resume command, so a past
-conversation becomes a row like any other and the one you were in keeps
-running.
+Behind a project's Earlier line sit the sessions the harness has already had in it, read from the harness's own transcripts or index. Clicking one opens
+it as another live session through the harness's resume command, and the one
+you were in keeps running. Its row stays where it is, behind the line, until
+you write in it.
 
 Ours first, the rest behind a row. The harnesses' history holds every session
 run in the project, including ones started from a plain terminal, and months
-of those would bury the app's own. The sessions this app has run lately are
-remembered by id and listed under the project on screen, one line each
-with its time, among the rows left from the last quit and folded with them
-once there are more than a few. The others, every harness's together, are
+of those would bury the app's own. The sessions this app has run are
+remembered by id and listed behind the Earlier line of their project, one line
+each with its time, among the rows folded there, whatever their age. The others, every harness's together, are
 counted in the project's [Earlier line](#what-a-row-says), behind a row
 that opens a dialog over them, with a filter that takes every word you type against a
 session's name, its id and the worktree it ran in, and Enter or a click on
@@ -3507,10 +3543,6 @@ desktop remembers that choice for the conversation and its token even
 when the other machine still lists it as a child. Choosing Resume whole
 conversation on the existing row keeps it under its starter.
 
-How long lately is, is a [setting](settings.md#sessions): forever to begin
-with, or a span after which a session of the app's own that has not changed
-goes behind the Earlier line with the rest, and a row left from the last quit with
-nothing running behind it goes with them.
 Nothing is deleted or moved, and the split does not survive a wiped local
 storage, which only means everything shows as from outside until it is
 resumed again.
@@ -3562,7 +3594,7 @@ phone sees.
 
 The sessions pane has a 34 pixel round bubble over its lower left corner, with a quiet chat icon, a surface fill and a hairline. It stays there when the pane is folded. In compact mode it sits at the start of the status bar. There is no chat count. A chat asking has an accent ring and its name beside the bubble. An unread answer has an accent dot. Background sessions and compaction do not mark the bubble.
 
-A click opens a chat asking first, then one unread, then the chat used last, or the most recently active one. With no open chats it resumes the latest past one, or starts a new chat. The tooltip names the chat and the shortcut. A terminal chat opens in the middle.
+A click opens a chat asking first, then one unread, then the chat used last, or the most recently active one. With no open chats it resumes the latest past one, or starts a new chat. The tooltip names the chat and the shortcut, or says New chat, outside any project where a click starts one. A terminal chat opens in the middle.
 
 The window is 400 by 520 pixels, 8 pixels above the bubble in every pane width, or above the status bar in compact mode. It can cover the session's composer. It becomes shorter to stay inside the app. Its composer takes focus on open; putting it away restores the previous focus. Clicking outside leaves it open. Drafts remain per chat when it is put away. Drag the header to move it and any edge to resize it. The geometry is saved at the end of the gesture and restored when the app opens again; a double click on the header puts it back above the bubble. Opening the bubble while that chat is in the middle restores the session or project that was behind it. The bubble's tooltip stays away while the window is open.
 

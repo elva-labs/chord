@@ -6,6 +6,8 @@
    * answers stay in place, dimmed. With `needs`, as above the account's
    * ask in the welcome, they are one card of only what is missing or
    * wants something done, and nothing before the first answer. With
+   * `lost`, as in a pane whose words already say that no harness was
+   * found, they are one card of the harnesses, each with its command. With
    * `added`, as in the Setup tab, a third group lists the harness files in
    * `~/.chord/harnesses`, each with its switch and a Remove that asks in
    * the row first, and a harness one of them adds is listed there rather
@@ -26,8 +28,9 @@
   let {
     arrived = [1, 1],
     needs = false,
+    lost = false,
     added = false,
-  }: { arrived?: number[]; needs?: boolean; added?: boolean } = $props();
+  }: { arrived?: number[]; needs?: boolean; lost?: boolean; added?: boolean } = $props();
 
   $effect(() => {
     if (added) void readManifests();
@@ -80,6 +83,9 @@
   const stale = $derived(setup.found !== null && setup.busy);
   const looks = $derived(setup.found ? needsALook(setup.found) : []);
 
+  /** In a pane of the main window Tab stops at each control in WebKit too. */
+  const stop = $derived(lost ? 0 : undefined);
+
   /** The rows whose steps were asked for. */
   const opened = new SvelteSet<string>();
 
@@ -115,7 +121,7 @@
         <button type="button" class="more" onclick={() => opened.add(row.id)}>Install</button>
       {/if}
       {#if row.guide && (steps || !row.command)}
-        <a class="link" href={row.guide} onclick={(event) => open(event, row.guide!)}>
+        <a class="link" href={row.guide} tabindex={stop} onclick={(event) => open(event, row.guide!)}>
           Install guide<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5h5v5M9.5 2.5l-6 6" /></svg>
         </a>
       {/if}
@@ -126,7 +132,7 @@
         {#if row.command}
           <div class="cmd">
             <code>{row.command}</code>
-            <CopyButton text={row.command} label="Copy the command" />
+            <CopyButton text={row.command} label="Copy the command" tabindex={stop} />
           </div>
         {/if}
       </div>
@@ -259,7 +265,13 @@
   {/if}
 {/snippet}
 
-{#if needs}
+{#if lost}
+  <div class="group" data-testid="setup-lost">
+    <div class="card">
+      {#each shown.agents as row (row.id)}{@render line({ ...row, status: null })}{/each}
+    </div>
+  </div>
+{:else if needs}
   {#if looks.length > 0}
     <div class="group" style={risen(arrived[0] ?? 1)} data-testid="setup-needs">
       <div class="card">

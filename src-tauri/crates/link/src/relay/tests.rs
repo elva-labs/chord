@@ -599,7 +599,7 @@ struct Pair {
     t0: Instant,
 }
 
-pub(super) fn session_keys() -> (SessionKeys, SessionKeys) {
+pub(crate) fn session_keys() -> (SessionKeys, SessionKeys) {
     let (client, host) = (DeviceKeys::generate(), DeviceKeys::generate());
     let (pending, body) = open(
         &client,

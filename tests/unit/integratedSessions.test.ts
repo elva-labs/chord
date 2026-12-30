@@ -167,6 +167,7 @@ async function install(options: FakeIntegratedOptions = {}) {
   fake = fakeIntegrated(options);
   (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
     integratedStart: async (start: Parameters<FakeIntegrated["start"]>[0]) => fake.start(start),
+    integratedTrustStatus: async () => { throw new Error("no such method: integrated_trust_status"); },
     integratedTrust: async (trusted: Parameters<FakeIntegrated["trust"]>[0]) => fake.trust(trusted),
     signIn: (options: Parameters<FakeIntegrated["signIn"]>[0]) => fake.signIn(options),
     signInCancel: async (id: string) => fake.signInCancel(id),
@@ -2608,6 +2609,19 @@ describe("an integrated session behind its row", () => {
     close(session.key);
     await coming;
     await settled();
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("ends the start without offering trust when the folder does not answer", async () => {
+    fake.untrusted.add(PROJECT);
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    const why = `${PROJECT} did not answer in time. Check the drive and try again.`;
+    core.integratedTrustStatus = async () => { throw why; };
+    const session = create(PROJECT, null, "codex", null, null, null, null, undefined, "integrated");
+    await launch(session.key);
+    expect(session).toMatchObject({ status: "failed", error: why });
+    expect(linkFor(session.key)).toMatchObject({ busy: false, untrusted: false });
+    await trust(session.key);
     expect(fake.calls).toEqual([]);
   });
 

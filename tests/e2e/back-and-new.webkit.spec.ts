@@ -196,7 +196,7 @@ for (const why of ["asks", "is unread"])
     await expect(under(page).nth(1)).toHaveText("Not opened yet");
   });
 
-test("something found by typing comes out of Earlier once opened, and is gone back to", async ({ page }) => {
+test("something found by typing stays in Earlier once opened, its project marked, and is gone back to", async ({ page }) => {
   await three(page);
   await pressAway(page, 1, OTHER);
   await expect(page.getByTestId("earlier-fold")).toHaveCount(1);
@@ -204,7 +204,12 @@ test("something found by typing comes out of Earlier once opened, and is gone ba
   await page.keyboard.type("New session other");
   await expect(sessionRows(page)).toHaveCount(1);
   await page.keyboard.press("Enter");
-  await expect(page.getByTestId("earlier-fold")).toHaveCount(0);
+  const head = page.locator(`[data-row="project:${OTHER}"]`);
+  await expect(head).toHaveClass(/\bmarked\b/);
+  await expect(page.getByTestId("earlier-fold")).toHaveAttribute("aria-expanded", "false");
+  await page.getByTestId("earlier-fold").click();
+  await expect(sessionBox(page, 1, OTHER)).toHaveClass(/\bon\b/);
+  await expect(head).not.toHaveClass(/\bmarked\b/);
   await sessionRowOf(page, 1, PROJECT).click();
   await expect(sessionBox(page, 1, PROJECT)).toHaveClass(/\bon\b/);
   await page.keyboard.press("Meta+p");

@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { PROJECT, SETTINGS_FILE, installFakeCore, type GitFixture } from "./fake";
+import { PROJECT, SETTINGS_FILE, installFakeCore, type GitFixture, openEarlier } from "./fake";
 import { longHistory } from "./longHistory";
 
 /**
@@ -57,6 +57,7 @@ export async function openDayOfWork(
   );
   await page.goto("/");
   await expect(page.locator("section[data-pane='agent']")).toBeVisible();
+  await openEarlier(page);
   await expect(page.getByTestId("past-session").first()).toBeVisible();
   if (!bare) await populate(page, settings);
   await page.locator(`[data-row="more:${PROJECT}"]`).click({ timeout: 30_000 });

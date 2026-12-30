@@ -4948,6 +4948,13 @@ async fn account_answer_dismiss(
     blocking(move || value(core.account()?.dismiss_answer(&pairing))).await
 }
 
+/// The QR code of an address the window shows, or null where it is too long
+/// for one.
+#[tauri::command]
+fn qr_code(text: String) -> Result<Value, String> {
+    value(chord_core::account_here::qr(&text))
+}
+
 /// Shows a code for a phone to join the account with.
 #[tauri::command]
 async fn account_phone_start(core: State<'_, Arc<Core>>) -> Result<Value, String> {
@@ -6183,6 +6190,7 @@ pub fn run() {
             account_request_approve,
             account_request_not_me,
             account_answer_dismiss,
+            qr_code,
             account_phone_start,
             account_phone_cancel,
             account_phone_add,

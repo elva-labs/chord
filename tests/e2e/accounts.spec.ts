@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { NO_WORKFLOW, PROJECT, SETTINGS_FILE, installFakeCore, paletteChoice, startNew, startWith } from "./fake";
+import { NO_WORKFLOW, PROJECT, SETTINGS_FILE, installFakeCore, paletteChoice, startNew, startWith, openEarlier } from "./fake";
 
 const MOD = "ControlOrMeta";
 const AGENT = "section[data-pane='agent']";
@@ -165,13 +165,14 @@ test.describe("a past session under another account", () => {
       }));
     }, { project: PROJECT, ids });
     await page.goto("/");
+    await openEarlier(page);
     const past = page.getByTestId("past-session");
     await expect(past).toHaveCount(1);
     await expect(past).toContainText("starter");
     await expect(past.getByTestId("past-account")).toHaveText("login: Work");
     await past.click();
     await expect(page.getByTestId("session-row")).toBeVisible();
-    await expect(page.getByTestId("earlier-fold")).toHaveCount(0);
+    await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 1");
     await expect(past).toHaveCount(0);
     await page.getByTestId("finished-fold").click();
     const earlier = page.getByTestId("finished-session");
@@ -211,6 +212,7 @@ test.describe("a past session under another account", () => {
     await page.goto("/");
     await expect(page.locator(AGENT)).toBeVisible();
 
+    await openEarlier(page);
     const past = page.getByTestId("past-session");
     await expect(past).toHaveCount(1);
     await expect(past).toContainText("under work");

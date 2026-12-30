@@ -180,8 +180,7 @@ project's Earlier fold and behind its older ones, and none is listed while
 nothing is typed. <kbd>Enter</kbd> on one resumes it where it ran, as picking
 it in the pane does. <kbd>Enter</kbd> on a session shows it and puts the keyboard in its
 agent, as a click on its row does. On a project it brings the project forward
-and counts it as used, as [sessions](reference/sessions.md#active-and-inactive) orders
-them, opening no session, as a click on its header does, with the keyboard in
+and counts it as used, as [sessions](reference/sessions.md#active-and-inactive) describes, opening no session, as a click on its header does, with the keyboard in
 the sessions pane, on the project. The project of the session on screen
 leaves that session there, with the keyboard in its agent. A sessions pane that is folded opens for
 that, or peeks over the panes beside it while reviewing, so the viewer stays,

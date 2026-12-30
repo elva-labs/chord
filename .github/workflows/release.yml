@@ -89,7 +89,9 @@ jobs:
             gh release create "${GITHUB_REF_NAME}" --draft $prerelease --title "Chord ${GITHUB_REF_NAME}" --notes ""
           fi
 
-  # Pushed beta tags and manual builds can reach the Android signing step.
+  # Pushed beta tags and manual builds can reach the Android signing step. The
+  # app links to the file of the versions this runs for, by the rule and the
+  # name in src/lib/androidFile.ts.
   android:
     name: Android preview (arm64)
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-beta.'))
@@ -133,7 +135,8 @@ jobs:
         run: |
           version=$(node -p "require('./phone/src-tauri/tauri.conf.json').version")
           node scripts/android-version.mjs "$version" > "$RUNNER_TEMP/phone-version.json"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          file=$(node scripts/android-file.mjs "$version")
+          echo "file=$file" >> "$GITHUB_OUTPUT"
       - name: Build production APK
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
@@ -148,7 +151,7 @@ jobs:
           mkdir -p attach
           scripts/sign-android.sh \
             phone/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk \
-            "attach/Chord.Android.preview.${{ steps.android-version.outputs.version }}.arm64.apk"
+            "attach/${{ steps.android-version.outputs.file }}"
       - name: Remove temporary signing material
         if: always()
         run: rm -rf "$RUNNER_TEMP"/android-sign.*
@@ -163,9 +166,10 @@ jobs:
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
+          FILE: ${{ steps.android-version.outputs.file }}
         run: |
           cd attach
-          sha256sum ./*.apk > "Chord.Android.preview.${GITHUB_REF_NAME#v}.arm64.apk.sha256"
+          sha256sum "./$FILE" > "$FILE.sha256"
           for attempt in 1 2 3 4 5; do
             if gh release upload "$GITHUB_REF_NAME" ./* --clobber; then
               exit 0

@@ -501,12 +501,12 @@ test("the second computer prompts once and its live activity reaches Settings at
   await expect(page.getByTestId("host-open")).toHaveAttribute("aria-checked", "false");
   await expect(row(page, "d-lab").getByTestId("machine-line")).toHaveText("Linux · 2 sessions working, 1 needs you · Chord 1.0.0");
   await page.getByTestId("add-device").click();
+  await page.getByTestId("add-server").click();
   // One command puts Chord on a server and signs it in, by its whole path.
   await expect(page.getByTestId("add-server-command").locator("code")).toHaveText(
     "curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | CHORD_VERSION=v1.0.0-test sh && ~/.chord/bin/chord-remote sign-in",
   );
   await expect(page.getByTestId("add-server-command").getByRole("button", { name: "Copy the command" })).toBeVisible();
-  await expect(page.getByTestId("phone-start")).toBeVisible();
   const scroll = page.getByTestId("settings-scroll");
   expect(await scroll.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.keyboard.press("Escape");

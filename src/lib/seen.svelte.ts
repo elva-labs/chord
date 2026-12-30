@@ -7,7 +7,7 @@
  * once anything but another step takes its place. One stepped past does not.
  * A session put away or closed is let go of, until it is on screen again.
  * One put away while on screen counts again once the user writes in it,
- * answers what it asks, or opens it from Earlier, there.
+ * answers what it asks, or opens it from Earlier, where it stays.
  * Only the `MOST_KEPT` seen most recently are kept.
  */
 

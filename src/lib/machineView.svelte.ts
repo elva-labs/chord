@@ -6,7 +6,7 @@ import { ALL, HERE, hostFor, machineStatus, type Listed } from "$lib/machineGrou
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { focusPane } from "$lib/layout.svelte";
 import { goTo, workspace } from "$lib/workspace.svelte";
-import { takeFromEarlier } from "$lib/earlier.svelte";
+import { openingListed } from "$lib/putAway.svelte";
 import { isLive, sessions } from "$lib/sessions.svelte";
 import { elsewhere, showElsewhere } from "$lib/elsewhere.svelte";
 import { CHORD, hostOf, pathOn } from "$lib/remotePath";
@@ -131,9 +131,9 @@ export async function setRead(item: Pick<Listed, "machine" | "row" | "path">, re
 export function openListed(item: Listed, move = false) {
   const { machine, row, path } = item;
   cancelOpening();
+  if (!move) openingListed(item);
   const live = sessions.all.find(session => session.project === path && session.token === row.token && isLive(session));
   if (live && !move) {
-    takeFromEarlier(live);
     goTo(live.key);
     if (row.unread && machine.state === "online") void setRead(item, true);
   } else {

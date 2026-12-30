@@ -47,7 +47,6 @@
     otherWayFor,
     midTurn,
     reopenOtherWay,
-    historyFor,
     everyPast,
     pastStarter,
     historyLabel,
@@ -70,6 +69,7 @@
     sessionModelName,
     earlierLabel,
     outsideFor,
+    pastIn,
     sessions,
     since,
     disown,
@@ -157,7 +157,7 @@
     type ProjectSort,
   } from "$lib/layout.svelte";
   import { projectSummary, type ProjectActivity } from "$lib/projectSummary";
-  import { foldProjects as fold, projectFolded as foldedProject, holdings, lastUsed, projects as projectState, sortProjects, splitProjects, steady } from "$lib/projects.svelte";
+  import { earlierOpen, foldProjects as fold, openEarlier, orderAgain, placesOf, projectFolded as foldedProject, holdings, lastUsed, projects as projectState, sortProjects, splitProjects, steady, wasShown } from "$lib/projects.svelte";
   import { unfoldSessions, viewerSettled } from "$lib/viewers.svelte";
   import { isStartedFolded, setStartedFolded } from "$lib/startedFolds.svelte";
   import MachinePicker from "$lib/components/MachinePicker.svelte";
@@ -165,7 +165,7 @@
   import { ALL, HERE, activeAt, hostFor, machineGroups, machineStatus, needs, running as runsThere, type Listed } from "$lib/machineGroups";
   import { cancelOpening, finishOpening, connect, machineLabel, machineView, openListed, pickMachine, revealMachine, setRead, unavailable } from "$lib/machineView.svelte";
   import { inEarlier, moveToEarlier, takeFromEarlier } from "$lib/earlier.svelte";
-  import { asWindowRow, destinationsOf, asksForUser, awaitsAnswer, drawnHere, holdsOne, listedHoldsOne, listedInEarlier, setAside, standsInEarlier, staysVisible } from "$lib/putAway.svelte";
+  import { asWindowRow, destinationsOf, asksForUser, awaitsAnswer, drawnHere, listedHoldsOne, listedCalls, listedInEarlier, onlyOpened, setAside, standsInEarlier, staysVisible } from "$lib/putAway.svelte";
   import { compact } from "$lib/compact.svelte";
   import { shown } from "$lib/unseen";
   import { openGoTo, openNew, projectForNew, resumePast } from "$lib/palette.svelte";
@@ -262,6 +262,9 @@
   const foldKey = (path: string) => picked === ALL ? "all:" + path : path;
   const projectFolded = (path: string) => foldedProject(foldKey(path));
   const foldProjects = (paths: string[], closed: boolean) => fold(paths.map(foldKey), closed);
+  /** Whether a project's Earlier fold is open, which is kept between runs. */
+  const showsEarlier = (path: string) => earlierOpen(foldKey(path));
+  const toggleEarlier = (path: string) => openEarlier(foldKey(path), !showsEarlier(path));
   const owner = (path: string) => machines.find(m => hostFor(m) === hostOf(path));
   const isOpenHere = (path: string) => workspace.open.some(p => p.path === path);
 
@@ -338,6 +341,23 @@
   let shownActive: string[] = [];
   let shownInactive: string[] = [];
   const shownRows = new Map<string, string[]>();
+  /** The rows last drawn behind each project's Earlier fold, by slot, with
+      when each was last active and whether it was moved there. */
+  const shownTails = new Map<string, Map<string, { at: number; moved: boolean }>>();
+  /** The rows at rest last drawn in each project, by slot: those that
+      stood, and those behind Earlier that nobody moved there. */
+  const shownRest = new Map<string, { standing: Set<string>; folded: Set<string> }>();
+  /** The rows of each project that stay behind Earlier though fewer rows
+      stand at rest than may, by slot. */
+  const staysFolded = new Map<string, Set<string>>();
+  /** What each project is ordered by, as last drawn. */
+  let shownPlaces = new Map<string, number>();
+  /** When the pane came up, which tells a project used since from one that
+      was used before. */
+  const paneCameAt = Date.now();
+  /** Projects picked under Inactive with the pointer. Each stays there
+      until the pointer leaves the pane or a session of it is on screen. */
+  let waking = $state<string[]>([]);
 
   /** The order to draw: the one wanted, or while the order holds, the one
       drawn with the new ids put in. */
@@ -366,6 +386,11 @@
     if (path === null || owner(path) || !isHosted(path)) return path;
     const token = sessions.active === null ? undefined : byKey(sessions.active)?.token;
     return token === undefined ? path : (projectShowing(token) ?? path);
+  });
+
+  $effect(() => {
+    // Kept up while it stands there, so leaving it folds nothing.
+    if (screenProject !== null) wasShown(screenProject, Math.max(now, Date.now()));
   });
 
   /** The orchestrator folder, while it is listed: a project like the ones
@@ -416,14 +441,28 @@
     ? elsewhereFor(path).filter(one => !listedTokens.has(one.token) && continuing.waiting.some(run => run.token === one.token)) : [];
 
   let shownPick = "";
+  const heldBack = $derived(pointerIn ? waking.filter(path => sessions.active === null || screenProject !== path) : []);
+  /** By last use, each project keeps the place it had when the window
+      started. One used since then that leaves Inactive goes after the
+      others. */
   let split = $derived.by(() => {
     const byPath = new Map(view.groups.map(g => [g.project.path, g.project]));
     const dates = new Map(view.groups.map(g => [g.project.path, g.used]));
-    const order = sortProjects([...byPath.keys()], layout.projectSort, dates);
-    const active = order.filter(path => view.byPath.get(path)!.active);
-    const inactive = order.filter(path => !view.byPath.get(path)!.active);
+    const inUse = (path: string) => view.byPath.get(path)!.active && !heldBack.includes(path);
     const resorted = shownSort !== layout.projectSort || shownPick !== picked;
-    if (shownPick !== picked) shownRows.clear();
+    const cameBack = resorted ? [] : shownInactive.filter(path => byPath.has(path) && inUse(path) &&
+      ((projectState.used[path] ?? 0) > paneCameAt || projectState.filed[path] !== undefined));
+    shownPlaces = placesOf(dates, path => sessions.history[path] !== undefined || owner(path) !== undefined,
+      [...byPath.keys()].filter(inUse), cameBack);
+    const order = sortProjects([...byPath.keys()], layout.projectSort, shownPlaces);
+    const active = order.filter(inUse);
+    const inactive = order.filter(path => !inUse(path));
+    if (shownPick !== picked) {
+      shownRows.clear();
+      shownTails.clear();
+      shownRest.clear();
+      staysFolded.clear();
+    }
     shownPick = picked;
     shownSort = layout.projectSort;
     const nextActive = resorted ? active : held(shownActive, active);
@@ -457,6 +496,16 @@
       if (!inactive.has(path) && workspace.open.some((project) => project.path === path)) void loadHistory(path);
     }
     wasInactive = inactive;
+  });
+
+  // One that waited for the pointer is drawn in use from here on, and
+  // scrolled to.
+  $effect(() => {
+    const done = waking.filter(path => !heldBack.includes(path));
+    if (done.length === 0) return;
+    waking = waking.filter(path => !done.includes(path));
+    const front = done.find(path => path === screenProject);
+    if (front !== undefined) void untrack(() => reveal(front));
   });
 
   /** How many inactive projects stand under the fold before the rest go
@@ -495,7 +544,11 @@
 
   let sortLabel = $derived(SORTS.find((choice) => choice.sort === layout.projectSort)?.label ?? "");
 
+  /** Picking a sort, the one in use as well, puts the projects in order
+      now. */
   function pickSort(sort: ProjectSort) {
+    shownSort = null;
+    orderAgain();
     setProjectSort(sort);
     sortOpen = false;
   }
@@ -508,12 +561,14 @@
   }
 
   /** An inactive project picked: it comes forward, which makes it active,
-      and the pane scrolls to where it lands among the active ones, with
-      the cursor on its header. */
-  async function wake(path: string) {
+      the last of the active ones. With the keyboard that is at once, with
+      the cursor on its header. Under the pointer it stays where it is until
+      the pointer leaves. */
+  async function wake(path: string, pointer = false) {
     if (owner(path) && !await ensureProject(path)) return;
-    foldProjects([path], false);
-    bringForward(path);
+    if (pointer && pointerIn && !waking.includes(path)) waking = [...waking, path];
+    inPane(() => bringForward(path));
+    if (pointer) return;
     cursor = `project:${path}`;
     await reveal(path);
   }
@@ -1235,19 +1290,38 @@
       quit, or a past session of the project on screen, with when it
       was last active. */
   type Entry =
-    | { kind: "listed"; id: string; item: Listed; at: number }
-    | { kind: "session"; id: string; session: Session; at: number }
-    | { kind: "past"; id: string; transcript: HistoryEntry; at: number };
+    | { kind: "listed"; id: string; slot: string; item: Listed; at: number }
+    | { kind: "session"; id: string; slot: string; session: Session; at: number }
+    | { kind: "past"; id: string; slot: string; transcript: HistoryEntry; at: number };
 
-  /** Whether an entry has something running behind it, or ran this time. */
+  /** Whether an entry was at rest and was only opened since, and then
+      whether it stood for calling the user. */
+  function openedOnly(entry: Entry) {
+    if (entry.kind === "past") return null;
+    if (entry.kind === "listed") return entry.item.row.running ? null : onlyOpened({ token: entry.item.row.token }, entry.at);
+    return entry.session.working ? null : onlyOpened(entry.session, entry.at);
+  }
+
+  /** Whether an entry has something running behind it, or ran this time.
+      Opening one at rest starts its agent, which does not count until
+      something is said or done in it. */
   function running(entry: Entry): boolean {
+    if (openedOnly(entry) !== null) return false;
     if (entry.kind === "listed") return runsThere(entry.item.row);
     return entry.kind === "session" && entry.session.status !== "dormant";
   }
 
   function wantsAttention(entry: Entry): boolean {
-    if (entry.kind === "listed") return needs(entry.item.row) || isShown(entry.item);
+    const only = openedOnly(entry);
+    if (only !== null) return only.stands || calls(entry);
+    if (entry.kind === "listed") return needs(entry.item.row);
     return entry.kind === "session" && staysVisible(entry.session);
+  }
+
+  /** Whether an entry, or a session drawn under it, asks or is unread. */
+  function calls(entry: Entry): boolean {
+    if (entry.kind === "listed") return listedCalls(entry.item, heldSession(entry.item));
+    return entry.kind === "session" && [entry.session, ...childrenOf(entry.session)].some(asksForUser);
   }
 
   /** Whether an entry is a session with a session it started that is live,
@@ -1255,7 +1329,10 @@
       the row if the row folds. */
   function holdsLive(entry: Entry): boolean {
     if (entry.kind === "listed") return listedHoldsOne(entry.item);
-    return entry.kind === "session" && holdsOne(childrenOf(entry.session));
+    return entry.kind === "session" && childrenOf(entry.session).some(kid => {
+      const only = kid.working ? null : onlyOpened(kid, lastActive(kid));
+      return only === null ? staysVisible(kid) : only.stands || asksForUser(kid);
+    });
   }
 
   /** What stands in a row's place once its session was put away or
@@ -1317,9 +1394,9 @@
       lineOf(id) !== null ? [line] : []);
   }
 
-  /** Whether a conversation's line still stands in for its past row. */
-  const lineStands = (id: string | null) =>
-    id !== null && Object.entries(leftLines).some(([row, line]) => line.session.id === id && lineOf(row) !== null);
+  /** The conversations whose line still stands in for their past row. */
+  const linesFor = $derived(new Set(Object.entries(leftLines).flatMap(([row, line]) => lineOf(row) !== null ? [line.session.id] : [])));
+  const lineStands = (id: string | null) => id !== null && linesFor.has(id);
 
   function leaveLine(id: string, line: LeftLine) {
     leftSaid = `${line.name}: ${line.said}`;
@@ -1400,48 +1477,130 @@
     return () => window.removeEventListener("keydown", typed, true);
   });
 
-  /** What stands under a project's name: its sessions with something
-      running behind them, in the order they were last active, then the quiet
-      rows: the ones left open at the last quit, latest first, and after
-      all of them its past sessions, latest first, however lately those
-      changed. Once there are more than a few quiet rows, the tail of them
-      stands behind a fold that counts them, and is drawn under it while
-      it is open. A quiet row last active longer ago than the yellow
-      window goes behind it whatever their number. A quiet row that is
-      unread never goes behind the fold, nor does one with a session it
-      started that is live, asking or unread:
-      it stands, and counts toward the quiet rows that stand. A session
-      the user moved into Earlier stands in the tail, running or not, until
-      it is active again or opened. Past
-      sessions are listed under the project on screen alone. A quiet row
+  /** The past sessions of each project in use, latest first, and how many
+      of its sessions this window does not list. */
+  const pasts = $derived(new Map(split.active.map(({ path }) => {
+    const { own, outside } = pastIn(path);
+    const entries = own.map((transcript): Entry => {
+      const id = `past:${transcript.id}`;
+      return { kind: "past", id, slot: id, transcript, at: turnAt(transcript) };
+    });
+    return [path, { entries: entries.sort((a, b) => b.at - a.at), outside: outside.length }];
+  })));
+  const outsideOf = (path: string) => pasts.get(path)?.outside ?? 0;
+
+  /** The slot each session's row was first drawn in, by token. A session
+      keeps it as its row changes kind, so the row is not drawn anew: a past
+      session opened, or one a machine lists that this window holds. */
+  const slots = new Map<string, string>();
+
+  function slotFor(path: string, id: string, token: string, from: string | null): string {
+    let slot = slots.get(token);
+    if (slot === undefined) {
+      const past = `past:${from}`;
+      slot = from !== null && shownRows.get(path)?.includes(past) ? past : id;
+      slots.set(token, slot);
+    }
+    return slot;
+  }
+
+  /** What stands under a project's name: its sessions, latest active
+      first, running or not, and its past sessions behind the Earlier fold.
+      Once there are more than a few quiet rows, the tail of them stands
+      there too, and so does a quiet row last active longer ago than the
+      yellow window, whatever their number. A quiet row that is unread never
+      goes behind the fold, nor does one with a session it started that is
+      live, asking or unread: it stands, and counts toward the quiet rows
+      that stand. A session the user moved into Earlier stands there,
+      running or not, until it is active again. Opening a row changes none
+      of this. While the order holds, every row behind the fold stays there:
+      one that calls for the user says so on its row, or on the fold's line
+      while that is closed, and comes out once the order settles. A row at
+      rest that starts working brings no other out in its place. A quiet row
       left from the last quit with no time yet is drawn once its project's
       history gives it one, so it is never placed by when it was made. */
   function bodyOf(path: string): { entries: Entry[]; tail: Entry[] } {
     const stopped = stoppedLines(null, path).map(line => line.session);
-    const own = byActivity([...localRows(path), ...stopped]).flatMap((session): Entry[] => {
-      const entry: Entry = { kind: "session", id: `session:${session.key}`, session, at: lastActive(session) };
+    const wanted = byActivity([...localRows(path), ...stopped]).flatMap((session): Entry[] => {
+      const id = `session:${session.key}`;
+      const entry: Entry = { kind: "session", id, slot: slotFor(path, id, session.token, session.resumedFrom), session, at: lastActive(session) };
       return awaitingTime(session) && !wantsAttention(entry) && !holdsLive(entry) ? [] : [entry];
     });
     for (const item of machineRows(path)) {
       if (startingThere[item.row.token]) continue;
       if (localTokens.has(item.row.token) && continuing.arrived[item.row.token]) continue;
-      own.push({ kind: "listed", id: item.id, item, at: activeAt(item.row) });
+      wanted.push({ kind: "listed", id: item.id, slot: slotFor(path, item.id, item.row.token, null), item, at: activeAt(item.row) });
     }
-    if (machineRows(path).length) own.sort((a,b) => b.at - a.at);
-    const past = (screenProject === path ? historyFor(path) : []).filter(transcript => !lineStands(transcript.id))
-      .map((transcript): Entry => ({ kind: "past", id: `past:${transcript.id}`, transcript, at: turnAt(transcript) }))
-      .sort((a, b) => b.at - a.at);
-    const quiet = [...own.filter((entry) => !running(entry) && !movedAway(entry)), ...past];
-    const wanted = [...own.filter((entry) => running(entry) || movedAway(entry)), ...quiet];
-    const byId = new Map(wanted.map((entry) => [entry.id, entry]));
-    const order = held(shownRows.get(path) ?? [], [...byId.keys()]);
+    for (const entry of pasts.get(path)?.entries ?? [])
+      if (entry.kind === "past" && !lineStands(entry.transcript.id)) wanted.push(entry);
+    wanted.sort((a, b) => b.at - a.at);
+    const bySlot = new Map<string, Entry>();
+    for (const entry of wanted) {
+      // Two rows never share a slot: the second takes one of its own.
+      const own = bySlot.has(entry.slot) ? { ...entry, slot: `${entry.slot}:${entry.id}` } : entry;
+      bySlot.set(own.slot, own);
+    }
+    const order = held(shownRows.get(path) ?? [], [...bySlot.keys()]);
     shownRows.set(path, order);
-    return splitEarlier(order.map(id => byId.get(id)!), now, entry => ({
-      at: entry.at,
-      live: running(entry),
-      keep: wantsAttention(entry) || holdsLive(entry) || lineOf(entry.id) !== null,
-      moved: movedAway(entry),
-    }));
+    const before = shownTails.get(path);
+    const moved = (entry: Entry) => entry.kind === "past" || movedAway(entry);
+    const folded = foldedStill(path, bySlot, moved);
+    const out = splitEarlier(order.map(slot => bySlot.get(slot)!), now, entry => {
+      const live = running(entry);
+      const line = lineOf(entry.id) !== null;
+      const keep = line || wantsAttention(entry) || holdsLive(entry);
+      const away = moved(entry);
+      const was = holding && !line ? before?.get(entry.slot) : undefined;
+      // Taken out of Earlier by hand, it leaves at once.
+      const takenOut = was !== undefined && was.moved && !away && !calls(entry) && entry.at <= was.at;
+      return {
+        at: entry.at,
+        live,
+        keep,
+        moved: away || (was !== undefined && !takenOut) || (folded.has(entry.slot) && !live && !keep),
+      };
+    });
+    shownTails.set(path, new Map(out.tail.map(entry => [entry.slot, { at: entry.at, moved: moved(entry) }])));
+    const atRest = (entries: Entry[]) => new Set(entries.filter(entry => !running(entry) && !moved(entry)).map(entry => entry.slot));
+    shownRest.set(path, { standing: atRest(out.entries), folded: atRest(out.tail) });
+    return out;
+  }
+
+  /** The rows that stay behind a project's Earlier whatever the number
+      standing. Once a row at rest starts working, those are all the rows
+      folded then, so none takes its place. A standing row put away or gone
+      leaves a place that the next one takes. */
+  function foldedStill(path: string, bySlot: Map<string, Entry>, moved: (entry: Entry) => boolean): Set<string> {
+    const rest = shownRest.get(path);
+    const gone = (slot: string) => { const entry = bySlot.get(slot); return entry === undefined || moved(entry); };
+    const works = (slot: string) => { const entry = bySlot.get(slot); return entry !== undefined && running(entry); };
+    let folded = staysFolded.get(path) ?? new Set<string>();
+    if (rest !== undefined) {
+      if ([...rest.standing].some(gone)) folded = new Set();
+      else if ([...rest.standing, ...rest.folded].some(works)) folded = rest.folded;
+    }
+    folded = new Set([...folded].filter(slot => !works(slot)));
+    staysFolded.set(path, folded);
+    return folded;
+  }
+
+  /** What the sessions behind a closed Earlier line ask of the user. */
+  function foldCalls(tail: Entry[]) {
+    const activity: ProjectActivity[] = [];
+    const add = (asking: boolean, unread: boolean) => activity.push({ asking, unread, working: false, recent: false, earlier: true });
+    for (const entry of tail) {
+      if (!calls(entry)) continue;
+      if (entry.kind === "session")
+        for (const session of [entry.session, ...childrenOf(entry.session)]) add(session.needs !== null || isAsking(session), session.unread);
+      else if (entry.kind === "listed") {
+        const live = heldSession(entry.item);
+        const asks = live !== undefined && isLive(live) ? live : null;
+        add(entry.item.row.waits != null || (asks !== null && (asks.needs !== null || isAsking(asks))), entry.item.row.unread || asks?.unread === true);
+        for (const { row } of entry.item.children) add(row.waits != null, row.unread);
+      }
+    }
+    const { dot, waiting, asking, unread } = projectSummary(activity);
+    return { dot, waiting, title: [asking && (asking === 1 ? "1 asks" : `${asking} ask`), unread && `${unread} done`].filter(Boolean).join(", ") };
   }
 
   /** Whether an entry is a session the user moved into Earlier and that
@@ -1534,13 +1693,13 @@
       });
     }
     for (const session of localRows(path)) {
-      const earlier = restsInEarlier({ kind: "session", id: `session:${session.key}`, session, at: lastActive(session) });
+      const earlier = restsInEarlier({ kind: "session", id: `session:${session.key}`, slot: "", session, at: lastActive(session) });
       const went = wentThere(session);
       if (went) addAway(went, earlier);
       else add(session, earlier);
       for (const child of childrenOf(session)) add(child, earlier);
     }
-    // Past rows are only drawn in front. Their age matters everywhere,
+    // Past rows are not counted one by one. Their latest matters,
     // including older transcripts outside Earlier, but never Done.
     let latest: number | null = null;
     for (const entry of everyPast(path)) {
@@ -1557,7 +1716,7 @@
       for (const child of item.children) addListed(child, earlier);
     }
     for (const item of machineRows(path)) {
-      addListed(item, restsInEarlier({ kind: "listed", id: item.id, item, at: activeAt(item.row) }));
+      addListed(item, restsInEarlier({ kind: "listed", id: item.id, slot: "", item, at: activeAt(item.row) }));
     }
     const summary = projectSummary(activity);
     const { asking, unread, working } = summary;
@@ -1606,6 +1765,7 @@
       const same =
         prev !== undefined &&
         prev.at === entry.at &&
+        prev.slot === entry.slot &&
         (prev.kind === "session"
           ? entry.kind === "session" && prev.session === entry.session
           : prev.kind === "past" && entry.kind === "past" && prev.transcript === entry.transcript);
@@ -1641,9 +1801,9 @@
     const projects = split.active.map(project => ({ path: project.path, project, clone: null }));
     if (!clones.rows.length) return projects;
     const pending = clones.rows.filter(({ job }) => view.includes(hostOf(job.project)) && (job.state !== "complete" || !workspace.open.some(p => p.path === job.project)));
-    const dates = new Map(pending.map(row => [row.job.project, row.at]));
+    const dates = new Map([...shownPlaces, ...pending.map(row => [row.job.project, row.at] as const)]);
     const paths = projects.map(item => item.path);
-    const wanted = sortProjects([...new Set([...paths, ...dates.keys()])], layout.projectSort, dates);
+    const wanted = sortProjects([...new Set([...paths, ...pending.map(row => row.job.project)])], layout.projectSort, dates);
     const order = new Map(steady(paths, wanted).map((path, at) => [path, at]));
     return [...projects, ...pending.map(clone => ({ path: clone.job.project, project: null, clone }))]
       .sort((a, b) => order.get(a.path)! - order.get(b.path)!);
@@ -1915,15 +2075,15 @@
 
   /** A project's rows in the order drawn: its sessions, each with the
       sessions it started under it, the quiet rows, the fold of the rest
-      of them and, while it is open, those rows under it, and under the
-      project on screen the way to a new session and to its earlier ones. */
+      of them and, while it is open, those rows under it and the way to the
+      sessions this window does not list. */
   function body(path: string): Row[] {
     const out: Row[] = [];
     const { entries, tail } = bodies.get(path) ?? NO_BODY;
     const project = `project:${path}`;
     function walkListed(item: Listed, parent: string) {
       const expanded = item.children.length ? !opened[item.id] : undefined;
-      out.push({ id: item.id, parent, run: () => openListed(item), expanded, toggle: () => toggle(item.id),
+      out.push({ id: item.id, parent, run: () => inPane(() => openListed(item)), expanded, toggle: () => toggle(item.id),
         moveHere: !item.row.starter && !moving(item.row.token) && item.machine.state === "online" ? () => {
           openListed(item, true);
           void moveHere(item.row.token);
@@ -1963,10 +2123,10 @@
     };
     for (const entry of entries) walkEntry(entry, project);
     const more = `more:${path}`;
-    const outside = screenProject === path ? outsideFor(path).length : 0;
+    const outside = outsideOf(path);
     if (tail.length > 0) {
-      out.push({ id: more, parent: project, expanded: !!opened[more], run: () => toggle(more) });
-      if (opened[more]) {
+      out.push({ id: more, parent: project, expanded: showsEarlier(path), run: () => toggleEarlier(path) });
+      if (showsEarlier(path)) {
         for (const entry of tail) walkEntry(entry, more);
         if (outside > 0) out.push({ id: `earlier:${path}`, parent: more, run: () => openResume(path) });
       }
@@ -1976,13 +2136,26 @@
     return out;
   }
 
+  /** The last request to show a row that came from a pick in the pane. */
+  let pickedHere: typeof workspace.reveal = null;
+  /** Runs a pick made in the pane, which leaves the list where it is
+      scrolled. */
+  function inPane<T>(pick: () => T): T {
+    const out = pick();
+    pickedHere = workspace.reveal;
+    return out;
+  }
+
+  // A session or project picked anywhere else is scrolled to where it
+  // stands, or its project's name while its row is folded away. Nothing
+  // unfolds for it.
   $effect(() => {
     const request = workspace.reveal;
     if (!request) return;
     untrack(() => {
-      if (machines.length) revealMachine(request.path);
-      const group = view.byPath.get(request.path);
-      if (group) foldProjects([group.project.path], false);
+      if (machines.length && !request.keepsMachine) revealMachine(request.path);
+      if (request === pickedHere) return;
+      void tick().then(() => (nav?.querySelector(".session.on, .done-child.on") ?? nav?.querySelector(".marked"))?.scrollIntoView({ block: "nearest" }));
     });
   });
   const activeSession = $derived(sessions.active ? byKey(sessions.active) : null);
@@ -2004,14 +2177,28 @@
   function pickAway(path: string | null, one: ElsewhereSession, mode: "pick" | "still" = "pick") {
     const live = liveOf(one.token);
     if (live !== null) {
-      goTo(live.key);
+      inPane(() => goTo(live.key));
       focusPane("agent");
       return;
     }
-    if (path !== null && workspace.active !== path) bringForward(path);
+    if (path !== null && workspace.active !== path) inPane(() => bringForward(path));
     showElsewhere(one.token, mode);
     focusPane("agent");
   }
+
+  /** The project whose name carries the mark of what is on screen: the
+      one on screen, while no row drawn is. */
+  const markedProject = $derived.by(() => {
+    if (screenProject === null) return null;
+    const drawn = new Set(rows.map(row => row.id));
+    const token = away.open ?? activeSession?.token;
+    if (token === undefined) return screenProject;
+    const shown = drawn.has(`away:${token}`) || [...drawn].some(id => id.startsWith("done:") && id.endsWith(`:${activeSession?.key}`)) ||
+      sessions.all.some(session => session.token === token && drawn.has(`session:${session.key}`)) ||
+      [...view.listed.values()].some(item => isShown(item) && drawn.has(item.id));
+    return shown ? null : screenProject;
+  });
+  const isMarked = (path: string) => markedProject !== null && (path === markedProject || pathsOf(path).includes(markedProject));
 
   let cursor = $state<string | null>(null);
   let nav: HTMLDivElement;
@@ -2265,15 +2452,15 @@
   });
 
   /** Picking a session is wanting to type into it, and to see its project:
-      one under another project brings that project forward first. */
+      one under another project brings that project forward first. No row
+      moves for it. */
   function choose(key: string) {
     cancelOpening();
     const session = byKey(key);
-    if (session !== null) takeFromEarlier(session);
     closeSubagentThread();
     // One that went on on another machine is where it is open live.
     const live = session === null || movedAwayOf(session.token) === null ? null : liveOf(session.token);
-    if (!goTo(live?.key ?? key)) return;
+    if (!inPane(() => goTo(live?.key ?? key))) return;
     focusPane("agent");
   }
 
@@ -2296,7 +2483,7 @@
       one, and under the account it ran under. A worktree the app made for
       it is still its own. */
   function resume(path: string, transcript: HistoryEntry) {
-    if (resumePast(path, transcript) !== null) focusPane("agent");
+    if (inPane(() => resumePast(path, transcript)) !== null) focusPane("agent");
   }
 
   function moveTo(index: number) {
@@ -2612,16 +2799,16 @@
   let drawnFolded = $derived(!compact.on && !sessionsDrawnOpen());
 
   /** Picking a project brings it forward and leaves the pane and the
-      keyboard here, to pick one of its sessions from. */
+      keyboard here, to pick one of its sessions from. A collapsed one stays
+      collapsed: its arrow opens it. */
   async function pickProject(path: string) {
     cancelOpening();
     if (owner(path) && !isOpenHere(path)) {
       foldProjects([path], !projectFolded(path));
       return;
     }
-    foldProjects([path], false);
     closeElsewhere();
-    bringForward(path);
+    inPane(() => bringForward(path));
   }
 
   // A project coming forward with no session starts the cursor over on its
@@ -3557,6 +3744,7 @@
   <div
     class={["project", {
       on: screenProject !== null && pathsOf(project.path).includes(screenProject),
+      marked: isMarked(project.path),
       cursor: current === `project:${project.path}`,
     }]}
     data-row="project:{project.path}"
@@ -3577,6 +3765,7 @@
     <button
       class="row project-row"
       tabindex="-1"
+      aria-current={isMarked(project.path) ? "true" : undefined}
       onclick={() => pickProject(project.path)}
       oncontextmenu={(e) => openProjectMenu(project.path, e)}
       title={project.path}
@@ -3696,32 +3885,39 @@
      chevron down, with the rows it holds under it. -->
 {#snippet projectBody(path: string)}
   {const { entries, tail, held } = $derived(bodies.get(path) ?? NO_BODY)}
-  {const open = $derived(opened[`more:${path}`] === true)}
-  {#each entries as entry (entry.id)}
+  {const open = $derived(showsEarlier(path))}
+  {#each entries as entry (entry.slot)}
     <div class="row-slot" animate:rowMove={held} in:rowFade|local out:rowFade|local>
       {@render entryRows(path, entry, false)}
     </div>
   {/each}
   <!-- One quiet line at the end counts what the project keeps out of
-       sight: the tail of its quiet rows, and under the project on screen
-       the sessions this window does not list. Open, the tail stands under
+       sight: its past sessions, the tail of its quiet rows, and the
+       sessions this window does not list. Open, the tail stands under
        it, then one row that opens the dialog to resume the rest from. With
        no tail the line opens that dialog itself. -->
-  {const outside = $derived(screenProject === path ? outsideFor(path).length : 0)}
+  {const outside = $derived(outsideOf(path))}
+  {const calling = $derived(open ? null : foldCalls(tail))}
   {#if tail.length > 0 || outside > 0}
     <button
       class={["fold tail", { cursor: current === `more:${path}` }]}
       tabindex="-1"
-      onclick={() => (tail.length > 0 ? toggle(`more:${path}`) : openResume(path))}
+      onclick={() => (tail.length > 0 ? toggleEarlier(path) : openResume(path))}
       aria-expanded={tail.length > 0 ? open : undefined}
       data-row="more:{path}"
       data-testid="earlier-fold"
     >
       {@render chevron(open && tail.length > 0)}
       <span class="fold-text">{earlierLabel(tail.length + outside)}</span>
+      {#if calling !== null && calling.dot !== null}
+        <span class="fold-calls" role="img" title={calling.title} aria-label={calling.title} data-testid="earlier-calls">
+          <span class={["dot", { permission: calling.dot === "asking", unread: calling.dot === "unread" }]}></span>
+          <span>{calling.waiting}</span>
+        </span>
+      {/if}
     </button>
     {#if open && tail.length > 0}
-      {#each tail as entry (entry.id)}
+      {#each tail as entry (entry.slot)}
         <div class="row-slot" animate:rowMove={held} in:rowFade|local out:rowFade|local>
           {@render entryRows(path, entry, true)}
         </div>
@@ -3803,7 +3999,7 @@
   {const second = $derived(picked === ALL || !!line || !!movingNow)}
   <div class={["session away-row", { on: isShown(item), off: !live && picked === ALL, cursor: current === id }]} data-row={id}>
     <button class={["row line", { two: second }]} tabindex="-1"
-      onclick={() => openListed(item)} oncontextmenu={e => openSessionMenu(id, e)}
+      onclick={() => inPane(() => openListed(item))} oncontextmenu={e => openSessionMenu(id, e)}
       title={name} data-testid="elsewhere-row">
       <span class={["dot", {
         away: !live,
@@ -3881,7 +4077,7 @@
       {#if opened[fold]}
         {#each done as child, index}
           {const id = $derived(`${fold}:${child.id}`)}
-          <button class={["fold tail done-child", { cursor: current === id }]} tabindex="-1" data-row={id}
+          <button class={["fold tail done-child", { on: "session" in child && sessions.active === child.session.key && away.open === null, cursor: current === id }]} tabindex="-1" data-row={id}
             data-testid="finished-session" onclick={() => openFinished(child)}>
             <span class="rail-in" aria-hidden="true"></span>
             {#if index < done.length - 1}<span class="rail-on" aria-hidden="true"></span>{/if}
@@ -4203,7 +4399,7 @@
             {#each idle as project (project.path)}
               {const used = $derived(view.byPath.get(project.path)?.used || lastUsed(project.path))}
               <div
-                class={["idle", { cursor: current === `idle:${project.path}` }]}
+                class={["idle", { marked: isMarked(project.path), cursor: current === `idle:${project.path}` }]}
                 data-row="idle:{project.path}"
                 in:rowFade|local
                 out:rowFade|local
@@ -4211,7 +4407,8 @@
                 <button
                   class="row idle-row"
                   tabindex="-1"
-                  onclick={() => void wake(project.path)}
+                  aria-current={isMarked(project.path) ? "true" : undefined}
+                  onclick={(e) => void wake(project.path, e.detail > 0)}
                   oncontextmenu={(e) => openProjectMenu(project.path, e)}
                   title={project.path}
                   data-testid="inactive-project"
@@ -4743,10 +4940,19 @@
     background: var(--pane-bg);
   }
 
+  /* The project on screen while none of its rows drawn is. */
+  .proj > .project.marked {
+    background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--pane-bg);
+  }
+
   /* With a background the header that stays in view carries the pane's
      tint, so the rows still pass under it and nothing shows a seam. */
   :global(:root[data-background][data-look="modern"]) .proj > .project {
     background: linear-gradient(var(--tint-side), var(--tint-side)), var(--tint-backdrop);
+  }
+
+  :global(:root[data-background][data-look="modern"]) .proj > .project.marked {
+    background: linear-gradient(var(--accent-soft), var(--accent-soft)), linear-gradient(var(--tint-side), var(--tint-side)), var(--tint-backdrop);
   }
 
   .project-fold {
@@ -5620,8 +5826,7 @@
     }
 
     .project,
-    .session,
-    .chev {
+    .session {
       transition: none;
     }
   }
@@ -5775,6 +5980,10 @@
     font-size: var(--fold-size);
   }
 
+  .fold.tail:has(> .fold-calls) {
+    grid-template-columns: calc(var(--dot) + 10px) minmax(0, max-content) auto;
+  }
+
   .fold.tail .chev {
     margin: 0 0 0 calc(var(--dot) / 2 - 7px);
   }
@@ -5788,6 +5997,42 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .fold-calls {
+    display: flex;
+    align-items: center;
+    flex: none;
+    gap: 6px;
+    margin-left: 2px;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+  }
+
+  /* Folded, the column has room for the dot alone: it stands in the
+     chevron's place, under the dots of the sessions above it. It shows in
+     the narrowest column too, where the rest of the line does not. */
+  .nav.folded .fold.tail:has(> .fold-calls) {
+    position: relative;
+    grid-template-columns: calc(var(--dot) + 10px) minmax(0, 1fr);
+  }
+
+  .nav.folded .fold:has(> .fold-calls) .chev,
+  .nav.folded .fold-calls > :not(.dot) {
+    display: none;
+  }
+
+  .nav.folded .fold-calls {
+    position: absolute;
+    left: calc(var(--row-inset) + var(--row-pad-x));
+    top: 0;
+    bottom: 0;
+    margin: 0;
+    visibility: visible;
+  }
+
+  .nav.folded .fold:has(> .fold-calls) .fold-text {
+    grid-column: 2;
   }
 
   .fold:hover {
@@ -5809,6 +6054,12 @@
 
   .chev.open {
     transform: rotate(90deg);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .chev {
+      transition: none;
+    }
   }
 
   /* The earlier sessions open a dialog: a clock turning back, drawn a
@@ -6218,6 +6469,13 @@
   .idle:hover {
     --row-bg: var(--surface-2);
     background: var(--row-bg);
+  }
+
+  .idle.marked,
+  .done-child.on {
+    --row-bg: var(--accent-soft);
+    background: var(--row-bg);
+    color: var(--ink);
   }
 
   .idle:hover .actions,

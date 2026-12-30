@@ -1,5 +1,5 @@
 import { expect,test } from "@playwright/test";
-import { PROJECT,SESSION_STORE_FILE,installFakeCore } from "./fake";
+import { PROJECT,SESSION_STORE_FILE,installFakeCore, openEarlier } from "./fake";
 test("reads older conversations eight at a time from the quiet line",async({page})=>{
  const ids=Array.from({length:30},(_,i)=>`page-${i}`);
  await installFakeCore(page,{open:[PROJECT],settings:{integrated:["claude-code"]},transcripts:ids.map((id,i)=>({id,modified:Math.floor(Date.now()/1000)-30+i,size:100,title:`Page ${i}`}))});
@@ -7,6 +7,7 @@ test("reads older conversations eight at a time from the quiet line",async({page
   localStorage.setItem(file,JSON.stringify({version:1,revision:1,mine:{[project]:ids},names:{},ownNames:[],placeholderNames:[],tokens:{},continuations:Object.fromEntries(ids.slice(1).map((id,i)=>[id,{from:ids[i],back:null,took:ids[i]}]))}));
  },{project:PROJECT,file:SESSION_STORE_FILE,ids});
  await page.goto("/");
+ await openEarlier(page);
  await expect(page.getByTestId("past-session")).toHaveCount(1);
  await page.evaluate((ids)=>{const f=(window as unknown as {__integrated:{transcript:(id:string,items:unknown[],agent:string)=>void}}).__integrated;ids.forEach((id,i)=>f.transcript(id,[{at:i+1,event:{type:"message",message:id,state:"sent",error:null,text:`Message ${i}`,images:[]}}],"claude-code"));},ids);
  await page.getByTestId("past-session").click();
@@ -27,6 +28,7 @@ test("keeps what was on screen where it stood as earlier messages come above",as
  },{project:PROJECT,file:SESSION_STORE_FILE,ids});
  await page.goto("/");
  await page.evaluate((ids)=>{const f=(window as unknown as {__integrated:{transcript:(id:string,items:unknown[],agent:string)=>void}}).__integrated;ids.forEach((id,i)=>f.transcript(id,Array.from({length:6},(_,n)=>({at:i*10+n+1,event:{type:"message",message:`${id}-${n}`,state:"sent",error:null,text:`Message ${i}.${n}`,images:[]}})),"claude-code"));},ids);
+ await openEarlier(page);
  await page.getByTestId("past-session").click();
  const first=page.getByTestId("user-message").filter({hasText:"Message 12.0"});
  const more=page.getByTestId("show-earlier-messages");
@@ -48,6 +50,7 @@ test("the first history read uses the core's repaired chain", async ({page}) => 
     localStorage.setItem(file,JSON.stringify({version:1,revision:1,mine:{[project]:ids},names:{},ownNames:[],placeholderNames:[],tokens:{},continuations:{b:link,c:link}}));
   },{project:PROJECT,file:SESSION_STORE_FILE,ids});
   await page.goto("/");
+  await openEarlier(page);
   await expect(page.getByTestId("past-session").first()).toBeVisible();
   await page.evaluate(ids => {
     const w=window as unknown as {__integrated:{transcript:(id:string,items:unknown[],agent:string)=>void};__CHORD_CORE__:{historyLineage:()=>Promise<string[]>}};

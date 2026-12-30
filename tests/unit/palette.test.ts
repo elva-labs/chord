@@ -51,6 +51,7 @@ import { quickChats } from "$lib/quickChats.svelte";
 import { paletteChanged, resetPluginPalette } from "$lib/pluginPalette.svelte";
 import { flash } from "$lib/flash.svelte";
 import { resetChats } from "$lib/chats.svelte";
+import { machineView } from "$lib/machineView.svelte";
 import { cameOnScreen, resetSeen } from "$lib/seen.svelte";
 import { inEarlier, moveToEarlier, resetEarlier, takeFromEarlier } from "$lib/earlier.svelte";
 import { resetSessionKinds, sessionKinds, setKind } from "$lib/sessionKind.svelte";
@@ -295,7 +296,9 @@ describe("go to", () => {
     expect(sessionKeys(goToItems(""))).not.toContain(away.key);
   });
 
-  it("opens one put away that is found by typing, as a click on its row does", () => {
+  it.each(["goto", "commands"] as const)("opens one put away that is found by typing in the %s palette, as a click on its row does", (mode) => {
+    // The commands find sessions too once there are other machines.
+    vi.spyOn(machineView, "machines", "get").mockReturnValue([{ device: "mini", name: "Mac mini", rows: [] } as never]);
     const [one, two] = [create(A), create(B)];
     for (const session of [one, two]) {
       session.activeAt = Date.now();
@@ -303,10 +306,13 @@ describe("go to", () => {
     }
     select(two.key);
     moveToEarlier(two);
-    const found = goToItems("two").find((item) => item.kind === "session")!;
+    palette.mode = mode;
+    palette.query = "two";
+    const found = paletteItems().find((item) => item.kind === "session")!;
     const picked = pickItem(found);
     if (picked.type === "close") picked.then?.();
-    expect(inEarlier(two, two.activeAt!)).toBe(false);
+    vi.restoreAllMocks();
+    expect(inEarlier(two, two.activeAt!)).toBe(true);
     select(one.key);
     cameOnScreen(one.token);
     expect(goToItems("")[0]).toMatchObject({ group: "Last seen", session: { key: two.key } });

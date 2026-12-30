@@ -20,9 +20,9 @@ use crate::adapter::{
 };
 use crate::codex_harness::CODEX_HARNESS;
 use crate::hook::{
-    activity_command, add_entry, daemon_path, edit_toml, hears_stop_in, lock_state,
-    read_for_writing, read_settings, remove_entries, reports_command, reports_entry, session_entry,
-    write_settings, PROMPT_EVENT,
+    activity_command, add_entry, daemon_path, edit_toml, hears_stop_in, read_for_writing,
+    read_settings, remove_entries, reports_command, reports_entry, session_entry, write_settings,
+    PROMPT_EVENT,
 };
 use crate::installer::{Edit, InstallCtx, Installer, LogKind, Part};
 use crate::mcp::RUN_UNASKED;
@@ -275,10 +275,11 @@ pub(crate) fn codex_status(ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part> 
 /// Gives the folder `to` Codex's trust where `from` has it, in each
 /// account's config.
 pub(crate) fn codex_trust_like(ctx: &InstallCtx, from: &str, to: &str) -> Result<(), String> {
-    for codex in account::harness_dirs(&CODEX_HARNESS, ctx.home, ctx.accounts, ctx.env) {
-        trust_codex(&codex.join("config.toml"), from, to)?;
-    }
-    Ok(())
+    let dirs = account::harness_dirs(&CODEX_HARNESS, ctx.home, ctx.accounts, ctx.env);
+    crate::hook::copy_trust(
+        dirs.iter()
+            .map(|dir| trust_codex(&dir.join("config.toml"), from, to)),
+    )
 }
 
 /// The keys Codex may file a folder's trust under in its configuration,
@@ -324,22 +325,22 @@ fn project_key(document: &toml_edit::DocumentMut, folder: &Path) -> Option<Strin
 
 /// Do not shadow a record under an alias by creating a canonical key.
 /// Only the harness's lookup keys can grant trust.
-fn has_record(document: &toml_edit::DocumentMut, folder: &Path) -> bool {
-    if project_key(document, folder).is_some() {
-        return true;
-    }
-    let Ok(real) = dunce::canonicalize(folder) else {
+fn has_record(document: &toml_edit::DocumentMut, folders: &[&Path]) -> bool {
+    let Some(projects) = document.get("projects").and_then(|p| p.as_table_like()) else {
         return false;
     };
-    document
-        .get("projects")
-        .and_then(|p| p.as_table_like())
-        .is_some_and(|projects| {
-            projects.iter().any(|(key, _)| {
-                let path = Path::new(key);
-                path.is_absolute() && dunce::canonicalize(path).is_ok_and(|p| p == real)
-            })
-        })
+    if folders
+        .iter()
+        .any(|folder| project_key(document, folder).is_some())
+    {
+        return true;
+    }
+    let targets: Vec<_> = folders
+        .iter()
+        .filter_map(|path| dunce::canonicalize(path).ok())
+        .collect();
+    !targets.is_empty()
+        && crate::trust::has_alias(projects.iter().map(|(key, _)| Path::new(key)), &targets)
 }
 
 fn trust_key(document: &toml_edit::DocumentMut, home: &Path, folder: &Path) -> String {
@@ -347,7 +348,7 @@ fn trust_key(document: &toml_edit::DocumentMut, home: &Path, folder: &Path) -> S
         return key;
     }
     if let Some(repo) = crate::trust::offer(home, folder) {
-        if !has_record(document, repo.path) && !has_record(document, &repo.root) {
+        if !has_record(document, &[repo.path, &repo.root]) {
             return repo.root.to_string_lossy().into_owned();
         }
     }
@@ -411,17 +412,49 @@ pub(crate) fn record_trust(
     folder: &Path,
     confirmation: Option<(&Path, &Path)>,
 ) -> Result<(), String> {
-    edit_toml(config, |document| {
-        let key = match confirmation {
-            Some((home, expected)) => {
-                let key = trust_key(document, home, folder);
+    let home = confirmation.map(|(home, _)| home.to_owned());
+    edit_project(
+        config,
+        folder,
+        confirmation.map(|(_, expected)| expected),
+        move |document, folder| {
+            Some(match &home {
+                Some(home) => trust_key(document, home, folder),
+                None => {
+                    project_key(document, folder).unwrap_or_else(|| codex_keys(folder).remove(0))
+                }
+            })
+        },
+    )
+}
+
+/// Alias checks can visit every project named in the config. Pick a key
+/// from a preview, then verify the preview and consent in the locked edit.
+fn edit_project(
+    config: &Path,
+    folder: &Path,
+    expected: Option<&Path>,
+    select: impl Fn(&toml_edit::DocumentMut, &Path) -> Option<String> + Clone + Send + 'static,
+) -> Result<(), String> {
+    let mut lookup = crate::trust::Lookup::new();
+    crate::hook::edit_prepared_text(
+        config,
+        || {
+            let text = crate::hook::read_text(config)?;
+            let document = crate::hook::parse_config(config, &text)?;
+            let select = select.clone();
+            let key = lookup.read(folder, move |path| select(&document, path))?;
+            Ok((Some(text), key))
+        },
+        |text, key| {
+            let Some(key) = key else { return Ok(None) };
+            if let Some(expected) = expected {
                 crate::integrated::check_trust_target(Path::new(&key), expected)?;
-                key
             }
-            None => project_key(document, folder).unwrap_or_else(|| codex_keys(folder).remove(0)),
-        };
-        set_trusted(document, config, key)
-    })
+            let mut document = crate::hook::parse_config(config, text)?;
+            Ok(set_trusted(&mut document, config, key)?.then(|| document.to_string()))
+        },
+    )
 }
 
 pub(crate) fn record_exact(
@@ -473,32 +506,16 @@ fn set_trusted(
 }
 
 fn trust_codex(codex: &Path, from: &str, to: &str) -> Result<(), String> {
-    let _state = lock_state();
-    let Ok(text) = std::fs::read_to_string(codex) else {
-        return Ok(());
-    };
-    let mut document = text
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|e| format!("could not read {}: {e}", codex.display()))?;
-    if has_record(&document, Path::new(to)) {
-        return Ok(());
-    }
-    let Some(source) = project_key(&document, Path::new(from)) else {
-        return Ok(());
-    };
-    let projects = &mut document["projects"];
-    if projects[&source]
-        .get("trust_level")
-        .and_then(|level| level.as_str())
-        == Some("trusted")
-    {
-        let mut table = toml_edit::Table::new();
-        table["trust_level"] = toml_edit::value("trusted");
-        projects[to] = toml_edit::Item::Table(table);
-        std::fs::write(codex, document.to_string())
-            .map_err(|e| format!("could not write {}: {e}", codex.display()))?;
-    }
-    Ok(())
+    // The source is the spelling resolved when the worktree was made.
+    let from = from.to_owned();
+    edit_project(codex, Path::new(to), None, move |document, to| {
+        let source = lookup_key(document, &from, cfg!(windows))?;
+        let trusted = document["projects"][&source]
+            .get("trust_level")
+            .and_then(|level| level.as_str())
+            == Some("trusted");
+        (trusted && !has_record(document, &[to])).then(|| to.to_string_lossy().into_owned())
+    })
 }
 
 /// Codex's name for an event Chord hooks, as it spells it in the key it
@@ -941,7 +958,7 @@ pub(crate) fn add_codex_hooks(home: &Path, folder: &Path, leave: &[&str]) -> Res
     let asks = daemon_path(home).is_file();
     if !leave.contains(&CODEX_HOOKS) {
         let codex = codex_hooks_path(folder);
-        let mut hooks = read_for_writing(&codex)?;
+        let (_guard, mut hooks) = read_for_writing(&codex)?;
         let mut changed = false;
         for event in CODEX_SESSION_EVENTS {
             changed |= add_entry(&mut hooks, event, session_entry(home))?;
@@ -1226,7 +1243,7 @@ pub(crate) fn unpoint_codex(folder: &Path) -> Result<(), String> {
 pub(crate) fn remove_codex_hooks(home: &Path, folder: &Path, leave: &[&str]) -> Result<(), String> {
     let codex = codex_hooks_path(folder);
     if codex.exists() && !leave.contains(&CODEX_HOOKS) {
-        let mut hooks = read_for_writing(&codex)?;
+        let (_guard, mut hooks) = read_for_writing(&codex)?;
         for event in CODEX_SESSION_EVENTS {
             remove_entries(&mut hooks, event, home);
         }

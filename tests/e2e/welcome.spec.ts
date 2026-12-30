@@ -80,7 +80,7 @@ test.describe("the welcome", () => {
     await holding(page, machine("git"));
     await installFakeCore(page);
     await page.goto("/welcome?again");
-    await expect(page.getByRole("heading", { name: "Chord needs an agent" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Chord needs a coding agent" })).toBeVisible();
     await expect(page.getByText("Install Claude Code, Codex or Antigravity CLI, then check again.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Continue" })).toHaveCount(0);
     await expect(page.locator('[data-check="codex"]')).toContainText("install codex");
@@ -173,7 +173,7 @@ test.describe("the account's ask in the welcome", () => {
     await holding(page, machine("git"));
     await installFakeCore(page);
     await page.goto("/welcome?again&ask");
-    await expect(page.getByRole("heading", { name: "Chord needs an agent" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Chord needs a coding agent" })).toBeVisible();
     await expect(page.getByText("Install Claude Code, Codex or Antigravity CLI, then check again.")).toBeVisible();
     await expect(ask(page)).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Not now" })).toHaveCount(0);

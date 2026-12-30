@@ -229,7 +229,7 @@ test("leaves an unread session unread when its project is clicked", async ({ pag
   await expect(page.locator(`${ROW} .dot.unread`)).toHaveCount(1);
 });
 
-test("news updates a collapsed project and a notification click opens it", async ({ page }) => {
+test("news updates a collapsed project and a notification click marks it", async ({ page }) => {
   await two(page, [PROJECT, OTHER]);
   await page.locator(`[data-row="project:${OTHER}"]`).click();
   const project = page.locator(`[data-row="project:${PROJECT}"]`);
@@ -249,6 +249,9 @@ test("news updates a collapsed project and a notification click opens it", async
   const id = (await notice())!;
   await focus(page, true);
   await page.evaluate(id => (window as unknown as { __noticeClicked: (id: string) => void }).__noticeClicked(id), id);
-  await expect(row(page, "session 2")).toBeVisible();
+  await expect(project).toHaveClass(/\bmarked\b/);
+  await expect(project.getByTestId("project-fold")).toHaveAttribute("aria-expanded", "false");
+  await project.getByTestId("project-fold").click();
   await expect(row(page, "session 2").locator("..")).toHaveClass(/\bon\b/);
+  await expect(project).not.toHaveClass(/\bmarked\b/);
 });

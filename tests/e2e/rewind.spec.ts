@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PROJECT, installFakeCore, startNew } from "./fake";
+import { PROJECT, installFakeCore, startNew, openEarlier } from "./fake";
 
 // Going back to an earlier message, and Up on a waiting one, in an
 // integrated session on the fake core. The handle of the first session the
@@ -441,6 +441,7 @@ test.describe("going back to an earlier message", () => {
     );
     await page.goto("/");
     await agent(page, `f.transcript("${PAST}", ${JSON.stringify(before)});`);
+    await openEarlier(page);
     await page.getByTestId("past-session").click();
     await expect(page.getByTestId("run-began")).toHaveText(/^Went on from its notes here/);
 

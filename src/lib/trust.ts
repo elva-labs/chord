@@ -1,4 +1,16 @@
-import type { IntegratedTrustStatus } from "$lib/core";
+import { core, type IntegratedTrustOptions, type IntegratedTrustStatus } from "$lib/core";
+
+/** Only hosts without the status method can ask about the working folder
+    without first naming the target. */
+export async function trustStatus(options: IntegratedTrustOptions) {
+  try {
+    return await core().integratedTrustStatus(options);
+  } catch (error) {
+    const why = String(error).replace(/^Error:\s*/, "");
+    if (why.startsWith("no such method")) return undefined;
+    throw error;
+  }
+}
 
 /** The host names the record separately from the session's resolved path.
     Hosts predating worktree scope may still supply a target. */

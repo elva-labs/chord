@@ -16,15 +16,17 @@
 
   /**
    * A phone that asks to join, on the Chord account page and under the
-   * account's machines on Your machines: who it says it is, and the six digits it shows too, with Not me and Add. Add
+   * account's machines on Your machines, where without `icon` it stands in a row that has one: who it says it is, and the six digits it shows too, with Not me and Add. Add
    * asks the operating system who is there, or here for the computer's
    * password where the system cannot. How it went stays in its place until
    * it is put away. Once a phone is added while this machine is closed to
    * the others, the question whether to open it comes with it, since a
-   * phone opens nothing here otherwise.
+   * phone opens nothing here otherwise. Add waits a moment on a phone that
+   * starts to ask while the page is open, so a press meant for what stood
+   * there before does not add it.
    */
 
-  let { now }: { now: number } = $props();
+  let { now, icon = true }: { now: number; icon?: boolean } = $props();
 
   let phone = $derived(chordAccount.overview.phone ?? null);
   let asks = $derived(phone?.status === "request" ? phone : null);
@@ -57,7 +59,7 @@
 {#if asks !== null}
   <div class="s-row" data-testid="phone-request">
     <span class="who" role="status">
-      <span class="ic accent"><AccountGlyph name="phone" size={14} /></span>
+      {#if icon}<span class="ic accent"><AccountGlyph name="phone" size={14} /></span>{/if}
       <span class="s-name"
         ><span>A phone wants to join your account</span><small data-testid="phone-request-line"
           >{phoneLine(asks, now)}</small
@@ -65,13 +67,19 @@
       >
     </span>
   </div>
-  <div class="s-inset">
+  <div class="s-inset question">
     <p>Add it if the phone shows the same digits. Add signs the phone's key, which lets it into your account.</p>
     <div class="s-line">
       <span class="digits" data-testid="phone-digits">{asks.digits}</span>
       <span class="grow"></span>
-      <button class="s-btn" onclick={() => void phoneNotMe()} disabled={busy} data-testid="phone-not-me">Not me</button>
-      <button class="s-btn pri" onclick={() => void addPhone()} disabled={busy} data-testid="phone-add">Add</button>
+      <button class="s-btn" onclick={() => void phoneNotMe()} aria-disabled={busy} data-testid="phone-not-me">Not me</button>
+      <button
+        class="s-btn pri"
+        onclick={() => void addPhone()}
+        disabled={chordAccount.phoneJustAsked}
+        aria-disabled={busy}
+        data-testid="phone-add">Add</button
+      >
     </div>
   </div>
   {#if ask !== null}
@@ -80,7 +88,9 @@
 {:else if phone !== null && told !== null}
   <div class="s-row" data-testid="phone-said" data-status={phone.status}>
     <span class="who" role="status">
-      <span class="ic {told.icon}"><AccountGlyph name={told.icon === "warn" ? "caution" : told.icon} size={14} /></span>
+      {#if icon}<span class="ic {told.icon}"
+          ><AccountGlyph name={told.icon === "warn" ? "caution" : told.icon} size={14} /></span
+        >{/if}
       <span class="s-name"><span>{told.title}</span><small>{told.body}</small></span>
     </span>
     {#if !offerOpen}
@@ -89,7 +99,7 @@
           <button
             class={["s-btn", { pri: button === "makeNewKey" }]}
             onclick={() => press(button)}
-            disabled={busy}
+            aria-disabled={busy}
             data-testid="phone-said-button"
             data-button={button}>{BUTTONS[button]}</button
           >
@@ -136,6 +146,10 @@
   .ic.warn,
   .ic.info {
     color: var(--dormant);
+  }
+
+  .question {
+    border-top: 1px solid var(--divider, var(--rule));
   }
 
   .digits {

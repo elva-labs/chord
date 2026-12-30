@@ -1,24 +1,24 @@
 <script lang="ts">
-  import { tick } from "svelte";
-  import { core } from "$lib/core";
+  import { onDestroy } from "svelte";
+  import { fromAction } from "svelte/attachments";
+  import { androidAddress, RELEASES } from "$lib/androidFile";
   import { chordAccount, hidePhone, leftWords, startPhone } from "$lib/chordAccount.svelte";
-  import AccountGlyph from "./AccountGlyph.svelte";
+  import { core, type QrCode } from "$lib/core";
+  import { reveal } from "$lib/keptFocus";
+  import { machines } from "$lib/machines.svelte";
 
   /**
-   * Adding a phone, after the account's machines: a row that shows a code
-   * for the phone to scan or type, what to do on the phone beside it, and
-   * the time the code has left. Hide ends the code. One that ran out says
-   * so and makes way for a new one, and an account service that takes no
-   * phones is said as such. Once a phone used the code its request
-   * stands above, and the row goes until that is settled.
+   * How a phone is added, in its row on Your machines: a picture for its
+   * camera that fetches the app, and once a code is shown the code in its
+   * place, with the time it has left. One picture stands there at a time,
+   * so the phone never scans the wrong one. A code that ran out makes way
+   * for a new one, and is put away with the row.
    */
 
   let phone = $derived(chordAccount.overview.phone ?? null);
   let open = $derived(phone?.status === "open" ? phone : null);
   let expired = $derived(phone?.status === "expired");
   let unsupported = $derived(phone?.status === "unsupported");
-  let asked = $derived(phone?.status === "request" || phone?.status === "adding");
-  let busy = $derived(chordAccount.phoneBusy !== null);
 
   let now = $state(Date.now());
   $effect(() => {
@@ -28,105 +28,121 @@
     return () => clearInterval(timer);
   });
 
-  let shown = $state<HTMLElement>();
+  /** This app's own version of the file, or null where there is none and
+      the picture opens the list of releases. */
+  let file = $derived(androidAddress(machines.app, import.meta.env.DEV));
+  let address = $derived(file ?? RELEASES);
+  /** The picture of the address: undefined until it is drawn, and null
+      where it cannot be. */
+  let drawn = $state<QrCode | null>();
+  $effect(() => {
+    const of = address;
+    drawn = undefined;
+    core()
+      .qrCode(of)
+      .catch(() => null)
+      .then((qr) => {
+        if (of === address) drawn = qr;
+      });
+  });
 
-  /** Shows a code and brings it into view, since it opens below the row. */
-  async function show() {
-    await startPhone();
-    await tick();
-    shown?.scrollIntoView?.({ block: "nearest" });
-  }
-
-  const downloadUrl = "https://github.com/elva-labs/chord/releases";
-
-  function openDownload(event: MouseEvent) {
+  function openAddress(event: MouseEvent) {
     event.preventDefault();
-    void core().openUrl(downloadUrl).catch(() => {});
+    void core().openUrl(address).catch(() => {});
   }
 
-  /** The light edge a scanner needs around the code, in its modules. */
+  function press() {
+    void (open !== null ? hidePhone() : startPhone());
+  }
+
+  // While the row is taken down, state still reads as it was before: a
+  // phone that asks in its place must not be put away for the old code.
+  onDestroy(() => {
+    queueMicrotask(() => {
+      if (chordAccount.overview.phone?.status === "expired") void hidePhone();
+    });
+  });
+
+  /** The light edge a scanner needs around a code, in its modules. */
   const QUIET = 4;
 </script>
 
-{#if !asked}
-  <div class="s-row" data-testid="phone-row" data-status={phone?.status ?? null}>
-    <span class="who">
-      <span class={["ic", { on: open !== null }]}><AccountGlyph name="phone" size={14} /></span>
-      <span class="s-name"
-        ><span>Add a phone</span><small data-testid="phone-row-line"
-          >{#if open !== null}Scan this with Chord on the phone, or type the code under it. It works once, for 5 minutes.{:else if expired}The
-            code ran out before a phone used it.{:else if unsupported}Phones cannot be added yet. Your account's service
-            does not take them.{:else}Shows a code to scan with Chord on the phone. No sign-in is needed there.{/if}</small
-        ></span
-      >
-    </span>
-    <div class="s-ctl">
-      {#if expired}
-        <button class="s-btn" onclick={() => void hidePhone()} disabled={busy} data-testid="phone-expired-hide">Hide</button>
-      {/if}
-      <button
-        class="s-btn"
-        onclick={() => void (open !== null ? hidePhone() : show())}
-        disabled={busy}
-        data-testid={open !== null ? "phone-hide" : "phone-start"}
-        >{open !== null ? "Hide" : expired ? "New code" : unsupported ? "Try again" : "Show code"}</button
-      >
-    </div>
-  </div>
+{#snippet picture(qr: QrCode, label: string, testid: string)}
+  <svg
+    class="qr"
+    viewBox="{-QUIET} {-QUIET} {qr.size + 2 * QUIET} {qr.size + 2 * QUIET}"
+    role="img"
+    aria-label={label}
+    data-testid={testid}><path d={qr.path} /></svg
+  >
+{/snippet}
+
+<div class="two">
   {#if open !== null}
-    <div class="pair" bind:this={shown} data-testid="phone-code">
-      <div class="code">
-        {#if open.qr !== null}
-          <svg
-            class="qr"
-            viewBox="{-QUIET} {-QUIET} {open.qr.size + 2 * QUIET} {open.qr.size + 2 * QUIET}"
-            role="img"
-            aria-label="QR code for adding a phone"
-            data-testid="phone-qr"><path d={open.qr.path} /></svg
-          >
-        {/if}
-        <span class="short" data-testid="phone-short">{open.code}</span>
-        <span class="left" data-testid="phone-left">{leftWords(open.expires, now)} left</span>
-      </div>
-      <ol>
-        <li><b>Install Chord</b> for Android: <a href={downloadUrl} onclick={openDownload} data-testid="phone-download">github.com/elva-labs/chord/releases</a>.</li>
-        <li><b>Scan this code</b>, or type the one under it.</li>
-        <li>
-          <b>Check the six digits</b> the phone shows, and add it here. This machine signs the phone's key.
-        </li>
-      </ol>
+    <div class="code" {@attach fromAction(reveal)} data-testid="phone-code">
+      {#if open.qr !== null}{@render picture(open.qr, "QR code for adding a phone", "phone-qr")}{/if}
+      <span class="short" data-testid="phone-short">{open.code}</span>
+      <span class="left" data-testid="phone-left">{leftWords(open.expires, now)} left</span>
+    </div>
+  {:else}
+    <div class="code" data-testid="phone-app">
+      {#if drawn === undefined}
+        <span class="qr"></span>
+      {:else if drawn !== null}
+        {@render picture(drawn, `QR code for ${address}`, "phone-app-qr")}
+      {/if}
+      {#if drawn === null}
+        <a href={address} onclick={openAddress} data-testid="phone-download"
+          >{file === null ? "Chord's releases" : "The app's file"}</a
+        >
+      {:else}
+        <span class="left caption" data-testid="phone-app-caption"
+          >{file === null ? "Opens the releases" : "Downloads the app"}</span
+        >
+      {/if}
     </div>
   {/if}
-  {#if chordAccount.phoneError !== null && (chordAccount.phoneErrorOf === "start" || open !== null || expired)}
-    <p class="bad" role="alert" data-testid="phone-error">{chordAccount.phoneError}</p>
-  {/if}
-{/if}
+  <ol>
+    <li data-testid="phone-step-install">
+      <b>Install Chord on the phone.</b>
+      {#if open === null}
+        {#if drawn === null}
+          Open the address beside this there{file === null
+            ? ", and take the newest file that ends in arm64.apk."
+            : ", and open the file."}
+        {:else if file === null}
+          Scan this with its camera, and take the newest file that ends in arm64.apk.
+        {:else}
+          Scan this with its camera, and open the file.
+        {/if}
+      {/if}
+      <small>Android 11 or later. There is no iPhone app to download yet.</small>
+    </li>
+    <li>
+      <b>Add it.</b>
+      <span role="status" data-testid="phone-step-code"
+        >{#if open !== null}Scan this in Chord on the phone, or type the code under it. It works once.{:else if expired}The
+          code ran out before a phone used it. A new one lasts 5 minutes.{:else if unsupported}Phones cannot be added yet.
+          Your account's service does not take them.{:else}Show a code for Chord on the phone to scan. It lasts 5 minutes.{/if}</span
+      >
+      <br />
+      <button class="s-btn" onclick={press} data-testid={open !== null ? "phone-hide" : "phone-start"}
+        >{open !== null ? "Hide code" : expired ? "New code" : unsupported ? "Try again" : "Show code"}</button
+      >
+      {#if chordAccount.phoneError !== null && (chordAccount.phoneErrorOf === "start" || open !== null || expired)}
+        <span class="bad" role="alert" data-testid="phone-error">{chordAccount.phoneError}</span>
+      {/if}
+    </li>
+    <li><b>Compare six digits.</b> Chord asks in this row. The phone needs no sign-in.</li>
+  </ol>
+</div>
 
 <style>
-  .who {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    min-width: 0;
-  }
-
-  .ic {
-    display: inline-flex;
-    flex: none;
-    color: var(--ink-3);
-  }
-
-  .ic.on {
-    color: var(--accent);
-  }
-
-  .pair {
+  .two {
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
-    gap: 16px 22px;
-    padding: 16px;
-    border-top: 1px solid var(--divider, var(--rule));
+    align-items: flex-start;
+    gap: 16px 24px;
   }
 
   .code {
@@ -134,6 +150,7 @@
     display: flex;
     flex-direction: column;
     align-items: center;
+    width: 168px;
   }
 
   /* Dark on white whatever the theme, as a scanner needs it. */
@@ -164,37 +181,13 @@
     color: var(--ink-3);
   }
 
-  ol {
-    flex: 1 1 240px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    margin: 0;
-    padding-left: 18px;
-    font-size: 12.5px;
-    line-height: 1.5;
-    color: var(--ink-2);
-  }
-
-  ol a {
-    color: var(--ink-3);
-    text-decoration: underline;
-    text-underline-offset: 2px;
-    user-select: text;
-  }
-
-  ol a:hover {
-    color: var(--ink-2);
-  }
-
-  ol b {
-    font-weight: 500;
-    color: var(--ink);
+  .caption {
+    margin-top: 8px;
   }
 
   .bad {
-    margin: 0;
-    padding: 0 14px 10px;
+    display: block;
+    margin-top: 6px;
     font-size: 12px;
     line-height: 1.45;
     color: var(--del);
