@@ -73,6 +73,12 @@ const snapshots = vi.hoisted(() => ({
     ended for an update. */
 const app = vi.hoisted(() => ({ version: "0.9.4", run: "run-1", updateRun: null as string | null }));
 
+/** What the core answers when asked which conversation a session has now. */
+const settling = vi.hoisted(() => ({
+  asked: [] as { session: string; byHand: boolean }[],
+  answer: (): Promise<unknown> => Promise.reject(new Error("no such method: settle_row")),
+}));
+
 const installed = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn() }));
 const spawned: SpawnOptions[] = [];
 /** The ptys on other machines taken up again, and the ones a machine no
@@ -110,6 +116,10 @@ vi.mock("$lib/core", async (actual) => ({
       return takenUp.ended.get(id) ?? null;
     },
     setWindowTitle: async () => {},
+    settleRow: (_agent: string, _project: string, session: string, byHand: boolean) => {
+      settling.asked.push({ session, byHand });
+      return settling.answer();
+    },
     integratedSnapshot: () => snapshots.answer(),
     projectInfo: async (path: string) => {
       if (path.startsWith("chord://")) {
@@ -1429,6 +1439,95 @@ describe("a record from before the app ended without warning", () => {
     await Promise.resolve();
     expect(ids()).toEqual(["b"]);
     expect(everyPast(A)).toEqual([]);
+  });
+
+  describe("as its row starts", () => {
+    const stored = (last: number) => ({ agent: "claude-code", account: null, last, began: null });
+    const wokenRow = () => {
+      const row = forProject(A)[0];
+      wake(row.key);
+      return row;
+    };
+    const start = (key: string) => launch(key, 80, 24, () => {});
+
+    beforeEach(() => {
+      settling.asked.length = 0;
+      spawned.length = 0;
+      settling.answer = () => Promise.reject(new Error("no such method: settle_row"));
+    });
+
+    it("starts at once, with nothing asked, where the links are whole", async () => {
+      await store(["a", "b"], { b: after("a") });
+      onRecord([entry("b", { ran: true })], null);
+      stop = reopen();
+      expect(await start(wokenRow().key)).toBe(true);
+      expect(settling.asked).toEqual([]);
+      expect(spawned.map((one) => one.session)).toEqual(["b"]);
+    });
+
+    it("waits for the core to say which conversation it has, and starts that one", async () => {
+      await store(["a", "b", "c"], { b: after("a"), c: after("a") });
+      onRecord([entry("b", { ran: true })], null);
+      let say = (_answer: unknown) => {};
+      settling.answer = () => new Promise((resolve) => (say = resolve));
+      stop = reopen();
+      const row = wokenRow();
+      const starting = start(row.key);
+      await vi.waitFor(() => expect(settling.asked).toEqual([{ session: "b", byHand: false }]));
+      expect(spawned).toEqual([]);
+      expect(row.status).toBe("starting");
+      say({ current: "c", conversations: { a: stored(1), b: stored(2), c: stored(3) } });
+      expect(await starting).toBe(true);
+      expect(spawned.map((one) => one.session)).toEqual(["c"]);
+      expect(row.id).toBe("c");
+    });
+
+    it("stays at rest, and starts nothing, where the core does not answer in time or cannot say", async () => {
+      vi.useFakeTimers();
+      try {
+        await store(["a", "b"], {});
+        onRecord([entry("a", { ran: true })], null);
+        settling.answer = () => new Promise(() => {});
+        stop = reopen();
+        const row = wokenRow();
+        const starting = start(row.key);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await starting).toBe(false);
+        expect(row).toMatchObject({ status: "dormant", id: "a" });
+        expect(statusMessage(row)).toContain("could not tell which of its conversations");
+        settling.answer = () => Promise.reject(new Error("the conversation b could not be read"));
+        expect(await start(wokenRow().key)).toBe(false);
+        expect(row.status).toBe("dormant");
+        expect(spawned).toEqual([]);
+        settling.answer = async () => ({ current: "a", conversations: { a: stored(2), b: stored(1) } });
+        expect(await start(wokenRow().key)).toBe(true);
+        expect(spawned.map((one) => one.session)).toEqual(["a"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("stays at rest where another row has the conversation the session is on", async () => {
+      await store(["a", "b"], {});
+      onRecord([entry("a", { ran: true }), entry("b", { ran: true })], null);
+      settling.answer = async () => ({ current: "b", conversations: { a: stored(1), b: stored(2) } });
+      stop = reopen();
+      const row = wokenRow();
+      expect(row.id).toBe("a");
+      expect(await start(row.key)).toBe(false);
+      expect(statusMessage(row)).toContain("went on in another row");
+      expect(spawned).toEqual([]);
+    });
+  });
+
+  it("brings a row opened by hand back on the conversation it went on to itself", async () => {
+    await store(["a", "b", "c"], { b: after("a"), c: after("a") }, { a: "one", c: "one" });
+    onRecord([entry("a", { detached: true, active: 5000 })], "a");
+    stop = reopen();
+    history({ a: 5, b: 6, c: 7 });
+    flushSync();
+    await vi.waitFor(() => expect(ids()).toEqual(["c"]));
+    expect(everyPast(A).map((one) => one.id)).toEqual(["b"]);
   });
 
   it("leaves a row the user opened by hand where it is", async () => {

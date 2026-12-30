@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls: string[] = [];
 const handles: Record<string, string> = {};
-type Row = { key: string; id: string | null; token: string; project: string; status: string; unread: boolean; ptyId: string | null };
+type Row = { key: string; id: string | null; token: string; project: string; status: string; unread: boolean; ptyId: string | null; detached?: boolean };
 const rows: Row[] = [];
 const shells: { key: string; ptyId: string | null; project: string; session: string | null }[] = [];
 const open = new SvelteSet<string>();
@@ -187,6 +187,41 @@ describe("another computer's starts", () => {
     expect(adopt(started({ id: "chord://box#int-9" }))).toBe("relinked");
     expect(calls.at(-1)).toBe("follow k0 chord://box#int-9");
     expect(rows).toHaveLength(1);
+  });
+
+  describe("with a row opened by hand before the session's own", () => {
+    const two = () => {
+      const row = (key: string, id: string, more = {}): Row => ({ key, id, token: "tok-1", project: PROJECT, status: "dormant", unread: false, ptyId: null, ...more });
+      rows.push(row("hand", "conv-0", { detached: true }), row("own", "conv-1"));
+    };
+
+    it("go to the row whose conversation the start names", () => {
+      two();
+      expect(adopt(started())).toBe("adopted");
+      expect(adopt(started({ id: "chord://box#int-5", sessionId: "conv-0" }))).toBe("adopted");
+      expect(calls).toEqual(["reattach own chord://box#int-4", "reattach hand chord://box#int-5"]);
+    });
+
+    it("go by what the start was asked for before the agent names its conversation", () => {
+      two();
+      adopt(started({ sessionId: null }, { id: "conv-0" }));
+      expect(calls).toEqual(["reattach hand chord://box#int-4"]);
+    });
+
+    it("go to the session's own row where none is named, or no row has it", () => {
+      two();
+      adopt(started({ sessionId: null }));
+      expect(calls).toEqual(["reattach own chord://box#int-4"]);
+      adopt(started({ id: "chord://box#int-6", sessionId: "conv-9" }));
+      expect(calls.at(-1)).toBe("follow own chord://box#int-6");
+    });
+
+    it("stay with the row that has the run", () => {
+      two();
+      handles.hand = "chord://box#int-4";
+      expect(adopt(started({ sessionId: null }))).toBeNull();
+      expect(calls).toEqual([]);
+    });
   });
 
   it("include shells, beside the session they were opened by", () => {
