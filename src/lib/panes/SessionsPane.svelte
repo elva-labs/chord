@@ -6009,6 +6009,32 @@
     color: var(--ink);
   }
 
+  /* Folded, the column has room for the dot alone: it stands in the
+     chevron's place, under the dots of the sessions above it. It shows in
+     the narrowest column too, where the rest of the line does not. */
+  .nav.folded .fold.tail:has(> .fold-calls) {
+    position: relative;
+    grid-template-columns: calc(var(--dot) + 10px) minmax(0, 1fr);
+  }
+
+  .nav.folded .fold:has(> .fold-calls) .chev,
+  .nav.folded .fold-calls > :not(.dot) {
+    display: none;
+  }
+
+  .nav.folded .fold-calls {
+    position: absolute;
+    left: calc(var(--row-inset) + var(--row-pad-x));
+    top: 0;
+    bottom: 0;
+    margin: 0;
+    visibility: visible;
+  }
+
+  .nav.folded .fold:has(> .fold-calls) .fold-text {
+    grid-column: 2;
+  }
+
   .fold:hover {
     color: var(--ink-2);
   }

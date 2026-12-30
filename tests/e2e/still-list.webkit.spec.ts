@@ -1,5 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
-import { NO_WORKFLOW, PROJECT, installFakeCore } from "./fake";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { NO_WORKFLOW, PROJECT, asLinux, installFakeCore } from "./fake";
 
 /**
  * Looking moves nothing in the sessions list: opening a session, a past one
@@ -232,6 +232,40 @@ test("a closed Earlier says a session behind it asks, which comes out once point
   await expect(fold).toHaveText("Earlier · 1");
   await expect(page.getByTestId("earlier-calls")).toHaveCount(0);
 });
+
+for (const column of [{ on: "macOS", width: 86 }, { on: "Linux", width: 50 }]) {
+  test(`the ${column.width} px column rings in the chevron's place while a session behind a closed Earlier asks`, async ({ page }) => {
+    if (column.on === "Linux") await asLinux(page);
+    else await page.addInitScript(() => Object.defineProperty(Navigator.prototype, "platform", { get: () => "MacIntel" }));
+    await open(page);
+    await openedBehind(page);
+    const fold = section(page, TIDE).getByTestId("earlier-fold");
+    await fold.click();
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await page.keyboard.press(column.on === "Linux" ? "Control+b" : "Meta+b");
+    await expect.poll(async () => Math.round((await pane(page).boundingBox())!.width)).toBe(column.width);
+    // Moved there by hand: hover() would scroll the column sideways.
+    const name = (await head(page, TIDE).boundingBox())!;
+    await page.mouse.move(20, name.y + name.height / 2);
+    await event(page, "tide-4", "permission");
+
+    const ring = fold.locator(".dot.permission");
+    await expect(ring).toBeVisible();
+    await expect(row(page, "Drop the old")).toHaveCount(0);
+    await expect(fold.locator(".chev")).toBeHidden();
+    const middle = async (dot: Locator) => {
+      const box = (await dot.boundingBox())!;
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    };
+    const at = await middle(ring);
+    const above = await middle(section(page, TIDE).locator("[data-row^='session:'] .dot").last());
+    expect(Math.abs(at.x - above.x)).toBeLessThan(0.6);
+    // On its own line, clear of the column's edge.
+    const line = (await fold.boundingBox())!;
+    expect(Math.abs(at.y - (line.y + line.height / 2))).toBeLessThan(1);
+    expect(at.x + 8 - (await pane(page).boundingBox())!.x).toBeLessThan(column.width - 10);
+  });
+}
 
 test("among many quiet rows, opening one or working in one brings no other out", async ({ page }) => {
   await open(page, 6, 4);
