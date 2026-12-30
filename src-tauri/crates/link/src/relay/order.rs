@@ -42,7 +42,23 @@ impl<T> Reorder<T> {
     /// Takes the frame of `counter` and returns the frames now due, in
     /// order: none when it is early or one already seen.
     pub fn receive(&mut self, counter: u64, frame: T, now: Instant) -> Result<Vec<T>, Gap> {
-        if counter < self.next || self.held.contains_key(&counter) {
+        let held = self.held.len();
+        let due = self.receive_pending(counter, frame, now)?;
+        if self.held.len() > held {
+            self.check(now)?;
+        }
+        Ok(due)
+    }
+
+    /// During an inbox drain, only the space limit applies. The owner
+    /// checks the age of any remaining gap after processing queued input.
+    pub(super) fn receive_pending(
+        &mut self,
+        counter: u64,
+        frame: T,
+        now: Instant,
+    ) -> Result<Vec<T>, Gap> {
+        if self.seen(counter) {
             return Ok(Vec::new());
         }
         if counter > self.next {
@@ -50,7 +66,6 @@ impl<T> Reorder<T> {
                 return Err(Gap);
             }
             self.held.insert(counter, (now, frame));
-            self.check(now)?;
             return Ok(Vec::new());
         }
         let mut due = vec![frame];
@@ -77,6 +92,10 @@ impl<T> Reorder<T> {
         let oldest = self.held.values().map(|(at, _)| *at).min()?;
         let progress = self.advanced.unwrap_or(oldest).max(oldest);
         Some((progress + HOLD_TIME).min(oldest + 2 * HOLD_TIME))
+    }
+
+    pub(super) fn seen(&self, counter: u64) -> bool {
+        counter < self.next || self.held.contains_key(&counter)
     }
 
     /// The counter of the next frame to deliver.

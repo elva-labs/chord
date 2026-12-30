@@ -3,6 +3,8 @@
 //! Controls are sealed data frames outside the ordered stream. A lost
 //! acknowledgement cannot make another hole in that stream.
 
+pub mod paths;
+
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -31,8 +33,8 @@ pub(super) struct Repair {
     host: Option<bool>,
     sent: u64,
     received: u64,
-    // The highest data counter published, and the ciphertext still available.
-    published: u64,
+    // The highest data counter submitted, and the ciphertext still available.
+    highest: u64,
     confirmed: u64,
     replaying: bool,
     unanswered: Option<Instant>,
@@ -84,7 +86,7 @@ impl Repair {
 
     pub fn progress(&mut self, now: Instant) {
         self.replaying = false;
-        self.unanswered = (self.confirmed < self.published).then_some(now + SILENCE);
+        self.unanswered = (self.confirmed < self.highest).then_some(now + SILENCE);
         self.sibling_limit = self.unanswered.map(|_| now + Duration::from_secs(60));
         self.units = 0;
     }
@@ -99,8 +101,7 @@ impl Repair {
         if self.unanswered.is_some() {
             self.progress(now);
             self.replaying = true;
-            self.check = Some(now + CHECK_AFTER);
-            self.checks = 0;
+            self.restart_checks(now);
         }
     }
 
@@ -109,32 +110,44 @@ impl Repair {
     }
 
     pub fn published(&mut self, counter: u64, frame: &[u8], now: Instant) {
+        self.submitted(counter, frame, now);
+        self.charge(frame);
+    }
+
+    fn charge(&mut self, frame: &[u8]) {
+        if self.unanswered.is_some() {
+            self.units += frame.len().div_ceil(UNIT_BYTES);
+        }
+    }
+
+    fn restart_checks(&mut self, now: Instant) {
+        self.check = Some(now + CHECK_AFTER);
+        self.checks = 0;
+    }
+
+    fn submitted(&mut self, counter: u64, frame: &[u8], now: Instant) {
         if !self.enabled() {
             return;
         }
         // The last outstanding frame can wait for pacing after takeover.
-        if self.replaying && counter == self.published {
+        if self.replaying && counter == self.highest {
             self.unanswered = Some(now + SILENCE);
             self.sibling_limit = Some(now + Duration::from_secs(60));
             self.replaying = false;
         }
-        if counter > self.published && counter < SESSION_FRAMES {
+        if counter > self.highest && counter < SESSION_FRAMES {
             self.replaying = false;
             self.unanswered.get_or_insert(now + SILENCE);
             self.sibling_limit
                 .get_or_insert(now + Duration::from_secs(60));
         }
-        if self.unanswered.is_some() {
-            self.units += frame.len().div_ceil(UNIT_BYTES);
-        }
-        if counter <= self.published || counter >= SESSION_FRAMES {
+        if counter <= self.highest || counter >= SESSION_FRAMES {
             return;
         }
-        self.published = counter;
+        self.highest = counter;
         self.retained.push_back((counter, frame.to_vec()));
         self.bytes += frame.len();
-        self.check = Some(now + CHECK_AFTER);
-        self.checks = 0;
+        self.restart_checks(now);
         while self.retained.len() > HOLD_FRAMES || self.bytes > BEHIND_BYTES {
             self.pop();
         }
@@ -173,7 +186,7 @@ impl Repair {
         if number == 0 || number >= SESSION_FRAMES {
             return None;
         }
-        if body[0] != CHECK && (!matches!(body[0], ACK | REQUEST) || number > self.published) {
+        if body[0] != CHECK && (!matches!(body[0], ACK | REQUEST) || number > self.highest) {
             return None;
         }
         self.received = counter;
@@ -183,7 +196,7 @@ impl Repair {
                 self.data(number, true, now);
                 None
             }
-            kind @ (ACK | REQUEST) if number <= self.published => {
+            kind @ (ACK | REQUEST) if number <= self.highest => {
                 let through = if kind == ACK { number } else { number - 1 };
                 if through > self.confirmed {
                     self.confirmed = through;
@@ -211,27 +224,43 @@ impl Repair {
     }
 
     pub fn poll(&mut self, next: u64, now: Instant) -> Option<(u64, [u8; 9])> {
-        let (kind, number) = if self.reply.is_some_and(|at| now >= at) {
+        let (kind, number) = self
+            .reply_due(next, now, false)
+            .or_else(|| self.check_due(now))?;
+        Some(self.control(kind, number))
+    }
+
+    fn reply_due(&mut self, next: u64, now: Instant, repeat: bool) -> Option<(u8, u64)> {
+        if self.reply.is_some_and(|at| now >= at) {
             self.reply = None;
             if next <= self.expected {
                 self.attempts = self.attempts.saturating_add(1);
-                self.reply = (self.attempts < 6).then_some(now + REPEAT);
-                (REQUEST, next)
+                self.reply = (repeat || self.attempts < 6).then_some(now + REPEAT);
+                Some((REQUEST, next))
             } else {
-                (ACK, next - 1)
+                Some((ACK, next - 1))
             }
-        } else if self.check.is_some_and(|at| now >= at) {
-            self.checks += 1;
-            self.check = (self.checks < 3).then_some(now + CHECK_AFTER);
-            (CHECK, self.published)
         } else {
-            return None;
-        };
+            None
+        }
+    }
+
+    fn check_due(&mut self, now: Instant) -> Option<(u8, u64)> {
+        if self.check.is_some_and(|at| now >= at) {
+            self.checks = self.checks.saturating_add(1);
+            self.check = (self.checks < 3).then_some(now + CHECK_AFTER);
+            Some((CHECK, self.highest))
+        } else {
+            None
+        }
+    }
+
+    fn control(&mut self, kind: u8, number: u64) -> (u64, [u8; 9]) {
         self.sent += 1;
         let mut body = [0; 9];
         body[0] = kind;
         body[1..].copy_from_slice(&number.to_be_bytes());
-        Some((CONTROL | self.sent, body))
+        (CONTROL | self.sent, body)
     }
 }
 
