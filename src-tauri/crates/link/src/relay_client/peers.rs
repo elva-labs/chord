@@ -310,25 +310,44 @@ fn read_list(
     mut log: RemovalLog,
     wanted: &mut HashMap<Id, RemovalHead>,
 ) -> Result<(Peers, bool, bool), Unready> {
-    let list = account.devices()?;
-    let (own, removed) = account.local_removals(me)?;
-    let mut last = None;
-    let holds_own = read_log_with_own(
-        |after| {
-            let page = account.removals(after)?;
-            // A refused suffix leaves a usable prefix in the log.
-            last = page
-                .next
-                .is_none()
-                .then_some(after as usize + page.removals.len());
-            Ok::<_, Unready>(page)
-        },
-        (&me.account, &me.device),
-        &me.aspks,
-        &mut log,
-        &list,
-        own,
-    )?;
+    let read = |log: &mut RemovalLog| {
+        let list = account.devices()?;
+        let (own, removed) = account.local_removals(me)?;
+        let mut last = None;
+        let holds_own = read_log_with_own(
+            |after| {
+                let page = account.removals(after)?;
+                // A refused suffix leaves a usable prefix in the log.
+                last = page
+                    .next
+                    .is_none()
+                    .then_some(after as usize + page.removals.len());
+                Ok::<_, Unready>(page)
+            },
+            (&me.account, &me.device),
+            &me.aspks,
+            log,
+            &list,
+            own,
+        )?;
+        Ok::<_, Unready>((list, removed, holds_own, last))
+    };
+    let mut result = read(&mut log)?;
+    // A list and its log can disagree across two requests. Give them one
+    // fresh read before ending every session. A failed retry cannot clear
+    // the evidence of a missing removal.
+    if !log.holds(&result.0.removals) {
+        let mut retry = log.clone();
+        match read(&mut retry) {
+            Ok(fresh) => {
+                result = fresh;
+                log = retry;
+            }
+            Err(Unready::SignedOut) => return Err(Unready::SignedOut),
+            Err(_) => {}
+        }
+    }
+    let (list, removed, holds_own, last) = result;
     let aspk = me
         .aspks
         .first()

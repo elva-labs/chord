@@ -143,7 +143,11 @@ pub enum Event<H: Hosts> {
     PollHostForTest(Duration),
     #[cfg(any(test, feature = "test-support"))]
     PollClientForTest(Duration),
-    Stop,
+    /// A forced stop discards session content and bounds the writer wait.
+    Stop {
+        deadline: Instant,
+        done: mpsc::Sender<()>,
+    },
     /// Stop, saying so once every machine attached was told.
     Quit(mpsc::Sender<()>),
     /// Let the account's other machines open this device, or stop.
@@ -216,6 +220,7 @@ pub(super) fn start<H: Hosts>(
                 sent: Sent::default(),
                 host,
                 quitting: None,
+                stop_deadline: None,
             }
             .run()
         })
@@ -473,6 +478,7 @@ struct Running<H: Hosts> {
     host: H,
     /// Who asked the client to quit, told once it has.
     quitting: Option<mpsc::Sender<()>>,
+    stop_deadline: Option<Instant>,
 }
 
 impl<H: Hosts> Running<H> {
@@ -807,7 +813,12 @@ impl<H: Hosts> Running<H> {
                         self.replaced.retain(|(of, _)| *of != seq);
                     }
                 },
-                Ok(Event::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ended::Stop,
+                Ok(Event::Stop { deadline, done }) => {
+                    self.stop_deadline = Some(deadline);
+                    self.quitting = Some(done);
+                    return Ended::Stop;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ended::Stop,
                 Ok(Event::Quit(done)) => {
                     self.quitting = Some(done);
                     return Ended::Stop;
@@ -1098,7 +1109,12 @@ impl<H: Hosts> Running<H> {
             }
             let left = due.min(until) - now;
             match self.receiver.recv_timeout(left) {
-                Ok(Event::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return true,
+                Ok(Event::Stop { deadline, done }) => {
+                    self.stop_deadline = Some(deadline);
+                    self.quitting = Some(done);
+                    return true;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return true,
                 Ok(Event::Quit(done)) => {
                     self.quitting = Some(done);
                     return true;
@@ -1916,7 +1932,8 @@ impl<H: Hosts> Running<H> {
         if let Err(error) = self.authority.apply_local(&mut peers) {
             self.force_end("this app signed out of your account");
             if let Some(up) = self.up.take() {
-                up.connection.leave_broker();
+                up.connection
+                    .disconnect_by(Instant::now() + Duration::from_secs(1));
             }
             self.replaced.clear();
             return Err(error);
@@ -1932,8 +1949,8 @@ impl<H: Hosts> Running<H> {
         self.sent.keep_devices(allowed);
         self.outbox.retain(|(to, frame)| {
             allowed(to)
-                || (self.sent.keep_on_removal(*to, frame)
-                    && (self.withheld || self.peers.allowed(to).is_err()))
+                || (self.sent.keep_close(*to, frame, withheld)
+                    && (withheld || self.withheld || self.peers.allowed(to).is_err()))
         });
         self.peers = peers;
         self.withheld = withheld;
@@ -2158,11 +2175,14 @@ impl<H: Hosts> Running<H> {
 
     fn quit(&mut self) {
         self.journal.record(Recorded::Stopped);
-        if self.quitting.is_none() {
+        if self.stop_deadline.is_some() || self.quitting.is_none() {
             self.force_end("this app's relay client stopped");
             self.host.let_go();
             if let Some(up) = self.up.take() {
-                up.connection.leave_broker();
+                up.connection.disconnect_by(
+                    self.stop_deadline
+                        .unwrap_or_else(|| Instant::now() + Duration::from_secs(1)),
+                );
             }
             return;
         }

@@ -43,6 +43,9 @@ const MACHINE: &str = "machine-under-test";
 /// The account as the host reads it: signed in as `host`, the relay on at
 /// the broker's port, and the devices and removals the test gives.
 struct FakeAccount {
+    access: Mutex<std::sync::Weak<chord_link::account_store::Access>>,
+    first_list: Mutex<Option<DeviceList>>,
+    local_error: Option<Unready>,
     device: Id,
     keys: DeviceKeys,
     /// The ASPKs the account had, the first first: the last is the one
@@ -60,6 +63,10 @@ struct FakeAccount {
 }
 
 impl HostAccount for FakeAccount {
+    fn watch_access(&self, access: &Arc<chord_link::account_store::Access>) {
+        *self.access.lock().unwrap() = Arc::downgrade(access);
+    }
+
     fn identity(&self) -> Result<Identity, Unready> {
         Ok(Identity {
             account: account(),
@@ -116,7 +123,12 @@ impl HostAccount for FakeAccount {
                 return Err(Unready::Failed("device list unavailable".into()));
             }
         }
-        Ok(self.devices.clone())
+        Ok(self
+            .first_list
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_else(|| self.devices.clone()))
     }
 
     fn removals(&self, after: u32) -> Result<RemovalPage, Unready> {
@@ -129,6 +141,13 @@ impl HostAccount for FakeAccount {
                 .collect(),
             next: None,
         })
+    }
+
+    fn local_removals(&self, _: &Identity) -> Result<(Option<RemovalStatement>, Vec<Id>), Unready> {
+        match &self.local_error {
+            Some(error) => Err(error.clone()),
+            None => Ok((None, vec![])),
+        }
     }
 
     fn removed_here(&self) -> Vec<Id> {
@@ -231,6 +250,9 @@ fn hosting_reading(
     let scratch = Scratch::new("relay-host-run");
     let (tells, mail) = mpsc::channel();
     let fake = FakeAccount {
+        access: Mutex::default(),
+        first_list: Mutex::default(),
+        local_error: None,
         device: host.id,
         keys: DeviceKeys::from_secrets(&host.keys.secrets()),
         aspks: Mutex::new(vec![ask.public()]),
@@ -429,6 +451,27 @@ fn stop(handle: Handle) {
         let _ = done.send(());
     });
     ended.recv_timeout(PATIENCE).expect("the runner ends");
+}
+
+#[test]
+fn a_local_sign_out_detaches_the_daemon_and_leaves_the_broker() {
+    use chord_link::account_store::{keychain::MemoryKeychain, AccountStore};
+    let (hosting, handle) = hosting(false);
+    let mut session = hosting.opened(id(7));
+    hosting.hello(&mut session);
+    let store = AccountStore::new(MemoryKeychain::default(), hosting._scratch.path());
+    store.enter(&account()).unwrap();
+    store.watch_access(&hosting.fake.access.lock().unwrap().upgrade().unwrap());
+    *hosting.fake.state.lock().unwrap() = RelayState::Off;
+    store.wipe().unwrap();
+    // A round trip through the runner, without requesting an account read.
+    handle.unknown_here();
+    assert_eq!(hosting.status.json()["attached"], json!([]));
+    until("signed-out broker connection closed", || {
+        !hosting._broker.connected_now(hosting.host.id)
+    });
+    stop(handle);
+    hosting.connection.disconnect();
 }
 
 #[test]
@@ -903,6 +946,9 @@ fn a_head_the_server_withholds_is_kept_for_a_restart_and_for_a_new_key() {
 /// A fake account that reads no relay, for reading peers alone.
 fn reading(host: &Machine, devices: DeviceList, removals: Vec<RemovalStatement>) -> FakeAccount {
     FakeAccount {
+        access: Mutex::default(),
+        first_list: Mutex::default(),
+        local_error: None,
         device: host.id,
         keys: DeviceKeys::from_secrets(&host.keys.secrets()),
         aspks: Mutex::new(vec![ask(1).public()]),
@@ -937,6 +983,96 @@ fn a_withheld_read_does_not_grant_authority() {
 }
 
 #[test]
+fn a_single_inconsistent_device_list_does_not_end_sessions() {
+    let key = ask(1);
+    let host = machine(1, &key);
+    let client = machine(2, &key);
+    let mut list = listed(&[&host, &client]);
+    let fake = reading(&host, list.clone(), vec![]);
+    let statement = removal(&client, &id(3));
+    list.removals = statement.head(statement_hash(&account(), &statement));
+    *fake.first_list.lock().unwrap() = Some(list);
+    let mut authority = chord_link::relay_client::Authority::default();
+    let me = fake.identity().unwrap();
+    let (_, withheld) = authority
+        .read(&fake, &me, Default::default(), &mut Default::default())
+        .unwrap();
+    assert!(!withheld);
+    assert_eq!(*fake.elapsed.lock().unwrap(), Duration::from_secs(2));
+    assert!(authority.last_verified(&me).is_some());
+}
+
+#[test]
+fn a_failed_local_read_cannot_grant_authority() {
+    let host = machine(1, &ask(1));
+    let mut fake = reading(&host, listed(&[&host]), vec![]);
+    fake.local_error = Some(Unready::Failed("keychain unavailable".into()));
+    let mut authority = chord_link::relay_client::Authority::default();
+    let me = fake.identity().unwrap();
+    let result = authority.read(&fake, &me, Default::default(), &mut Default::default());
+    assert_eq!(result.err(), fake.local_error);
+    assert_eq!(authority.last_verified(&me), None);
+}
+
+#[test]
+fn a_good_list_cannot_readmit_a_peer_removed_in_the_store() {
+    use chord_link::account_crypto::rotation::RemovedDevices;
+    use chord_link::account_store::{keychain::MemoryKeychain, AccountStore};
+    let key = ask(1);
+    let host = machine(1, &key);
+    let client = machine(2, &key);
+    let fake = reading(&host, listed(&[&host, &client]), vec![]);
+    let mut authority = chord_link::relay_client::Authority::default();
+    let me = fake.identity().unwrap();
+    authority.watch(&fake, &me, || {});
+    let scratch = Scratch::new("relay-local-access");
+    let store = AccountStore::new(MemoryKeychain::default(), scratch.path());
+    store.enter(&account()).unwrap();
+    store
+        .update(&account(), |record| {
+            record.set_device(host.id, host.keys.clone());
+            Ok(())
+        })
+        .unwrap();
+    store.watch_access(&fake.access.lock().unwrap().upgrade().unwrap());
+    store
+        .update(&account(), |record| {
+            let mut removed = RemovedDevices::default();
+            removed.insert(client.id);
+            record.remember_removed(&removed);
+            Ok(())
+        })
+        .unwrap();
+    let (peers, withheld) = authority
+        .read(&fake, &me, Default::default(), &mut Default::default())
+        .unwrap();
+    assert!(!withheld);
+    assert!(matches!(
+        peers.allowed(&client.id),
+        Err(CloseReason::Removed)
+    ));
+}
+
+#[test]
+fn a_removal_of_this_machine_withholds_every_session() {
+    let key = ask(1);
+    let host = machine(1, &key);
+    let client = machine(2, &key);
+    let fake = reading(
+        &host,
+        listed(&[&host, &client]),
+        vec![removal(&client, &host.id)],
+    );
+    let mut authority = chord_link::relay_client::Authority::default();
+    let me = fake.identity().unwrap();
+    let (_, withheld) = authority
+        .read(&fake, &me, Default::default(), &mut Default::default())
+        .unwrap();
+    assert!(withheld);
+    assert_eq!(authority.last_verified(&me), None);
+}
+
+#[test]
 fn the_device_lists_missing_removal_is_withheld() {
     use chord_link::relay_client::Authority;
     let key = ask(1);
@@ -953,6 +1089,7 @@ fn the_device_lists_missing_removal_is_withheld() {
         .read(&fake, &me, Default::default(), &mut wanted)
         .unwrap();
     assert!(withheld);
+    assert_eq!(*fake.elapsed.lock().unwrap(), Duration::from_secs(2));
     assert_eq!(authority.last_verified(&me), None);
     fake.removals.push(statement);
     let (_, withheld) = authority

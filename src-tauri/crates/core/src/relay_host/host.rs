@@ -293,8 +293,8 @@ impl Host {
         let allowed = |device: &Id| !withheld && self.peers.allowed(device).is_ok();
         self.outbox.retain(|(to, frame)| {
             if let Some(peer) = to.as_ref().filter(|peer| !allowed(peer)) {
-                return self.sent.keep_on_removal(*peer, frame)
-                    && (already_withheld || before.allowed(peer).is_err());
+                return self.sent.keep_close(*peer, frame, withheld)
+                    && (withheld || already_withheld || before.allowed(peer).is_err());
             }
             true
         });
@@ -335,12 +335,10 @@ impl Host {
         &mut self,
         authority: &chord_link::relay_client::Authority,
         now: Instant,
-    ) -> Vec<Out> {
+    ) -> Result<Vec<Out>, super::Unready> {
         let mut peers = self.peers.clone();
-        if authority.apply_local(&mut peers).is_err() {
-            return self.close_all(CloseReason::Removed, now);
-        }
-        self.set_peers(peers, self.withheld, now)
+        authority.apply_local(&mut peers)?;
+        Ok(self.set_peers(peers, self.withheld, now))
     }
 
     /// The removal log the peers were read with.
@@ -467,11 +465,7 @@ impl Host {
     /// this machine disconnects it. It may open a session again.
     pub fn close_device(&mut self, device: &Id, reason: CloseReason, now: Instant) -> Vec<Out> {
         self.outbox.retain(|(to, frame)| {
-            if to.as_ref() == Some(device) {
-                self.sent.discard_queued(*device, frame);
-                return false;
-            }
-            true
+            to.as_ref() != Some(device) || self.sent.keep_close(*device, frame, true)
         });
         self.sent.keep_devices(|to| to != device);
         self.notices.retain(|notice| notice.peer != *device);

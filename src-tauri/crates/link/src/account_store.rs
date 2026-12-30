@@ -652,11 +652,11 @@ impl AccountStore {
         {
             let held = self.lock()?;
             let chain = &**held.keychain;
+            self.shared.built.access.current(None);
             chain.set("phone-unwiped", b"1")?;
             if let Some(result) = chain.clear_service(&["phone-unwiped", "phone-cancelling"]) {
                 result?;
                 self.shared.built.clear();
-                self.shared.built.access.current(None);
                 chain.delete("phone-unwiped")?;
                 return Ok(());
             }

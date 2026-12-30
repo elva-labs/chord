@@ -41,8 +41,9 @@ impl Access {
         if state.ended || to.is_some_and(|id| state.removed.contains(&id)) {
             return None;
         }
+        let result = write();
         drop(state);
-        Some(write())
+        Some(result)
     }
 
     pub(crate) fn removed(&self) -> Option<BTreeSet<Id>> {
@@ -56,9 +57,7 @@ impl Access {
             return;
         }
         if let Some(record) = record.filter(|record| {
-            record.device() == Some(&self.device)
-                && record.device_keys().is_some()
-                && record.tokens().is_some()
+            record.device() == Some(&self.device) && record.device_keys().is_some()
         }) {
             let before = state.removed.len();
             state.removed.extend(record.removed().iter().copied());
@@ -110,4 +109,17 @@ impl Watches {
             }
         }
     }
+}
+
+#[test]
+fn the_writer_takes_the_frame_under_the_revocation_lock() {
+    let access = Access::new(Id::from([1; 16]), Id::from([2; 16]), Arc::new(|| {}));
+    access
+        .submit(None, || {
+            assert!(matches!(
+                access.state.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+        })
+        .unwrap();
 }

@@ -1019,54 +1019,79 @@ fn only_a_verified_normal_hello_replaces_its_devices_previous_client() {
 
 #[test]
 fn forced_ends_discard_waiting_output_and_reserved_replays_before_the_close() {
-    for case in [
-        "removed",
-        "withheld",
-        "signed out",
-        "disabled",
-        "disconnect",
-    ] {
-        let mut w = world();
-        let now = w.t0;
-        w.host.connected(1, UNIX, false, now);
-        let session = id(7);
-        let _phone = repairing(&mut w, session, false, true);
-        let _other = opened(&mut w, id(8));
-        w.host = w.host.on_shared_connection();
-        w.host.client_gone(id(8), now);
-        w.host.send(session, r#"{"result":1}"#, now);
-        w.host.connected(2, UNIX, true, now);
-        assert!(w.host.waiting(now).is_some());
-        let out = match case {
-            "removed" => {
-                let list = listed(&[&w.host_machine]);
-                w.host
-                    .set_peers(peers(&w.ask, &list, RemovalLog::default()), false, now)
-            }
-            "withheld" => w.host.withhold(now),
-            "disconnect" => w.host.close_device(&w.client.id, CloseReason::Done, now),
-            "signed out" => w.host.close_all(CloseReason::Removed, now),
-            _ => w.host.close_all(CloseReason::NotAllowed, now),
-        };
-        let mut frames = published(&out)
-            .into_iter()
-            .map(|(_, h, _)| h.kind)
-            .collect::<Vec<_>>();
-        frames.extend(
-            std::iter::from_fn(|| w.host.take_waiting(now))
-                .map(|(_, f)| FrameHeader::parse(&f).unwrap().0.kind),
-        );
-        assert_eq!(frames.len(), 1, "{case}");
-        assert_eq!(frames[0], FrameKind::Close);
-        w.host.connected(3, UNIX, true, now);
-        if case == "disconnect" {
-            // Access remains open, so the ordinary close can be replayed.
-            while let Some((_, frame)) = w.host.take_waiting(now) {
-                assert_eq!(FrameHeader::parse(&frame).unwrap().0.kind, FrameKind::Close);
-            }
-        } else {
-            assert!(w.host.take_waiting(now).is_none(), "{case}");
+    for case in ["removed", "signed out", "disabled"] {
+        assert_waiting_frames(case);
+    }
+}
+
+#[test]
+fn disconnect_keeps_waiting_closes_and_refusals() {
+    assert_waiting_frames("disconnect");
+}
+
+#[test]
+fn withholding_keeps_waiting_closes_and_refusals() {
+    assert_waiting_frames("withheld");
+}
+
+fn assert_waiting_frames(case: &str) {
+    let mut w = world();
+    let now = w.t0;
+    w.host.connected(1, UNIX, false, now);
+    let session = id(7);
+    let _phone = repairing(&mut w, session, false, true);
+    let _other = opened(&mut w, id(8));
+    w.host = w.host.on_shared_connection();
+    w.host.client_gone(id(8), now);
+    let topic = to_host(&w.client, &w.host_machine);
+    let invalid = crate::relay::session::handshake_frame(FrameKind::Open, id(9), b"bad");
+    w.host.heard(&topic, &invalid, now, UNIX);
+    w.host.send(session, r#"{"result":1}"#, now);
+    w.host.connected(2, UNIX, true, now);
+    assert!(w.host.waiting(now).is_some());
+    let out = match case {
+        "removed" => {
+            let list = listed(&[&w.host_machine]);
+            w.host
+                .set_peers(peers(&w.ask, &list, RemovalLog::default()), false, now)
         }
+        "withheld" => w.host.withhold(now),
+        "disconnect" => w.host.close_device(&w.client.id, CloseReason::Done, now),
+        "signed out" => w.host.close_all(CloseReason::Removed, now),
+        _ => w.host.close_all(CloseReason::NotAllowed, now),
+    };
+    let mut frames = published(&out)
+        .into_iter()
+        .map(|(_, h, _)| h)
+        .collect::<Vec<_>>();
+    frames.extend(
+        std::iter::from_fn(|| w.host.take_waiting(now))
+            .map(|(_, f)| FrameHeader::parse(&f).unwrap().0),
+    );
+    let closes = frames
+        .iter()
+        .map(|h| {
+            assert_eq!(h.kind, FrameKind::Close, "{case}");
+            (h.session, h.counter != 0)
+        })
+        .collect::<Vec<_>>();
+    if matches!(case, "disconnect" | "withheld") {
+        assert_eq!(
+            closes,
+            [(id(8), true), (id(9), false), (session, true)],
+            "{case}"
+        );
+    } else {
+        assert_eq!(closes, [(session, true)], "{case}");
+    }
+    w.host.connected(3, UNIX, true, now);
+    if case == "disconnect" {
+        // Access remains open, so the ordinary close can be replayed.
+        while let Some((_, frame)) = w.host.take_waiting(now) {
+            assert_eq!(FrameHeader::parse(&frame).unwrap().0.kind, FrameKind::Close);
+        }
+    } else {
+        assert!(w.host.take_waiting(now).is_none(), "{case}");
     }
 }
 
@@ -1545,14 +1570,16 @@ fn unanswered_closes_are_bounded_in_number_and_attempts() {
 }
 
 #[test]
-fn removal_and_sign_out_forget_closes_even_for_authenticated_late_input() {
-    for removal in [true, false] {
+fn forced_ends_forget_closes_even_for_authenticated_late_input() {
+    for reason in ["disconnect", "removal", "sign out"] {
         let mut w = world();
         let topic = to_host(&w.client, &w.host_machine);
         let mut phone = repairing(&mut w, id(7), false, true);
         let now = w.t0 + Duration::from_secs(21);
         assert_eq!(w.host.poll(now), [Out::Silent(id(7))]);
-        if removal {
+        if reason == "disconnect" {
+            w.host.close_device(&w.client.id, CloseReason::Done, now);
+        } else if reason == "removal" {
             let list = listed(&[&w.host_machine]);
             w.host
                 .set_peers(peers(&w.ask, &list, RemovalLog::default()), false, now);
@@ -1679,4 +1706,37 @@ fn a_gap_request_passes_both_readers_backlogs_at_the_next_send_slot() {
     let received = reader.receive(&header, body, ready);
     assert_eq!(received.incoming.len(), 2);
     assert!(reader.poll(at + crate::relay::order::HOLD_TIME).is_ok());
+}
+
+#[test]
+fn disconnect_forgets_the_checks_accept_on_reconnect() {
+    let mut w = world();
+    let now = w.t0;
+    w.host.connected(1, UNIX, false, now);
+    let _check = checking(&mut w, id(7));
+    w.host.close_device(&w.client.id, CloseReason::Done, now);
+    let out = w.host.connected(2, UNIX, true, now);
+    assert!(!published(&out)
+        .iter()
+        .any(|(_, h, _)| h.kind == FrameKind::Accept));
+}
+
+#[test]
+fn a_received_access_close_discards_host_output_for_the_session() {
+    for reason in [CloseReason::Removed, CloseReason::NotAllowed] {
+        let mut w = world();
+        let now = w.t0;
+        w.host.connected(1, UNIX, false, now);
+        let mut client = repairing(&mut w, id(7), false, true);
+        w.host = w.host.on_shared_connection();
+        w.host.send(id(7), r#"{"result":1}"#, now);
+        assert!(w.host.waiting(now).is_some());
+        let topic = to_host(&w.client, &w.host_machine);
+        let out = w.host.heard(&topic, &client.close(reason), now, UNIX);
+        assert!(out.contains(&Out::Detach {
+            session: id(7),
+            end: End::Closed(reason)
+        }));
+        assert!(w.host.take_waiting(now).is_none());
+    }
 }

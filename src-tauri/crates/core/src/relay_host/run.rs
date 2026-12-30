@@ -579,8 +579,10 @@ impl Running {
         match event {
             Event::LocalAccess => {
                 if let Some(host) = &mut self.host {
-                    let out = host.local_access(&self.authority, now);
-                    self.apply(out);
+                    match host.local_access(&self.authority, now) {
+                        Ok(out) => self.apply(out),
+                        Err(_) => self.signed_out(now),
+                    }
                 }
             }
             Event::Line(session, line) => {
@@ -784,16 +786,7 @@ impl Running {
             }
             // No session goes on, and the connection ends, so none opens
             // again before a bring-up reads the account afresh.
-            Err(Unready::SignedOut) => {
-                let now = Instant::now();
-                self.runner.served.core.phone_host_closed();
-                let mut out = self.host_mut().close_all(CloseReason::Removed, now);
-                out.extend(self.host_mut().withhold(now));
-                self.apply(out);
-                if let Some(up) = self.up.take() {
-                    up.connection.disconnect();
-                }
-            }
+            Err(Unready::SignedOut) => self.signed_out(Instant::now()),
             Err(Unready::RelayUnavailable(_)) => (),
             Err(Unready::Failed(why)) => {
                 eprintln!("reading the account's devices: {why}");
@@ -804,6 +797,16 @@ impl Running {
                 }
             }
         }
+    }
+
+    fn signed_out(&mut self, now: Instant) {
+        self.runner.served.core.phone_host_closed();
+        let out = self.host_mut().close_all(CloseReason::Removed, now);
+        self.apply(out);
+        if let Some(up) = self.up.take() {
+            up.connection.disconnect_by(now + Duration::from_secs(1));
+        }
+        self.replaced.clear();
     }
 
     /// Takes up a new account key the account may hold, and has the host
