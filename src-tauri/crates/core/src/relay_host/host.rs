@@ -18,6 +18,7 @@ use crate::account_crypto::wire::{
 };
 use crate::relay::order::HOLD_FRAMES;
 use crate::relay::pace::{Pacer, BEHIND_BYTES};
+use crate::relay::paths::Paths;
 use crate::relay::records::Outgoing;
 use crate::relay::resend::Sent;
 use crate::relay::session::{refusal_frame, End, SeenOpens, Session};
@@ -137,6 +138,7 @@ pub struct Host {
     #[cfg(test)]
     pub(crate) unknown_here: usize,
     sessions: HashMap<Id, Held>,
+    paths: HashMap<Id, Paths>,
     notices: VecDeque<Notice>,
     offline_until: Option<Instant>,
     /// The checks of record versions it holds, which it answers itself
@@ -172,6 +174,7 @@ impl Host {
             #[cfg(test)]
             unknown_here: 0,
             sessions: HashMap::new(),
+            paths: HashMap::new(),
             notices: VecDeque::new(),
             offline_until: None,
             checks: Checks::new(Arc::new(NoRecords)),
@@ -728,7 +731,7 @@ impl Host {
 
     /// Retired clients leave no queued events or replay reservations.
     fn retire(&mut self, old: Id, reason: CloseReason) -> Vec<Out> {
-        self.purge_session(old);
+        self.sent.purge(&mut self.outbox, old);
         self.end(old, End::Close(reason))
     }
 
@@ -809,23 +812,10 @@ impl Host {
                     });
                 }
                 self.sent.forget_session(session);
-                self.purge_session(session);
+                self.sent.purge(&mut self.outbox, session);
                 Out::Silent(session)
             })
             .collect()
-    }
-
-    fn purge_session(&mut self, old: Id) {
-        self.outbox.retain(|(to, frame)| {
-            if FrameHeader::parse(frame).is_ok_and(|(header, _)| header.session == old) {
-                if let Some(from) = to {
-                    self.sent.discard_queued(*from, frame);
-                }
-                false
-            } else {
-                true
-            }
-        });
     }
 
     fn refuse(&mut self, to: Id, session: Id, reason: CloseReason) -> Vec<Out> {
@@ -916,7 +906,7 @@ impl Host {
                 End::Closed(CloseReason::Removed | CloseReason::NotAllowed)
             )
         {
-            self.purge_session(session);
+            self.sent.purge(&mut self.outbox, session);
         }
         if let End::Close(reason) = end {
             let frame = held.session.close(reason);
@@ -928,9 +918,8 @@ impl Host {
     /// Publishes again, ahead of what waits, the frames lately published to
     /// `to`, or to every device.
     fn send_again(&mut self, to: Option<Id>, now: Instant) {
-        for (to, frame) in self.sent.again(now, to).into_iter().rev() {
-            self.outbox.push_front((Some(to), frame));
-        }
+        self.sent
+            .renew(&mut self.outbox, self.paths.values_mut(), to, now);
     }
 
     fn queue(&mut self, to: Option<Id>, frame: Vec<u8>) {
