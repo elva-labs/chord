@@ -9,6 +9,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DirectTest {
+  @Test fun aNewPageClearsTheSelectionEvenAfterTheActivityWasReplaced() {
+    val changes = mutableListOf<String>()
+    val first = LocalQuestion()
+    first.view("+a") { changes += it }
+    first.view("") { changes += it }
+    assertFalse(first.take("a", true))
+    first.view("+b") { changes += it }
+    LocalQuestion().view("") { changes += it }
+    assertEquals(listOf("a", "", "b", ""), changes)
+  }
+
   @Test fun onlyAnOfferForTheFreeConversationCanUseItsOneQuestion() {
     val question = LocalQuestion()
     val changes = mutableListOf<String>()

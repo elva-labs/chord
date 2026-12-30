@@ -178,11 +178,12 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
   }
 
   override fun onResume(activity: AppCompatActivity) {
-    send(JSObject().put("kind", "foreground").put("foreground", true))
     if (activity is MainActivity && activity !== shown) {
       attach(activity)
+      if (direct) activity.viewing?.invoke("")
       cover(activity)
     }
+    send(JSObject().put("kind", "foreground").put("foreground", true))
     reportSecured()
     if (shown?.covered == true) {
       val settle = Intent(SETTLE).setPackage(app.packageName).putExtra(COVER, covers)

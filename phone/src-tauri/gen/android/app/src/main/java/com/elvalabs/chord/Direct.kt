@@ -18,7 +18,8 @@ internal class LocalQuestion {
 
   fun view(view: String, changed: (String) -> Unit) {
     val next = view.drop(1)
-    if (device != next) {
+    // A replacement activity starts empty while the relay can still hold a selection.
+    if (device != next || view.isEmpty()) {
       device = next
       free = view.startsWith("+")
       changed(device)
