@@ -104,6 +104,7 @@ import {
   syncOwner,
   titleFor,
 } from "$lib/browser.svelte";
+import { resetHints, wasShown } from "$lib/hints.svelte";
 
 const ME: BrowserOwner = { kind: "project", path: "/p" };
 
@@ -428,6 +429,15 @@ describe("navigate", () => {
 });
 
 describe("snapshot events", () => {
+  it("end the hint about the browser with the first tab, whoever opened it", async () => {
+    resetHints();
+    await initBrowser();
+    tabsHandler!({ tabs: [], owner: null, active: null });
+    expect(wasShown("browser")).toBe(false);
+    tabsHandler!({ tabs: [tab(5, "https://x.example/")], active: 5 });
+    expect(wasShown("browser")).toBe(true);
+  });
+
   it("replace the tabs and active id", async () => {
     await initBrowser();
     expect(tabsHandler).not.toBeNull();

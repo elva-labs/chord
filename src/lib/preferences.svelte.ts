@@ -25,6 +25,7 @@ import { adoptStartAsk, startAskSettings } from "$lib/startAsk.svelte";
 import { adoptSwitches, switchesSettings } from "$lib/switches.svelte";
 import { adoptCompact, compactSettings } from "$lib/compact.svelte";
 import { adoptLastChosen, lastChosenSettings } from "$lib/lastChosen.svelte";
+import { adoptHints, hintsSettings } from "$lib/hints.svelte";
 import { adoptWrap, wrapSettings } from "$lib/wrap.svelte";
 import { adoptAutoResume, autoResumeSettings } from "$lib/autoResume.svelte";
 import { adoptCompactAt, compactAtSettings } from "$lib/compactAt.svelte";
@@ -57,6 +58,7 @@ export function currentSettings(): Settings {
     ...autoResumeSettings(),
     ...compactAtSettings(),
     ...wrapSettings(),
+    ...hintsSettings(),
   };
 }
 
@@ -81,6 +83,7 @@ export function adopt(settings: Settings) {
   adoptAutoResume(settings.autoResume);
   adoptCompactAt(settings.ownCompactAt, settings.startedCompactAt);
   adoptWrap(settings.wordWrap);
+  adoptHints(settings.hints, settings.hintsShown);
   adoptPastSessions(settings.pastSessions);
   adoptSessionKinds(settings.integrated);
   adoptInactiveAfter(settings.inactiveAfter);

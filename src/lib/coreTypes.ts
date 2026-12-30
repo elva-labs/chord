@@ -1532,6 +1532,10 @@ export interface CurrentPlan {
     the order sent, a running one with its output so far, absent from a
     core that does not say. */
 export interface IntegratedSnapshot {
+  /** Supplied on a phone connection for command offers in this run. */
+  phoneFolder?: string | null;
+  phoneRecords?: boolean;
+  phoneCommands?: boolean;
   briefing?: RunBriefing;
   instance?: string | null;
   /** The run shown, when supplied by the phone. */
@@ -3364,6 +3368,12 @@ export interface Settings {
       where the user never chose, which is 300,000 tokens. A file from
       before has none, which reads as null. */
   startedCompactAt?: number | "none" | null;
+  /** Whether one-time hints may show. Absent where the user never chose,
+      which reads as on. */
+  hints?: boolean | null;
+  /** The one-time hints that were shown, or whose feature was used, on any
+      machine of the user's. A change adds to them. */
+  hintsShown?: string[];
 }
 
 /** The conversation a session is about to take up again. */

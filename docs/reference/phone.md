@@ -10,7 +10,8 @@ using a PIN, password or pattern. There is no Play Store or iOS download.
 Pair the phone from the desktop's Add a phone code, using the camera or
 by typing the code. It starts, lists and follows sessions on connected machines
 and sends messages and images, answers questions and permissions, and
-stops a turn. Agents run on those machines.
+stops a turn. A paired phone can also [run a command the agent
+offered](#commands-offered-by-the-agent). Agents run on those machines.
 
 ## Start a session
 
@@ -159,6 +160,14 @@ the previous name intact and offers another attempt. The Added row shows
 the registration date and the desktop that added the phone when known.
 The year is shown only when the registration is from another year.
 
+Hints, under This phone, is the [switch for hints](settings.md#notifications)
+that all your devices share. It works on the phone at once, also offline,
+and reaches the account when the phone does. It can be changed once the
+phone has read the account's hints. The phone keeps what it has not sent
+yet encrypted, and deletes it when you sign out. That its own hint was shown
+stays on the phone, also after you sign out, so the hint does not come back.
+That holds the hint's name and nothing of the account.
+
 ## Signing out on the phone
 
 One confirmation explains that the phone's key is removed and another
@@ -196,6 +205,15 @@ There is no appearance timer in the page. The painted look stays in memory
 through a lock. Signing out, removal or a different account clears it.
 
 ## Privacy
+
+Every paired phone can [run commands the agent offers](#commands-offered-by-the-agent)
+on a computer open to it. Treat an unlocked, paired phone as access to
+your shell. Someone holding it can ask the agent to write a command and
+then run it as you. They can already direct the agent and change its
+permission mode. Checking the conversation stops a faulty or altered app
+from submitting its own line directly. It cannot stop someone asking the
+agent to offer that line. Reads only and Plan restrict the agent. A command
+you run can still change files or use your credentials.
 
 A paired phone can [make projects](#making-projects-from-a-phone) on a
 computer with **Use this machine from my others** on. It receives project
@@ -1782,6 +1800,106 @@ document or page at offset zero, including a cache hit.
 The computer counts each resource name once at its current size,
 including on a cache check. Removing a resource frees its space and slot.
 
+## Commands offered by the agent
+
+A computer that advertises `phoneCommands` in its greeting lets every paired
+phone run a command from the current conversation. Review the whole
+command, computer and folder before running it. The command runs as you
+and the agent gets the result [as on the desktop](../integrated.md#commands-the-user-runs).
+The phone can stop a running command or take back one still waiting,
+including one started on the desktop. Stopping cannot undo work already done.
+
+Only a finished reply that the harness identifies as the main model's
+own text can offer a command. A live offer waits for the turn to finish
+successfully. A reply marked as cut short, cancelled or refused offers
+nothing while that run is live. Harness notices, errors, plans, thinking,
+tool output, subagents and earlier conversations supply no offers.
+
+An offer is a code span or one line of a code block beginning with `! `.
+The last line of a fenced block needs a closing fence. An indented block
+at the end of a reply needs confirmation from the harness that the reply
+finished normally.
+
+During a run, saved offers come only from before the run began. A live
+reply hides its saved copy even when the live reply offers nothing. For
+ACP conversations without a local transcript, the computer uses the
+replay received when opening the session. Only text from that session
+counts. ACP replay omits the outcome of each turn. After a run ends,
+a complete command from a cancelled, limited or failed reply can appear
+again in the saved conversation.
+
+Going back clears live offers. Only replies still in the saved
+conversation can supply earlier offers, under the login the session
+resumes with.
+
+The session snapshot sets `phoneCommands` to true when the harness accepts
+command results. This includes Claude Code, Codex and ACP harnesses.
+Without saved history, only offers in the live run are available. Older
+computers and phones without these calls can still exchange messages.
+
+The phone and computer must agree on the exact text. The computer leaves
+out multiline spans, controls including tabs, invisible formatting and
+direction marks, spaces other than ordinary spaces, blank braille cells
+and commands over 8,192 UTF-8 bytes. It skips image descriptions and
+discards a block that could have been cut by the history limit. The list
+keeps the newest offers up to 1,024 lines or 256 KiB of block ids and
+command text. The phone must display the
+whole line as plain text in left-to-right character order, preserving spaces.
+It cannot send a command line or mark a message as offered.
+
+### Checking a run
+
+The phone calls `phone_command_offers` for the session it follows. The
+computer supplies the folder and a separate id for each offer. The phone
+saves a fresh request UUID, then calls `phone_command_run` with that UUID,
+the offer id and the folder shown. The computer checks the paired device,
+held session, conversation, folder and offer. It can resume an idle
+session from its records before checking again. A sheet for a run that
+ended cannot start a new one.
+
+When a waiting command reaches the front, the computer asks the account
+whether the phone still has access. A refusal or no answer drops the
+command. The computer checks the session, folder and offer again before
+launch. A changed transcript invalidates a waiting command from that
+record. A command taken back while the check is underway cannot start.
+
+One offer id authorizes one run across all devices. A deliberate repeat
+needs a fresh offer and a new request id. The computer reserves the
+request on disk before running anything. Its local record includes the
+device, session, conversation, time, exact user command and state. It keeps
+up to 4,096 receipts per phone. They expire after 30 days and leave the
+disk on the next successful access to the record. Removing a phone
+clears its lookups of requests that never arrived and keeps its run
+records. A full record blocks new runs from that phone. An unreadable
+record blocks all new phone runs.
+
+A command never waits in the account or on the phone for a connection.
+After losing the reply, call `phone_command_state` on the original computer
+with the saved request id. Only the requesting phone can read the receipt.
+A lookup closes an unseen request or one still being checked as `notRun`,
+so a late delivery cannot run. For `notRun`, the reason tells the phone
+what happened.
+
+| Reason | Meaning |
+| --- | --- |
+| No reason | The request never arrived before the lookup. |
+| `cancelled` | The lookup closed a request still being checked. |
+| `withdrawn` | The user took back the waiting command. |
+| `offer` | The computer could no longer verify the line in the conversation. |
+| `folder` | The working folder changed or could not be verified. |
+| `session` | The session changed or could not accept the command. |
+| `restart` | The computer restarted Chord after issuing the offer. |
+| `spent` | A request already used the offer id, possibly on another phone. |
+| `expired` | The offer expired. |
+| `removed` | The phone no longer has access. |
+| `account` | The computer could not confirm access with the account. |
+
+Other answers are `queued`, `running`, `ended` and `unknown`. The computer
+retries a failed status write on the next access to that receipt. After
+a restart it may know only that it reserved the run. Check what happened
+before deciding to run the command again. Any new attempt needs a new
+review and request id.
+
 ## Composer controls
 
 The composer stays inside the conversation card. Its paperclip picks images;
@@ -1911,6 +2029,27 @@ For a finished turn, the page must show the turn as finished. An alert
 that arrives while the page is still catching up can appear. On iPhone,
 when the check fails or takes more than eight seconds, iOS can show the
 fixed alert even for the conversation on screen.
+
+Settings is the way to that page. A [hint](sessions.md#hints) also leads
+there, once: **Get a notification when it is done**, in a row over the
+composer. The row comes with a message you send from the phone, when
+everything moves. The words open the page and the × dismisses the hint. It
+leaves at the first letter you type, but its row stays, empty, until you
+send again, so nothing moves while you write.
+
+Five seconds on screen count as shown, and so do a tap and a dismissal. The
+hint is then over on all your devices, and so it is once you have opened the
+Notifications page or turned notifications on. It does not come:
+
+- where notifications cannot work: a build without them, no Google Play
+  services, an account service that cannot send them, or a session on a
+  computer whose Chord is too old for them.
+- where Chord or its finished turns are blocked in the phone's settings. A
+  phone that has never asked for permission is not blocked, and the app
+  tells the two apart.
+- on a phone on its side, which has no room for the row.
+- in the first five conversations of somebody new, with hints off, or
+  before the phone has read the account's hints.
 
 ### Messages not sent
 

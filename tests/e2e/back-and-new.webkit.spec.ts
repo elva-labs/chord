@@ -261,7 +261,7 @@ test.describe("something new", () => {
       await start(page, OTHER, 1);
       await page.keyboard.press("Meta+n");
       const field = page.getByTestId("palette-field");
-      if (look === "modern") await expect(field).toHaveAttribute("placeholder", /^Enter starts it, or type an agent/);
+      if (look === "modern") await expect(field).toHaveAttribute("placeholder", "Enter starts it, or type to change");
       await page.setViewportSize({ width: 480, height: 640 });
       // How much fits depends on the machine's fonts: the longest words that do.
       const fits = () =>

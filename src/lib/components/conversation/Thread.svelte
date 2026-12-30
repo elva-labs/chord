@@ -798,6 +798,11 @@
     }
   }
 
+  /** Whether the end of the thread is what is on screen. */
+  export function endShows(): boolean {
+    return scroller !== null && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 2;
+  }
+
   export function toFoot() {
     if (scroller === null) return;
     holding = null;

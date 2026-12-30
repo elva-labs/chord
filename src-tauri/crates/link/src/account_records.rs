@@ -1,11 +1,12 @@
-//! The account's look and themes on a device that only
-//! reads them, which a phone does.
+//! The account's look, themes and hints on a device that follows
+//! them, which a phone does.
 //!
 //! [`Reader::refresh`] asks the account what changed and keeps the records
 //! as they came, sealed, in one file in the app's folder. [`Reader::read`]
 //! opens them in memory with the epoch keys the store holds, so nothing
 //! opened is ever written, and works with no network. Nothing here writes
-//! to the account, and nothing starts a loop or a timer.
+//! to the account (what a phone changes of the hints is
+//! [`account_hints`](crate::account_hints)'s), and nothing starts a loop or a timer.
 //!
 //! # Following the account
 //!
@@ -14,7 +15,8 @@
 //! list again when the account no longer has that position. A record never
 //! goes back to an earlier version than the one held, deletions included,
 //! so the account cannot bring an old one back. A record a whole listing
-//! leaves out is dropped.
+//! leaves out is dropped. Records kept by a build that read fewer kinds are
+//! listed again, since the feed no longer tells of the others.
 //!
 //! When the feed says the account has a new key, or a record is sealed
 //! under an epoch later than the ones held, the key is taken up through
@@ -50,15 +52,16 @@ use crate::account_sync::{open_body, Unopened};
 
 const LOOK: &str = "look";
 const THEME: &str = "theme";
+pub(crate) const HINTS: &str = "hints";
 
 /// The kinds of record a reader keeps.
-pub const KINDS: [&str; 2] = [LOOK, THEME];
+pub const KINDS: [&str; 3] = [LOOK, THEME, HINTS];
 
-/// The id of the one `look` record.
-const MAIN: &str = "main";
+/// The id of the one `look` record and of the one `hints` record.
+pub(crate) const MAIN: &str = "main";
 
 /// The latest schema of these kinds this build reads.
-const SCHEMA: u32 = 1;
+pub(crate) const SCHEMA: u32 = 1;
 
 /// The shape of the file the records are kept in.
 const FORMAT: u32 = 1;
@@ -177,6 +180,10 @@ struct Kept {
     account: Id,
     /// The feed position the records are read up to.
     feed: u64,
+    /// The kinds that were read. None named in a file of a build that read
+    /// only the look and the themes.
+    #[serde(default)]
+    kinds: Vec<String>,
     #[serde(with = "as_list")]
     records: BTreeMap<(String, String), Record>,
 }
@@ -204,6 +211,13 @@ mod as_list {
 }
 
 impl Kept {
+    /// Whether every kind this build reads was read.
+    fn complete(&self) -> bool {
+        KINDS
+            .iter()
+            .all(|kind| self.kinds.iter().any(|kept| kept == kind))
+    }
+
     /// The records kept at `path` for `account`. None when there is no
     /// file, or one of another account or another format, or one that does
     /// not read; the account then lists them again.
@@ -266,6 +280,10 @@ impl Reader {
         }
     }
 
+    pub(crate) fn client(&self) -> &Client {
+        &self.client
+    }
+
     pub fn inbox_enabled(&self) -> bool {
         crate::account_inbox::enabled(&self.client)
     }
@@ -306,6 +324,24 @@ impl Reader {
                 _ => None,
             },
         )
+    }
+
+    /// The body of the `hints` record, empty where the account has none.
+    /// None before the account was asked for it, and where it does not
+    /// read.
+    pub(crate) fn hints(&self) -> Result<Option<Body>, Error> {
+        let record = keys::held(&self.client)?;
+        let (Some(kept), Some(keys)) = (self.kept(record.id()), record.epoch_keys()) else {
+            return Ok(None);
+        };
+        if !kept.complete() {
+            return Ok(None);
+        }
+        let key = (HINTS.to_string(), MAIN.to_string());
+        Ok(match kept.records.get(&key).filter(|held| !held.deleted) {
+            Some(held) => open(&kept, keys, held).ok(),
+            None => Some(Body::default()),
+        })
     }
 
     /// The version held of each record of `records`, named by kind and id,
@@ -395,6 +431,9 @@ impl Reader {
         let Some(mut held) = self.kept(&account) else {
             return self.list(&api, account, None, latest, refreshed);
         };
+        if !held.complete() {
+            return self.list(&api, account, Some(&held), latest, refreshed);
+        }
         for _ in 0..MOST_PAGES {
             let page = match api.changes(held.feed, None) {
                 Ok(page) => page,
@@ -458,6 +497,7 @@ impl Reader {
             format: FORMAT,
             account,
             feed: 0,
+            kinds: KINDS.map(String::from).to_vec(),
             records: BTreeMap::new(),
         };
         let mut unfinished = Vec::new();
@@ -562,6 +602,8 @@ fn opened(kept: &Kept, keys: &EpochKeys, ids: Option<&Ids>) -> Synced {
             let item = values(&body);
             match record.kind.as_str() {
                 LOOK if record.id == MAIN => synced.look = Some(item),
+                // Read through [`Reader::hints`].
+                HINTS if record.id == MAIN => {}
                 THEME => {
                     let name = item
                         .get("name")

@@ -89,6 +89,10 @@ class MainActivity : TauriActivity() {
   }
   private val refreshNotices: () -> Unit = { runOnUiThread { changed() } }
 
+  /** The permissions Android was told to ask for. */
+  private val asks by lazy { getSharedPreferences("asked", MODE_PRIVATE) }
+  private fun granted(name: String) = checkSelfPermission(name) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
   private fun changed() {
     page?.evaluateJavascript("window.dispatchEvent(new Event('chord-notifications'))", null)
   }
@@ -242,7 +246,11 @@ class MainActivity : TauriActivity() {
     }
 
     @JavascriptInterface
-    fun noticeState(): String = Notices(applicationContext).state()
+    fun noticeState(): String {
+      val name = android.Manifest.permission.POST_NOTIFICATIONS
+      return Notices(applicationContext).state(
+        wasAsked(Build.VERSION.SDK_INT, granted(name), asks.getBoolean(name, false), shouldShowRequestPermissionRationale(name)))
+    }
 
     @JavascriptInterface
     fun retryNotices() {
@@ -254,7 +262,8 @@ class MainActivity : TauriActivity() {
       runOnUiThread {
         if (Build.VERSION.SDK_INT < 33) return@runOnUiThread changed()
         val name = android.Manifest.permission.POST_NOTIFICATIONS
-        if (needsPrompt(Build.VERSION.SDK_INT, checkSelfPermission(name) == android.content.pm.PackageManager.PERMISSION_GRANTED)) {
+        if (needsPrompt(Build.VERSION.SDK_INT, granted(name))) {
+          asks.edit().putBoolean(name, true).apply()
           permission.launch(name)
         } else changed()
       }

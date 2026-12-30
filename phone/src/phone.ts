@@ -63,6 +63,7 @@ export type Follows = "held" | "connecting" | "update" | "away";
 export interface FollowedMachine {
   phoneApprovals?: boolean;
   phonePresentations?: boolean;
+  phoneCommands?: boolean;
   phoneStart?: boolean;
   phoneMakeProjects?: boolean;
   phoneOpenFolders?: boolean;
@@ -223,6 +224,36 @@ export interface ConversationItem {
 /** The event the conversation's items come in. */
 export const CONVERSATION_CHANGED = "chord-conversation";
 
+/** Only a mark with exactly this command in this main-agent block can open
+    a sheet. Display command and folder verbatim. Refresh after a run. */
+export interface PhoneCommandOffer {
+  offer: string;
+  block: string;
+  index: number;
+  command: string;
+}
+
+export interface PhoneCommandOffers {
+  conversation: string;
+  run: string | null;
+  folder: string;
+  offers: PhoneCommandOffer[];
+}
+
+/** Save a fresh UUID before sending. Only query that id after a lost reply. */
+export type PhoneCommandRun = {
+  id: string;
+  offer: string;
+  folder: string;
+};
+
+export interface PhoneCommandState {
+  state: "queued" | "running" | "ended" | "notRun" | "unknown";
+  /** For notRun, null means the request never arrived. */
+  reason: "offer" | "session" | "folder" | "restart" | "spent" | "expired"
+    | "withdrawn" | "cancelled" | "removed" | "account" | null;
+}
+
 /** Project and start calls address the machine with an empty token.
     What the page may ask of a session, with what is the page's own to
     give; the app fills in the run and where its history is kept. The
@@ -236,6 +267,10 @@ export type ConversationMethod =
   | "phone_project"
   | "phone_projects"
   | "phone_start"
+  | "phone_command_offers"
+  | "phone_command_run"
+  | "phone_command_state"
+  | "integrated_stop_command"
   | "integrated_snapshot"
   | "integrated_history"
   | "phone_presentation_follow"
@@ -366,6 +401,18 @@ export type ScanEnd =
   /** The phone has no Google services, which the scanner needs. */
   | { ended: "no-services" };
 
+/** The one-time hints as the account has them. */
+export interface AccountHints {
+  /** The switch, null where nobody chose. */
+  on: boolean | null;
+  /** The hints that were shown, or whose feature was used, on any device. */
+  shown: string[];
+}
+export interface HintsChange {
+  on?: boolean;
+  shown?: string;
+}
+
 export interface AccountAppearance {
   look: Record<string, unknown> | null;
   themes: { name: string; fields: Record<string, unknown> }[];
@@ -448,6 +495,9 @@ export interface Phone {
   /** What `settings` last answered for this account, read on the phone. */
   keptSettings?(): Promise<AccountSettings | null>;
   appearance(): Promise<AccountAppearance>;
+  /** The account's one-time hints, once `change` is kept. Null until the
+      account's record of them has been read. */
+  hints?(change?: HintsChange): Promise<AccountHints | null>;
   onAppearance(heard: () => void): Promise<() => void>;
   rename(name: string): Promise<void>;
   gate(): Promise<GateView>;
@@ -598,6 +648,7 @@ function scopedPhone(account: number | null): Phone {
       if (event.payload === account && account === accountGeneration) heard();
     }),
     appearance: () => ask<AccountAppearance>("account_appearance", {}),
+    hints: (change) => ask<AccountHints | null>("account_hints", { change: change ?? null }),
     notifications: (save) => ask("phone_notifications",{save:save??null,event:null}),
     destination: (event) => ask("phone_notifications",{event,save:null}),
     settings: () => ask<AccountSettings>("account_settings", {}),
@@ -619,6 +670,7 @@ const tauriPhone: Phone = {
   forAccount: () => scopedPhone(accountGeneration),
   onAppearance: (heard) => scopedPhone(accountGeneration).onAppearance(heard),
   appearance: () => scopedPhone(accountGeneration).appearance(),
+  hints: (change) => scopedPhone(accountGeneration).hints!(change),
   settings: () => scopedPhone(accountGeneration).settings(),
   keptSettings: () => scopedPhone(accountGeneration).keptSettings!(),
   rename: (name) => scopedPhone(accountGeneration).rename(name),

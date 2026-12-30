@@ -29,6 +29,8 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, WKScriptMessage
   private weak var page: WKWebView?
   private var owner: NoticeFollow?
   private var allowed = false
+  /// Whether iOS has asked to allow notifications. None before it answered.
+  private var decided: Bool?
   private var address = NoticeAddress()
   private var off = false
   private var poll = NoticePoll()
@@ -105,8 +107,8 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, WKScriptMessage
   }
 
   private func tellPage() {
-    page?.callAsyncJavaScript("window.ChordSystem?.notices?.(allowed, pending)",
-      arguments: ["allowed": allowed, "pending": pending ?? ""], in: nil, in: .page)
+    page?.callAsyncJavaScript("window.ChordSystem?.notices?.(allowed, pending, decided)",
+      arguments: ["allowed": allowed, "pending": pending ?? "", "decided": decided ?? NSNull()], in: nil, in: .page)
   }
 
   func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -175,6 +177,7 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate, WKScriptMessage
           address.changed()
         }
         allowed = enabled
+        decided = settings.authorizationStatus != .notDetermined
         if !allowed, owner != nil { clear() }
         tellPage()
         // Ask Apple again on return, but only renew an unchanged address

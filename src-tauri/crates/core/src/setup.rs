@@ -458,6 +458,12 @@ pub fn welcome_due(home: &Path) -> bool {
     first
 }
 
+/// Whether the welcome was gone through on this machine. A note that is not
+/// there or cannot be read says it was not.
+pub fn welcome_gone_through(home: &Path) -> bool {
+    read_welcome(home).is_some_and(|welcome| welcome.seen)
+}
+
 /// Notes the welcome as gone through.
 pub fn welcome_seen(home: &Path) {
     let asked = read_welcome(home).is_some_and(|welcome| welcome.asked);

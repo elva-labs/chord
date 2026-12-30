@@ -354,7 +354,7 @@ describe("SessionsPane", () => {
     expect(palette.ready).toBe(true);
     const ready = paletteItems().find((item) => item.kind === "ready")!;
     expect(ready.label).toBe("New session");
-    expect(ready).toMatchObject({ detail: "Claude Code" });
+    expect(ready).toMatchObject({ detail: "Claude Code · in a terminal" });
 
     // Change offers a row per agent.
     pickItem(paletteItems().find((item) => item.kind === "change")!);
@@ -403,10 +403,10 @@ describe("SessionsPane", () => {
     // The defaults follow the workflow, and Change lists it first, marked
     // as the default.
     await fireEvent.click(screen.getByTestId("project-new-session"));
-    expect(paletteItems().find((item) => item.kind === "ready")).toMatchObject({ detail: "Build and review" });
+    expect(paletteItems().find((item) => item.kind === "ready")).toMatchObject({ detail: "Build and review · in a terminal" });
     change();
     expect(choices()[0]).toMatchObject({ label: "Build and review", end: "default" });
-    expect(choices().map((item) => item.id)).toEqual(["workflow:Build and review", "agent:claude-code", "agent:codex"]);
+    expect(choices().map((item) => item.id)).toEqual(["workflow:Build and review", "agent:claude-code:terminal", "agent:codex:terminal"]);
     take(pickItem(choices()[0]));
     const started = sessions.all.at(-1)!;
     expect(started.workflow?.name).toBe("Build and review");
@@ -427,7 +427,7 @@ describe("SessionsPane", () => {
     adoptWorkflows({ list: [defaultWorkflow()], default: null, overrides: {} });
     await fireEvent.click(screen.getByTestId("project-new-session"));
     change();
-    expect(choices().map((item) => item.id)).toEqual(["agent:claude-code", "agent:codex"]);
+    expect(choices().map((item) => item.id)).toEqual(["agent:claude-code:terminal", "agent:codex:terminal"]);
   });
 
   // The head's button and the project's own ask in the palette, which
@@ -471,7 +471,7 @@ describe("SessionsPane", () => {
     expect(sessions.all).toHaveLength(0);
 
     pickItem(paletteItems().find((item) => item.kind === "change")!);
-    const codex = paletteItems().find((item) => item.id === "agent:codex")!;
+    const codex = paletteItems().find((item) => item.id === "agent:codex:terminal")!;
     const outcome = pickItem(codex);
     if (outcome.type === "close") outcome.then();
     expect(sessions.all[0].agent).toBe("codex");
@@ -479,7 +479,7 @@ describe("SessionsPane", () => {
     expect(sessions.preferred["/repo"]).toBe("codex");
     resetPalette();
     await fireEvent.click(screen.getByTestId("project-new-session"));
-    expect(paletteItems().find((item) => item.kind === "ready")).toMatchObject({ detail: "Codex" });
+    expect(paletteItems().find((item) => item.kind === "ready")).toMatchObject({ detail: "Codex · in a terminal" });
     startReady();
     expect(sessions.all.at(-1)?.agent).toBe("codex");
     expect(sessions.all).toHaveLength(2);
@@ -690,7 +690,7 @@ describe("SessionsPane", () => {
     expect(palette.steps).toEqual([{ kind: "project", path: "/starter" }]);
     expect(palette.ready).toBe(true);
     pickItem(paletteItems().find((item) => item.kind === "change")!);
-    const outcome = pickItem(paletteItems().find((item) => item.id === "agent:codex")!);
+    const outcome = pickItem(paletteItems().find((item) => item.id === "agent:codex:terminal")!);
     if (outcome.type === "close") outcome.then();
     expect(sessions.all.at(-1)?.project).toBe("/starter");
     expect(sessions.all.at(-1)?.agent).toBe("codex");
@@ -1195,7 +1195,7 @@ describe("SessionsPane", () => {
       expect(heads()).toEqual(["here", "there"]);
 
       pickItem(paletteItems().find((item) => item.kind === "change")!);
-      const outcome = pickItem(paletteItems().find((item) => item.id === "agent:codex")!);
+      const outcome = pickItem(paletteItems().find((item) => item.id === "agent:codex:terminal")!);
       if (outcome.type === "close") outcome.then();
       const made = sessions.all.at(-1)!;
       expect(made.project).toBe("/there");
@@ -2090,11 +2090,11 @@ describe("SessionsPane", () => {
     await fireEvent.click(plus("/one"));
     expect(startSession).toHaveBeenCalledTimes(1);
     pickItem(paletteItems().find((item) => item.kind === "change")!);
-    const outcome = pickItem(paletteItems().find((item) => item.id === "agent:codex")!);
+    const outcome = pickItem(paletteItems().find((item) => item.id === "agent:codex:terminal")!);
     expect(startSession).toHaveBeenCalledTimes(1);
     if (outcome.type === "close") outcome.then();
     expect(startSession).toHaveBeenCalledTimes(2);
-    expect(startSession).toHaveBeenLastCalledWith("/one", "codex", undefined, undefined, undefined, null);
+    expect(startSession).toHaveBeenLastCalledWith("/one", "codex", undefined, undefined, "terminal", null);
     expect(sessions.all.map((session) => [session.project, session.agent])).toEqual([
       ["/two", "claude-code"],
       ["/one", "codex"],
