@@ -666,6 +666,17 @@ describe("a row at rest whose conversation went cold and large", () => {
       expect(start).toMatchObject({ options: { policy: { selected: "askFirst", parentStanding: 4 } } });
     });
 
+    it("keeps the parent's limit when moving to another harness while reading only", async () => {
+      const { handle, session } = await started({ agent });
+      fake.emit(handle, { type: "conversationPolicy", policy: {
+        selected: "auto", effective: "plan", parentStanding: 1, readsOnly: true,
+      } });
+      fake.end(handle, true);
+      await settled();
+      movedForward(session, { id: "next-claude", agent: "claude-code", account: null });
+      expect(modeOf("next-claude")).toBe("default");
+    });
+
     it("resumes in a policy chosen since the kept one", async () => {
       const { handle, session, key } = await started({ agent });
       keepMode(session.id!, "plan", true);

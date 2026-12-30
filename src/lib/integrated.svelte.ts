@@ -585,7 +585,12 @@ onMovedForward((session, agent) => {
     policy: policy && agent === session.agent ? { ...policy, selected: null } : undefined,
   };
   if (!policy?.selected) return mode;
-  return policy.readsOnly ? policy.selected : policy.effective;
+  if (!policy.readsOnly) return policy.effective;
+  const limit = policy.parentStanding;
+  if (limit === null) return policy.selected;
+  const allowed = harnessDescriptor(session.agent)?.conversationPolicies?.filter(choice => choice.standing <= limit);
+  if (allowed?.some(choice => choice.id === policy.selected)) return policy.selected;
+  return allowed?.sort((a, b) => b.standing - a.standing)[0]?.id ?? policy.effective;
 });
 onResumeRun((key) => void resume(key));
 
