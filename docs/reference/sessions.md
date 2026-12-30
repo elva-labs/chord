@@ -452,7 +452,9 @@ not there or cannot say counts as unread, not as gone. Where the core cannot
 say, the project's history can settle it. If neither has within five
 seconds, the row stays at rest and starts by itself once it is known.
 **Try again** repeats the check. **Resume this conversation** starts on
-the conversation the row shows, just this once. Where another row already
+the conversation the row shows, just this once. It keeps the narrowest
+limits of that conversation and the others that could be the latest.
+Where another row already
 has the session's conversation, the row stays at rest and says that instead,
 so a session never runs twice. A row whose links say it is on the latest
 conversation starts without this check.

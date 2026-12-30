@@ -99,13 +99,14 @@ import {
   identified as wentOnAs,
   lineage,
   lineageOf,
-  wholeLineageOf,
   wentOnFromConversation,
   spoke,
   broughtForward,
   hiddenConversations,
   asksWhole,
   resumeInPlace,
+  conversationsOf,
+  wholeLineageOf,
   orderOf,
   settleOrder,
   standingApart,
@@ -3498,7 +3499,18 @@ export function canStartHere(row: Session): boolean {
 
 export function startHere(key: string) {
   const row = byKey(key);
-  if (row === null || !canStartHere(row)) return;
+  if (row === null || row.id === null || !canStartHere(row)) return;
+  // Any of the session's other conversations may be the later one, so what
+  // limits those limits this start.
+  const { id, project, agent } = row;
+  const behind = new Set(wholeLineageOf(id, project));
+  // A run kept in the pane must take the same limits as a reopened one.
+  leavesRun(row, agent);
+  for (const other of conversationsOf(project, id)) {
+    if (behind.has(other)) continue;
+    const from = { id: other, agent: recordedHarness(other, project) ?? agent };
+    limitsGoOn({ key, project, from, to: { id, agent }, comparing: true });
+  }
   resumeInPlace(key);
   wake(key);
 }

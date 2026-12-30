@@ -40,13 +40,15 @@ interface Moving {
   /** Whether the run the row takes up reads only, or null where it does
       only as a precaution. The mode is then that run's own. */
   running?: boolean | null;
+  /** Keep the row's own agent and switches when only comparing limits. */
+  comparing?: boolean;
 }
 
 /** Keeps for `to` the limits of the session that moves to it from `from`. */
-export function limitsGoOn({ key, project, from, to, running }: Moving) {
+export function limitsGoOn({ key, project, from, to, running, comparing }: Moving) {
   if (from.id === to.id) return;
   const known = (id: string) => reads(id) ?? ranReading.get(hostOf(project))?.[id];
-  const before = reads(from.id, key ?? "") ?? known(from.id);
+  const before = comparing ? known(from.id) : reads(from.id, key ?? "") ?? known(from.id);
   const own = running ?? known(to.id);
   let limited = before === true || own === true;
   if (!limited && own === undefined) {
@@ -61,8 +63,10 @@ export function limitsGoOn({ key, project, from, to, running }: Moving) {
     else if (next.most !== undefined) keepMost(to.id, narrowerOf(to.agent, next.most, mostOf(to.id)) ?? next.most);
     limited ||= next.readsOnly;
   }
-  agentGoesOn(key, from.id, to.id);
-  readsOnlyGoesOn(key, from.id, to.id);
+  if (!comparing) {
+    agentGoesOn(key, from.id, to.id);
+    readsOnlyGoesOn(key, from.id, to.id);
+  }
   if (limited && reads(to.id, key ?? "") !== true) holdReadsOnly(key, to.id, running === true);
 }
 

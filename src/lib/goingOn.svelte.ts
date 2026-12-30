@@ -222,6 +222,12 @@ function linkOn(host: string | null, id: string): SessionContinuation | undefine
   return going.lineage[id] === undefined && going.back[id] === undefined && going.took[id] === undefined ? undefined : entryOf(id);
 }
 
+/** The conversations of the session of `id`, itself among them. */
+export function conversationsOf(project: string, id: string): readonly string[] {
+  const rows = rowsByHost.get(hostOf(project));
+  return rows?.groups.get(rows.groupOf.get(id) ?? "") ?? [id];
+}
+
 /** The previous conversation in the run, without joins inferred from times. */
 export function predecessorOf(project: string, id: string): string | undefined {
   load();

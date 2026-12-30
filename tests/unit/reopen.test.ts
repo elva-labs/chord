@@ -1609,6 +1609,34 @@ describe("a record from before the app ended without warning", () => {
       }
     });
 
+    it.each(["mode", "reads"])("keeps the limit of another possible latest conversation on explicit resume (%s)", async (how) => {
+      vi.useFakeTimers();
+      const { keepMode, resetModes } = await import("$lib/sessionModes");
+      const { turnedByHand, readsOnlyByHand, resetReadsOnly } = await import("$lib/readsOnly.svelte");
+      try {
+        keepMode("a", "bypassPermissions", true);
+        if (how === "mode") keepMode("b", "plan", true);
+        else turnedByHand("other", "b", true, false);
+        await store(["a", "b"], {});
+        onRecord([entry("a", { ran: true })], null);
+        stop = reopen();
+        const row = wokenRow();
+        const starting = start(row.key);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await starting).toBe(false);
+        startHere(row.key);
+        const chosen = start(row.key);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await chosen).toBe(true);
+        if (how === "mode") expect(spawned).toMatchObject([{ session: "a", mode: "plan" }]);
+        else expect(readsOnlyByHand(row.key, "a")).toBe(true);
+      } finally {
+        resetModes();
+        resetReadsOnly();
+        vi.useRealTimers();
+      }
+    });
+
     it("starts by itself once the history says which conversation it has", async () => {
       vi.useFakeTimers();
       try {
