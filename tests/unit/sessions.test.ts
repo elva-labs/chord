@@ -1388,13 +1388,6 @@ describe("a terminal row whose conversation holds nothing", () => {
     expect(lineageOf("dead-1")).toEqual(["stored-1", "dead-1"]);
   });
 
-  it("attributes a terminal briefing with no user words to Chord", async () => {
-    takenUp["cold"] = { ...NOTHING, briefing: "NOTES" };
-    const session = create(A, "cold");
-    await launch(session.key, 80, 24, () => {});
-    expect(spawned.at(-1)).toMatchObject({ promptAuthor: "chord", prompt: `NOTES\n\n${GOING_ON_WAIT}` });
-  });
-
   it("starts fresh, briefed from its notes, where nothing of its chain is stored", async () => {
     going.lineage["dead-1"] = "dead-0";
     takenUp["dead-1"] = { ...NOTHING, briefing: "NOTES ALONE" };
@@ -3261,43 +3254,6 @@ it("tells a project's past sessions apart from the ones this app never ran, what
 });
 
 describe("the next session that needs you", () => {
-  it("preserves a terminal question through Chord and session prompts", () => {
-    const first = live(A, "pty-1");
-    exact("session-pty-1", "stop", null, false, { needsUser: "East?" });
-    for (const author of ["chord", "session"] as const) {
-      exact("session-pty-1", "prompt", null, false, { author });
-      expect(first.needsUser).toBe("East?");
-    }
-  });
-
-  it("keeps a terminal question when a task completion starts the next turn", () => {
-    const first = live(A, "pty-1");
-    exact("session-pty-1", "prompt");
-    exact("session-pty-1", "stop", null, false, { needsUser: "East?" });
-    viewed(first.key);
-    exact("session-pty-1", "prompt", null, false, { automatic: true });
-    exact("session-pty-1", "stop", "Build done");
-    expect(first.needsUser).toBe("East?");
-    exact("session-pty-1", "prompt");
-    expect(first.needsUser).toBeUndefined();
-  });
-
-  it("counts a terminal question after reading and drops it on input", () => {
-    const first = live(A, "pty-1");
-    live(B, "pty-2");
-    exact("session-pty-1", "prompt");
-    exact("session-pty-1", "stop", "Done", false, { needsUser: "Which region?" });
-    viewed(first.key);
-    expect(first.unread).toBe(false);
-    expect(unreadCount()).toBe(1);
-    expect(nextNeedingYou()?.key).toBe(first.key);
-    expect(waitingRecord()["session-pty-1"]).toMatchObject({ unread: false, needsUser: "Which region?" });
-    typed("pty-1", "West\r");
-    expect(unreadCount()).toBe(0);
-    expect(nextNeedingYou()).toBeNull();
-    expect(waitingRecord()["session-pty-1"]).toBeUndefined();
-  });
-
   it("lists askers first, then the longest waiting, the one on screen included", () => {
     vi.useFakeTimers();
     attention.focused = false;

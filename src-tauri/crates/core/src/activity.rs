@@ -35,31 +35,17 @@ const ROTATE_AT: u64 = 512 * 1024;
 /// over: no plugin hears that command.
 pub const LINE_MOST: usize = 256 * 1024;
 
-/// Who supplied a prompt. This carries no identity or authority to act.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Author {
-    #[default]
-    User,
-    Chord,
-    Session,
-    Harness,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionEvent {
     pub session_id: String,
-    /// `prompt`: a turn began, the agent is at work. `stop`: the agent
+    /// `prompt`: the user sent one, the agent is at work. `stop`: the agent
     /// finished its turn. `delegated`: it ended its turn with subagents of
     /// its own still running, whose report starts the next one. `failed`:
     /// an error from the model's service ended the turn, a usage limit
     /// among them, and the agent did not finish it. `permission`: it is
     /// asking. `idle`: it has been waiting a while and said so.
     pub kind: String,
-    /// A background task woke the agent without a message from the user.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub automatic: bool,
     /// With a stop, the first line of what the agent last said, for the
     /// row: how the turn ended, in the agent's own words, when the agent
     /// left no line of its own. With a failed turn, the first line of the
@@ -221,13 +207,7 @@ pub fn classify(registry: &crate::adapter::Registry, line: &str) -> Option<Sessi
                 .collect::<String>()
         })
         .filter(|word| !word.is_empty());
-    let automatic = kind == "prompt"
-        && value["hook_event_name"] == "UserPromptSubmit"
-        && value["prompt"]
-            .as_str()
-            .is_some_and(|text| text.trim_start().starts_with("<task-notification>"));
     Some(SessionEvent {
-        automatic,
         session_id,
         kind: kind.to_string(),
         note,

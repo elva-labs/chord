@@ -525,7 +525,7 @@ export function sendLine(session: Session, text: string): void {
   const line = oneLine(text);
   if (line === "" || !canSend(session)) return;
   if (session.kind === "integrated") sendIntegrated(session.key, line, [], null, [], { words: text, board: true });
-  else void typeLine(session.key, session.ptyId!, line, undefined, "user");
+  else void typeLine(session.key, session.ptyId!, line);
 }
 
 /** The worktrees left behind that the session's own starts made. A tree

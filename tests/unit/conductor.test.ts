@@ -95,6 +95,8 @@ import {
   pickedForStart,
   toldAtStart,
   exact,
+  turnQuestion,
+  noted,
   failed,
   forProject,
   historyFor,
@@ -183,7 +185,6 @@ const answers: {
   error: string | null;
 }[] = [];
 const written: [string, string][] = [];
-const submittedBy = new Map<string, string>();
 const killed: string[] = [];
 /** The notes let go of, by project, as the core was asked. */
 const notesForgotten: { project: string; tokens: string[] }[] = [];
@@ -288,10 +289,9 @@ vi.mock("$lib/core", () => ({
         dirty: false,
       }));
     },
-    async write(id: string, data: string, author = "user") {
+    async write(id: string, data: string) {
       if (id === writeFails) throw "the process has gone";
       written.push([id, data]);
-      if (data === "\r") submittedBy.set(id, author);
     },
     async kill(id: string) {
       killed.push(id);
@@ -501,7 +501,6 @@ beforeEach(() => {
   resetPluginStarts();
   answers.length = 0;
   written.length = 0;
-  submittedBy.clear();
   killed.length = 0;
   notesForgotten.length = 0;
   worktrees.length = 0;
@@ -3739,31 +3738,35 @@ describe("telling a starter as the user writes to it", () => {
   const prompt = (extra: Partial<ConductRequest> = {}, own: string | null = "caller-1") =>
     handle(ask(extra, own));
 
-  it("reports a child's question with a server running", async () => {
+  it("reports a terminal child's notify line once to its starter", async () => {
     const row = own(A, "pty-1", "sid-1", "caller-1");
     exact("sid-1", "prompt");
     flushSync();
-    exact("sid-1", "stop", null, false, { needsUser: "East or west?", background: ["dev server"] });
+    noted(row.key, "East or west?");
+    exact("sid-1", "stop", "Done");
+    flushSync();
+    await prompt();
+    expect(last().content).toBe(`${REPORTS_HEAD}\nSession sid-1 stopped working. Its last line: "East or west?"`);
+    expect(row.unread).toBe(false);
+    await prompt();
+    expect(last().content).toBe("");
+  });
+
+  it("reports a conversation child's question alongside its running server", async () => {
+    const row = own(A, "pty-1", "sid-1", "caller-1");
+    row.kind = "integrated";
+    row.working = true;
+    flushSync();
+    turnQuestion(row, "East or west?");
+    row.background = ["dev server"];
+    row.turnEnd = "done";
+    row.working = false;
     flushSync();
     await prompt();
     expect(last().content).toContain('asks you: "East or west?"');
     expect(last().content).toContain("dev server");
     expect(row.needsUser).toBeUndefined();
     expect(row.unread).toBe(false);
-  });
-
-  it("reports a child's turn question only to its starter", async () => {
-    const row = own(A, "pty-1", "sid-1", "caller-1");
-    exact("sid-1", "prompt");
-    flushSync();
-    exact("sid-1", "stop", null, false, { needsUser: "East or west?" });
-    flushSync();
-    expect(row.needsUser).toBeUndefined();
-    expect(row.unread).toBe(false);
-    await prompt();
-    expect(last().content).toBe(`${REPORTS_HEAD}\nSession sid-1 asks you: "East or west?"`);
-    await prompt();
-    expect(last().content).toBe("");
   });
 
   it("tells a stop the caller has not heard, once, ahead of the user's words", async () => {
@@ -4097,17 +4100,6 @@ describe("waking an idle starter", () => {
   /** The wake's time, and the time it takes to type a long line in pieces
       and send it. */
   const wakeGoes = () => vi.advanceTimersByTimeAsync(WAKE_AFTER + 2000);
-
-  it("attributes a wake to Chord and leaves the starter's question standing", async () => {
-    const starter = idleStarter();
-    const kid = atWork("pty-1", "sid-1");
-    exact("caller-1", "stop", null, false, { needsUser: "East?" });
-    stops(kid);
-    await wakeGoes();
-    expect(submittedBy.get("pty-0")).toBe("chord");
-    exact("caller-1", "prompt", null, false, { author: "chord", settlesQuestion: false });
-    expect(starter.needsUser).toBe("East?");
-  });
 
   it("types into an idle starter what a wait would have said, as Chord's, on one line", async () => {
     const starter = idleStarter();

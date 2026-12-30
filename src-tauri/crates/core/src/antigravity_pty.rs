@@ -201,7 +201,6 @@ fn heard(state: &mut State, log: &Path, message: &str) -> Option<SessionEvent> {
         }
     }
     let event = |kind: &str, cut: bool| SessionEvent {
-        automatic: false,
         session_id: id.clone(),
         kind: kind.to_string(),
         note: None,

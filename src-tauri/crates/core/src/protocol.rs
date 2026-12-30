@@ -139,8 +139,6 @@ struct SpawnParams {
     #[serde(default)]
     prompt: Option<String>,
     #[serde(default)]
-    prompt_author: crate::activity::Author,
-    #[serde(default)]
     model: Option<String>,
     #[serde(default)]
     mode: Option<String>,
@@ -1166,8 +1164,6 @@ struct TreePathParams {
 
 #[derive(Deserialize)]
 struct WriteParams {
-    #[serde(default)]
-    author: crate::activity::Author,
     id: String,
     data: String,
 }
@@ -1465,7 +1461,7 @@ fn run(
                 p.cwd.as_deref(),
                 p.session,
                 p.token.as_deref(),
-                p.prompt.as_deref().map(|text| (text, p.prompt_author)),
+                p.prompt.as_deref(),
                 p.model.as_deref(),
                 p.mode.as_deref(),
                 p.effort.as_deref(),
@@ -2211,7 +2207,7 @@ fn run(
         }
         "pty_write" => {
             let p: WriteParams = parse(params)?;
-            core.pty_write_as(&p.id, p.data.as_bytes(), p.author)?;
+            core.pty_write(&p.id, p.data.as_bytes())?;
             Ok(Value::Null)
         }
         "pty_resize" => {

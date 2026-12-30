@@ -545,7 +545,6 @@ export interface SpawnOptions {
   token?: string;
   /** The first prompt, for a fresh session started with one. */
   prompt?: string;
-  promptAuthor?: PromptAuthor;
   /** The model to run on, by the name the agent takes on its command
       line. The agent's own default when left out. */
   model?: string;
@@ -1056,7 +1055,7 @@ export type MessageSender =
   | { kind: "chord" }
   | { kind: "session"; token: string; name: string };
 
-export type PromptAuthor = "user" | "chord" | "session" | "harness";
+export type MessageAuthor = "user" | "chord" | "session";
 
 /** A session's news, by `type`. Text, thinking, tool calls, plans and
     requests carry `parent`: the tool call that started the subagent they
@@ -1132,7 +1131,7 @@ export type IntegratedEventBody =
       window can draw it; the others carry neither. */
   | {
       type: "message";
-      author?: PromptAuthor;
+      author?: MessageAuthor;
       settlesQuestion?: boolean;
       sender?: MessageSender | null;
       message: string;
@@ -1744,14 +1743,9 @@ export interface RefreshLimitsOptions {
 }
 
 /** A transition reported by an agent hook or session log, by session id:
-    `prompt` (a turn began), `stop` (the turn ended), `permission` (it
+    `prompt` (the user sent one), `stop` (the turn ended), `permission` (it
     is asking), `idle` (it has been waiting a while). */
 export interface SessionEvent {
-  author?: PromptAuthor;
-  settlesQuestion?: boolean;
-  /** A task completion started this turn. */
-  automatic?: boolean;
-  needsUser?: string;
   sessionId: string;
   kind: "prompt" | "stop" | "delegated" | "failed" | "permission" | "idle";
   /** With a stop, the first line of what the agent last said; with a
@@ -4911,7 +4905,7 @@ export interface Core {
   ptyReattach(id: string, onOutput: (bytes: Uint8Array) => void): Promise<PtyEnd | null>;
   /** Release this window's output channel without stopping the agent. */
   ptyDetach(id: string): Promise<void>;
-  write(id: string, data: string, author?: PromptAuthor): Promise<void>;
+  write(id: string, data: string): Promise<void>;
   /** Tells a pty the size its terminal is drawn at. `active` says it was
       typed in or clicked here, which on a machine other computers reach
       makes this the window the pty is sized for; a size only measured is

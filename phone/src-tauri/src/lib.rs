@@ -472,12 +472,7 @@ async fn conversation_call(
                 // The user may look at a conversation that nothing follows,
                 // as while its computer is away.
                 let front = params["front"] == true;
-                // A terminal shows only the held question line. Presence
-                // checks that row on the live machine before reporting it.
-                let terminal = params["terminal"] == true
-                    && params["run"].is_null()
-                    && params["request"].is_null();
-                if !front && !terminal && sessions.watch().following(&machine, &token).is_none() {
+                if !front && sessions.watch().following(&machine, &token).is_none() {
                     return Err(Failure::new(conversation::NOT_OPEN));
                 }
                 sessions

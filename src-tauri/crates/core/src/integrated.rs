@@ -234,7 +234,7 @@ pub enum Event {
     Message {
         /// The source of the input, even when its display identity is unverified.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        author: Option<crate::activity::Author>,
+        author: Option<Author>,
         /// Absent for older records, null for a known user message, or its author.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sender: Option<Option<MessageSender>>,
@@ -1247,7 +1247,16 @@ pub enum MessageSender {
     Session { token: String, name: String },
 }
 
-impl crate::activity::Author {
+/// Who supplied a message. This carries no identity or authority to act.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Author {
+    User,
+    Chord,
+    Session,
+}
+
+impl Author {
     pub(crate) fn of(sender: Option<&MessageSender>) -> Self {
         match sender {
             None => Self::User,
@@ -6245,7 +6254,7 @@ pub fn send_written(
         text,
         images,
         answering,
-        crate::activity::Author::of(sender.as_ref()),
+        Author::of(sender.as_ref()),
         sender.and_then(MessageSender::trusted),
         request,
         written,
@@ -6261,7 +6270,7 @@ pub(crate) fn send_attributed(
     text: &str,
     images: &[Image],
     answering: &[String],
-    author: crate::activity::Author,
+    author: Author,
     sender: Option<MessageSender>,
     request: Option<&str>,
     written: Option<(u64, crate::late::Before)>,
@@ -6333,7 +6342,7 @@ pub fn send_when_idle(
         &[],
         &[],
         Some((conversation, activity)),
-        crate::activity::Author::Chord,
+        Author::Chord,
         Some(MessageSender::Chord),
         None,
         None,
@@ -6639,7 +6648,7 @@ fn deliver_as(
     images: &[Image],
     replying: &[String],
     idle_in: Option<(&str, u64)>,
-    author: crate::activity::Author,
+    author: Author,
     sender: Option<MessageSender>,
     request: Option<&str>,
     written: Option<(u64, crate::late::Before)>,
@@ -6768,7 +6777,7 @@ fn deliver_as(
         let text = joined.as_deref().unwrap_or(text);
         let told = Event::Message {
             author: Some(if sender.is_some() {
-                crate::activity::Author::of(sender.as_ref())
+                Author::of(sender.as_ref())
             } else {
                 author
             }),
@@ -7278,7 +7287,7 @@ fn answer_restored(
                 &[],
                 &[],
                 None,
-                crate::activity::Author::Chord,
+                Author::Chord,
                 Some(MessageSender::Chord),
                 request,
                 None,
@@ -9781,7 +9790,7 @@ pub(crate) mod tests {
                 "same words",
                 &[],
                 &[],
-                crate::activity::Author::Chord,
+                Author::Chord,
                 Some(sender.clone()),
                 None,
                 None,

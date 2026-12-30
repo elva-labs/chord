@@ -16,7 +16,6 @@ import {
   type PtyEnd,
   type SessionEnded,
   type SessionEvent,
-  type SpawnOptions,
   type SessionStoreChange,
   type SessionStoreData,
   type PastSessions,
@@ -3610,8 +3609,10 @@ function backAsItWas(session: Session) {
   if (kept === undefined) return;
   waitingBack.delete(session.id);
   restoredWaiting.set(session.key, { turn: kept.turn ?? kept.at, at: kept.at, version: kept.version ?? 0, manual: kept.mark !== undefined });
-  session.needsUser = kept.needsUser;
-  session.questionTold = kept.questionTold === true;
+  if (session.kind === "integrated") {
+    session.needsUser = kept.needsUser;
+    session.questionTold = kept.questionTold === true;
+  }
   session.unread = kept.unread;
   session.note = kept.note;
   session.notice = kept.notice;
@@ -3852,9 +3853,6 @@ export async function launch(
         session: resume ?? undefined,
         token: session.token,
         prompt,
-        promptAuthor: prompt === undefined ? undefined
-          : session.prompt === null || pluginStartOf(key) !== null ? "chord"
-          : starterOf(key) !== null ? "session" : "user",
         model: commandModel(session.agent, session.model) ?? undefined,
         mode: mode ?? undefined,
         ...(effort === null ? {} : { effort }),
@@ -3868,7 +3866,7 @@ export async function launch(
         ...aboutOf(session, "terminal", resume),
         cols,
         rows,
-      } satisfies SpawnOptions,
+      },
       (options) => core().spawn(options, (bytes) => {
         output(key, bytes.length, Date.now(), bullets?.(bytes) ?? false);
         onOutput(bytes);
@@ -5398,10 +5396,6 @@ const pendingActivity = new Map<
 /** What a hook says beside a turn's end: the kind of error a failed turn
     ended on, and the tasks a stop left running in the background. */
 export interface TurnEnding {
-  author?: SessionEvent["author"];
-  settlesQuestion?: boolean;
-  automatic?: boolean;
-  needsUser?: string;
   error?: string | null;
   background?: string[];
   /** The permission mode the hook says the agent runs in. */
@@ -5486,8 +5480,6 @@ export function exact(
       // Only the input that sent a user's line reads the row.
       if (marks.has(session.key)) newsOverMark(session);
       // A new turn: whatever line the last one left is stale.
-      if (more.settlesQuestion ?? (more.author ? more.author === "user" : !more.automatic))
-        session.needsUser = undefined;
       newTurnLine(session);
       tookLine(session.key);
       changed(session);
@@ -5509,8 +5501,7 @@ export function exact(
       changed(session);
       touched(session);
       newsOverMark(session);
-      if (session.turnEnd === "done" && more.needsUser) turnQuestion(session, more.needsUser);
-      else if (session.note === null && line !== null) leaveLine(session, shown(line));
+      if (session.note === null && line !== null) leaveLine(session, shown(line));
       unseen(session);
       logUsage(session, "turn");
       break;

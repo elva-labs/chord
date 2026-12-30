@@ -42,13 +42,7 @@ macro_rules! instructions_head {
 /// last call, written again there when a call had to follow it.
 macro_rules! turn_in_a_terminal {
     () => {
-        turn_in_a_terminal!("Just before your final message, call the notify tool with one line for the session's row. Chord cannot detect turn ends here. ")
-    };
-    (woken) => {
-        turn_in_a_terminal!("Just before your final message, call needs_user only if the requested work is blocked on the user's answer, approval or action, never for a follow-up offer. Otherwise call the notify tool with one line for the session's row. Call one, once, never for progress. ")
-    };
-    ($rule:literal) => {
-        concat!($rule, "Text written before a tool call is folded into one line on screen, whatever the call; only the message after the turn's last call shows in full. So write the answer whole in that final message, opening with the line that matters, never above a call with a pointer below it, and if a call is needed after you have answered, write the answer again in full after it. ")
+        "Each time you hand the turn back, done, stuck or waiting on an answer, call the notify tool with one line saying which, just before your final message, once per turn and never for progress: the user reads it on this session's row from another session. Text written before a tool call is folded into one line on screen, whatever the call; only the message after the turn's last call shows in full. So write the answer whole in that final message, opening with the line that matters, never above a call with a pointer below it, and if a call is needed after you have answered, write the answer again in full after it. "
     };
 }
 
@@ -87,14 +81,14 @@ macro_rules! instructions_rest {
 
 /// What a session the workbench can wake is told of the sessions it
 /// started: a conversation, or a terminal whose turns the workbench hears
-/// end through the hooks. An answer ends the turn, with notify or needs_user
+/// end through the hooks. An answer to the user ends the turn, with notify
 /// before it in a terminal, and the workbench writes to the agent when one
 /// of its sessions stops or asks.
 macro_rules! sessions_when_woken {
     (terminal) => {
         concat!(
             woken_started!(),
-            ", with needs_user or notify just before it, ",
+            ", with notify just before it, ",
             woken_after!()
         )
     };
@@ -148,7 +142,7 @@ pub const INSTRUCTIONS: &str = concat!(
 /// turns end.
 pub const WOKEN_INSTRUCTIONS: &str = concat!(
     instructions_head!(),
-    turn_in_a_terminal!(woken),
+    turn_in_a_terminal!(),
     instructions_rest!(),
     sessions_when_woken!(terminal)
 );
@@ -174,7 +168,7 @@ pub const ORCHESTRATOR_INSTRUCTIONS: &str = concat!(
 /// The same where the workbench hears its turns end.
 pub const ORCHESTRATOR_WOKEN_INSTRUCTIONS: &str = concat!(
     instructions_head!(),
-    turn_in_a_terminal!(woken),
+    turn_in_a_terminal!(),
     instructions_rest!(),
     sessions_when_woken!(terminal),
     orchestrator_instructions!()
@@ -295,23 +289,19 @@ pub fn tools(registry: &crate::adapter::Registry) -> Vec<Value> {
         selection_tool(),
         terminal_tool(),
         notify_tool(),
-        json!({
+        note_tool(),
+        notes_tool(),
+    ];
+    if conversation_here() {
+        listed.push(json!({
             "name": "needs_user",
-            "description": if woken_here() {
-                "Alerts the user at turn end. Use only if their answer, approval or action is required to finish the current task. Never for progress or completed work, even when ending with a question or offering more help."
-            } else {
-                "Like notify, leaves a line on the session's row immediately. Chord cannot detect turn ends here and sends no phone alert."
-            },
+            "description": "Alerts the user at turn end. Use only if their answer, approval or action is required to finish the current task. Never for progress or completed work, even when ending with a question or offering more help.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "text": { "type": "string", "description": "The question or action in one short line. No secrets." } },
                 "required": ["text"]
             }
-        }),
-        note_tool(),
-        notes_tool(),
-    ];
-    if conversation_here() {
+        }));
         listed.push(name_tool());
         listed.push(crate::mcp_apps::tool());
     }
@@ -747,11 +737,7 @@ pub fn terminal_tool() -> Value {
 /// The notify tool as the agent sees it, told as the session it serves is
 /// drawn as a conversation or not.
 pub fn notify_tool() -> Value {
-    let mut tool = notify_tool_for(conversation_here());
-    if !woken_here() {
-        tool["description"] = "Leaves one line on the session's row and marks it unread unless the user is watching. Call once before the final message with what is done or why you stopped. No phone alert.".into();
-    }
-    tool
+    notify_tool_for(conversation_here())
 }
 
 /// The notify tool as a conversation sees it, where the workbench takes the
@@ -799,7 +785,7 @@ pub fn name_tool() -> Value {
 }
 
 /// When a terminal session calls notify.
-const NOTIFY_IN_A_TERMINAL: &str = "Call it when handing back to the user unless you call needs_user, whether or not they are watching, once, just before your final message and never after it: what is done or why you stopped. The row shows about forty characters, so write it like a commit subject: 'Tests green, ready to merge', 'Build failed'. Not for progress.";
+const NOTIFY_IN_A_TERMINAL: &str = "Call it in every turn that ends with you handing back to the user, whether or not they are watching, once, just before your final message and never after it: what is done, why you stopped, or what you need. The row shows about forty characters, so write it like a commit subject: 'Tests green, ready to merge', 'Need the API key'. Not for progress.";
 
 /// The note tool as the agent sees it, told as the session it serves is
 /// drawn as a conversation or not.
@@ -1698,10 +1684,10 @@ fn call(
         "terminal" => terminal_call(home, cwd, session, &arguments),
         "needs_user" => {
             let token = session.ok_or("This call needs a Chord session.")?;
-            if !woken_here() {
+            if !conversation_here() {
                 notify_call(home, cwd, session, &arguments)?;
                 return Ok(
-                    json!({ "content": [{ "type": "text", "text": "Left on the session's row. Chord cannot detect turn ends here, so no phone alert is sent." }] }),
+                    json!({ "content": [{ "type": "text", "text": "Left the line on the session's row and marked it unread unless the user is watching. In a terminal this works like notify. No question or phone alert." }] }),
                 );
             }
             let text = arguments["text"].as_str().ok_or("needs_user needs text")?;
@@ -3995,12 +3981,14 @@ mod tests {
     /// nor the entry's TOML can split or quote it.
     #[test]
     fn every_tool_of_the_server_runs_unasked_or_asks_on_purpose() {
-        let own: Vec<String> = test_all_tools(&home("lists"), None)
-            .into_iter()
-            .chain([name_tool(), crate::mcp_apps::tool()])
-            .chain(run_tools())
-            .map(|tool| tool["name"].as_str().unwrap().to_string())
-            .collect();
+        let own: Vec<String> = started_with(
+            &[(crate::adapter::VIEW_VAR, crate::adapter::CONVERSATION_VIEW)],
+            || test_all_tools(&home("lists"), None),
+        )
+        .into_iter()
+        .chain(run_tools())
+        .map(|tool| tool["name"].as_str().unwrap().to_string())
+        .collect();
         for name in RUN_UNASKED.iter().chain(ASK_AS_POLICY_SAYS) {
             assert!(
                 !name.is_empty()
@@ -4748,7 +4736,7 @@ mod tests {
             assert!(told.contains("Chord writes to you when one of your sessions stops or asks, in a message that begins From Chord, not the user"));
         }
         for told in [WOKEN_INSTRUCTIONS, ORCHESTRATOR_WOKEN_INSTRUCTIONS] {
-            assert!(told.contains("or the user wrote to you: answer or ask them in the turn's final message, with needs_user or notify just before it, and end the turn there rather than calling wait after it."));
+            assert!(told.contains("or the user wrote to you: answer or ask them in the turn's final message, with notify just before it, and end the turn there rather than calling wait after it."));
         }
         for told in [
             CONVERSATION_INSTRUCTIONS,
@@ -4807,7 +4795,7 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(
-            terminal.contains("Call it when handing back to the user unless you call needs_user")
+            terminal.contains("Call it in every turn that ends with you handing back to the user")
         );
         let conversation = notify_tool_for(true)["description"]
             .as_str()
@@ -4880,7 +4868,7 @@ mod tests {
             .unwrap();
             listed["result"]["tools"].as_array().unwrap().clone()
         };
-        assert_eq!(ask(&home).len(), 34);
+        assert_eq!(ask(&home).len(), 33);
         publish_a_tool(&home);
         let listed = ask(&home);
         let names: Vec<&str> = listed
@@ -4896,7 +4884,6 @@ mod tests {
                 "selection",
                 "terminal",
                 "notify",
-                "needs_user",
                 "note",
                 "notes",
                 "browser_open",
@@ -4927,12 +4914,12 @@ mod tests {
                 "github_pr"
             ]
         );
-        assert_eq!(listed[34]["description"], "The branch's pull request.");
+        assert_eq!(listed[33]["description"], "The branch's pull request.");
         assert_eq!(
-            listed[34]["inputSchema"]["properties"]["state"]["type"],
+            listed[33]["inputSchema"]["properties"]["state"]["type"],
             "string"
         );
-        assert!(listed[34].get("annotations").is_none());
+        assert!(listed[33].get("annotations").is_none());
     }
 
     /// A plugin's tool the plugin said only reads is listed read-only, as
@@ -5236,7 +5223,6 @@ mod tests {
                 "selection",
                 "terminal",
                 "notify",
-                "needs_user",
                 "note",
                 "notes",
                 "browser_open",
@@ -5370,7 +5356,7 @@ mod tests {
         )
         .unwrap();
         let listed = listed["result"]["tools"].as_array().unwrap().clone();
-        assert_eq!(listed.len(), 34);
+        assert_eq!(listed.len(), 33);
         let named = |name: &str| {
             listed
                 .iter()
@@ -5823,70 +5809,70 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_without_turn_reports_leaves_a_row_line_immediately() {
-        let home = home("unheard");
-        let answer = test_handle(&home, Path::new("/p"), Some("s"), r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"needs_user","arguments":{"text":"East?"}}}"#).unwrap();
-        assert!(crate::needs_user::take(&home, "s").is_none());
-        assert!(
-            matches!(first(&home), Request::Notify(r) if r.text == "East?" && r.session.as_deref() == Some("s"))
-        );
-        assert!(answer["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("row"));
-        for told in [INSTRUCTIONS, ORCHESTRATOR_INSTRUCTIONS] {
+    fn terminals_offer_only_notify_and_a_direct_statement_leaves_the_same_row_line() {
+        for told in [
+            INSTRUCTIONS,
+            ORCHESTRATOR_INSTRUCTIONS,
+            WOKEN_INSTRUCTIONS,
+            ORCHESTRATOR_WOKEN_INSTRUCTIONS,
+        ] {
+            assert!(told.contains("notify"));
             assert!(!told.contains("needs_user"));
         }
-    }
-
-    #[test]
-    fn tools_without_reports_promise_only_a_row_line() {
-        let tools = test_tools();
-        for name in ["notify", "needs_user"] {
-            let tool = tools.iter().find(|t| t["name"] == name).unwrap();
-            let text = tool["description"].as_str().unwrap();
-            assert!(!text.contains("unless you call needs_user"));
-            assert!(!text.contains("Alerts the user"));
-            assert!(text.contains("row"));
+        for wake in ["", crate::adapter::WAKES] {
+            started_with(&[(crate::adapter::WAKE_VAR, wake)], || {
+                let tools = test_tools();
+                assert!(tools.contains(&notify_tool_for(false)));
+                assert!(!tools.iter().any(|tool| tool["name"] == "needs_user"));
+                let home = home("terminal-notify");
+                let answer = test_handle(&home, Path::new("/p"), Some("s"), r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"needs_user","arguments":{"text":"East?"}}}"#).unwrap();
+                assert!(crate::needs_user::take(&home, "s").is_none());
+                assert!(
+                    matches!(first(&home), Request::Notify(r) if r.text == "East?" && r.session.as_deref() == Some("s"))
+                );
+                assert!(answer["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("No question or phone alert"));
+            });
         }
-    }
-
-    #[test]
-    fn terminal_notify_describes_only_status() {
-        assert!(!NOTIFY_IN_A_TERMINAL.contains("what you need"));
     }
 
     #[test]
     fn only_a_statement_records_a_question_for_the_turn() {
-        started_with(&[(crate::adapter::WAKE_VAR, crate::adapter::WAKES)], || {
-            let home = home("needs-user");
-            let call = |name: &str, text: &str, session| {
-                test_handle(
-                    &home,
-                    Path::new("/p"),
-                    session,
-                    &json!({"jsonrpc":"2.0","id":1,
+        started_with(
+            &[(crate::adapter::VIEW_VAR, crate::adapter::CONVERSATION_VIEW)],
+            || {
+                assert!(test_tools().iter().any(|tool| tool["name"] == "needs_user"));
+                let home = home("needs-user");
+                let call = |name: &str, text: &str, session| {
+                    test_handle(
+                        &home,
+                        Path::new("/p"),
+                        session,
+                        &json!({"jsonrpc":"2.0","id":1,
                 "method":"tools/call","params":{"name":name,"arguments":{"text":text}}})
-                    .to_string(),
-                )
-                .unwrap()["result"]
-                    .clone()
-            };
-            let session = Some("session");
-            assert_ne!(call("notify", "Which region?", session)["isError"], true);
-            assert!(crate::needs_user::take(&home, "session").is_none());
-            assert_eq!(call("needs_user", "  ", session)["isError"], true);
-            assert_eq!(call("needs_user", "Which region?", None)["isError"], true);
-            assert_ne!(
-                call("needs_user", "Which region?", session)["isError"],
-                true
-            );
-            call("notify", "Tests passed", session);
-            assert_eq!(
-                crate::needs_user::take(&home, "session").unwrap().as_str(),
-                "Which region?"
-            );
-        });
+                        .to_string(),
+                    )
+                    .unwrap()["result"]
+                        .clone()
+                };
+                let session = Some("session");
+                assert_ne!(call("notify", "Which region?", session)["isError"], true);
+                assert!(crate::needs_user::take(&home, "session").is_none());
+                assert_eq!(call("needs_user", "  ", session)["isError"], true);
+                assert_eq!(call("needs_user", "Which region?", None)["isError"], true);
+                assert_ne!(
+                    call("needs_user", "Which region?", session)["isError"],
+                    true
+                );
+                call("notify", "Tests passed", session);
+                assert_eq!(
+                    crate::needs_user::take(&home, "session").unwrap().as_str(),
+                    "Which region?"
+                );
+            },
+        );
     }
 
     #[test]
@@ -7097,7 +7083,7 @@ mod tests {
             "no gate of the Developer's"
         );
         assert!(run_tools_of(Some("other")).is_empty());
-        assert_eq!(listed_names(&home, Some("other")).len(), 34);
+        assert_eq!(listed_names(&home, Some("other")).len(), 33);
 
         assert_eq!(journal_mode(), "wal");
         assert_eq!(

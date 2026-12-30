@@ -1,7 +1,7 @@
 //! Only a run launched here can introduce a wait. Window rows supply
 //! names and conversation bindings, never the decision to notify.
 use super::*;
-use crate::activity::Author;
+use crate::integrated::Author;
 use crate::integrated::{CommandState, Event, MessageSender, MessageState, Outcome};
 use crate::needs_user;
 use crate::sessions_held::HeldRow;
@@ -15,7 +15,6 @@ struct Turn {
     wrote: bool,
     session: bool,
     other: bool,
-    terminal_prompt: bool,
 }
 
 impl Turn {
@@ -36,7 +35,6 @@ pub(super) struct Run {
     conversation: Option<String>,
     terminal: bool,
     turn: Turn,
-    submitted: std::collections::VecDeque<Author>,
     messages: HashMap<String, (Author, Option<String>)>,
     owner: Option<String>,
     terminal_request: Option<String>,
@@ -57,7 +55,7 @@ impl Run {
                 return Ok(false);
             }
             host.wrote(&self.session.token)?;
-            if self.since.is_some() || self.turn.terminal_prompt {
+            if self.since.is_some() {
                 self.turn.wrote = true;
                 self.since = self.since.map(|_| SystemTime::now());
             }
@@ -156,7 +154,9 @@ impl Host {
             title: title.unwrap_or_default().into(),
             starter,
         };
-        needs_user::discard(&self.home, token);
+        if !terminal {
+            needs_user::discard(&self.home, token);
+        }
         self.idle_stops.lock().unwrap().remove(token);
         runs.insert(
             id.into(),
@@ -165,7 +165,6 @@ impl Host {
                 conversation: conversation.map(str::to_owned),
                 terminal,
                 turn: Turn::default(),
-                submitted: Default::default(),
                 messages: HashMap::new(),
                 owner: None,
                 terminal_request: None,
@@ -223,34 +222,6 @@ impl Host {
             )
             .ok()?;
         WaitLine::of(&line)
-    }
-
-    /// A launch prompt goes on the command line, without a pty write.
-    pub(crate) fn initial_prompt(&self, id: &str, author: Author) {
-        if let Some(run) = self.runs.lock().unwrap().get_mut(id) {
-            run.submitted.push_back(author);
-        }
-    }
-
-    /// Serialize Enter with prompt reports. A failed write must not
-    /// change the author of the next prompt. User commands can have no hook.
-    pub(crate) fn terminal_input(
-        &self,
-        id: &str,
-        author: Author,
-        write: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(), String> {
-        let mut runs = self.runs.lock().unwrap();
-        write()?;
-        if let Some(run) = runs.get_mut(id).filter(|r| r.terminal) {
-            if author == Author::User {
-                run.submitted.clear();
-                let _ = run.input(self, author, Input::Submitted);
-            } else {
-                run.submitted.push_back(author);
-            }
-        }
-        Ok(())
     }
 
     fn wrote(&self, token: &str) -> Result<()> {
@@ -401,7 +372,7 @@ impl Host {
                 self.resolve(&run.session.token, Some(request))?;
             }
             Event::TurnEnded { outcome, .. } => {
-                return self.finish(run, *outcome);
+                return self.finish(run, Some(*outcome));
             }
             Event::Ended { .. } => {
                 needs_user::discard(&self.home, token);
@@ -475,29 +446,18 @@ impl Host {
         Ok(())
     }
 
-    fn finish(&self, run: &mut Run, outcome: Outcome) -> Result<Option<WaitLine>> {
-        let statement = needs_user::take(&self.home, &run.session.token);
-        // A stop can follow a background task without a prompt, or repeat
-        // a turn end already reported by the harness.
-        if run.terminal
-            && !run.turn.terminal_prompt
-            && run.terminal_request.is_none()
-            && statement.is_none()
-        {
-            return Ok(None);
-        }
-        let done = outcome == Outcome::Done;
-        let cancelled = outcome == Outcome::Interrupted && statement.is_some();
+    fn finish(&self, run: &mut Run, outcome: Option<Outcome>) -> Result<Option<WaitLine>> {
+        let statement = outcome.and_then(|_| needs_user::take(&self.home, &run.session.token));
+        let done = outcome == Some(Outcome::Done);
+        let cancelled = outcome == Some(Outcome::Interrupted) && statement.is_some();
         let turn = std::mem::take(&mut run.turn);
         let child = run.session.starter.is_some();
         let suppressed = done && statement.is_some() && turn.session_only();
         let question = statement.filter(|_| done && (child || !turn.session_only()));
         run.terminal_request = None;
         let since = run.since.take().filter(|_| done);
-        // Finished alerts follow the harness's normal turn rules. Any
-        // reported terminal prompt starts one, including a task completion.
         let delegated = run.owner.take().is_some();
-        let finished = turn.terminal_prompt || (turn.user && !delegated);
+        let finished = turn.user && !delegated;
         if (finished || question.is_some()) && !child && !cancelled && !suppressed {
             if self.enabled() || question.is_some() {
                 if let Ok(Some(state)) = crate::run::state_at_once(&self.home, &run.session.token) {
@@ -536,73 +496,40 @@ impl Host {
                 request: String::new(),
                 text: question.as_ref().map(|line| line.as_str().to_owned()),
             })?;
-        } else if self.question_for(&run.session.token).is_none() {
+        } else if run.terminal || self.question_for(&run.session.token).is_none() {
             self.write(|tx| Self::end_turn(tx, &run.session.token))?;
         }
         Ok(question)
     }
 
-    #[cfg(test)]
-    pub(crate) fn terminal(
-        &self,
-        event: &str,
-        payload: &serde_json::Value,
-    ) -> Result<Option<WaitLine>> {
-        self.terminal_event(event, &mut payload.clone())
-    }
-
-    pub(crate) fn terminal_event(
-        &self,
-        event: &str,
-        payload: &mut serde_json::Value,
-    ) -> Result<Option<WaitLine>> {
+    pub(crate) fn terminal(&self, event: &str, payload: &serde_json::Value) -> Result<()> {
         let mut runs = self.runs.lock().unwrap();
         if event == crate::pty::SESSION_ENDED {
             if let Some(run) = payload["id"].as_str().and_then(|id| runs.remove(id)) {
-                needs_user::discard(&self.home, &run.session.token);
                 self.resolve(&run.session.token, None)?;
             }
-            return Ok(None);
+            return Ok(());
         }
         if event == crate::api::SESSION_IDENTIFIED {
             if let Some(run) = payload["ptyId"].as_str().and_then(|id| runs.get_mut(id)) {
                 run.conversation = payload["sessionId"].as_str().map(str::to_owned);
             }
-            return Ok(None);
+            return Ok(());
         }
         let Some(session) = payload["sessionId"].as_str() else {
-            return Ok(None);
+            return Ok(());
         };
         let Some(run) = runs
             .values_mut()
             .find(|r| r.terminal && r.conversation.as_deref() == Some(session))
         else {
-            return Ok(None);
+            return Ok(());
         };
         match payload["kind"].as_str() {
             Some("prompt") => {
-                let author = if payload["automatic"] == true {
-                    Author::Harness
-                } else {
-                    run.submitted
-                        .pop_front()
-                        .or_else(|| serde_json::from_value(payload["author"].clone()).ok())
-                        .unwrap_or_default()
-                };
-                payload["author"] = serde_json::json!(author);
-                // A new prompt can be the only report of an interruption.
-                needs_user::discard(&self.home, &run.session.token);
-                run.turn = Turn {
-                    terminal_prompt: true,
-                    ..Default::default()
-                };
-                payload["settlesQuestion"] = run.input(self, author, Input::Taken)?.into();
-                if let Some(request) = run.terminal_request.take() {
-                    self.resolve(&run.session.token, Some(&request))?;
-                }
-                if self.question_for(&run.session.token).is_none() {
-                    self.resolve(&run.session.token, Some(""))?;
-                }
+                self.resolve(&run.session.token, None)?;
+                run.terminal_request = None;
+                run.turn.user = true;
             }
             Some("permission") if run.terminal_request.is_none() => {
                 let request = uuid::Uuid::new_v4().to_string();
@@ -615,24 +542,16 @@ impl Host {
                 })?;
                 run.terminal_request = Some(request);
             }
-            Some("stop" | "failed" | "idle") => {
-                let outcome = match payload["kind"].as_str() {
-                    Some("failed") => Outcome::Failed,
-                    Some("stop") if payload["cut"] != true => Outcome::Done,
-                    _ => Outcome::Interrupted,
-                };
-                return self.finish(run, outcome);
+            Some("stop" | "failed" | "idle") if run.turn.user || run.terminal_request.is_some() => {
+                self.finish(run, None)?;
             }
             Some("delegated") => {
-                run.turn = Turn::default();
-                needs_user::discard(&self.home, &run.session.token);
-                if self.question_for(&run.session.token).is_none() {
-                    self.resolve(&run.session.token, None)?;
-                }
+                run.turn.user = false;
+                self.resolve(&run.session.token, None)?;
             }
             _ => (),
         }
-        Ok(None)
+        Ok(())
     }
 
     /// The window supplies its complete inventory. Runs can start before

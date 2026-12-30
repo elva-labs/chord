@@ -559,7 +559,7 @@ export function readsOnlyNext(session: Session): boolean | null {
     permission request, or nothing. A question is said over a permission
     request. A turn question has no open request. */
 export function waitsOn(session: Session): "question" | "permission" | null {
-  if (session.kind !== "integrated") return session.needs ?? (session.needsUser ? "question" : null);
+  if (session.kind !== "integrated") return session.needs;
   const first = waitingRequest(session);
   if (!first) return session.needsUser ? "question" : null;
   return first.asked.type === "questionAsked" ? "question" : "permission";
@@ -570,7 +570,8 @@ onResumeRun((key) => void resume(key));
 
 /** The words of the open request or the question left at turn end. */
 export function waitsFor(session: Session): string | null {
-  const first = session.kind === "integrated" ? waitingRequest(session) : null;
+  if (session.kind !== "integrated") return null;
+  const first = waitingRequest(session);
   if (first === null) return session.needsUser ?? null;
   const call = first.asked.type === "permissionAsked" ? first.asked.call : null;
   const conversation = linkOf(session.key)?.conversation;

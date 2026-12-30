@@ -4,8 +4,8 @@
    * One session in the list: its dot, its name and when it was last active
    * on the first line, and under it what the row needs to say. A row that
    * needs the person, pinned in Needs you, carries its project and machine
-   * as tags and says what it waits on. A terminal session is dimmed
-   * unless it has a question to read here.
+   * as tags and says what it waits on. A terminal session is dimmed: it is
+   * read on the desktop.
    */
   import { onDestroy } from "svelte";
   import SessionDot from "./SessionDot.svelte";
@@ -52,7 +52,7 @@
 <div class="session-item">
 <button
   bind:this={element}
-  class={["row", { held: menu, muted: session.terminal && session.waits !== "question", dim }]}
+  class={["row", { held: menu, muted: session.terminal, dim }]}
   data-testid="session-row"
   data-token={session.token}
   aria-haspopup="dialog"
@@ -80,11 +80,7 @@
         {#if asks}<em class={{ asks: waitsOn(session) !== null }}>{asks}</em>{/if}
       </span>
     {:else if session.terminal}
-      <span class="second">
-        <MachineTag name="Terminal" />
-        {#if session.waits === "question" && asks}<em class="asks">{asks}</em>
-        {:else}<em>Read on the desktop</em>{/if}
-      </span>
+      <span class="second"><MachineTag name="Terminal" /><em>Read on the desktop</em></span>
     {:else if asks}
       <span class="second"><em class={{ asks: waitsOn(session) !== null }}>{asks}</em></span>
     {/if}

@@ -820,7 +820,7 @@ function back(news: Extract<RemoteState, { state: "connected" }>) {
   }
   if (news.questions !== undefined) {
     for (const session of sessions.all) {
-      if (!on(session.project)) continue;
+      if (session.kind !== "integrated" || !on(session.project)) continue;
       const line = news.questions[session.token];
       if (!session.needsUser || !line) session.questionTurn = undefined;
       session.needsUser = line;

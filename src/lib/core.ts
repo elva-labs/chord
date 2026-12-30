@@ -369,7 +369,7 @@ const tauriCore: Core = {
     );
   },
 
-  write: (id, data, author = "user") => invoke("pty_write", { id, data, author }),
+  write: (id, data) => invoke("pty_write", { id, data }),
   resize: (id, cols, rows, active = false) =>
     invoke<PtySize | null>("pty_resize", { id, cols, rows, active }),
   async onPtySized(handler) {
