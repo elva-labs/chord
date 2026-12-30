@@ -526,6 +526,32 @@ afterEach(() => {
 });
 
 describe("core-backed session store", () => {
+  it("takes a phone choice over the older window mode and narrows an unordered choice", async () => {
+    const { keepMode, modeOf, resetModes } = await import("$lib/sessionModes");
+    resetModes();
+    localStorage.setItem("chord.sessionStoreHandedOver", '["local"]');
+    keepMode("older", "plan", true);
+    keepMode("unknown", "bypassPermissions", true);
+    const data = { ...empty(), revision: 1, mine: { [LOCAL]: ["older", "unknown"] }, runModes: {
+      older: { harness: "claude-code", mode: "acceptEdits", window: "plan", most: null },
+      unknown: { harness: "claude-code", mode: "plan", window: null, most: null },
+    } };
+    state.byHost.set(null, data);
+    loadRemembered();
+    const stop = await followSessionStore();
+    try {
+      await flushSessionStore();
+      expect(modeOf("older")).toBe("acceptEdits");
+      expect(modeOf("unknown")).toBe("plan");
+      keepMode("older", "plan", true);
+      emitChanged(null, { ...data, revision: 2 });
+      expect(modeOf("older")).toBe("plan");
+    } finally {
+      stop();
+      resetModes();
+    }
+  });
+
   // What a store says of thousands of conversations is matched to their
   // projects by reading each past session a fixed number of times, however
   // many conversations it names.

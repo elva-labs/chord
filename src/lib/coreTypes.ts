@@ -4378,6 +4378,8 @@ export interface SessionStoreData {
   /** Where each conversation forked in Chord was forked from, by its id.
       The core alone writes them, as a fork starts. */
   forks?: Record<string, SessionFork>;
+  /** What each run confirmed, and what the desktop had already saved then. */
+  runModes?: Record<string, { harness: HarnessId; mode: string; window: string | null; most: string | null }>;
   /** Whether each conversation read only as the core last ran it. */
   readsOnly?: Record<string, boolean>;
 }

@@ -33,6 +33,8 @@
  * The newest few hundred are kept.
  */
 
+import type { SessionStoreData } from "$lib/coreTypes";
+import { modeGoesOn } from "$lib/modeFit";
 import { limitsChanged } from "$lib/limitsChange";
 import { windowStorage } from "$lib/windowStorage";
 
@@ -87,6 +89,31 @@ function store(modes: Map<string, Kept>) {
     );
   } catch {
     // Non-fatal: the modes do not outlast the window.
+  }
+}
+
+/** A choice made with this window away supersedes what it had already
+    written. Other limits of unknown age can only narrow it. A repeated
+    snapshot says nothing about a choice made in the window since. */
+export function takeRunModes(incoming: SessionStoreData["runModes"], previous: SessionStoreData["runModes"]) {
+  if (!incoming) return;
+  const modes = read();
+  let changed = false;
+  for (const [id, run] of Object.entries(incoming)) {
+    const seen = previous?.[id];
+    if (seen?.mode === run.mode && seen.harness === run.harness && seen.window === run.window && seen.most === run.most) continue;
+    const local = modes.get(id);
+    if (local?.held) continue;
+    const limit = local && local.mode !== (local.most ? run.most : run.window) ? local.mode : null;
+    const { mode } = modeGoesOn(run.harness, limit, run.harness, run.mode);
+    if (!mode || (mode === local?.mode && !local.most)) continue;
+    modes.delete(id);
+    modes.set(id, { mode, held: false });
+    changed = true;
+  }
+  if (changed) {
+    while (modes.size > MOST) modes.delete(modes.keys().next().value!);
+    write(modes);
   }
 }
 
