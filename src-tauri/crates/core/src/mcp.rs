@@ -297,7 +297,11 @@ pub fn tools(registry: &crate::adapter::Registry) -> Vec<Value> {
         notify_tool(),
         json!({
             "name": "needs_user",
-            "description": "Alerts the user at turn end. Use only if their answer, approval or action is required to finish the current task. Never for progress or completed work, even when ending with a question or offering more help.",
+            "description": if woken_here() {
+                "Alerts the user at turn end. Use only if their answer, approval or action is required to finish the current task. Never for progress or completed work, even when ending with a question or offering more help."
+            } else {
+                "Like notify, leaves a line on the session's row immediately. Chord cannot detect turn ends here and sends no phone alert."
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": { "text": { "type": "string", "description": "The question or action in one short line. No secrets." } },
@@ -743,7 +747,11 @@ pub fn terminal_tool() -> Value {
 /// The notify tool as the agent sees it, told as the session it serves is
 /// drawn as a conversation or not.
 pub fn notify_tool() -> Value {
-    notify_tool_for(conversation_here())
+    let mut tool = notify_tool_for(conversation_here());
+    if !woken_here() {
+        tool["description"] = "Leaves one line on the session's row and marks it unread unless the user is watching. Call once before the final message with what is done or why you stopped. No phone alert.".into();
+    }
+    tool
 }
 
 /// The notify tool as a conversation sees it, where the workbench takes the
@@ -5828,6 +5836,18 @@ mod tests {
             .contains("row"));
         for told in [INSTRUCTIONS, ORCHESTRATOR_INSTRUCTIONS] {
             assert!(!told.contains("needs_user"));
+        }
+    }
+
+    #[test]
+    fn tools_without_reports_promise_only_a_row_line() {
+        let tools = test_tools();
+        for name in ["notify", "needs_user"] {
+            let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+            let text = tool["description"].as_str().unwrap();
+            assert!(!text.contains("unless you call needs_user"));
+            assert!(!text.contains("Alerts the user"));
+            assert!(text.contains("row"));
         }
     }
 

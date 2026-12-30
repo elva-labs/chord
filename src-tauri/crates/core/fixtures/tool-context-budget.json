@@ -21,11 +21,11 @@
   },
   "terminal": {
     "instructions": 2745,
-    "tools": 37857
+    "tools": 37467
   },
   "terminal, orchestrator": {
     "instructions": 3550,
-    "tools": 37857
+    "tools": 37467
   },
   "terminal, woken": {
     "instructions": 3007,
