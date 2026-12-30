@@ -1,6 +1,6 @@
 //! Two drivers over loopback, with the relay carried by hand.
 use super::*;
-use crate::relay::records::Outgoing;
+use crate::relay::records::{Incoming, Outgoing};
 use crate::relay::session::Session;
 use crate::relay::tests::session_keys;
 use std::sync::mpsc;
@@ -245,30 +245,77 @@ fn a_peer_that_never_finishes_a_record_is_left() {
     drain.join().unwrap();
 }
 
-#[test]
-fn a_failed_write_cannot_hide_a_last_incoming_line() {
-    use crate::relay::records::Incoming;
-    let (mut phone, mut mac) = linked();
-    let now = Instant::now();
-    phone
-        .paths
-        .send(&Outgoing::Message("last".into()), now)
-        .unwrap();
-    let message = phone.paths.take_link(now).unwrap().unwrap();
-    mac.paths.close(now).unwrap();
+// Receipts and checks can precede data even after both senders have joined.
+// Give those messages to the peer and stop at this line's own frame.
+fn next_line(from: &mut Paths, to: &mut Paths, line: &str, now: Instant) -> Message {
+    assert!(from.send(&Outgoing::Message(line.into()), now).unwrap());
+    let number = from.session().last_number();
+    loop {
+        let message = from.take_link(now).unwrap().expect("a queued line");
+        if let Message::Frame(bytes) = &message {
+            if FrameHeader::parse(bytes).unwrap().0.counter == number {
+                return message;
+            }
+        }
+        let received = to.receive(Path::Link, message, now).unwrap();
+        assert!(received.incoming.is_empty());
+        from.written(now).unwrap();
+    }
+}
+
+fn fail_write(mac: &mut End) -> tokio::sync::mpsc::Sender<Message> {
     let live = mac.driver.live.as_mut().unwrap();
     let (send, incoming) = tokio::sync::mpsc::channel(1);
     live.link.reader.incoming = incoming;
-    send.try_send(message).unwrap();
     let (failed, write) = oneshot::channel();
     live.write = Some(write);
     drop(failed);
+    send
+}
+
+#[test]
+fn a_failed_write_cannot_hide_a_last_incoming_line() {
+    let (mut phone, mut mac) = linked();
+    let now = Instant::now();
+    // An answer makes the phone's receipt due before the next data frame.
+    let answer = next_line(&mut mac.paths, &mut phone.paths, r#"{"id":1}"#, now);
+    phone.paths.receive(Path::Link, answer, now).unwrap();
+    mac.paths.written(now).unwrap();
+    let message = next_line(&mut phone.paths, &mut mac.paths, "last", now);
+    mac.paths.close(now).unwrap();
+    let send = fail_write(&mut mac);
+    send.try_send(message).unwrap();
     let received = mac.step().unwrap();
     assert_eq!(received.incoming, [Incoming::Line("last".into())]);
     assert_eq!(
         mac.paths.stopped(),
         Some(Stop::Finished { interrupted: false })
     );
+}
+
+#[test]
+fn a_write_failure_before_the_read_preserves_the_line_on_replay() {
+    let (mut phone, mut mac) = linked();
+    let now = Instant::now();
+    // The Mac is still waiting for its own last submission to be confirmed.
+    let _lost = next_line(&mut mac.paths, &mut phone.paths, "outgoing", now);
+    let last = next_line(&mut phone.paths, &mut mac.paths, "last", now);
+    mac.paths.close(now).unwrap();
+    let _send = fail_write(&mut mac);
+    assert!(mac.step().is_none());
+    assert!(!mac.paths.linked());
+    assert!(mac.paths.stopped().is_none());
+
+    phone.paths.failed(now).unwrap();
+    let mut lines = Vec::new();
+    while let Some(frame) = phone.sent.take_relay(&mut phone.paths, now).unwrap() {
+        let message = Message::Frame(frame);
+        let is_last = message == last;
+        let received = mac.paths.receive(Path::Relay, message, now).unwrap();
+        assert_eq!(!received.incoming.is_empty(), is_last);
+        lines.extend(received.incoming);
+    }
+    assert_eq!(lines, [Incoming::Line("last".into())]);
 }
 
 #[test]
