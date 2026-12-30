@@ -105,7 +105,7 @@ test.describe("a chat in front", () => {
 
   test("says it is a chat outside any project, with its harness", async ({ page }) => {
     await newChat(page);
-    await expect(page.getByTestId("shell").getByTestId("thread-intro")).toHaveText(
+    await expect(page.getByTestId("shell").getByTestId("thread-intro")).toContainText(
       "A chat with Claude Code, outside any project.",
     );
   });

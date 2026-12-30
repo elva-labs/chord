@@ -19,7 +19,9 @@
   import ConversationView from "$lib/components/conversation/ConversationView.svelte";
   import { core } from "$lib/core";
   import { manifests, readManifests } from "$lib/manifests.svelte";
-  import { checkSetup } from "$lib/setup.svelte";
+  import { checkSetup, setup } from "$lib/setup.svelte";
+  import { unsure } from "$lib/setupRows";
+  import SetupChecks from "$lib/components/SetupChecks.svelte";
   import {
     HARNESSES,
     refreshHarnesses,
@@ -29,6 +31,8 @@
     applyDetect,
     detectFailed,
     unavailableReason,
+    lookingFor,
+    whereLooked,
     harnessAt,
   } from "$lib/harness.svelte";
   import { shownGroup, terminals } from "$lib/terminals.svelte";
@@ -238,10 +242,85 @@
   }
 
   let blocked = $derived(unavailableReason());
+  /** No harness was found, and no session is open for the list of them to
+      cover. */
+  let lost = $derived(harnesses.availability === "missing" && blocked !== null && current === null && away === null);
+  /** The list has its commands, or they could not be read. */
+  let lostReady = $derived(lost && (setup.found !== null || setup.error !== null));
+  $effect(() => {
+    if (lost && setup.found === null) untrack(() => void checkSetup());
+  });
+  /** The machine could not be checked, so that no harness was found does
+      not say there is none. */
+  let unchecked = $derived(harnesses.availability === "missing" ? unsure(null, setup.error) : null);
+
+  /** Check again was pressed and the answer is on its way. */
+  let checking = $state(false);
+  /** Reads the machine and its login shell again. */
+  async function checkAgain() {
+    if (checking) return;
+    checking = true;
+    try {
+      await checkSetup(true);
+      await detect();
+    } finally {
+      checking = false;
+    }
+    await passKeyboard();
+  }
+
+  /** Check again goes once a harness is found. The keyboard it had goes on
+      to the session on screen, or to the first button of the empty pane. */
+  async function passKeyboard() {
+    if (blocked !== null) return;
+    const on = document.activeElement;
+    const had = on?.matches("[data-testid='retry-detect']") ?? false;
+    if (!had && (on !== document.body || layout.focus !== "agent")) return;
+    await tick();
+    if (overlayHoldsKeyboard()) return;
+    if (current !== null) focusPane("agent");
+    else wrap?.querySelector<HTMLElement>(".empty button")?.focus({ preventScroll: true });
+  }
+
+  // While no harness is found, the machine is asked again as the window is
+  // shown or comes forward: one may have been found in the welcome, or
+  // installed in another app.
+  $effect(() => {
+    if (harnesses.availability !== "missing") return;
+    let asking = false;
+    const look = async () => {
+      if (asking || checking || document.visibilityState !== "visible") return;
+      asking = true;
+      try {
+        await detect();
+      } finally {
+        asking = false;
+      }
+      await passKeyboard();
+    };
+    const back = () => void look();
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", back);
+    };
+  });
 
   /** A subagent's own conversation open over the session on screen. */
   let subThread = $derived(
     current !== null && current.kind === "integrated" && away === null && !covered ? openThreadOf(current.key) : null,
+  );
+  /** Why nothing can be started, for the foot of a session on screen. While
+      the harnesses are still looked for it takes no room there. */
+  let footed = $derived(
+    current !== null &&
+      away === null &&
+      subThread === null &&
+      !covered &&
+      (harnesses.availability !== "unknown" || HARNESSES.length === 0)
+      ? blocked
+      : null,
   );
   /** What that subagent was asked, and its kind, as its step says them. */
   let subAsked = $derived.by(() => {
@@ -267,10 +346,12 @@
   let emptySaid = $derived(
     blocked === null && workspace.active !== null && current === null
       ? `No session open in ${projectLabel(workspace.active)}.`
-      : "",
+      : lostReady && !checking
+        ? `Chord needs a coding agent. ${unchecked ?? whereLooked()}`
+        : "",
   );
 
-  onMount(detect);
+  onMount(() => void detect());
   onMount(() => {
     let stopped = false;
     let unlisten: (() => void) | null = null;
@@ -283,14 +364,16 @@
 
   /** Asks the machine which agents there are to run. Asked once on open,
       and again on request: installing one should not need a restart. */
-  function detect() {
+  async function detect() {
     const hasCore = Boolean(window.__CHORD_CORE__ || window.__TAURI_INTERNALS__);
-    for (const id of HARNESSES) {
-      core()
-        .detect(id)
-        .then((report) => applyDetect(report, hasCore))
-        .catch((error) => detectFailed(String(error)));
-    }
+    await Promise.all(
+      HARNESSES.map((id) =>
+        core()
+          .detect(id)
+          .then((report) => applyDetect(report, hasCore))
+          .catch((error) => detectFailed(String(error))),
+      ),
+    );
   }
 
   let integrated = $derived(current?.kind === "integrated");
@@ -430,7 +513,7 @@
     layout.focusRequest;
     untrack(() => {
       if (layout.focus !== "agent" || !agentVisible() || wrap === null) return;
-      if (away !== null || current !== null || blocked !== null || workspace.active === null) return;
+      if (!lostReady && (away !== null || current !== null || blocked !== null || workspace.active === null)) return;
       if (overlayHoldsKeyboard()) return;
       const owner = document.activeElement;
       const pane = wrap.closest("section");
@@ -443,7 +526,7 @@
         return;
       void tick().then(() => {
         (owner as HTMLElement | null)?.blur?.();
-        wrap?.querySelector<HTMLElement>("[data-testid='start-agent']")?.focus();
+        wrap?.querySelector<HTMLElement>(lostReady ? "[data-testid='retry-detect']" : "[data-testid='start-agent']")?.focus();
       });
     });
   });
@@ -474,6 +557,13 @@
 <!-- The way to a session from here: the palette's new session. -->
 {#snippet starters()}
   <button onclick={startAnother} data-testid="start-agent">New session</button>
+{/snippet}
+
+<!-- Keeps the keyboard while it checks, so it is never disabled. -->
+{#snippet again()}
+  <button class="again" tabindex="0" aria-disabled={checking} onclick={checkAgain} data-testid="retry-detect"
+    >{checking ? "Checking" : "Check again"}</button
+  >
 {/snippet}
 
 {#snippet head()}
@@ -647,12 +737,18 @@
     {:else if current !== null && (current.kind === "terminal" || current.status === "dormant") && continuing.moves[current.token] !== undefined}
       <!-- A terminal or a sleeping session has no composer. -->
       <div class="over-line"><MoveLine token={current.token} /></div>
+    {:else if lostReady}
+      <div class="lost" data-testid="agent-status">
+        <h2>Chord needs a coding agent</h2>
+        <p class="path">{unchecked ?? whereLooked()}</p>
+        {#if setup.found !== null}<SetupChecks lost />{/if}
+        <p>Installed it? {@render again()}</p>
+      </div>
+    {:else if footed !== null}
+      <!-- Said under the session, below. -->
     {:else if blocked !== null}
       <div class="overlay" data-testid="agent-status">
-        <p class="message">{blocked}</p>
-        {#if harnesses.availability === "missing"}
-          <button onclick={detect} data-testid="retry-detect">Look again</button>
-        {/if}
+        <p class="message">{lost ? lookingFor() : blocked}</p>
       </div>
     {:else if workspace.active === null}
       <div class="empty" data-testid="agent-status">
@@ -727,6 +823,12 @@
       </div>
     {/if}
   </div>
+  {#if footed !== null}
+    <div class="overlay under" data-testid="agent-status">
+      <p class="message">{unchecked ?? footed}</p>
+      {#if harnesses.availability === "missing"}{@render again()}{/if}
+    </div>
+  {/if}
   {#if away !== null || !current || !integrated || current.status === "dormant" || covered || (quickChats.open && quickChats.key === current.key)}
     <HostingOffer />
   {/if}
@@ -817,6 +919,13 @@
     padding: 10px var(--pane-pad);
     border-top: 1px solid var(--rule);
     background: var(--surface-2);
+  }
+
+  /* With a session on screen it has room of its own under it, so it lies
+     over neither the composer nor the terminal. */
+  .overlay.under {
+    position: static;
+    flex: none;
   }
 
   /* One line over the top of the terminal, cut short. */
@@ -953,6 +1062,69 @@
   button.quiet:hover {
     background: var(--surface-2);
     color: var(--ink);
+  }
+
+  /* No harness is found and nothing is open: what to install, in the
+     middle, from the top where it is taller than the pane. */
+  .lost {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: grid;
+    align-content: safe center;
+    justify-items: center;
+    gap: 12px;
+    padding: 16px;
+    overflow: auto;
+    font-family: var(--chrome);
+    font-size: 12.5px;
+    text-align: center;
+    color: var(--ink-2);
+  }
+
+  .lost h2 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .lost p {
+    margin: 0;
+  }
+
+  .lost .path {
+    max-width: 44ch;
+    font-size: 12px;
+    color: var(--ink-3);
+    text-wrap: balance;
+  }
+
+  .lost > :global(.group) {
+    width: min(400px, 100%);
+    text-align: left;
+  }
+
+  .lost .again {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    letter-spacing: normal;
+    text-transform: none;
+    color: var(--accent);
+  }
+
+  .lost .again:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .again[aria-disabled="true"],
+  .lost .again[aria-disabled="true"] {
+    color: var(--ink-3);
+    text-decoration: none;
+    cursor: default;
   }
 
   button:disabled {

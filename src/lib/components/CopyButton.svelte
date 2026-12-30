@@ -2,7 +2,7 @@
   /** A small copy button: the icon alone, and "Copied" for a moment after. */
   import { core } from "$lib/core";
 
-  let { text, label, class: extra = "" }: { text: string; label: string; class?: string } = $props();
+  let { text, label, class: extra = "", tabindex }: { text: string; label: string; class?: string; tabindex?: number } = $props();
 
   let done = $state(false);
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -26,7 +26,7 @@
   });
 </script>
 
-<button type="button" class={["copy", extra, { done }]} aria-label={label} onclick={copy}>
+<button type="button" class={["copy", extra, { done }]} aria-label={label} {tabindex} onclick={copy}>
   <svg viewBox="0 0 12 12" aria-hidden="true">
     <rect x="4" y="4" width="6.5" height="6.5" rx="1.3" />
     <path d="M8 4V2.8A1.3 1.3 0 0 0 6.7 1.5H2.8A1.3 1.3 0 0 0 1.5 2.8v3.9A1.3 1.3 0 0 0 2.8 8H4" />

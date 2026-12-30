@@ -177,7 +177,7 @@
         <div class="slot"></div>
         {#if asking}
           <h1 style={piece(0)}>
-            {opening.news ? "New: a Chord account" : missing ? "Chord needs an agent" : "Welcome to Chord"}
+            {opening.news ? "New: a Chord account" : missing ? "Chord needs a coding agent" : "Welcome to Chord"}
           </h1>
           {#if opening.news}
             <div class="gap"></div>
@@ -223,7 +223,7 @@
             <p class="note must" style={piece(3)} role="status">{demand}</p>
           {/if}
         {:else}
-          <h1 style={piece(0)}>{missing ? "Chord needs an agent" : "Welcome to Chord"}</h1>
+          <h1 style={piece(0)}>{missing ? "Chord needs a coding agent" : "Welcome to Chord"}</h1>
           <p class="lede" style={piece(1)}>Here is what Chord found on this machine.</p>
           <SetupChecks arrived={[arrived(after, 2), arrived(after, 3)]} />
         {/if}
