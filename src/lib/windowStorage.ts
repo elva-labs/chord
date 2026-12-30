@@ -75,7 +75,8 @@ const SMALL = new Set(
     // Answers and choices of a fixed size.
     "clones", "desktopRun", "hooks", "hostingOffer", "notices", "orchestratorFolder",
     "recordsInUse", "recordsUnread",
-    // One entry for each project, machine, account or plugin.
+    // One entry for each project, machine, account or plugin. The folds are
+    // followed through storage events.
     "account.offered", "agents", "filed", "foldedProjects", "harnesses", "lastAgents",
     "machines.awayCardsClosed", "machines.desktops", "machines.seen", "openedEarlier", "pickedAccounts",
     "pickedAgents", "pickedProfiles", "pickedWays", "plugins.trusted", "sessionStoreHandedOver", "used",

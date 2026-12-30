@@ -120,6 +120,14 @@ export function openEarlier(path: string, open: boolean) {
   saveFolds(EARLIER_KEY, projects.earlierOpen);
 }
 
+// Another window's folds reach this one as they are made, so neither
+// writes over the other's from a stale copy.
+if (typeof window !== "undefined")
+  window.addEventListener("storage", (event) => {
+    if (event.key === FOLDS_KEY || event.key === null) projects.folded = loadFolds(FOLDS_KEY);
+    if (event.key === EARLIER_KEY || event.key === null) projects.earlierOpen = loadFolds(EARLIER_KEY);
+  });
+
 /** The project is on screen. */
 export function wasShown(path: string, now = Date.now()) {
   projects.shown[path] = now;

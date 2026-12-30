@@ -112,6 +112,22 @@ it("remembers folds by full path independently of use and forgets closed project
   expect(projectFolded(remote)).toBe(true);
 });
 
+it("takes up another window's folds as they are written", () => {
+  foldProjects(["/a"], true);
+  openEarlier("/a", true);
+  const wrote = (key: string, paths: string[]) => {
+    localStorage.setItem(key, JSON.stringify(paths));
+    window.dispatchEvent(new StorageEvent("storage", { key }));
+  };
+  wrote("chord.foldedProjects", ["/a", "/b"]);
+  wrote("chord.openedEarlier", ["/b"]);
+  expect([projectFolded("/b"), earlierOpen("/b"), earlierOpen("/a")]).toEqual([true, true, false]);
+  foldProjects(["/c"], true);
+  openEarlier("/c", true);
+  expect(JSON.parse(localStorage.getItem("chord.foldedProjects")!)).toEqual(["/a", "/b", "/c"]);
+  expect(JSON.parse(localStorage.getItem("chord.openedEarlier")!)).toEqual(["/b", "/c"]);
+});
+
 describe("last used", () => {
   it("is nothing for a project nothing dates", () => {
     expect(lastUsed("/repo")).toBeNull();
