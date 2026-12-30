@@ -260,6 +260,8 @@ export const UPDATE_URL = "https://github.com/elva-labs/chord/releases/latest";
 
 /** The kinds of record the Look switch carries. */
 const LOOK_KINDS = new Set(["look", "theme", "style"]);
+/** The kinds that sync whatever the switches say. */
+const UNSWITCHED = new Set(["session", "hints"]);
 
 /** The largest style sheet that syncs, in KiB. */
 export const MOST_STYLE_KIB = 96;
@@ -489,7 +491,7 @@ export function newerParts(overview: AccountOverview): AccountSyncPart[] {
   const parts: AccountSyncPart[] = [];
   const kinds = overview.newerKinds;
   if (kinds.some((kind) => LOOK_KINDS.has(kind))) parts.push("look");
-  if (kinds.some((kind) => !LOOK_KINDS.has(kind) && kind !== "session")) parts.push("agentsAndPreferences");
+  if (kinds.some((kind) => !LOOK_KINDS.has(kind) && !UNSWITCHED.has(kind))) parts.push("agentsAndPreferences");
   return parts;
 }
 

@@ -113,6 +113,7 @@ mod retirement;
 use super::approval::{self, Gate};
 use super::body::{Body, Entry, Stamp};
 use super::clock::Clock;
+use super::hints;
 use super::items::{self, Fields, Harnesses, Here, Ids, Lay, Plugin};
 use super::kinds::{self, Kind, Part, Shape, KINDS, MAIN, SCHEMA};
 use super::run::stops;
@@ -552,7 +553,7 @@ pub(crate) fn switched_on(state: &State, part: Part) -> bool {
     match part {
         Part::Look => state.switches.look,
         Part::AgentsAndPreferences => state.switches.agents_and_preferences,
-        Part::Moves => true,
+        Part::Moves | Part::Hints => true,
     }
 }
 
@@ -682,13 +683,16 @@ fn stamp_record(
         mirror.declined = None;
         return true;
     };
+    // A field of these that this machine does not hold is never written
+    // as removed: a plugin not installed here, a hint not yet read here.
+    let by_field = matches!(kind.shape, Shape::Plugins | Shape::Hints);
     let mut fields: BTreeSet<String> = item.keys().cloned().collect();
     // A plugin seen here and gone from the item was removed here.
     fields.extend(
         mirror
             .seen
             .keys()
-            .filter(|field| items::owns(kind, field))
+            .filter(|field| items::owns(kind, field) && kind.shape != Shape::Hints)
             .cloned(),
     );
     if every {
@@ -697,7 +701,7 @@ fn stamp_record(
                 .body
                 .fields
                 .keys()
-                .filter(|field| items::owns(kind, field) && kind.shape != Shape::Plugins)
+                .filter(|field| items::owns(kind, field) && !by_field)
                 .cloned(),
         );
     }
@@ -726,7 +730,7 @@ fn stamp_record(
                 .body
                 .fields
                 .keys()
-                .filter(|field| items::owns(kind, field) && kind.shape != Shape::Plugins)
+                .filter(|field| items::owns(kind, field) && !by_field)
                 .cloned(),
         );
     }
@@ -744,7 +748,7 @@ fn stamp_record(
                 .body
                 .fields
                 .keys()
-                .filter(|field| items::owns(kind, field) && kind.shape != Shape::Plugins)
+                .filter(|field| items::owns(kind, field) && !by_field)
                 .cloned(),
         );
     }
@@ -913,6 +917,14 @@ fn merge_in(
         return Decided {
             change,
             fields: laid,
+            ..nothing
+        };
+    }
+    if kind.shape == Shape::Hints {
+        let joining = state.setup != Setup::Done;
+        let mirror = state.mirror_mut(kind.kind, id);
+        return Decided {
+            change: hints::join(mirror, &here.settings, joining),
             ..nothing
         };
     }
@@ -1424,7 +1436,9 @@ impl Engine {
 
     /// Stamps the changes made on this machine since they were last
     /// synced. Answers whether there were any. Nothing is stamped before
-    /// the records are set up, nor in a part switched off.
+    /// the records are set up, nor in a part switched off. Hints the record
+    /// kept here holds and the settings lack, as after the file was lost or
+    /// put back from an old copy, are laid over the settings again.
     pub fn note_local(&self, now: u64) -> Result<bool, Error> {
         let mut locked = self.folder.lock()?;
         if locked.state.setup != Setup::Done {
@@ -1442,6 +1456,19 @@ impl Engine {
         if locked.state.text() != before {
             approval::prune(&locked, &ids, &here)?;
             locked.save()?;
+        }
+        let lacks_hints = here.stored
+            && locked
+                .state
+                .mirror(kinds::HINTS.kind, MAIN)
+                .filter(|mirror| !mirror.gone)
+                .is_some_and(|mirror| hints::lacks(mirror, &here.settings));
+        drop(locked);
+        if lacks_hints {
+            // One that cannot be laid now is found lacking again at the
+            // next change.
+            let kept = Incoming::Body(&Body::default());
+            let _ = self.apply(&kinds::HINTS, MAIN, At::Kept, kept, true, now);
         }
         Ok(stamped)
     }
@@ -2276,6 +2303,9 @@ impl Engine {
                     mirror.seen.insert(field.to_string(), value.clone());
                 }
             }
+        } else if kind.shape == Shape::Hints {
+            hints::note_seen(mirror, &written);
+            laid = decided.change.as_object().is_some_and(|c| !c.is_empty());
         } else if decided.whole && !other_failed {
             let item = items::items(kind, &after, &ids).and_then(|items| items.get(id).cloned());
             mirror.seen = item.unwrap_or_default().into_iter().collect();
@@ -2965,10 +2995,15 @@ pub fn trusted_location(id: &str, location: &str) -> bool {
 
 /// The parts whose switch is on.
 pub(super) fn parts_on(state: &State) -> Vec<Part> {
-    [Part::Look, Part::AgentsAndPreferences, Part::Moves]
-        .into_iter()
-        .filter(|part| switched_on(state, *part))
-        .collect()
+    [
+        Part::Look,
+        Part::AgentsAndPreferences,
+        Part::Moves,
+        Part::Hints,
+    ]
+    .into_iter()
+    .filter(|part| switched_on(state, *part))
+    .collect()
 }
 
 enum Opened {

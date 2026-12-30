@@ -1,5 +1,6 @@
 import { dismissedOutages, reviewerOutages } from "$lib/reviewers.svelte";
 import { pluginMark } from "$lib/pluginStarts.svelte";
+import { resetHints, wasShown } from "$lib/hints.svelte";
 import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 import { Conversation, type Part } from "$lib/conversation.svelte";
 import { describeMadeUp } from "../madeUpHarness";
@@ -4276,6 +4277,19 @@ describe("a session reopened the other way", () => {
     expect(leftUnsent(key)).toBe(false);
   });
 
+  it("brings the team that waits with the words", async () => {
+    const { key } = await started();
+    linkFor(key).draft = "Have this reviewed";
+    linkFor(key).teamWaiting = "Solo with a review";
+    const stopped = byKey(key)!;
+    expect(await stopSession(key)).toBe(true);
+    expect(linkFor(key).teamWaiting).toBeNull();
+    const again = startLike(stopped, 0, true);
+    takeLeftUnsent(key, again.key);
+    expect(linkFor(again.key).draft).toBe("Have this reviewed");
+    expect(linkFor(again.key).teamWaiting).toBe("Solo with a review");
+  });
+
   it("keeps a message that comes in while the stop is on its way, and takes none itself", async () => {
     const seam = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
     const { session, key } = await spoken();
@@ -6634,7 +6648,9 @@ describe("a team's lead", () => {
 
   it("begins its team's run on its first start", async () => {
     const { session } = await started();
+    resetHints();
     lead(session.key, "Quick fix");
+    expect(wasShown("team"), "the hint about teams is over").toBe(true);
     await settled();
     expect(byKey(session.key)!.team).toBe("Quick fix");
     expect(starts().at(-1)).toMatchObject({ team: "Quick fix", token: session.token });

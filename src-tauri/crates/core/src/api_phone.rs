@@ -1,6 +1,7 @@
 //! A phone chooses an open project or a job it owns. The host sets launch options.
 #[path = "phone_project.rs"]
 mod project_jobs;
+pub(super) use project_jobs::identity;
 
 use super::{Core, LastChosen};
 use crate::{account, caller, settings::Settings};
@@ -11,12 +12,13 @@ use std::sync::Mutex;
 
 #[derive(Default)]
 pub(super) struct Starts {
+    pub(super) offers: super::phone_command_run::Offers,
     #[cfg(all(test, unix))]
     before_send: std::sync::OnceLock<fn(&Core)>,
     removed: Mutex<std::collections::HashSet<String>>,
     peers: Mutex<Option<crate::relay_host::Peers>>,
     listings: project_jobs::Listings,
-    host: std::sync::OnceLock<std::sync::Weak<Core>>,
+    pub(super) host: std::sync::OnceLock<std::sync::Weak<Core>>,
     picks: Mutex<Picks>,
     awaiting_window: Mutex<std::collections::HashSet<String>>,
 }

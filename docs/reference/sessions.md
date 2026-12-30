@@ -2379,6 +2379,50 @@ ignore drops. Elsewhere, including the status bar, a drop goes to the
 active shell when the terminal panel has focus or to the active session
 otherwise.
 
+## Hints
+
+Now and then a conversation shows one line about something Chord can do,
+just above the composer, in the gap that is always there, so nothing moves.
+Its words are the link: a click does what they say. The × beside it
+dismisses it and puts the cursor back in the composer. Tab reaches both, and
+the line never takes the keyboard by itself.
+
+There are two in the window:
+
+- **Have a team review this before you commit** comes after a turn that
+  ended well and changed five files or more. What is not committed in the
+  folder must be this conversation's own work and nothing else, and nothing
+  in it may look like a review already. It does not come when the answer ends
+  in a question, in a session another session started, in one that follows a
+  workflow or leads a team, or with
+  [agents and teams](settings.md#agents-and-teams) off. The click writes a
+  request in the composer and shows the team on the agent chip: Solo with a
+  review, or the first team where the lead builds and somebody always
+  approves the change. Nothing else happens until the message is sent. The
+  session then takes the team up, as picking one partway through does, and
+  the message goes to it. Emptying the composer or picking No agent leaves
+  the team out. A team that could not be taken up leaves the message unsent.
+- **Open localhost:5173 beside this conversation**, with the link's own host
+  and port, comes when you return to Chord from a link to `localhost` or
+  `127.0.0.1` in the conversation. The click opens the page in a browser tab
+  of the session. It does not come in a session on another machine.
+
+A line comes once Chord has been in front and untouched for three seconds,
+with the composer empty, the end of the thread on screen, and no menu,
+dialog or question open. It never comes while the pointer is where it would
+stand. It leaves at the first letter you type, when a turn starts and when
+you go to another session.
+
+Each hint is shown once. Five seconds on screen, with Chord in front and
+nothing open over the line, count as shown, and so do a click and a
+dismissal; one that left sooner can come again. The machine keeps the names
+of the hints that are over beside the settings too, so one stays over when
+the settings could not be written. A device shows at most one a day. Whoever has led or set up a team never sees the first, and
+whoever has had a tab in Chord's browser never sees the second. Somebody new
+to Chord sees none in the first five conversations. A session in a terminal
+shows none. The phone has [one of its own](phone.md#phone-notifications).
+[Settings](settings.md#notifications) turns them all off.
+
 ## Secrets
 
 A session can hold secrets, each a value under an environment variable's

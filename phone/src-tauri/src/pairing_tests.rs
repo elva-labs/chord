@@ -2095,6 +2095,7 @@ fn settings_rename_and_appearance_refuse_a_stale_account() {
         .rename(generation + 1, "Travel phone")
         .is_err());
     assert!(phone.pairing.appearance(generation + 1).is_err());
+    assert!(phone.pairing.hints(generation + 1, None).is_err());
     let settings = phone.pairing.settings(generation).unwrap();
     assert!(settings["devices"]
         .as_array()
@@ -2163,6 +2164,42 @@ fn slow_settings_and_rename_leave_the_pairing_view_available() {
         assert!(result.is_err(), "an old generation must not be used");
         assert_ne!(lock(&phone.pairing.shared.state).name, "Travel phone");
     }
+}
+
+#[test]
+fn a_hint_shown_on_the_phone_reaches_the_account_and_goes_with_the_pairing() {
+    let (desk, phone) = paired();
+    let generation = phone.pairing.seen().account.unwrap();
+    assert!(phone.pairing.hints(generation, None).unwrap().is_null());
+    let records = crate::sessions::account::AccountRecords {
+        changed: Arc::new(|| {}),
+        reader: Arc::new(Reader::new(phone.account(&desk).client)),
+        gone: Arc::new(|| {}),
+    };
+    records.refresh();
+    let shown = |id: &str| {
+        let change = serde_json::from_value(serde_json::json!({ "shown": id })).unwrap();
+        phone.pairing.hints(generation, Some(change)).unwrap()
+    };
+    let stands = shown("phoneNotifications");
+    assert_eq!(
+        stands,
+        serde_json::json!({ "on": null, "shown": ["phoneNotifications"] })
+    );
+    let kept = phone.home.path().join(chord_link::account_hints::FILE);
+    assert!(kept.exists());
+    // The next refresh sends it, and the one after reads it back.
+    records.refresh();
+    records.refresh();
+    assert!(!kept.exists());
+    assert_eq!(phone.pairing.hints(generation, None).unwrap(), stands);
+
+    desk.server.state().unreachable.insert("records".into());
+    shown("team");
+    assert!(kept.exists());
+    phone.pairing.sign_out(generation).unwrap();
+    phone.unpaired();
+    assert!(!kept.exists());
 }
 
 #[test]

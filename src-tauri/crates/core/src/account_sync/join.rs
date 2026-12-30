@@ -41,6 +41,9 @@
 //! else by the time the choice is made, or the caller did not say what was
 //! shown, the account's copy waits as any other.
 //!
+//! The one-time hints are never a difference: what either side holds is
+//! joined with the other's, see [`hints`](super::hints).
+//!
 //! A machine whose settings are only what a new install wrote by itself has
 //! nothing of its own to keep, so it takes the account's without asking,
 //! with its own set aside as for [`Choice::Account`], unless what differs
@@ -376,7 +379,7 @@ impl Engine {
             if kind.named() {
                 kept(kind, id) != Some(Keep::ThisMachine)
             } else {
-                choice == Choice::Account
+                kind.shape == Shape::Hints || choice == Choice::Account
             }
         };
         self.take_listing(&listing, &take, now)?;
@@ -384,7 +387,7 @@ impl Engine {
             if kind.named() {
                 kept(kind, id) == Some(Keep::ThisMachine)
             } else {
-                choice == Choice::ThisMachine
+                kind.shape != Shape::Hints && choice == Choice::ThisMachine
             }
         };
         {
@@ -427,7 +430,7 @@ impl Engine {
                 continue;
             };
             if !kind.named() {
-                if choice == Choice::Account {
+                if choice == Choice::Account && kind.shape != Shape::Hints {
                     if let Some(item) = items.get(MAIN) {
                         aside.insert(kind.kind.to_string(), Value::Object(item.clone()));
                     }
@@ -519,7 +522,7 @@ impl Engine {
             match part {
                 Part::Look => state.switches.look = on,
                 Part::AgentsAndPreferences => state.switches.agents_and_preferences = on,
-                Part::Moves => return Ok(pulled),
+                Part::Moves | Part::Hints => return Ok(pulled),
             }
             locked.save()?;
             if was == on || !on {
@@ -549,6 +552,10 @@ impl Engine {
         let values = kinds::values(&here.settings);
         let mut differences = Differences::default();
         for (kind, id) in &listing.order {
+            if kind.shape == Shape::Hints {
+                // Joined, whatever the two sides hold.
+                continue;
+            }
             let (_, body) = &listing.records[&(kind.kind, id.clone())];
             let Some(items) = items::items(kind, &here, &ids) else {
                 continue;

@@ -99,7 +99,7 @@ The whole table of shortcuts, with two presets and room for your own. A shortcut
 
 ## Notifications
 
-While the window is in the background, a system notification says when a session starts waiting for you or asks you something. A chime can go with it. Notifications are on and the chime off to begin with. See [notifications](reference/settings.md#notifications).
+While the window is in the background, a system notification says when a session starts waiting for you or asks you something. A chime can go with it. Notifications are on and the chime off to begin with. Hints turns off the lines that tell now and then of something Chord can do. See [notifications](reference/settings.md#notifications).
 
 ## An agent changing them
 

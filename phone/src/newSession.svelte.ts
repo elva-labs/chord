@@ -1,3 +1,4 @@
+import { conversationBegan } from "$lib/firstConversations";
 import { accountPhone, refused, words, type FollowedMachine, type ListedSession, type Phone, type SessionsList } from "./phone";
 import { Finding, type PickedFolder, type SavedFinding } from "./folders.svelte";
 import { Projects, projectCall, ProjectError, type Creation, type Job, type Project, type Tracked } from "./projects.svelte";
@@ -335,6 +336,7 @@ export class NewSession {
       }
       await save().catch(() => {});
       if (!token) return { queued: true as const };
+      conversationBegan();
       // A project job has a private start id. Its first message comes from history.
       return { machine, token, first: job || open ? undefined : { id, text } };
     } catch (error) {
