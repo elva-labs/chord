@@ -290,12 +290,16 @@ Today, when either device renews its relay connection, frames published in the
 last 3 seconds are published again. A phone that leaves Wi-Fi renews its
 connection and loses its link at the same moment, so the two replays meet.
 
-A session that has had a link uses only its own. At the join its frames are
-removed from the 3-second store, with their reservations, and later ones are
-not put there. On a renewal at either end the sender starts again from the
-oldest unconfirmed frame submitted to the relay, as after a failed link, and
-drops copies already queued. Frames that arrive late from the old connection
-are still accepted. Other sessions and handshakes keep today's replay.
+Once both ready messages arrive, the session uses only its own replay,
+even while one direction waits for the cut. Its data and controls leave the
+3-second store and the shared queue, releasing their reservations. Later
+ones stay out of both. Other sessions and handshakes keep today's replay.
+
+On renewal at either end, a sender on the relay starts again at the oldest
+unconfirmed frame, replacing any replay or requested copy still waiting.
+A sender on a working link repeats only an unconfirmed copy it sent through
+the relay on request. Renewal leaves the send limit and the link alone.
+Frames arriving late from the old connection are still accepted.
 
 The phone pauses all publishing while it waits for the broker to answer a
 check. That holds back only the relay, never the link or a deadline.

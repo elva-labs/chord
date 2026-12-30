@@ -43,6 +43,7 @@ enum Ev {
     Written(usize, u32),
     Error(usize, u32),
     Leave(usize),
+    Renew(usize),
     Dial,
     Answer(usize),
     Probe,
@@ -195,6 +196,13 @@ impl World {
             let (d, long) = (w.rng.ms(0, 30_000), w.rng.ms(100, 12_000));
             let i = w.rng.draw(2) as usize;
             w.at(d, Ev::Sleep(i, long));
+        }
+        // Keep the original silent-cut regressions on their exact schedules.
+        if !CUTS.contains(&seed) {
+            for i in 0..2 {
+                let d = w.rng.ms(500, talk.as_millis() as u64);
+                w.at(d, Ev::Renew(i));
+            }
         }
         w
     }
@@ -552,6 +560,19 @@ impl World {
                     self.drain(i);
                 }
             }
+            Ev::Renew(i) => {
+                // In-flight copies on the replaced connection can vanish
+                // or arrive after the new connection has taken over.
+                if self.conditions.loss > 0 {
+                    self.events
+                        .retain(|_, ev| !matches!(ev, Ev::Relay(_, _)) || self.rng.hit(500));
+                }
+                for j in [i, 1 - i] {
+                    let p = &mut self.ends[j].p;
+                    p.renew((i != j).then(|| p.peer()));
+                    self.drain(j);
+                }
+            }
             Ev::Leave(i) => {
                 if self.ends[i].stopped.is_none() && !late(self, i) {
                     if let Err(stop) = self.ends[i].p.leave(self.now) {
@@ -729,11 +750,12 @@ fn simulate(seeds: impl Iterator<Item = u64>) {
     eprintln!("{complete} complete, {silent} silent, {gaps} gaps");
 }
 
+// Silent cuts before the first link delivery, with a working relay.
+const CUTS: [u64; 6] = [10487, 10899, 11554, 11717, 20642, 20896];
+
 #[test]
 fn two_ends_over_two_paths_that_fail() {
-    // Silent cuts before the first link delivery, with a working relay.
-    let cuts = [10487, 10899, 11554, 11717, 20642, 20896];
-    simulate((1..=12).chain(cuts));
+    simulate((1..=12).chain(CUTS));
 }
 
 #[test]

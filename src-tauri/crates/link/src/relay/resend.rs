@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use crate::account_crypto::wire::{FrameHeader, FrameKind, Id, FRAME_HEADER_BYTES, NO_SESSION};
 
 use super::pace::{BEHIND_BYTES, BEHIND_FRAMES};
+use super::paths::{Paths, Stop};
 
 /// How long a frame published is kept to publish again: longer than a
 /// connection made again takes to be subscribed and say it is here, and
@@ -65,6 +66,87 @@ struct Kept {
 }
 
 impl Sent {
+    /// Both ready messages arrived. Transfer renewal to the session before
+    /// either direction can use the link. Counter zero belongs to the handshake.
+    pub fn join<T: Copy + Into<Option<Id>>>(
+        &mut self,
+        outbox: &mut VecDeque<(T, Vec<u8>)>,
+        paths: &mut Paths,
+        now: Instant,
+    ) -> Result<bool, Stop> {
+        let first = !paths.had_link();
+        let joined = paths.join(now)?;
+        if first && joined {
+            let id = paths.id();
+            let peer = paths.peer();
+            let owned = |to: Option<Id>, h: &FrameHeader| {
+                to == Some(peer) && h.session == id && h.counter != 0
+            };
+            self.retain(|k| {
+                k.session != id
+                    || !FrameHeader::parse(&k.frame)
+                        .is_ok_and(|(header, _)| owned(Some(k.to), &header))
+            });
+            self.discard(outbox, owned);
+        }
+        Ok(joined)
+    }
+
+    /// Take a paced slot for a negotiated session. Only publications before
+    /// the first join enter the shared store.
+    pub fn take_relay(&mut self, paths: &mut Paths, now: Instant) -> Result<Option<Vec<u8>>, Stop> {
+        let frame = paths.take_relay(now)?;
+        if !paths.had_link() {
+            if let Some(frame) = &frame {
+                self.sent(now, paths.peer(), frame);
+            }
+        }
+        Ok(frame)
+    }
+
+    /// A replacement connection here (None) or at one peer. Each session
+    /// has just one replay source, including during a failed link's replay.
+    pub fn renew<'a, T: From<Id>>(
+        &mut self,
+        outbox: &mut VecDeque<(T, Vec<u8>)>,
+        owners: impl IntoIterator<Item = &'a mut Paths>,
+        to: Option<Id>,
+        now: Instant,
+    ) {
+        for paths in owners {
+            paths.renew(to);
+        }
+        for (peer, frame) in self.again(now, to).into_iter().rev() {
+            outbox.push_front((peer.into(), frame));
+        }
+    }
+
+    /// Drop all waiting frames of a session, including reserved copies.
+    pub fn purge<T: Copy + Into<Option<Id>>>(
+        &mut self,
+        outbox: &mut VecDeque<(T, Vec<u8>)>,
+        session: Id,
+    ) {
+        self.discard(outbox, |_, header| header.session == session);
+    }
+
+    fn discard<T: Copy + Into<Option<Id>>>(
+        &mut self,
+        outbox: &mut VecDeque<(T, Vec<u8>)>,
+        remove: impl Fn(Option<Id>, &FrameHeader) -> bool,
+    ) {
+        outbox.retain(|(to, frame)| {
+            let to = (*to).into();
+            if FrameHeader::parse(frame).is_ok_and(|(header, _)| remove(to, &header)) {
+                if let Some(peer) = to {
+                    self.discard_queued(peer, frame);
+                }
+                return false;
+            }
+            true
+        });
+    }
+
     /// Reserve room for a requested frame, unless already queued or full.
     pub fn retry(&mut self, to: Id, frame: &[u8]) -> bool {
         self.queued.insert(to, frame)

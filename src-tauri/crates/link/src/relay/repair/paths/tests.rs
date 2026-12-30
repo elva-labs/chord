@@ -867,3 +867,200 @@ fn pending_receipts_can_save_a_link_and_session_but_sending_checks_now() {
         assert_eq!(session.cut().id(), id);
     }
 }
+
+#[test]
+fn either_connection_renews_during_one_replay() {
+    use crate::relay::resend::Sent;
+    for host in [true, false] {
+        for local in [true, false] {
+            let mut r = Run::new(1167);
+            let now = r.join();
+            let (from, to) = if host {
+                (&mut r.host, &mut r.phone)
+            } else {
+                (&mut r.phone, &mut r.host)
+            };
+            let mut sent = Sent::default();
+            let mut outbox = VecDeque::<(Id, Vec<u8>)>::new();
+            for n in 1..=4 {
+                send(from, n, now);
+            }
+            let frames: Vec<_> = (0..3).map(|_| link(from, now)).collect();
+            from.failed(now).unwrap();
+            let _receipt = relay(from, now);
+            let lost = sent.take_relay(from, now).unwrap().unwrap();
+            assert_eq!(lost, frames[0]);
+            let deadline = from.limit();
+            let units = from.session.repair.units;
+            let at = now + 20 * MS;
+            let peer = (!local).then_some(from.peer());
+            sent.renew(&mut outbox, [&mut *from], peer, at);
+            assert!(outbox.is_empty());
+            assert_eq!(from.limit(), deadline);
+            assert_eq!(from.session.repair.units, units);
+            assert_eq!(relay(from, at), lost);
+            assert_eq!(deliver(to, Relay, &lost, at), [1]);
+            assert_eq!(from.session.repair.units, units + 1);
+            // A different peer cannot rewind this session.
+            sent.renew(&mut outbox, [&mut *from], Some(Id::from([9; 16])), at);
+            let late = relay(from, at);
+            assert_eq!(late, frames[1]);
+            let request = to.control(REQUEST, 3);
+            deliver(from, Relay, &request, at);
+            sent.renew(&mut outbox, [&mut *from], peer, at);
+            let at = at + GAP_DELAY;
+            if local {
+                let repeated = to.control(REQUEST, 3);
+                deliver(from, Relay, &repeated, at);
+            }
+            assert_eq!(relay(from, at), late);
+            assert_eq!(deliver(to, Relay, &late, at), [2]);
+            assert!(deliver(to, Relay, &late, at).is_empty());
+            assert_eq!(relay(from, at), frames[2]);
+            assert_eq!(deliver(to, Relay, &frames[2], at), [3]);
+            let tail = relay(from, at);
+            assert_eq!(deliver(to, Relay, &tail, at), [4]);
+            assert!(from.take_relay(at).unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+fn renewal_on_a_live_link_only_repeats_a_requested_copy() {
+    let mut r = Run::new(1167);
+    let now = r.join();
+    send(&mut r.host, 1, now);
+    send(&mut r.host, 2, now);
+    let first = link(&mut r.host, now);
+    let second = link(&mut r.host, now);
+    r.host.renew(None);
+    assert!(r.host.take_relay(now).unwrap().is_none());
+    let request = r.phone.control(REQUEST, 2);
+    deliver(&mut r.host, Direct, &request, now);
+    assert_eq!(relay(&mut r.host, now), first);
+    r.host.renew(Some(r.host.peer()));
+    assert_eq!(relay(&mut r.host, now), first);
+    assert!(r.host.take_relay(now).unwrap().is_none());
+    assert_eq!(deliver(&mut r.phone, Relay, &first, now), [1]);
+    assert_eq!(deliver(&mut r.phone, Direct, &second, now), [2]);
+    let ack = r.phone.control(ACK, 2);
+    deliver(&mut r.host, Direct, &ack, now);
+    r.host.renew(None);
+    assert!(r.host.take_relay(now).unwrap().is_none());
+    assert_eq!(r.host.path(), Direct);
+}
+
+#[test]
+fn join_releases_even_aged_reservations_and_preserves_the_other_session() {
+    use crate::relay::resend::{Sent, RESEND_WINDOW};
+    use crate::relay::session::handshake_frame;
+    let mut r = Run::new(1167);
+    let now = r.now;
+    let mut sent = Sent::default();
+    let mut queue = VecDeque::<(Option<Id>, Vec<u8>)>::new();
+    let peer = r.host.peer();
+    send(&mut r.host, 1, now);
+    let old = sent.take_relay(&mut r.host, now).unwrap().unwrap();
+    sent.renew(&mut queue, [&mut r.host], None, now);
+    assert_eq!(queue.len(), 1);
+    assert!(r.host.replay.is_none());
+    let at = now + RESEND_WINDOW;
+    let handshake = handshake_frame(FrameKind::Accept, r.host.id(), &[1]);
+    let other = FrameHeader {
+        kind: FrameKind::Data,
+        session: Id::from([8; 16]),
+        counter: 2,
+    }
+    .frame(&[2])
+    .unwrap();
+    for frame in [&handshake, &other] {
+        sent.sent(at, peer, frame);
+    }
+    let control = sent.take_relay(&mut r.host, at).unwrap().unwrap();
+    sent.renew(&mut queue, [&mut r.host], Some(peer), at);
+    assert_eq!(queue.len(), 4);
+    assert!(sent.join(&mut queue, &mut r.host, at).unwrap());
+    assert!(sent.retry(peer, &old) && sent.retry(peer, &control));
+    assert!(sent.discard_queued(peer, &old) && sent.discard_queued(peer, &control));
+    let expected = [(Some(peer), handshake), (Some(peer), other)];
+    assert_eq!(queue, expected);
+    sent.renew(&mut queue, [&mut r.host], None, at);
+    assert_eq!(queue, expected);
+    for (_, frame) in queue.drain(..) {
+        sent.sent(at, peer, &frame);
+    }
+    let _check = sent.take_relay(&mut r.host, at).unwrap().unwrap();
+    assert_eq!(sent.take_relay(&mut r.host, at).unwrap().unwrap(), old);
+    sent.renew(&mut queue, [&mut r.host], None, at);
+    assert_eq!(queue, expected);
+}
+
+#[test]
+fn ordinary_renewal_matches_the_three_second_store_on_both_schedulers() {
+    use crate::relay::resend::Sent;
+    fn compare<T: Copy + From<Id> + Into<Option<Id>>>(host: bool, local: bool) {
+        let r = Run::new(1167);
+        let now = r.now;
+        let mut session = if host { r.host } else { r.phone }.into_session();
+        let peer = if host {
+            session.keys().ends().client
+        } else {
+            session.keys().ends().host
+        };
+        let mut reference = Sent::default();
+        let mut sent = Sent::default();
+        let mut queue = VecDeque::<(T, Vec<u8>)>::new();
+        for n in 1..=3 {
+            let at = now + (n - 1) * S;
+            let frame = session
+                .send(&Outgoing::Message(n.to_string()), at)
+                .unwrap()
+                .pop()
+                .unwrap();
+            let header = FrameHeader::parse(&frame).unwrap().0;
+            assert_eq!(header.counter, u64::from(n + 1));
+            session.published(&header, &frame, at);
+            reference.sent(at, peer, &frame);
+            sent.sent(at, peer, &frame);
+        }
+        let at = now + 2100 * MS;
+        let to = (!local).then_some(peer);
+        if host && local {
+            session.reconnect(at);
+        }
+        sent.renew(&mut queue, [], to, at);
+        let expected = reference.again(at, to);
+        assert_eq!(expected.len(), 3);
+        let mut units = if host && local { 0 } else { 3 };
+        let start = if host && local { at } else { now };
+        for (peer, old) in expected {
+            let (to, frame) = queue.pop_front().unwrap();
+            assert_eq!(to.into(), Some(peer));
+            assert_eq!(frame, old);
+            let header = FrameHeader::parse(&frame).unwrap().0;
+            session.published(&header, &frame, at);
+            if host {
+                sent.sent(at, peer, &frame);
+            } else {
+                sent.submitted(at, peer, &frame);
+            }
+            units += 1;
+            assert_eq!(session.repair.units, units);
+            assert_eq!(session.repair.highest, 4);
+            assert_eq!(session.unanswered_deadline(), Some(start + 20 * S));
+            assert_eq!(
+                session.deadline(),
+                Some(if host && local { at + S } else { now + 3 * S })
+            );
+        }
+        sent.renew(&mut queue, [], None, at);
+        assert_eq!(queue.len(), 3);
+        sent.purge(&mut queue, session.id());
+        assert!(queue.is_empty());
+        assert_eq!(sent.again(at, None).len(), 3);
+    }
+    for local in [true, false] {
+        compare::<Id>(false, local);
+        compare::<Option<Id>>(true, local);
+    }
+}
