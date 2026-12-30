@@ -4,10 +4,18 @@
  * had sessions when the count began is past them.
  */
 
+import { createSubscriber } from "svelte/reactivity";
 import { hintStorage } from "$lib/hintStorage";
 
 export const FIRST_CONVERSATIONS = 5;
 const KEY = "chord.firstConversations";
+
+let changed = () => {};
+/** Lets what is drawn from the count follow it. */
+const follow = createSubscriber((update) => {
+  changed = update;
+  return () => (changed = () => {});
+});
 
 function count(): number | null {
   try {
@@ -25,6 +33,7 @@ function keep(value: number) {
   } catch {
     // Non-fatal: the count stands where it was.
   }
+  changed();
 }
 
 /** Begins the count, once the machine's sessions are known. */
@@ -41,4 +50,12 @@ export function conversationBegan() {
 /** Whether the first conversations are over. Not while nothing is known. */
 export function firstConversationsOver(): boolean {
   return (count() ?? 0) >= FIRST_CONVERSATIONS;
+}
+
+/** Whether a new conversation is one of the first, and says what to ask
+    for. Not while nothing is known, and never once a one-time hint may
+    show. */
+export function amongFirstConversations(): boolean {
+  follow();
+  return count() !== null && !firstConversationsOver();
 }

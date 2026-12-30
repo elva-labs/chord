@@ -61,6 +61,7 @@ test("lists the agents before the first message, narrows them as the user types,
   await expect(page.getByTestId("agent-menu-said")).toHaveText("3 more");
   await expect(page.getByTestId("agent-option").filter({ hasText: "Reviewer" }).first().getByTestId("agent-option-lock")).toBeVisible();
   await expect(page.getByTestId("agent-option").filter({ hasText: "Developer" }).getByTestId("agent-option-lock")).toHaveCount(0);
+  await expect(page.getByTestId("agent-option").filter({ hasText: "Debugger" }).locator(".about")).toHaveText("Finds the cause of a failure and fixes it.");
   await expect(page.getByTestId("agent-menu").getByRole("menuitem", { name: "New agent…" })).toBeVisible();
 
   await page.keyboard.type("migr");

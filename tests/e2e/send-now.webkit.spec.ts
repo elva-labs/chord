@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PROJECT, installFakeCore, startNew } from "./fake";
+import { PROJECT, installFakeCore, startNew, openEarlier } from "./fake";
 
 // A message written while the agent works waits under the thread, and can
 // be sent now or taken back, in WebKit as well as Chromium: WebKit is the
@@ -342,6 +342,7 @@ test("keeps the line of a message waiting in a resumed session above the compose
     { at: now - 3_600_000 + at * 60_000, event: { type: "turnEnded", outcome: "done", error: null, totalCostUsd: null, durationMs: 1000, usage: null } },
   ]).flat();
   await agent(page, `f.transcript("past", ${JSON.stringify(items)});`);
+  await openEarlier(page);
   await page.getByTestId("past-session").click();
   await say(page, "go on");
   await expect(page.getByTestId("run-began")).toBeVisible();

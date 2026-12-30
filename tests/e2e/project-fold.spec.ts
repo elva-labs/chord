@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { NO_WORKFLOW, PROJECT, columnsAtRest, foldedWidth, installFakeCore, startNew } from "./fake";
+import { NO_WORKFLOW, PROJECT, columnsAtRest, foldedWidth, installFakeCore, startNew, openEarlier } from "./fake";
 
 const LONG = "/work/a-very-long-project-name-with-no-room-to-spare";
 const head = (page: Page) => page.locator(`[data-row="project:${LONG}"]`);
@@ -14,7 +14,7 @@ async function open(page: Page, look = "modern", appearance = "light") {
   await expect(head(page)).toHaveClass(/\bon\b/);
 }
 
-test("the arrow keeps the session on screen, the name opens, and bulk folds survive reload", async ({ page }) => {
+test("the arrow keeps the session on screen, the name leaves the fold, and bulk folds survive reload", async ({ page }) => {
   await open(page);
   const fold = head(page).getByTestId("project-fold");
   await fold.click({ modifiers: ["Alt"] });
@@ -31,8 +31,11 @@ test("the arrow keeps the session on screen, the name opens, and bulk folds surv
   await expect(fold).toHaveAttribute("aria-expanded", "true");
   await head(page).click({ button: "right" });
   await page.getByTestId("project-menu-fold").click();
+  await expect(head(page)).toHaveClass(/\bmarked\b/);
   await head(page).getByTestId("project-summary").click();
-  await expect(fold).toHaveAttribute("aria-expanded", "true");
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  await fold.click();
+  await expect(head(page)).not.toHaveClass(/\bmarked\b/);
   await expect(page.getByTestId("session-row")).toBeVisible();
 });
 
@@ -61,7 +64,6 @@ for (const look of ["modern", "terminal"]) {
       await startNew(page);
       await page.mouse.move(900, 450);
       await expect(page.getByTestId("session-row")).toHaveCount(2);
-      await expect(page.getByTestId("project-head").first()).toHaveAttribute("data-row", `project:${PROJECT}`);
       await columnsAtRest(page);
       const name = project.locator(".name");
       const initial = (await name.boundingBox())!;
@@ -99,7 +101,9 @@ for (const look of ["modern", "terminal"]) {
       await columnsAtRest(page);
       expect(await geometry(page)).toEqual(before);
       await page.keyboard.press(mac ? "Meta+." : "Control+.");
-      await expect(fold).toHaveAttribute("aria-expanded", "true");
+      await expect(project).toHaveClass(/\bmarked\b/);
+      await expect(fold).toHaveAttribute("aria-expanded", "false");
+      await fold.click();
       await expect(page.getByTestId("session-row")).toHaveCount(2);
     });
   }
@@ -135,6 +139,7 @@ test("a recent past session stays green when its project leaves the screen", asy
   });
   await page.addInitScript(path => localStorage.setItem("chord.mine", JSON.stringify({ [path]: ["recent"] })), PROJECT);
   await page.goto("/");
+  await openEarlier(page);
   await expect(page.getByTestId("past-session")).toBeVisible();
   await page.locator(`[data-row="project:${PROJECT}"]`).getByTestId("project-fold").click();
   const dot = page.getByTestId("project-summary").locator(".dot");

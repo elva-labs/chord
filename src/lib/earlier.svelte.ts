@@ -3,7 +3,8 @@
  * when each was moved, in the app's local storage, which every window of
  * the app shares, so the pane looks the same after a restart or a reload
  * and in each window. A session stays in Earlier until it is active again
- * after that moment, or until the user opens it. A session with no id yet
+ * after that moment. Opening it is no activity, so it stays there. A past
+ * session opened is kept there the same way. A session with no id yet
  * is held by row key until its id arrives, and the move follows the row
  * when it takes another id. Only the `MOST_KEPT` moved most recently are
  * kept.
@@ -74,6 +75,14 @@ export function moveToEarlier(session: Row, now = Date.now()) {
   }
   const rest = earlier.ids.filter(([id]) => id !== session.id);
   earlier.ids = [...rest, [session.id, now] as [string, number]].slice(-MOST_KEPT);
+  save();
+}
+
+/** Keeps a past session that is opened where it stands, in Earlier, until
+    it is active. It counts as seen like any other on screen. */
+export function keepInEarlier(session: Row, now = Date.now()) {
+  if (session.id === null) return;
+  earlier.ids = [...earlier.ids.filter(([id]) => id !== session.id), [session.id, now] as [string, number]].slice(-MOST_KEPT);
   save();
 }
 

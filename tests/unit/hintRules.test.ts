@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { conversationBegan, countConversations, FIRST_CONVERSATIONS, firstConversationsOver } from "$lib/firstConversations";
+import { amongFirstConversations, conversationBegan, countConversations, FIRST_CONVERSATIONS, firstConversationsOver } from "$lib/firstConversations";
 import { dayOf, mayShow, OnScreen, SHOWN_MS, type HintStanding } from "$lib/hintRules";
 
 const NOON = new Date(2026, 11, 29, 12).getTime();
@@ -105,6 +105,17 @@ describe("the first conversations", () => {
   it("are over for a machine that already had sessions", () => {
     countConversations(true);
     expect(firstConversationsOver()).toBe(true);
+  });
+
+  it("say what to ask for only until a hint may show", () => {
+    // Neither speaks while nothing is known.
+    expect([amongFirstConversations(), firstConversationsOver()]).toEqual([false, false]);
+    countConversations(false);
+    for (let one = 0; one < FIRST_CONVERSATIONS; one++) {
+      expect([amongFirstConversations(), firstConversationsOver()]).toEqual([true, false]);
+      conversationBegan();
+    }
+    expect([amongFirstConversations(), firstConversationsOver()]).toEqual([false, true]);
   });
 
   it("are counted on when the window opens again with sessions", () => {

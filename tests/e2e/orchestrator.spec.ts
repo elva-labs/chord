@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PROJECT, NO_WORKFLOW, ORCHESTRATOR_FOLDER, installFakeCore, startNew } from "./fake";
+import { PROJECT, NO_WORKFLOW, ORCHESTRATOR_FOLDER, installFakeCore, startNew, openEarlier } from "./fake";
 
 /**
  * A session that directs others, driven by a fake core.
@@ -73,10 +73,7 @@ async function orchestrate(page: Page) {
   await row(page, LEAD).getByTestId("project-new-session").click();
   await startNew(page);
   await expect(page.getByTestId("status-bar")).toHaveAttribute("data-state", "running");
-  // The pointer leaves the pane, so the order settles with the project
-  // used last at the top.
   await page.mouse.move(900, 450);
-  await expect(page.locator("[data-row^='project:']").first()).toHaveAttribute("data-row", `project:${LEAD}`);
 
   await push(page, {
     id: "o-1",
@@ -102,7 +99,7 @@ test.describe("the orchestrator", () => {
     page,
   }) => {
     // No project of the workbench's own is drawn: the starter's is one the
-    // user opened, above the other as the one used last.
+    // user opened, below the other, where it was at the start.
     await expect(page.getByTestId("project-head")).toHaveCount(2);
 
     await orchestrate(page);
@@ -110,10 +107,10 @@ test.describe("the orchestrator", () => {
     await expect(page.getByTestId("project-head")).toHaveCount(2);
     const top = (await row(page, LEAD).boundingBox())!;
     const opened = (await row(page, PROJECT).boundingBox())!;
-    expect(top.y).toBeLessThan(opened.y);
+    expect(top.y).toBeGreaterThan(opened.y);
 
     // A row each for the two sessions a user started, and the one the
-    // orchestrator started on a rail under it, above the project it runs
+    // orchestrator started on a rail under it, not under the project it runs
     // in, which it names in front of its own name.
     await expect(page.getByTestId("session-row")).toHaveCount(2);
     const parent = page
@@ -126,7 +123,7 @@ test.describe("the orchestrator", () => {
     const above = (await parent.boundingBox())!;
     const kid = (await started.boundingBox())!;
     expect(kid.y).toBeGreaterThanOrEqual(above.y + above.height - 1);
-    expect(kid.y + kid.height).toBeLessThanOrEqual(opened.y + 1);
+    expect(kid.y).toBeGreaterThan(top.y);
 
     // The rail runs down from the orchestrator's dot to the started one's,
     // once the started row has finished coming in.
@@ -194,7 +191,7 @@ test.describe("the orchestrator", () => {
     await expect.poll(at).toBe(own_row);
   });
 
-  test("walks both folds and reveals a child where it hangs when picked from go to", async ({ page }) => {
+  test("walks both folds and marks the project of a child picked from go to", async ({ page }) => {
     await orchestrate(page);
     const head = row(page, LEAD);
     const fold = head.getByTestId("project-fold");
@@ -224,7 +221,8 @@ test.describe("the orchestrator", () => {
     await page.keyboard.type("Bump the client");
     await expect(page.getByTestId("palette-row").filter({ hasText: "Bump the client" })).toHaveCount(1);
     await page.keyboard.press("Enter");
-    await expect(page.getByTestId("started-session")).toBeVisible();
+    await expect(head).toHaveClass(/\bmarked\b/);
+    await expect(page.getByTestId("started-session")).toHaveCount(0);
     await expect(row(page, PROJECT).getByTestId("project-fold")).toHaveAttribute("aria-expanded", "false");
   });
 
@@ -688,6 +686,7 @@ test.describe("the orchestrator folder", () => {
 
     // Its past session resumes as a session like any other: no workflow,
     // nothing told, its own id, and a token of its own.
+    await openEarlier(page);
     const past = page.getByTestId("past-session").filter({ hasText: "Plan the release" });
     await past.click();
     await expect(page.getByTestId("status-bar")).toHaveAttribute("data-state", "running");
@@ -722,6 +721,7 @@ test.describe("the orchestrator folder", () => {
     await page.goto("/");
     // Its past sessions are listed while it is the project on screen.
     await folder(page).locator(".project-row").click();
+    await openEarlier(page);
     await page.getByTestId("past-session").filter({ hasText: "Plan the release" }).click();
     const conversation = page.locator("[data-testid='conversation'].active");
     await expect(conversation.getByTestId("composer-input")).toBeEnabled();
@@ -996,7 +996,8 @@ test.describe("a started session in a project of its own", () => {
     await expect(row(page, OTHER)).toHaveClass(/\bon\b/);
     await expect(row(page, PROJECT)).not.toHaveClass(/\bon\b/);
     await expect(page.locator(".session.on")).toHaveCount(0);
-    await expect(heads.first()).toHaveAttribute("data-row", `project:${OTHER}`);
+    await expect(heads.last()).toHaveAttribute("data-row", `project:${OTHER}`);
+    await expect(row(page, OTHER)).toHaveClass(/\bmarked\b/);
     await expect(page.getByTestId("status-bar")).toHaveAttribute("data-focus", "sessions");
   });
 

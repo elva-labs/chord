@@ -415,16 +415,6 @@ even for a project on another computer or a server. They never sync
 through the Chord account. Only you can change the switch or the answers.
 An agent's settings tools refuse both.
 
-How long a past session stays listed under its project: forever, 30 days,
-7 days or 1 day, forever to begin with. A session this app ran is listed
-under its project, one line with its time, ready to resume, as [sessions](sessions.md#past-sessions)
-describes. Left unchanged for longer than the span chosen, it goes behind
-the project's Earlier line with the rest of its history instead, where it is still
-there to resume and to search; a row left from the last quit, with nothing
-running behind it, goes the same way. Resuming one brings it back to the
-list. Nothing is deleted: the transcripts are the harness's own and stay where
-they are.
-
 How long a project stays in the sessions pane's list unused: 1 day, 7 days,
 30 days or Never, 7 days to begin with. After that it folds under Inactive
 at the foot of the pane until it is used again, as
@@ -964,7 +954,7 @@ The switches are kept in `~/.chord/harness-switches.json`, by the harness's id w
 
 The welcome is a small window of its own, fixed in size and centred, that stands in for the main window at the first launch on a machine. After a short pause the mark draws itself in the middle, moves up to its place, and the checks come in under it, the same rows as the Setup tab. The machine is read while the mark plays. With an agent found, Continue goes on to the main window, and the welcome is not shown at a launch after that. On macOS the welcome fades out as the main window fades in; elsewhere, and under reduced motion, one replaces the other at once. With no agent found, Continue is not there: the welcome says to install Claude Code, Codex or Antigravity CLI, and Check again reads the machine once more. When the checks could not tell, because the login shell could not be read or the checks failed, the welcome says so in a line and offers its way on all the same. Closing the welcome before it is gone through quits the app as Quit does, asking first when work would be lost. A machine that ran Chord before it had a welcome does not see it, but for the account's ask below.
 
-At a later launch Chord looks for an agent on the PATH, without running one, before any window shows; the main window loads meanwhile, unseen. Finding one, it shows the main window. Finding none, it shows the welcome in the main window's place, headed Chord needs an agent, with the checks shown at once and no animation. The heading follows the checks: once Check again finds an agent it reads Welcome to Chord, and Continue goes on.
+At a later launch Chord looks for an agent on the PATH, without running one, before any window shows; the main window loads meanwhile, unseen. Finding one, it shows the main window. Finding none, it shows the welcome in the main window's place, headed Chord needs a coding agent, with the checks shown at once and no animation. The heading follows the checks: once Check again finds an agent it reads Welcome to Chord, and Continue goes on.
 
 While the system asks for reduced motion, the mark is there at once in both the welcome and About, and the checks with it. Whether the welcome has been gone through is kept in `welcome.json` under `~/.chord`, apart from the settings.
 
@@ -1392,8 +1382,7 @@ give a reason in the user's terms. It is checked whole before the user
 sees it: a value a setting does not take, an action that does not exist, a
 shortcut two actions would share or one the agent's terminal needs, and the
 agent is told why without the user being troubled. The agent hooks, the
-plugins, the accounts, which workflow a project follows, how long past
-sessions stay listed, how long a project stays active, whether every
+plugins, the accounts, which workflow a project follows, how long a project stays active, whether every
 start of a session is asked about, whether notes are kept, whether list tools are offered, whether agents
 and teams are offered, the notifications, the chime and hints are refused
 outright, as the user's to change. Compact mode is a matter of how the
@@ -1495,7 +1484,7 @@ on, whichever machine the agent runs on.
 
 The appearance, the look, compact mode, word wrap, the palette, the fonts, the shortcuts, the answer
 on hooks, the accounts, your own agents, the workflows and the projects' choices among them, the teams,
-how long past sessions stay listed, how long a project stays active, what
+how long a project stays active, what
 new sessions start on, the notes, list tools and agents switches, the notifications, the hints shown and their switch, your own themes, the backgrounds and the cards' shares are kept for the machine, in `settings.json` under `~/.chord`, and every
 window on the machine follows the same file.
 The window reads it at start and hears of every change to it, whether made

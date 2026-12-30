@@ -18,6 +18,20 @@ project and no session in it on screen, it reads `No session open in` and the
 project's name, over New session, which asks for one in the palette as every
 new session does.
 
+Where no harness is found on the machine and no session is open, the pane is
+headed `Chord needs a coding agent`. Under the heading it says which programs
+Chord looked for on the login shell's PATH, or that the shell could not be
+read, and lists each harness with the command that installs it and its install
+guide. Where the check itself could not be made, it says that Chord could not
+check this machine, so an agent may be here all the same. Check again reads the
+login shell and looks once more. The list stays as it is while it looks, and
+once a harness is found the pane is as above, with the keyboard on its button.
+With a session open, one sentence in a row of its own under the session says
+what was not found, with the same Check again, so nothing covers the
+conversation or its composer. Once a harness is found the row goes, and the
+keyboard goes from its button to the composer or the terminal. Until one is
+found, Chord also looks again each time the window is shown or comes forward.
+
 **Reviewing** is the changes pane grown into a file viewer, with the sessions
 pane folded. Inside the pane the tree keeps the left column and the
 content takes the rest. You enter it by opening a file or with
@@ -555,7 +569,9 @@ in the window's corner, as tall as the header band, and in the terminal look
 inside the rightmost box. The pane headers are drag regions there too, and
 the platform keeps the resize borders. A menu button at the start of the
 sessions pane's header, open or folded, pops the native menu with Settings,
-About and Quit in it, since a menu bar would sit in the row the app took.
+About and Quit in it, since a menu bar would sit in the row the app took. On
+macOS the menu bar has a Help menu too, whose Chord Help opens the list of
+these docs in the browser.
 
 ## On window resize
 

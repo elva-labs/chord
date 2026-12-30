@@ -2105,7 +2105,7 @@ Notifications page or turned notifications on. It does not come:
   phone that has never asked for permission is not blocked, and the app
   tells the two apart.
 - on a phone on its side, which has no room for the row.
-- in the first five conversations of somebody new, with hints off, or
+- until somebody new has begun their fifth conversation, with hints off, or
   before the phone has read the account's hints.
 
 ### Messages not sent

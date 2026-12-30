@@ -2,14 +2,14 @@
 
 A session is one agent at work in one project. From the sessions menu, [open a folder, make a project or clone a repository](reference/sessions.md#opening-and-creating-projects) on this computer or another machine in your account. Start a session in it or resume one the agent had there before. Several projects and sessions run at once, and switching between them stops nothing. Everything below is described in full in the [sessions reference](reference/sessions.md).
 
-Click the arrow before a project to [collapse it](reference/sessions.md#collapsing-a-project) without leaving the session on screen. Its dot shows the most urgent activity and the number beside it counts sessions waiting for you. Click the name to open the project.
+Click the arrow before a project to [collapse it](reference/sessions.md#collapsing-a-project) without leaving the session on screen. Its dot shows the most urgent activity and the number beside it counts sessions waiting for you. Click the name to go to the project. While the session on screen is folded away, its project's name is marked.
 
 ## Starting and closing
 
 - Every new session starts in the command palette, <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>P</kbd>. A project's New session and the + open it there with the project chosen. One line says what the session starts on, such as `Claude Code · in Chord`, and <kbd>Enter</kbd> starts it. Change picks another harness, whether it runs in Chord or in a terminal, another account or, while agents and teams are off, workflow, and for Codex a [profile](reference/sessions.md#codex-profiles) where the account has any. With agents on, a session in Chord starts as the agent last picked in the project, and As picks another agent or a team for it to lead. Picked where sessions start in a terminal, an agent or a team starts in Chord that once.
 - <kbd>Cmd</kbd><kbd>P</kbd> goes to a session or project. Type a finished child’s name or id to find it.
 - Change opens on the way in use, so <kbd>Enter</kbd> keeps it. The way you pick is kept for the project until you switch the setting. New session in Chord or New session in a terminal in the palette starts one the other way at once.
-- The × on a row moves the session into its project's Earlier fold, where it stays until it is active again or you open it. Nothing is stopped or deleted. Undo stands in the row's place while you are in the list. A finished session that another one started moves to Done under its starter instead. Stop session in the row's menu ends it, wherever it runs, and keeps it among the project's past sessions, with Resume in its place. Closing a project stops local sessions and leaves remote sessions started by another window or device running.
+- The × on a row moves the session into its project's Earlier fold, where it stays until it is active again. Opening it leaves it there. Nothing is stopped or deleted. Undo stands in the row's place while you are in the list. A finished session that another one started moves to Done under its starter instead. Stop session in the row's menu ends it, wherever it runs, and keeps it among the project's past sessions, with Resume in its place. Closing a project stops local sessions and leaves remote sessions started by another window or device running.
 - Closing asks first when it would lose unsaved edits or stop a shell that is still running something.
 
 ## What a row says
@@ -34,6 +34,8 @@ How well the dot keeps up depends on the harness and on whether [hooks](hooks.md
 
 ## Picking a project
 
+Looking around moves nothing in the list: opening a session or a project leaves every row where it is. A session you write in goes up inside its project. The projects are put in order, last used first, when Chord starts and when you pick Last used in the order menu.
+
 A click on a project's header, or a pick of it in go to, puts the project in front without opening a session, so nothing unread is read by looking. Pick a session from its rows, or ask for a new one. The session already on screen stays when it is drawn under that project. The [reference](reference/sessions.md) has the detail.
 
 ## Active and inactive
@@ -42,7 +44,7 @@ A project you have not used for a week folds under Inactive at the foot of the p
 
 ## Past sessions
 
-Under the live sessions sit the main sessions you ran in the project lately. Click one to resume it. A quiet row folds into **Earlier** after 14 days. With more than three quiet rows the first two stand. A session that runs, asks or is unread stays visible, as does its starter. Earlier counts older sessions too, including ones run from a plain terminal.
+The main sessions you ran in a project before are behind its **Earlier** line. Click one to resume it. It stays there until you write in it. Chord remembers which Earlier lines are open. A quiet row folds into Earlier after 14 days. With more than three quiet rows the first two stand. A session that runs, asks or is unread stays visible, as does its starter. Earlier counts older sessions too, including ones run from a plain terminal.
 
 Open **Done** under a starter to see its finished sessions. They stay out of Earlier even when their starter is gone. The past sessions dialog also finds them by name or id. See [past sessions](reference/sessions.md#past-sessions).
 

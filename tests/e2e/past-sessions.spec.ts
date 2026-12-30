@@ -1,9 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PROJECT, SESSION_STORE_FILE, SETTINGS_FILE, installFakeCore } from "./fake";
+import { PROJECT, SESSION_STORE_FILE, SETTINGS_FILE, installFakeCore, openEarlier } from "./fake";
 
 const MOD = "ControlOrMeta";
 const AGENT = "section[data-pane='agent']";
 const DAY = 24 * 60 * 60;
+const OTHER = "/home/ada/dev/other";
 
 const file = (page: Page) =>
   page.evaluate(
@@ -13,10 +14,11 @@ const file = (page: Page) =>
 
 /** Two sessions of the app's own on disk: one changed yesterday, one left
     for ten days. */
-async function withTwo(page: Page, settings: Record<string, unknown> = {}) {
+async function withTwo(page: Page, settings: Record<string, unknown> = {}, open = [PROJECT], active = PROJECT) {
   const now = Math.floor(Date.now() / 1000);
   await installFakeCore(page, {
-    open: [PROJECT],
+    open,
+    active,
     settings,
     transcripts: [
       { id: "fresh-1", modified: now - DAY, size: 100, title: "fresh work" },
@@ -56,11 +58,12 @@ for (const source of ["desktop", "usage logs"]) {
       }));
     }, { project, file: SESSION_STORE_FILE + "@" + host, ids, source });
     await page.goto("/");
+    await openEarlier(page);
     const past = page.getByTestId("past-session");
     await expect(past).toHaveCount(1);
     await expect(past).toContainText("ordinary");
-    await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 1");
-    await page.getByTestId("earlier-fold").click();
+    await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 2");
+    await page.getByTestId("earlier-sessions").click();
     const earlier = page.getByTestId("resume-row");
     await expect(earlier).toHaveCount(1);
     await expect(earlier).toContainText("outside");
@@ -97,11 +100,12 @@ test("a relay project combines starts and keeps an explicitly detached conversat
     }));
   }, { project, file: SESSION_STORE_FILE + "@" + host, ids });
   await page.goto("/");
+  await openEarlier(page);
   const past = page.getByTestId("past-session");
   await expect(past).toHaveCount(1);
   await expect(past).toContainText("by hand");
   await expect(past).not.toContainText("earlier by hand");
-  await expect(page.getByTestId("earlier-fold")).toHaveCount(0);
+  await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 1");
   await page.getByTestId("project-more").click();
   await page.getByTestId("project-menu-past").click();
   await expect(page.getByTestId("resume-row")).toHaveCount(0);
@@ -120,40 +124,23 @@ test("shows the received page when an added harness cannot finish listing", asyn
     localStorage.setItem("chord.mine", JSON.stringify({ [project]: ["partial"] }));
   }, PROJECT);
   await page.goto("/");
+  await openEarlier(page);
   const row = page.getByTestId("past-session");
   await expect(row).toContainText("Work already listed");
   await expect(row).toBeInViewport();
 });
 
-test("lists every past session of its own until a span is chosen", async ({ page }) => {
-  await withTwo(page);
+test("keeps every past session of its own behind Earlier, whatever its age, in a project off screen too", async ({ page }) => {
+  await withTwo(page, { pastSessions: "week" }, [PROJECT, OTHER], OTHER);
+  await expect(page.locator(`[data-row="project:${OTHER}"]`)).toHaveClass(/\bon\b/);
+  await expect(page.getByTestId("past-session")).toHaveCount(0);
+  await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 2");
+  await openEarlier(page);
+  await expect(page.getByTestId("past-session")).toHaveText([/fresh work/, /stale work/]);
+  await page.reload();
   await expect(page.getByTestId("past-session")).toHaveCount(2);
-  await expect(page.getByTestId("earlier-fold")).toHaveCount(0);
-
-  await page.keyboard.press(`${MOD}+,`);
-  await page.getByTestId("settings-tab-sessions").click();
-  await expect(page.getByTestId("past-sessions")).toHaveValue("forever");
-  await page.getByTestId("past-sessions").selectOption("week");
-  await expect.poll(async () => (await file(page)).pastSessions).toBe("week");
-  await page.keyboard.press("Escape");
-
-  // The stale one is behind the fold, counted there, and still ours to
-  // bring back by widening the span.
-  await expect(page.getByTestId("past-session")).toHaveCount(1);
-  await expect(page.getByTestId("past-session")).toContainText("fresh work");
-  await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 1");
-
-  await page.keyboard.press(`${MOD}+,`);
-  await page.getByTestId("settings-tab-sessions").click();
-  await page.getByTestId("past-sessions").selectOption("month");
-  await page.keyboard.press("Escape");
-  await expect(page.getByTestId("past-session")).toHaveCount(2);
-});
-
-test("reads the span from the machine's settings", async ({ page }) => {
-  await withTwo(page, { pastSessions: "week" });
-  await expect(page.getByTestId("past-session")).toHaveCount(1);
-  await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 1");
+  // The value a version before reads is left as it was.
+  expect((await file(page))?.pastSessions ?? "week").toBe("week");
 });
 
 // The history clock reads the projects in use every minute, and the ones
@@ -193,12 +180,11 @@ test("reads an inactive project's history on a slower clock", async ({ page }) =
   await expect.poll(reads).toContain(OLD);
 });
 
-// Under a project come the sessions running, the ones left open at the
-// last quit, and then the past ones, each kind latest first and every name
-// starting at one edge. The tail of the quiet rows waits behind a fold;
-// open, the fold stays where it was with those rows under it, and closes
-// them away again.
-test("lists the past sessions last, behind a fold that opens and closes", async ({ page }) => {
+// Under a project come its sessions, latest first, every name starting at
+// one edge. The past ones and the tail of the quiet rows wait behind a fold,
+// in one order; open, the fold stays where it was with those rows under it,
+// and closes them away again.
+test("lists the past sessions behind a fold that opens and closes", async ({ page }) => {
   const now = Math.floor(Date.now() / 1000);
   const HOUR = 60 * 60;
   const rows: [string, number][] = [
@@ -208,6 +194,7 @@ test("lists the past sessions last, behind a fold that opens and closes", async 
     ["left-2", 3],
     ["past-2", 4],
     ["left-3", 5],
+    ["left-4", 3.5],
   ];
   await installFakeCore(page, {
     open: [PROJECT],
@@ -233,7 +220,7 @@ test("lists the past sessions last, behind a fold that opens and closes", async 
   await expect(page.getByTestId("status-bar")).toHaveAttribute("data-state", "running");
 
   const fold = page.getByTestId("earlier-fold");
-  await expect(fold).toHaveText("Earlier · 3");
+  await expect(fold).toHaveText("Earlier · 4");
   await expect(fold).toHaveAttribute("aria-expanded", "false");
   await expect(page.getByTestId("past-session")).toHaveCount(0);
 
@@ -266,10 +253,11 @@ test("lists the past sessions last, behind a fold that opens and closes", async 
     "in-front",
     "left-1",
     "left-2",
-    "Earlier · 3",
-    "left-3",
+    "Earlier · 4",
     "past-1",
+    "left-4",
     "past-2",
+    "left-3",
   ]);
   for (let at = 1; at < drawn.length; at += 1) expect(drawn[at].top).toBeGreaterThan(drawn[at - 1].top);
   const names = drawn.filter((row) => !row.name.startsWith("Earlier"));
@@ -318,7 +306,7 @@ for (const look of ["modern", "terminal"] as const) {
     await expect(page.getByTestId("status-bar")).toHaveAttribute("data-state", "running");
 
     const fold = page.getByTestId("earlier-fold");
-    await expect(fold).toHaveText("Earlier · 4");
+    await expect(fold).toHaveText("Earlier · 3");
     await expect(page.getByTestId("earlier-sessions")).toHaveCount(0);
     await fold.click();
     await expect(fold).toHaveAttribute("aria-expanded", "true");
@@ -357,6 +345,7 @@ test("resumes a past session in the worktree the app made for it as its own", as
     { project: PROJECT, tree },
   );
   await page.goto("/");
+  await openEarlier(page);
   await expect(page.getByTestId("past-session")).toHaveCount(2);
 
   const spawned = () =>
@@ -482,6 +471,8 @@ test("keeps an unread quiet row out of the fold until it is read", async ({ page
 
   await page.locator("[data-row^='session:']", { hasText: "left-4" }).click({ button: "right" });
   await page.getByTestId("session-menu-read").click();
+  // The order holds while the pointer is in the list.
+  await page.mouse.move(1000, 400);
   await expect.poll(names).toEqual(["in-front", "left-1", "left-2"]);
   await expect(fold).toHaveText("Earlier · 2");
 });
@@ -554,6 +545,7 @@ test("hands over legacy window storage to the core store and restores from it ac
     { project: PROJECT, storeKey: SESSION_STORE_FILE },
   );
   await page.goto("/");
+  await openEarlier(page);
   await expect(page.getByTestId("past-session")).toHaveCount(2);
   await expect(page.getByTestId("past-session").first()).toContainText("Handed name");
 
@@ -581,6 +573,7 @@ test("hands over legacy window storage to the core store and restores from it ac
 
 test("keeps names learned during an answer burst visible across reload", async ({ page }) => {
   await withTwo(page);
+  await openEarlier(page);
   await expect(page.getByTestId("past-session")).toHaveCount(2);
   await page.evaluate((key) => {
     const data = JSON.parse(localStorage.getItem(key)!);
@@ -627,14 +620,15 @@ for (const scheme of ["light", "dark"] as const) {
       if (process.env.CHORD_EARLIER_SHOTS)
         await page.screenshot({ animations: "disabled", path: `${process.env.CHORD_EARLIER_SHOTS}/desktop-${scheme}-${state}.png` });
     };
-    await expect(fold).toHaveText("Earlier · 4");
-    await expect(done).toHaveText("Done · 2");
-    await expect(page.getByTestId("past-session")).toHaveCount(2);
+    await expect(fold).toHaveText("Earlier · 6");
+    await expect(done).toHaveCount(0);
+    await expect(page.getByTestId("past-session")).toHaveCount(0);
     await page.evaluate(() => document.fonts.ready);
     await shoot("folded");
     await fold.click();
     await expect(page.getByTestId("past-session")).toHaveCount(6);
     await expect(page.getByTestId("finished-session")).toHaveCount(0);
+    await expect(done).toHaveText("Done · 2");
     await done.click();
     await expect(page.getByTestId("finished-session")).toHaveText(children);
     await shoot("open");
@@ -688,6 +682,7 @@ test("a local manual reopen stays visible in remote history alongside the child 
     }));
   }, { file: SESSION_STORE_FILE, host, project });
   await page.goto("/");
+  await openEarlier(page);
   await expect(page.getByTestId("past-session")).toHaveCount(1);
   await expect(page.getByTestId("past-session")).toContainText("first");
 });
