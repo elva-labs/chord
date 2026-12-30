@@ -1674,7 +1674,7 @@ pub(crate) mod tests {
             ("codex", "~/codex-work"),
         ])];
         let broken_claude = claude_json_path(&home);
-        let broken_codex = home.join(".codex/config.toml");
+        let broken_codex = home.join(".codex").join("config.toml");
         let claude = crate::claude_install::claude_json(&home, Some("~/work"), &env);
         let codex = home.join("codex-work/config.toml");
         for file in [&broken_codex, &claude, &codex] {
