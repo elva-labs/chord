@@ -59,6 +59,8 @@ pub trait Relay: Send + Sync {
     /// than waiting for the old connection's keep-alive to fail.
     fn reconnect(&self);
     fn check(&self);
+    #[cfg(target_os = "android")]
+    fn direct(&self, _event: chord_link::relay_client::Event<chord_link::relay_client::NoHost>) {}
     fn stop(&self);
     /// Stops, and returns once nothing of the relay runs any more, or
     /// after `within`.
@@ -233,6 +235,11 @@ impl Following {
         self.inner.send(Wake::TryNow);
     }
 
+    #[cfg(target_os = "android")]
+    pub fn direct(&self, event: chord_link::relay_client::Event<chord_link::relay_client::NoHost>) {
+        self.inner.relay.direct(event);
+    }
+
     /// Checks retained connections and starts retry delays over.
     pub fn foreground(&self) {
         self.inner.relay.check();
@@ -251,6 +258,8 @@ impl Following {
     }
 
     pub fn stop(&self) {
+        #[cfg(target_os = "android")]
+        self.direct(chord_link::relay_client::Event::Locked(true));
         {
             let _workers = lock(&self.inner.workers);
             let _last = lock(&self.inner.last);

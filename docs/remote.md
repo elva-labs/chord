@@ -16,7 +16,7 @@ one here; the work happens on the machine the path names.
 ### Installing the daemon
 
 ```
-curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | CHORD_VERSION=v1.0.0-beta.49 sh
+curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | CHORD_VERSION=v1.0.0-beta.50 sh
 ```
 
 puts the build of that release for the machine under `~/.chord/bin`, and
@@ -215,6 +215,15 @@ while both have something waiting they go a frame each in turn, so a large
 transfer on one side never stops the other. Turning hosting off closes every
 session other machines have open to it; the closes go without waiting, and
 what the host had waiting is dropped.
+
+For a [direct connection](direct-connections.md), a Mac open to other
+devices can listen for up to 15 seconds after a paired Android phone
+asks through its encrypted session. The listener uses one
+temporary TCP port on the private address and interface that reach the
+phone. The Mac sends the address, port and a fresh key and secret inside
+the session. Nothing is broadcast. One authenticated connection carries
+the encrypted frames, with the relay still connected. The daemon, Linux
+and Windows open no such port.
 
 The desktop's core then has a hub in front of it, as a daemon's does. The
 core's events go to the window and to the hub, and a terminal the window

@@ -1,10 +1,10 @@
 //! Only the socket addresses are translated. The record codec still sees
-//! private addresses and the proof travels over a real loopback TLS stream.
+//! private addresses and the proof travels over a real TLS stream to the same machine.
 use super::*;
 use crate::relay::direct::addresses::{Address, Interface, Medium};
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
-use std::task::Wake;
+
 use tokio::net::TcpSocket;
 
 const PHONE: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 7);
@@ -12,6 +12,7 @@ const MAC: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 8);
 
 #[derive(Default)]
 pub struct State {
+    pub local: std::sync::OnceLock<crate::relay::direct::addresses::Binding>,
     pub workers: AtomicUsize,
     pub sockets: AtomicUsize,
     pub addresses: AtomicUsize,
@@ -65,25 +66,18 @@ impl Drop for Sockets<'_> {
     }
 }
 
-struct Signal {
-    pending: Arc<AtomicBool>,
-    send: Box<dyn Fn() + Send + Sync>,
-}
-impl Wake for Signal {
-    fn wake(self: Arc<Self>) {
-        if !self.pending.swap(true, SeqCst) {
-            (self.send)();
-        }
-    }
-}
-
 impl Driver {
     pub(super) fn test_turn(&mut self, paths: &mut Paths, now: Instant) -> Result<(), Stop> {
         if let Some(test) = &self.endpoint.testing {
             let advance = Duration::from_secs(test.advance.swap(0, SeqCst) as u64);
-            for at in [&mut self.until, &mut self.request, &mut self.retry]
-                .into_iter()
-                .flatten()
+            for at in [
+                &mut self.until,
+                &mut self.request,
+                &mut self.retry,
+                &mut self.asked_at,
+            ]
+            .into_iter()
+            .flatten()
             {
                 *at -= advance;
             }
@@ -112,7 +106,26 @@ impl Driver {
     ) -> Self {
         let mut endpoint = Endpoint::default();
         endpoint.testing = Some(network.clone());
-        endpoint.select = |_, ip| {
+        endpoint.select = |_, interfaces, ip| {
+            if let Some(local) = interfaces.first() {
+                use crate::relay::direct::{addresses::Binding, transport};
+                // Darwin delivers traffic to the machine's own private IP
+                // through lo0 even when the dial is scoped to Ethernet.
+                #[cfg(target_os = "macos")]
+                let index = unsafe { libc::if_nametoindex(c"lo0".as_ptr()) };
+                #[cfg(not(target_os = "macos"))]
+                let index = local.index;
+                let binding = Binding {
+                    interface: index,
+                    address: *local.addresses.first()?,
+                };
+                return Some(Box::new(move || {
+                    Some((
+                        transport::bound(binding, transport::bind_interface)?,
+                        binding.address.ip,
+                    ))
+                }));
+            }
             (ip == PHONE).then(|| {
                 Box::new(|| {
                     let socket = TcpSocket::new_v4().ok()?;
@@ -121,27 +134,7 @@ impl Driver {
                 }) as super::super::Bind
             })
         };
-        Self {
-            endpoint,
-            network: Box::new(network),
-            access,
-            wake: Waker::from(Arc::new(Signal {
-                pending,
-                send: Box::new(wake),
-            })),
-            last_relay: None,
-            selected: None,
-            generation: 0,
-            foreground: true,
-            request: None,
-            retry: None,
-            delay: super::super::ASK_INTERVAL,
-            current: None,
-            until: None,
-            offer: None,
-            ready: None,
-            live: None,
-        }
+        Self::new(endpoint, Box::new(network), access, pending, wake)
     }
 }
 
@@ -159,14 +152,19 @@ fn interfaces() -> [Interface<'static>; 1] {
 }
 
 impl Network for TestNetwork {
-    fn ask(&self, endpoint: &mut Endpoint, ends: SessionEnds) -> Option<Record> {
+    fn ask(&mut self, endpoint: &mut Endpoint, ends: SessionEnds) -> Option<Record> {
         self.addresses.fetch_add(1, SeqCst);
         self.asks.fetch_add(1, SeqCst);
         endpoint.ask(ends, &interfaces(), 1)
     }
     fn listen(&self, endpoint: &mut Endpoint, ends: SessionEnds, ask: Record) -> Option<Listening> {
         self.addresses.fetch_add(1, SeqCst);
-        let listening = endpoint.listen(ends, &[], ask)?;
+        let local = self.local.get().map(|binding| Interface {
+            index: binding.interface,
+            addresses: std::slice::from_ref(&binding.address),
+            ..interfaces()[0]
+        });
+        let listening = endpoint.listen(ends, local.as_slice(), ask)?;
         self.listens.fetch_add(1, SeqCst);
         Some(listening)
     }
@@ -179,7 +177,10 @@ impl Network for TestNetwork {
     }
     fn dial(&self, endpoint: &mut Endpoint, ends: SessionEnds, offer: Record) -> Option<Ready> {
         let test = self.clone();
-        let ready = endpoint.dial(ends, &interfaces(), 1, offer, move |_, _| {
+        let ready = endpoint.dial(ends, &interfaces(), 1, offer, move |socket, _| {
+            if let Some(binding) = test.local.get() {
+                super::super::transport::bind_interface(socket, binding.interface)?;
+            }
             test.permissions.fetch_add(1, SeqCst);
             Some(())
         })?;

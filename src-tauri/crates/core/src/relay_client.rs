@@ -85,6 +85,13 @@ impl RelayClient {
         ))
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn enable_direct(&self) {
+        self.tell(Event::EnableDirect(
+            chord_link::relay::direct::driver::Setup::desktop(),
+        ));
+    }
+
     /// Lets the account's other machines open this desktop with `hosting`,
     /// or with `None` closes it to them, ending every session they have
     /// open here.

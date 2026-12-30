@@ -148,6 +148,10 @@ impl AccountRelay {
             Arc::clone(&changed),
             journal.clone(),
         );
+        #[cfg(target_os = "android")]
+        if let Some(setup) = crate::android::direct() {
+            relay.tell(chord_link::relay_client::Event::EnableDirect(setup));
+        }
         AccountRelay {
             journal,
             client,
@@ -268,6 +272,11 @@ impl Relay for AccountRelay {
     fn look(&self) {
         self.listing.look();
         self.relay.look();
+    }
+
+    #[cfg(target_os = "android")]
+    fn direct(&self, event: chord_link::relay_client::Event<NoHost>) {
+        self.relay.tell(event);
     }
 
     fn check(&self) {

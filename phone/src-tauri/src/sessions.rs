@@ -177,6 +177,8 @@ struct State {
     moved: u64,
     /// The app is in the background.
     background: bool,
+    #[cfg(target_os = "android")]
+    viewing: Option<chord_link::account_crypto::wire::Id>,
 }
 
 /// The phone's following, once it has an account to follow.
@@ -351,11 +353,30 @@ impl Sessions {
         let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
         state.starting -= 1;
         if state.moved == moved && state.following.is_none() {
+            #[cfg(target_os = "android")]
+            {
+                use chord_link::relay_client::Event;
+                if state.background {
+                    following.direct(Event::Background);
+                }
+                following.direct(Event::Viewing(state.viewing));
+            }
             state.following = Some(following);
             state.kept = None;
         } else {
             following.stop();
             state.retiring.push(following);
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn direct(&self, event: chord_link::relay_client::Event<chord_link::relay_client::NoHost>) {
+        let mut state = self.state();
+        if let chord_link::relay_client::Event::Viewing(device) = &event {
+            state.viewing = *device;
+        }
+        if let Some(following) = &state.following {
+            following.direct(event);
         }
     }
 
@@ -369,6 +390,8 @@ impl Sessions {
     /// The conversation and its kept items are forgotten too.
     pub fn stop(&self) -> bool {
         let _stopping = self.stopping.lock().unwrap_or_else(PoisonError::into_inner);
+        #[cfg(target_os = "android")]
+        self.direct(chord_link::relay_client::Event::Viewing(None));
         self.presence.stop();
         self.watch.forget();
         self.mail.close();
@@ -503,6 +526,10 @@ impl Sessions {
             let mut state = self.state();
             state.moved += 1;
             state.background = true;
+            #[cfg(target_os = "android")]
+            if let Some(following) = &state.following {
+                following.direct(chord_link::relay_client::Event::Background);
+            }
             if state.following.is_none() {
                 return;
             }

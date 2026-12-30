@@ -22,7 +22,9 @@ whole run. Answers need a connection to the computer.
 
 [The phone reference](reference/phone.md) covers installation, updates and
 the preview's capabilities. [Privacy](reference/phone.md#privacy) explains
-how Android and iPhone keep keys on the device. [Building](building.md#the-phone-app)
+how Android and iPhone keep keys on the device. On the same local network,
+Android can [connect directly to a Mac](reference/phone.md#direct-connection)
+while a conversation is open. [Building](building.md#the-phone-app)
 covers running the app from source.
 
 Tap a project to fold it. Its dot shows the most urgent activity and the

@@ -87,6 +87,49 @@ class MainActivity : TauriActivity() {
     Notifications.register(applicationContext)
     changed()
   }
+  private var foreground = false
+  @Volatile internal var directEnabled = false
+  private var requestingLocal = false
+  private val localQuestion = LocalQuestion()
+  internal var viewing: ((String) -> Unit)? = null
+  internal var localGrant: (() -> Unit)? = null
+  private var lastAllowed = false
+
+  private val localLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+    requestingLocal = false
+    refreshLocal()
+  }
+
+  private fun refreshLocal() {
+    if (!directEnabled) return
+    val allowed = localState() == LocalPermission.ALLOWED
+    if (allowed && !lastAllowed) localGrant?.invoke()
+    lastAllowed = allowed
+    page?.evaluateJavascript("window.dispatchEvent(new Event('chord-local'))", null)
+  }
+
+  internal fun localState(): LocalPermission = localPermission(
+    Build.VERSION.SDK_INT, granted(LOCAL), asks.getBoolean(LOCAL, false), shouldShowRequestPermissionRationale(LOCAL)
+  )
+
+  internal fun inFront() = foreground && !shielded && !deviceLocked(this)
+
+  /** The automatic question needs a current offer and a free conversation. */
+  internal fun askLocal(device: String?) {
+    if (!directEnabled || !inFront() || covered || requestingLocal || !hasWindowFocus()) return
+    val state = localState()
+    if (device != null) {
+      val hidden = ViewCompat.getRootWindowInsets(window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == false
+      if (state != LocalPermission.FIRST || !localQuestion.take(device, hidden)) return
+    } else if (state == LocalPermission.SETTINGS) {
+      startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName")))
+      return
+    } else if (state != LocalPermission.RETRY) return
+    asks.edit().putBoolean(LOCAL, true).apply()
+    requestingLocal = true
+    localLauncher.launch(LOCAL)
+  }
+
   private val refreshNotices: () -> Unit = { runOnUiThread { changed() } }
 
   /** The permissions Android was told to ask for. */
@@ -114,6 +157,7 @@ class MainActivity : TauriActivity() {
     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    lastAllowed = localState() == LocalPermission.ALLOWED
     Notifications.start(applicationContext)
     // On the window itself, since the page replaces the content view.
     cover = Cover(this)
@@ -122,6 +166,7 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onPause() {
+    foreground = false
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
       window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
@@ -131,6 +176,8 @@ class MainActivity : TauriActivity() {
 
   override fun onResume() {
     super.onResume()
+    foreground = true
+    refreshLocal()
     Notifications.changed = refreshNotices
     changed()
     if (!shielded) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -187,6 +234,9 @@ class MainActivity : TauriActivity() {
             consumedNotice: id => call("consumedNotice", id),
             noticeState: () => call("noticeState"),
             retryNotices: () => call("retryNotices"),
+            directView: view => call("directView", view),
+            directDenied: () => call("directDenied") === "true",
+            allowDirect: () => call("allowDirect"),
             allowNotices: () => call("allowNotices"),
             noticeSettings: kind => call("noticeSettings", kind),
             insets: () => call("insets"),
@@ -227,6 +277,9 @@ class MainActivity : TauriActivity() {
         "consumedNotice" -> system.consumedNotice(argument)
         "noticeState" -> return system.noticeState()
         "retryNotices" -> system.retryNotices()
+        "directView" -> system.directView(argument)
+        "directDenied" -> return system.directDenied().toString()
+        "allowDirect" -> system.allowDirect()
         "allowNotices" -> system.allowNotices()
         "noticeSettings" -> system.noticeSettings(argument)
         "insets" -> return system.insets()
@@ -256,6 +309,18 @@ class MainActivity : TauriActivity() {
     fun retryNotices() {
       if (PushAddress.available && Notifications.problem.isNotEmpty()) Notifications.register(applicationContext)
     }
+
+    @JavascriptInterface
+    fun directView(view: String) {
+      if (!directEnabled) return
+      runOnUiThread { localQuestion.view(view) { viewing?.invoke(it) } }
+    }
+
+    @JavascriptInterface
+    fun directDenied() = directEnabled && Build.VERSION.SDK_INT >= 37 && asks.getBoolean(LOCAL, false) && !granted(LOCAL)
+
+    @JavascriptInterface
+    fun allowDirect() { runOnUiThread { askLocal(null) } }
 
     @JavascriptInterface
     fun allowNotices() {

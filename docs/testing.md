@@ -164,6 +164,55 @@ The terminal component itself is not unit tested: it needs real layout to
 measure a character cell, and jsdom has none. It is covered in the browser,
 and the logic behind it is unit tested on its own.
 
+### Direct connections on Android and a Mac
+
+Use a test account, a signed Mac app with hosting on and a paired phone.
+Read the [connection records](reference/phone.md#connection-records)
+on both.
+
+1. Start with a fresh install on Android 17 and a private home network.
+   The list alone must leave the Mac without a listener. Open a conversation
+   with an agent request visible. Answer it. Repeat with the keyboard up
+   and with a sheet open. Closing any of these must leave the screen quiet.
+2. Reopen a quiet conversation. Expect just Android's question. Dismiss
+   it. Send a message over the relay and reopen the conversation. There
+   must be no second question. Check **Settings**, **This phone** and
+   **Direct connection**. Tap the row. Check both the Android retry and
+   the trip to app settings when Android no longer offers a retry.
+3. Allow access. Check that the row disappears. Also try allowing the
+   first question with a conversation open. Look for one fresh attempt
+   after the listener's ten-second limit. Check for `direct-ready` and
+   `direct-joined` at each end. No session should acquire a badge.
+   Revoke access in Android settings. Reopen Chord and check for the row
+   and a working relay without a question. On Android 11 to 16 expect
+   neither the row nor the question.
+4. With the Mac firewall on, try allowing and blocking incoming traffic.
+   Check for a single temporary port on the chosen private address,
+   including with both Ethernet and Wi-Fi connected. Check that the
+   listener closes on success or within 15 seconds. A block must leave
+   the conversation usable over the relay.
+5. Send numbered lines and pictures in both directions. During a large
+   picture, block just the local connection. Check for `direct-ended`,
+   one complete copy of each picture and every line in order. A pause of
+   two or three seconds must show no notice. With the relay also down,
+   check the twelve-second delay and catch-up on return.
+6. Repeat during a move to mobile data, an address change, screen lock,
+   background and return, and Mac sleep and wake. Check that the old
+   socket closes. An ordinary foreground check on a live session must
+   leave the socket alone. Reopen the conversation on the home network
+   and check that a new connection can join.
+7. Try guest Wi-Fi with both devices on the same private subnet. A direct
+   connection may work when guests can reach one another. With client
+   isolation on, check that the attempt ends, the port closes and messages
+   and pictures arrive once over the relay.
+8. Check for no listener and no dial on a VPN, mobile data, a public
+   address and different subnets. Check the sockets on both devices.
+   Try a relay-only phone and a relay-only desktop in turn. Both must
+   still work without a local network question or listener.
+9. While sending, turn off hosting, remove the phone, then try signing
+   out on either end in separate runs. Check that the socket closes and
+   the old device cannot resume. Pair again and check a fresh session.
+
 ### Presented pages on a phone
 
 Use packaged release builds on Android and iOS. Any unmet check fails.

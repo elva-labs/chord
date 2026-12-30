@@ -1307,6 +1307,10 @@ pub fn run() {
                         .state::<sessions::Sessions>()
                         .presence
                         .unlocked(view.state == gate::State::Open);
+                    #[cfg(target_os = "android")]
+                    handle.state::<sessions::Sessions>().direct(
+                        chord_link::relay_client::Event::Locked(view.state != gate::State::Open),
+                    );
                     let _ = handle.emit(GATE_CHANGED, view);
                     #[cfg(debug_assertions)]
                     if view.state == gate::State::Open {

@@ -31,6 +31,7 @@ const allowed = new Set([
   "android.permission.VIBRATE",
   "android.permission.INTERNET",
   "android.permission.ACCESS_NETWORK_STATE",
+  "android.permission.ACCESS_LOCAL_NETWORK",
   "android.permission.POST_NOTIFICATIONS",
   // WorkManager's own manifest asks for these to run and reschedule work.
   "android.permission.WAKE_LOCK",

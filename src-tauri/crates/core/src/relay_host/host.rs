@@ -412,8 +412,10 @@ impl Host {
         let advertised = self
             .direct
             .as_ref()
-            .filter(|_| {
-                matches!(held.purpose, Purpose::Client) && matches!(held.session, Owner::Relay(_))
+            .filter(|driver| {
+                driver.accepts(self.peers.platform(&peer))
+                    && matches!(held.purpose, Purpose::Client)
+                    && matches!(held.session, Owner::Relay(_))
             })
             .and_then(|d| d.advertise(line, false));
         match held

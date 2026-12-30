@@ -24,6 +24,7 @@ use super::HostAccount;
 use super::Unready;
 
 /// Who this host is: its account, its device and the device's keys.
+#[derive(Clone)]
 pub struct Identity {
     pub account: Id,
     pub device: Id,
@@ -216,7 +217,6 @@ pub struct Authority {
 type Verified = Option<(Id, Id, Duration)>;
 
 impl Authority {
-    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn direct_access(
         &self,
         account: Arc<dyn HostAccount>,
@@ -307,12 +307,24 @@ impl Authority {
         // The machine may sleep between the request and its verification.
         let started = account.authority_now();
         let (mut peers, withheld, complete) = read_list(account, me, log, wanted)?;
-        self.apply_local(&mut peers)?;
+        self.checked(me, &mut peers, withheld, complete, started)
+            .map(|withheld| (peers, withheld))
+    }
+
+    pub(super) fn checked(
+        &self,
+        me: &Identity,
+        peers: &mut Peers,
+        withheld: bool,
+        complete: bool,
+        started: Option<Duration>,
+    ) -> Result<bool, Unready> {
+        self.apply_local(peers)?;
         let withheld = withheld || matches!(peers.allowed(&me.device), Err(CloseReason::Removed));
         if complete && !withheld {
             *super::lock(&self.verified) = started.map(|at| (me.account, me.device, at));
         }
-        Ok((peers, withheld))
+        Ok(withheld)
     }
 }
 
@@ -331,7 +343,7 @@ pub fn read_peers(
     read_list(account, me, log, wanted).map(|(peers, withheld, _)| (peers, withheld))
 }
 
-fn read_list(
+pub(super) fn read_list(
     account: &dyn HostAccount,
     me: &Identity,
     mut log: RemovalLog,
