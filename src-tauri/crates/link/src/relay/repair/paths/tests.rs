@@ -109,6 +109,35 @@ fn deliver(to: &mut Paths, path: Path, frame: &[u8], now: Instant) -> Vec<u32> {
 }
 
 #[test]
+fn a_ready_link_drains_waiting_data_before_the_relay_writer_returns() {
+    let mut r = Run::new(1167);
+    let now = r.join();
+    for end in [&mut r.phone, &mut r.host] {
+        end.failed(now).unwrap();
+        assert!(end.take_failure());
+        send(end, 1, now);
+    }
+    let back = now + 25 * S;
+    for end in [&mut r.phone, &mut r.host] {
+        assert!(end.join(back).unwrap());
+        assert!(end.direct());
+    }
+    let first = link(&mut r.phone, back);
+    assert_eq!(deliver(&mut r.host, Direct, &first, back), [1]);
+    let reply = link(&mut r.host, back);
+    assert_eq!(deliver(&mut r.phone, Direct, &reply, back), [1]);
+    let at = back + ACK_DELAY;
+    let ack = link(&mut r.phone, at);
+    deliver(&mut r.host, Direct, &ack, at);
+    let ack = link(&mut r.host, at);
+    deliver(&mut r.phone, Direct, &ack, at);
+    for end in [&mut r.phone, &mut r.host] {
+        end.renew(None);
+        assert!(end.drained());
+    }
+}
+
+#[test]
 fn broker_check_holds_a_waiting_frame_across_both_cuts() {
     seeded(|r| {
         let now = r.now;
@@ -215,7 +244,7 @@ fn blocked_one_way_stalls_despite_reverse_traffic() {
         let due = now + 2 * S;
         r.host.poll(due, due).unwrap();
         assert!(r.host.take_failure());
-        assert!(r.host.limit().unwrap() > now + 10 * S);
+        assert!(r.host.limit().unwrap() > now + 30 * S);
         let _receipt = relay(&mut r.host, due);
         // Any outstanding check also travels ahead of the replay.
         let _check = relay(&mut r.host, due);
@@ -299,7 +328,7 @@ fn limit_expires_mid_replay_before_any_more_work() {
             let _lost = link(&mut r.host, now);
         }
         send(&mut r.host, count + 1, now);
-        let wake = now + 10 * S - MS;
+        let wake = now + 30 * S - MS;
         r.host.poll(wake, wake).unwrap();
         let _receipt = relay(&mut r.host, wake);
         let _check = relay(&mut r.host, wake);
@@ -309,8 +338,8 @@ fn limit_expires_mid_replay_before_any_more_work() {
             lines.extend(deliver(&mut r.phone, Relay, &frame, wake));
         }
         assert!(r.host.relay_waiting(wake).unwrap().is_some());
-        assert_eq!(r.host.take_relay(now + 10 * S), Err(Stop::Silent));
-        assert!(matches!(r.host.take_link(now + 11 * S), Err(Stop::Silent)));
+        assert_eq!(r.host.take_relay(now + 30 * S), Err(Stop::Silent));
+        assert!(matches!(r.host.take_link(now + 31 * S), Err(Stop::Silent)));
         assert!(r.host.confirmed() && r.host.waiting.is_empty() && r.host.replay.is_none());
         // Reopen at the last delivered position and check the complete log.
         let mut fresh = Run::new(r.state);
@@ -377,7 +406,7 @@ fn idle_ping_and_blocked_write_have_independent_deadlines() {
 }
 
 #[test]
-fn phone_waits_ten_seconds_after_three_submitted_checks() {
+fn a_failed_link_allows_the_quiet_interval_after_three_submitted_checks() {
     seeded(|r| {
         let now = r.join();
         send(&mut r.phone, 1, now);
@@ -390,15 +419,64 @@ fn phone_waits_ten_seconds_after_three_submitted_checks() {
             assert_eq!(r.phone.limit(), None);
             let _check = relay(&mut r.phone, later + i * S);
         }
-        assert_eq!(r.phone.limit(), Some(later + 12 * S));
+        r.phone.renew(None);
+        assert_eq!(r.phone.limit(), Some(later + 902 * S));
         send(&mut r.host, 1, later + 3 * S);
         let f = link(&mut r.host, later + 3 * S);
         assert_eq!(deliver(&mut r.phone, Direct, &f, later + 3 * S), [1]);
         assert_eq!(
-            r.phone.poll(later + 12 * S, later + 12 * S),
+            r.phone.poll(later + 902 * S, later + 902 * S),
             Err(Stop::Silent)
         );
     });
+}
+
+#[test]
+fn the_first_return_shortens_the_wait_for_a_missing_receipt() {
+    let mut r = Run::new(1167);
+    let now = r.join();
+    send(&mut r.phone, 1, now);
+    let _lost = link(&mut r.phone, now);
+    r.phone.failed(now).unwrap();
+    let _receipt = relay(&mut r.phone, now);
+    let _copy = relay(&mut r.phone, now);
+    for i in 1..=3 {
+        let _check = relay(&mut r.phone, now + i * S);
+    }
+    let back = now + 50 * S;
+    r.phone.poll(back, back).unwrap();
+    r.phone.returned(back);
+    r.phone.returned(back + 5 * S);
+    let due = back + 10 * S;
+    assert_eq!(r.phone.limit(), Some(due));
+    assert_eq!(r.phone.poll(due, due), Err(Stop::Silent));
+}
+
+#[test]
+fn only_the_hosts_own_successful_takeover_restarts_its_silence_clock() {
+    for success in [false, true] {
+        let mut r = Run::new(1167);
+        let now = r.join();
+        send(&mut r.host, 1, now);
+        let first = link(&mut r.host, now);
+        r.host.failed(now).unwrap();
+        r.host.set_renewing(true);
+        let back = now + 50 * S;
+        r.host.poll(back, back).unwrap();
+        r.host.set_renewing(false);
+        if !success {
+            assert_eq!(r.host.poll(back, back), Err(Stop::Silent));
+            continue;
+        }
+        r.host.reconnect(back);
+        r.host.renew(None);
+        assert_eq!(r.host.limit(), Some(back + 30 * S));
+        let _receipt = relay(&mut r.host, back);
+        assert_eq!(relay(&mut r.host, back), first);
+        assert_eq!(deliver(&mut r.phone, Relay, &first, back), [1]);
+        r.host.renew(Some(r.host.peer()));
+        assert_eq!(r.host.limit(), Some(back + 30 * S));
+    }
 }
 
 #[test]
@@ -616,7 +694,7 @@ fn a_new_request_precedes_replay_and_an_impossible_receipt_releases_nothing() {
         deliver(&mut r.host, Relay, &request, now);
         assert_eq!(relay(&mut r.host, now), first);
         assert_eq!(relay(&mut r.host, now), second);
-        assert_eq!(r.host.limit(), Some(now + 10 * S));
+        assert_eq!(r.host.limit(), Some(now + 30 * S));
     });
 }
 
@@ -687,7 +765,7 @@ fn an_advancing_receipt_clears_phone_uncertainty_even_after_only_the_host_joined
         let _batched_receipt = relay(&mut r.phone, now + ACK_DELAY);
         let _check = relay(&mut r.phone, now + S);
         let _check = relay(&mut r.phone, now + 2 * S);
-        let due = now + 12 * S;
+        let due = now + 902 * S;
         assert_eq!(r.phone.limit(), Some(due));
         let ack = r.host.control(ACK, 2);
         deliver(&mut r.phone, Relay, &ack, due);
@@ -838,7 +916,7 @@ fn a_drain_can_read_more_early_frames_before_the_missing_one() {
 
 #[test]
 fn pending_receipts_can_save_a_link_and_session_but_sending_checks_now() {
-    for late in [2 * S, 10 * S] {
+    for late in [2 * S, 30 * S] {
         let mut r = Run::new(1167);
         let now = r.join();
         send(&mut r.host, 1, now);
@@ -852,7 +930,7 @@ fn pending_receipts_can_save_a_link_and_session_but_sending_checks_now() {
         assert!(r.host.linked() && r.host.confirmed());
         send(&mut r.host, 2, wake);
         let _lost = link(&mut r.host, wake);
-        let due = wake + 10 * S;
+        let due = wake + 30 * S;
         r.host.poll(due, wake).unwrap();
         assert_eq!(r.host.take_relay(due), Err(Stop::Silent));
         assert_eq!(
@@ -1238,7 +1316,7 @@ fn closing_drains_pending_receipts_and_never_extends_silence() {
         send(&mut r.host, 1, now);
         let first = link(&mut r.host, now);
         assert_eq!(deliver(&mut r.phone, Direct, &first, now), [1]);
-        let due = now + LIMIT;
+        let due = now + 30 * S;
         r.host.close(due - CUT).unwrap();
         r.host.poll(due, due - MS).unwrap();
         if ack {
@@ -1349,7 +1427,7 @@ fn pre_join_retries_keep_one_original_and_shared_copies_spend_the_budget() {
     r.host.charge_copy(&frame);
     sent.sent(at, peer, &frame);
     assert!(!r.host.has_budget());
-    assert_eq!(r.host.limit(), Some(now + LIMIT));
+    assert_eq!(r.host.limit(), Some(now + 20 * S));
     assert!(sent.again(now + RESEND_WINDOW, None).is_empty());
 }
 
@@ -1452,7 +1530,7 @@ fn a_runner_waits_for_the_marker_before_expiring_an_answer() {
     send(host, 1, now);
     let bytes = relay(host, now);
     assert_eq!(deliver(&mut run.phone, Relay, &bytes, now), [1]);
-    let due = now + 10 * S;
+    let due = now + 20 * S;
     send(host, 2, due);
     assert!(host.waiting(due).is_none());
     let ack = relay(&mut run.phone, now + ACK_DELAY);

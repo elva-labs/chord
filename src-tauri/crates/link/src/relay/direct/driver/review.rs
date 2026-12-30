@@ -511,6 +511,29 @@ fn only_a_current_selected_foreground_session_can_ask() {
 }
 
 #[test]
+fn returning_reopening_and_changing_network_share_the_listener_limit() {
+    let mut end = End::new(greeted().0);
+    let id = end.paths.id();
+    let now = Instant::now();
+    end.driver.select(id, now);
+    end.step();
+    let due = end.driver.next_ask().unwrap();
+    end.driver.change(Change::Background, now);
+    assert!(end.driver.deadline().is_none());
+    end.driver.change(Change::Foreground, now);
+    assert_eq!(end.driver.deadline(), Some(due));
+    end.driver.detach(id);
+    assert!(end.driver.deadline().is_none());
+    end.driver.select(id, now);
+    assert_eq!(end.driver.deadline(), Some(due));
+    end.driver.change(Change::Network, now);
+    assert_eq!(end.driver.deadline(), Some(due));
+    end.net.advance.store(11, SeqCst);
+    end.step();
+    assert_eq!(end.net.asks.load(SeqCst), 2);
+}
+
+#[test]
 fn granting_permission_replaces_the_spent_offer_once_after_the_listener_limit() {
     let mut end = End::new(greeted().0);
     let id = end.paths.id();

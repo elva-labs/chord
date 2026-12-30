@@ -221,9 +221,9 @@ impl Driver {
     pub(crate) fn deselect(&mut self) {
         self.selected = None;
         self.request = None;
+        self.retry = self.retry.max(self.next_ask());
         if let Some(live) = &mut self.live {
             live.leaving = true;
-            self.retry = self.retry.max(self.next_ask());
         } else {
             self.cancel();
         }
@@ -325,8 +325,8 @@ impl Driver {
         self.selected = Some(id);
         let staying = self.current.is_some_and(|s| s.session == id)
             && !self.live.as_ref().is_some_and(|live| live.leaving);
-        self.request =
-            (self.foreground && !self.sleeping && !staying).then_some(self.retry.unwrap_or(now));
+        self.request = (self.foreground && !self.sleeping && !staying)
+            .then_some(self.retry.max(self.next_ask()).unwrap_or(now));
     }
 
     pub fn change(&mut self, change: Change, now: Instant) {

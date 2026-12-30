@@ -27,17 +27,19 @@ One Android phone, one Mac running the desktop app, one session.
   other computers and the daemon without a window stay on the relay.
 - A phone and a Mac have one link each at most, used by one session in both
   directions. Each end names one address, and an attempt is one dial.
-- Both ends need a working relay connection the whole time.
+- Both ends keep their relay connection or a renewal in progress.
 - The session joins and leaves the link at a **confirmed cut**, a point where
   everything submitted has been confirmed. Only a failed link is left in any
   other way.
 
-Whatever goes wrong with a link, the session continues on the relay under the
-rules it has today. Tests and diagnostic records tell three outcomes apart:
-**seamless** (every line once and in order, in the same session), a **pause**
+When a link fails, the session falls back to the relay. Tests and diagnostic
+records distinguish a **seamless** return (every line once and in order,
+in the same session), a **pause**
 (the same, with output standing still for a moment) and an **interruption**
 (the session ends, is opened again and catches up from its last position or a
-snapshot). Losing the link and the relay together is an interruption.
+snapshot). During a relay renewal both paths can go quiet together. The
+session can resume on the first usable path within the
+[limits on silence](#limits-on-sending-without-an-answer).
 
 ## Finding each other
 
@@ -95,6 +97,9 @@ who is allowed. The phone's has the ask id and the same two numbers.
 - A new ask from the same phone replaces the Mac's attempt or link. While
   another phone has an attempt or a link, an ask is not answered. Replacing
   an attempt leaves the Mac's limit of one ask in ten seconds in force.
+- Leaving a conversation cancels even an unanswered ask. The phone keeps
+  one pending ask for the open conversation. Leaving the conversation
+  list on screen schedules nothing.
 - Going to the background, a network change, the session's end, a change in
   who is allowed, and the deadline each cancel the attempt. The attempt is
   replaced first, so a dial or callback that finishes late closes its socket.
@@ -102,12 +107,17 @@ who is allowed. The phone's has the ask id and the same two numbers.
   If the phone sent the secret and heard nothing back, the attempt is over,
   and its offer is never used again.
 
-A new attempt is made only when the person opens the Mac's content, the app
-comes to the front or the phone's network changes. It waits until 10 seconds
-after a failure, doubling up to 10 minutes. The end of the wait alone does
-not start an attempt. A network change lets the phone try immediately.
-After a network change or a link that lasted 5 minutes, the next failure
-starts a wait of 10 seconds.
+Opening the Mac's content, returning to the foreground or changing networks
+schedules an attempt. The phone sends the pending ask as soon as both waits
+have passed, even when the conversation stays open.
+
+- The Mac accepts one ask every 10 seconds. The phone waits that long after
+  the last ask or matching offer, plus 250 ms for delivery. This applies
+  even after a network change.
+- A failure adds a separate wait of 10 seconds, doubling up to 10 minutes.
+  Expiry alone schedules no attempt. A network change clears this wait.
+  After a network change or a link that lasted 5 minutes, the next failure
+  starts a wait of 10 seconds.
 
 ## The link
 
@@ -326,7 +336,7 @@ replay.
 On renewal at either end, a sender on the relay starts again at the oldest
 unconfirmed frame, replacing any replay or requested copy still waiting.
 A sender on a working link repeats only an unconfirmed copy it sent through
-the relay on request. Renewal leaves the send limit and the link alone.
+the relay on request. Renewal leaves a working link alone.
 Frames arriving late from the old connection are still accepted.
 
 The phone pauses all publishing while it waits for the broker to answer a
@@ -334,23 +344,40 @@ check. That holds back only the relay, never the link or a deadline.
 
 ## Limits on sending without an answer
 
-**Whether the other end answers.** The Mac's 10 seconds start with the first
-unconfirmed submission, on either path. A receipt or request that confirms
-more, or a new numbered frame delivered from the phone, starts them again
-while something is outstanding. Full confirmation stops them. A change of
-path, a duplicate, presence, a broker's reply and a pong do not touch them. At
-expiry both paths are emptied and the session is detached without a close.
-Noticing a dead link normally leaves about 8 seconds for the replay, but after
-a sleep or a delay there may be less.
+**Whether the other end answers.** Before the first link the Mac allows
+the relay's usual 20 seconds for progress. Once both ready messages arrive
+it allows 30 seconds, enough for one relay connection attempt.
+
+Each end enforces its own deadlines. A peer with a shorter limit can still
+end the session sooner. Neither end needs to know the other's limits.
+
+The clock starts with the first unconfirmed submission on either path.
+A receipt or request that confirms more, or a new numbered frame delivered
+from the phone, restarts it while something is outstanding. Full confirmation
+stops it. Changing paths, duplicates, presence, a broker's reply and a
+pong do not restart it. At expiry both paths are emptied and the session
+is detached without a close.
+
+The Mac can lose its old connection while still getting credentials for
+the next one. During its own renewal it allows up to 15 minutes of silence,
+the same bound as a quiet session. Success gives outstanding frames a
+fresh interval and publication budget for replay, as on the relay alone.
+A failed attempt restores the original deadline. A new connection at the
+phone gives the Mac no extra time or credit.
+
+When the phone's old relay connection carries the ping after a link failure
+but drops before the reply arrives, the Mac can end even an idle session
+after 30 seconds without confirmation of that reply.
 
 **What the relay is made to carry.** The Mac's 800 units count every
 publication to the relay for the session in that interval: data, controls,
 frames sent again and copies made at a renewal. Frames on the link count
 nothing. With fewer than 24 units left the session waits and others go on.
 
-The phone has no such limit today. For a session that has had a link, three
-checks without a receipt that advances make it uncertain. It ends if none
-comes within 10 more seconds.
+The phone has no unit limit. For a session that has had a link, three
+checks without a receipt that advances start a 10-second wait for one.
+After a link failure this wait follows the same limits as the ping below.
+Only advancing confirmation clears this deadline.
 
 ### Is the session still there?
 
@@ -358,14 +385,24 @@ A working socket does not say that the Mac still holds the session. On either
 path **only a newly delivered numbered frame counts.** A frame held for a
 gap counts when it is delivered in order.
 
-- The phone uses the [relay probe timers](remote.md#when-the-connection-goes-away).
-  It probes after 15 minutes of quiet and on return to the foreground.
-  A failed link also triggers a probe. A ping stalled in the queue for
-  10 seconds ends the session. A broker check blocking publication has
-  its own deadline.
-- After a return or a failed link, only the answer to that ping settles it.
-  The 10 seconds for the answer start with the first submission of the
-  ping's own frame. A replay does not restart them.
+- The phone probes after 15 minutes of quiet and on return to the foreground.
+  The [ordinary limits](remote.md#when-the-connection-goes-away) are 10
+  seconds in the queue and 10 seconds for an answer. A broker check
+  blocking publication has its own deadline.
+- A failed link prompts a ping straight away, reusing a foreground ping
+  already in flight. Either end can still be waiting for relay credentials.
+  The phone allows the quiet interval of 15 minutes for the ping and for
+  missing receipts so that the ping itself cannot cut short that wait.
+- The ordinary 10 seconds start when the broker answers the phone's
+  foreground check, the phone renews successfully or the Mac announces a
+  new connection that calls for a probe. An uninterrupted renewal
+  announced by the Mac to all devices does not call for one.
+  A restarted Mac may have forgotten the session, so it gets the same
+  short check as on the relay alone.
+- After a foreground check or a failed link only the answer to that ping
+  settles it. For a queued ping the answer clock starts at first submission.
+  Replays and further announcements cannot restart it. Each newly delivered
+  frame restarts it since output can precede the answer.
 - Until it is settled the views show the reconnecting state they have today,
   with its delay. If the session ends, they catch up by position or snapshot
   before actions are allowed.
@@ -384,6 +421,10 @@ gap counts when it is delivered in order.
   must do this itself, since the sessions it hosts outlive its connection.
   Both ends still handle network changes, sleep, wake and foreground
   events while the relay is away.
+- **During renewal** a working link can carry the session while
+  credentials are pending. When both paths fail, a successful takeover on
+  the same broker replays unconfirmed frames within the limits above. A
+  failed takeover with the old socket gone still starts ordinary reconnect.
 - **While the link is used** the relay connection keeps its subscriptions,
   pings and renewals, and presence is handled as today.
 

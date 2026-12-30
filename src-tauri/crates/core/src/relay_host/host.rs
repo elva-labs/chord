@@ -143,6 +143,7 @@ pub struct Host {
     pub(crate) direct: Option<Driver>,
     notices: VecDeque<Notice>,
     offline_until: Option<Instant>,
+    renewing: bool,
     /// The checks of record versions it holds, which it answers itself
     /// with no version, since a host follows no kind of record.
     checks: Checks,
@@ -179,6 +180,7 @@ impl Host {
             direct: None,
             notices: VecDeque::new(),
             offline_until: None,
+            renewing: false,
             checks: Checks::new(Arc::new(NoRecords)),
             seen: SeenOpens::default(),
             pacer: Some(Pacer::default()),
@@ -231,6 +233,13 @@ impl Host {
         self.withheld
     }
 
+    pub(crate) fn set_renewing(&mut self, renewing: bool) {
+        self.renewing = renewing;
+        for paths in self.sessions.values_mut().filter_map(|h| h.session.paths()) {
+            paths.set_renewing(renewing);
+        }
+    }
+
     /// A new connection is up with this number: say so to every device,
     /// asking each to answer unless `renewing`, when the connection before
     /// it was still open and nothing was missed. The `here` goes at once,
@@ -249,8 +258,9 @@ impl Host {
         self.offline_until = None;
         if self.connection != connection {
             for held in self.sessions.values_mut() {
-                if let Owner::Relay(session) = &mut held.session {
-                    session.reconnect(now);
+                match &mut held.session {
+                    Owner::Relay(session) => session.reconnect(now),
+                    Owner::Negotiated(paths) => paths.reconnect(now),
                 }
             }
         }
@@ -432,6 +442,7 @@ impl Host {
                 if promote {
                     let mut held = self.sessions.remove(&session).unwrap();
                     held.session = held.session.promote(&mut self.outbox, &self.sent);
+                    held.session.paths().unwrap().set_renewing(self.renewing);
                     self.sessions.insert(session, held);
                 }
             }

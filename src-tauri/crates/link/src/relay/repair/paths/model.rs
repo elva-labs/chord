@@ -286,7 +286,18 @@ impl World {
                 let e = &self.ends[i];
                 let from = if e.host { e.since } else { e.checks_done };
                 let from = from.expect("a silent stop needs something outstanding");
-                assert!(self.now >= from + 10 * S, "silent stop came early");
+                let limit = if e.host {
+                    if e.p.had_link {
+                        30
+                    } else {
+                        20
+                    }
+                } else if e.p.waiting_for_return {
+                    900
+                } else {
+                    10
+                };
+                assert!(self.now >= from + limit * S, "silent stop came early");
             }
         }
     }
@@ -535,10 +546,12 @@ impl World {
         // An end that owes a stop must not be late with it.
         let e = &self.ends[i];
         if let Some(since) = e.since.filter(|_| e.host) {
-            assert!(self.now < since + 10 * S, "host went past its limit");
+            let limit = if e.p.had_link { 30 } else { 20 };
+            assert!(self.now < since + limit * S, "host went past its limit");
         }
         if let Some(at) = e.checks_done.filter(|_| !e.host) {
-            assert!(self.now < at + 10 * S + S, "phone went past its limit");
+            let limit = if e.p.waiting_for_return { 900 } else { 10 };
+            assert!(self.now < at + limit * S + S, "phone went past its limit");
         }
         let due = e.p.deadline(self.now).unwrap();
         if e.wake != Some(due) {

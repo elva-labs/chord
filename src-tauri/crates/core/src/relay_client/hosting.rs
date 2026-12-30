@@ -108,6 +108,12 @@ impl Hosts for Desktop {
         self.hosting.is_some()
     }
 
+    fn set_renewing(&mut self, renewing: bool) {
+        if let Some(host) = self.host() {
+            host.set_renewing(renewing);
+        }
+    }
+
     fn connected(
         &mut self,
         number: u64,

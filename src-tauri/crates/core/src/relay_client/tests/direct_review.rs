@@ -398,6 +398,132 @@ fn outlives(link: bool, event: impl Fn(&RelayClient)) {
 }
 
 #[test]
+fn removal_cuts_a_linked_session_before_renewal_can_finish() {
+    for mac in [false, true] {
+        let pair = devices(true);
+        let world = &pair.world;
+        let (connection, _) = world.open();
+        pair.linked();
+        let hold = world.opening_account.token_gate.hold();
+        world.opening.network_changed();
+        until("renewal awaiting credentials", || {
+            world.opening_account.token_gate.entered()
+        });
+        end_old_socket(world);
+        if mac {
+            save_removal(world, &world.hosting_account, &world.here, world.there.id);
+            until("the host detached", || world.hosting.attached().is_empty());
+        } else {
+            save_removal(world, &world.opening_account, &world.there, world.here.id);
+            until("the phone let go", || !connection.is_alive());
+        }
+        drop(hold);
+    }
+}
+
+#[test]
+fn an_idle_phone_outlives_a_long_renewal_with_its_old_socket_gone() {
+    let pair = devices(true);
+    let world = &pair.world;
+    let (connection, events) = world.open();
+    pair.linked();
+    let gate = &world.opening_account.token_gate;
+    let hold = gate.hold();
+    world.opening.network_changed();
+    until("renewal awaiting credentials", || gate.entered());
+    end_old_socket(world);
+    until("failure probe", || pair.phone.probes.load(SeqCst) == 1);
+    let (reply, count) = std::sync::mpsc::channel();
+    world
+        .opening
+        .tell(Event::DrainForTest(Duration::from_secs(50), reply));
+    assert_eq!(count.recv_timeout(PATIENCE).unwrap(), 1);
+    drop(hold);
+    pair.round(&connection, &events, 1);
+    connection.close();
+}
+
+#[test]
+fn a_successful_phone_renewal_starts_the_reply_clock_without_a_mac_announcement() {
+    let pair = devices(true);
+    let world = &pair.world;
+    let (connection, _) = world.open();
+    pair.linked();
+    world._broker.deafen(world.here.id);
+    let gate = &world.opening_account.token_gate;
+    let hold = gate.hold();
+    world.opening.network_changed();
+    until("renewal awaiting credentials", || gate.entered());
+    until("failure probe", || pair.phone.probes.load(SeqCst) == 1);
+    drop(hold);
+    let journal = world._scratch.path().join("there/remote/relay-events.log");
+    until("the phone renewed", || {
+        std::fs::read_to_string(&journal).is_ok_and(|log| log.contains("renewed"))
+    });
+    let (reply, count) = std::sync::mpsc::channel();
+    world.opening.tell(Event::DrainForTest(PROBE_WAIT, reply));
+    assert_eq!(count.recv_timeout(PATIENCE).unwrap(), 0);
+    until("the unanswered session ended", || !connection.is_alive());
+}
+
+#[test]
+fn a_linked_session_outlives_a_slow_renewal_at_either_end() {
+    use crate::events::Sink;
+    for mac in [true, false] {
+        let pair = devices(true);
+        let world = &pair.world;
+        let (connection, events) = world.open();
+        pair.linked();
+        let (client, api, id) = if mac {
+            (&world.hosting, &world.hosting_account, world.here.id)
+        } else {
+            (&world.opening, &world.opening_account, world.there.id)
+        };
+        let hold = api.token_gate.hold();
+        world._broker.deafen(id);
+        client.network_changed();
+        until("renewal awaiting credentials", || api.token_gate.entered());
+        until("the phone's failure probe", || {
+            pair.phone.probes.load(SeqCst) == 1
+        });
+        barrier(&world.opening);
+
+        let traffic = |device| {
+            let sent = world._broker.limit(device);
+            move || {
+                sent.lock()
+                    .unwrap()
+                    .frames
+                    .iter()
+                    .any(|&(n, _)| n < 1 << 63)
+            }
+        };
+        let phone_sent = traffic(world.there.id);
+        let waiting = connection.clone();
+        let call = std::thread::spawn(move || waiting.call_within("ping", Value::Null, PATIENCE));
+        until("the phone published data", phone_sent);
+        let mac_sent = traffic(world.here.id);
+        world.sink.emit("numbered_line", json!(1));
+        until("the Mac published data", mac_sent);
+        if !mac {
+            end_old_socket(world);
+        }
+        // The Mac has output outstanding. Only its own pending renewal
+        // can defer its silence clock.
+        for runner in [&world.hosting, &world.opening] {
+            let (reply, count) = std::sync::mpsc::channel();
+            let gap = if mac { 50 } else { 25 };
+            runner.tell(Event::DrainForTest(Duration::from_secs(gap), reply));
+            assert_eq!(count.recv_timeout(PATIENCE).unwrap(), 1);
+        }
+        drop(hold);
+        call.join().unwrap().unwrap();
+        pair.round(&connection, &events, 2);
+        connection.close();
+    }
+}
+
+#[test]
 fn round11_sessions_outlive_a_network_change() {
     for linked in [false, true] {
         outlives(linked, |c| c.network_changed());
@@ -441,6 +567,33 @@ fn round11_failed_wake_reconnects_only_if_the_old_socket_ended() {
         live.call_within("ping", Value::Null, PATIENCE).unwrap();
         live.close();
     }
+}
+
+#[test]
+fn switching_before_the_first_offer_waits_then_links_without_another_view() {
+    let pair = Pair::new();
+    pair.mac.hold_offer.store(true, SeqCst);
+    let (connection, events) = pair.world.open();
+    until("the first listener", || pair.mac.sockets.load(SeqCst) == 1);
+    for _ in 0..3 {
+        pair.world.opening.tell(Event::Viewing(None));
+        pair.world
+            .opening
+            .tell(Event::Viewing(Some(pair.world.here.id)));
+    }
+    pair.round(&connection, &events, 1);
+    assert_eq!(pair.phone.asks.load(SeqCst), 1);
+    pair.mac.hold_offer.store(false, SeqCst);
+    pair.world.hosting.tell(Event::Direct);
+    until("the stale offer", || pair.mac.offers.load(SeqCst) == 1);
+    pair.round(&connection, &events, 2);
+    assert_eq!(pair.phone.dials.load(SeqCst), 0);
+
+    pair.advance();
+    pair.linked();
+    assert_eq!(pair.phone.asks.load(SeqCst), 2);
+    pair.round(&connection, &events, 3);
+    connection.close();
 }
 
 #[test]
