@@ -53,6 +53,7 @@ import {
   chosenView,
   deselect,
   files,
+  holdViewerReturn,
   listed,
   pick,
   select,
@@ -65,6 +66,7 @@ import {
 } from "$lib/files.svelte";
 import { say } from "$lib/flash.svelte";
 import {
+  agentVisible,
   editTreeVisible,
   enterReview,
   focusPane,
@@ -1621,9 +1623,13 @@ export function leaveEditor() {
 /** The right pane's button, or its chord: shows or hides the right pane,
     and says so when the window is too narrow to show it at all. */
 export function toggleRight() {
+  const back = agentVisible() ? null : holdViewerReturn();
   const now = toggleRightPane();
   // The viewer goes with the changes pane.
-  if (now === "hidden" && layout.mode !== "editing") viewerGone();
+  if (now === "hidden" && layout.mode !== "editing") {
+    viewerGone();
+    back?.focus();
+  }
   if (now !== "no room") return;
   say(
     layout.mode === "editing"

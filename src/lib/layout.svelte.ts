@@ -553,6 +553,8 @@ function leaveHiddenPane() {
     return;
   }
   const owner = document.activeElement;
+  // The corner carries its own keyboard focus to the next header.
+  if (owner?.closest('[data-testid="corner"]')) return;
   const pane = document.querySelector(`section[data-pane="${gone}"]`);
   if (owner === null || owner === document.body || pane?.contains(owner)) {
     layout.focusRequest += 1;
@@ -590,7 +592,7 @@ function resolveLayout(width: number, height: number) {
     layout.sessionsForced = true;
     layout.changesForced = false;
     layout.sessionsPeek &&= !sessionsVisible();
-    layout.agentHidden = width < needsAgentWhileReviewing();
+    layout.agentHidden = changesVisible() && width < needsAgentWhileReviewing();
 
     const beside = width - foldedColumn();
     const room = layout.agentHidden ? beside : beside - SPLITTER - MIN.agent;
@@ -798,7 +800,6 @@ export function togglePane(pane: "sessions" | "changes") {
       layout.focus = "agent";
   } else {
     layout.changesChosen = !layout.changesChosen;
-    if (!changesVisible() && layout.focus === "changes") layout.focus = "agent";
   }
   applyLayout(layout.width);
   saveLayout();

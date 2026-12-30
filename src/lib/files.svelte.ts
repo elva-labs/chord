@@ -1112,15 +1112,19 @@ export function viewerGone() {
   wayBack = null;
 }
 
-/** Done reading: the file is let go and the viewer closes, if it was open.
-    The keyboard goes back to the name in an answer it was opened from, when
-    the keyboard is in the pane and the name still in view, or was as the
-    viewer took the conversation's place. */
-export function closeViewer() {
+/** Holds the file name to return to when the viewer gives up the keyboard.
+    The name must still be in view, or have been there when the viewer took
+    the conversation's place. */
+export function holdViewerReturn() {
   const back = wayBack;
-  const held = layout.mode === "reviewing" && layout.focus === "changes" && back?.hold() === true;
+  return layout.mode === "reviewing" && layout.focus === "changes" && back?.hold() ? back : null;
+}
+
+/** Done reading: the file is let go and the viewer closes, if it was open. */
+export function closeViewer() {
+  const back = holdViewerReturn();
   putViewerAway();
-  if (held) back?.focus();
+  back?.focus();
 }
 
 /** The viewer closes for what is not the user's reading being done, such as

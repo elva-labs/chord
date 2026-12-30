@@ -624,6 +624,24 @@ test.describe("an integrated session", () => {
     await expect(gate.getByTestId("trust-scope")).toHaveText("This resolves to /real. This includes folders inside it.");
   });
 
+  test("shows a folder timeout without a trust card and checks again on retry", async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] } });
+    await page.goto("/");
+    await agent(page, `f.untrusted.add("${PROJECT}");
+      const core = window.__CHORD_CORE__;
+      const status = core.integratedTrustStatus;
+      core.integratedTrustStatus = async () => {
+        core.integratedTrustStatus = status;
+        throw new Error("Folder did not answer in time. Check the drive and try again.");
+      };`);
+    await page.getByTestId("start-agent").click();
+    await startNew(page);
+    await expect(page.getByTestId("session-ended")).toContainText("Check the drive and try again.");
+    await expect(page.getByTestId("trust-gate")).toHaveCount(0);
+    await page.getByTestId("resume-session").click();
+    await expect(page.getByTestId("trust-folder")).toBeVisible();
+  });
+
   test("asks before a folder that is not trusted, and starts once trusted", async ({ page }) => {
     await openIntegrated(page, { untrusted: true });
     const gate = page.getByTestId("trust-gate");

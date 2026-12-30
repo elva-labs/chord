@@ -411,9 +411,14 @@ impl<H: Hosts> RelayClient<H> {
         let _ = self.events.send(Event::Reannounce);
     }
 
-    /// Stops the client: every session ends and the connection closes.
+    /// Discards queued content and waits up to one second for the closes.
     pub fn stop(&self) {
-        let _ = self.events.send(Event::Stop);
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        let (done, wait) = mpsc::channel();
+        if self.events.send(Event::Stop { deadline, done }).is_ok() {
+            let _ =
+                wait.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()));
+        }
     }
 
     /// Stops the client as the app quits, waiting up to `within` for every

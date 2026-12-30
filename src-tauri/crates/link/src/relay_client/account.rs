@@ -60,6 +60,21 @@ pub trait HostAccount: Send + Sync {
     }
     /// `GET /v1/devices/removals?after=<after>`.
     fn removals(&self, after: u32) -> Result<RemovalPage, Unready>;
+    /// Watch local changes without waiting for another network read.
+    fn watch_access(&self, _access: &Arc<crate::account_store::Access>) {}
+
+    fn authority_now(&self) -> Option<std::time::Duration> {
+        super::Authority::now()
+    }
+
+    /// The signed and local removals for the identity making the read.
+    fn local_removals(
+        &self,
+        me: &Identity,
+    ) -> Result<(Option<RemovalStatement>, Vec<Id>), Unready> {
+        Ok((self.signed_here(&me.device), self.removed_here()))
+    }
+
     /// The devices this machine removed itself.
     fn removed_here(&self) -> Vec<Id>;
     /// The last removal this machine signed as `device` that the account
@@ -241,6 +256,32 @@ impl HostAccount for ClientAccount {
         if let Some(mail) = &self.mail {
             mail();
         }
+    }
+
+    fn watch_access(&self, access: &Arc<crate::account_store::Access>) {
+        self.client.store().watch_access(access);
+    }
+
+    fn local_removals(
+        &self,
+        me: &Identity,
+    ) -> Result<(Option<RemovalStatement>, Vec<Id>), Unready> {
+        let record = self
+            .client
+            .store()
+            .load()
+            .map_err(|error| Unready::Failed(error.to_string()))?
+            .ok_or(Unready::SignedOut)?;
+        if *record.id() != me.account
+            || record.device() != Some(&me.device)
+            || record.device_keys().is_none()
+        {
+            return Err(Unready::SignedOut);
+        }
+        Ok((
+            record.signed_removals().taken(&me.device).cloned(),
+            record.removed().iter().copied().collect(),
+        ))
     }
 
     fn removed_here(&self) -> Vec<Id> {
