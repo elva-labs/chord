@@ -45,6 +45,11 @@ const fn harness(
     }
 }
 
+static JUDGED: Description = {
+    let mut judged = harness("judged", ".judged", &[]);
+    judged.conversation_policies = Some(crate::conversation_policy::MODES);
+    judged
+};
 static ONE: Description = harness("one", ".one", ONES);
 static TWO: Description = harness("two", ".two", TWOS);
 /// Says when its conversations had their turns only in its list.
@@ -135,6 +140,11 @@ impl crate::integrated::Protocol for InMode {
         launch: &crate::integrated::Launch,
     ) -> Result<crate::integrated::Prepared, String> {
         fs::write(launch.project.join("mode"), launch.mode.unwrap_or("")).unwrap();
+        fs::write(
+            launch.project.join("policy"),
+            serde_json::to_string(&launch.policy).unwrap(),
+        )
+        .unwrap();
         Launching.command(launch)
     }
     fn driver(&self, launch: &crate::integrated::Launch) -> Box<dyn crate::integrated::Driver> {
@@ -201,6 +211,7 @@ fn core_with(name: &str, ids: &[&str], more: Value) -> (Core, Scratch, PathBuf) 
         Arc::new(Files(&ONE)),
         Arc::new(Files(&TWO)),
         Arc::new(Files(&LISTS)),
+        Arc::new(Files(&JUDGED)),
     ]);
     let core = Core::at_home_with_registry(
         Arc::new(Recorder::default()),
@@ -738,5 +749,39 @@ fn a_session_goes_on_under_a_policy_where_chord_judges_for_the_harness() {
     assert_eq!(on("asks", json!(null)), Some(Policy::AskFirst));
     assert_eq!(on("asks", json!("auto")), Some(Policy::AskFirst));
     assert_eq!(on("free", json!("acceptEdits")), Some(Policy::AcceptEdits));
-    assert_eq!(on("free", json!(null)), None);
+    assert_eq!(on("free", json!(null)), Some(Policy::Auto));
+}
+
+#[test]
+fn phone_resume_keeps_the_mode_on_the_same_conversation() {
+    let more = json!({"desktop": {"limits": {"a": {"mode": "plan"}}}});
+    let (core, home, project) = core_with("phone-mode", &["a"], more);
+    fs::write(home.join(".one/a"), "1").unwrap();
+    core.sessions_held_here(vec![held(&project, "a")]);
+    resumed(&core).unwrap();
+    assert_eq!(fs::read_to_string(project.join("mode")).unwrap(), "plan");
+}
+
+#[test]
+fn phone_resume_keeps_the_policy_on_the_same_or_a_later_conversation() {
+    for (name, ids) in [
+        ("phone-stays", &["a"][..]),
+        ("phone-moves", &["a", "b"][..]),
+    ] {
+        let more = json!({"desktop": {"limits": {"a": {"mode": "plan"}, "b": {"mode": "auto"}}}});
+        let (core, home, project) = core_with(name, ids, more);
+        fs::create_dir(home.join(".judged")).unwrap();
+        for (index, id) in ids.iter().enumerate() {
+            fs::write(home.join(".judged").join(id), (index + 1).to_string()).unwrap();
+            named(&core, id, &login(&home, "judged", ".judged"));
+        }
+        let mut row = held(&project, "a");
+        row.harness = "judged".into();
+        core.sessions_held_here(vec![row]);
+        assert_eq!(resumed(&core).unwrap().0, *ids.last().unwrap());
+        let policy: Value =
+            serde_json::from_slice(&fs::read(project.join("policy")).unwrap()).unwrap();
+        assert_eq!(policy["selected"], "plan", "{name}");
+        assert_eq!(fs::read_to_string(project.join("mode")).unwrap(), "");
+    }
 }

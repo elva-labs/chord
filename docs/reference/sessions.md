@@ -460,7 +460,10 @@ What limits a session goes with it to the conversation it has now, and is
 never less than what either of the two was held by. It reads only where the
 row or that conversation did. Where nothing is known of that conversation,
 it reads only if one the session had in between did. It starts in the
-narrower of the two permission modes. Where the mode of that conversation is
+narrower of the two permission modes. For a harness whose permissions
+[Chord judges](../integrated.md#chord-permission-modes), this is the
+selected policy. Reading only can hold the run in Plan without changing
+that choice. Where the mode of that conversation is
 not known, a row in a mode that cannot edit or asks before anything changes
 keeps it. Any other mode is the most the session starts in: it takes the mode
 its harness recorded for that conversation where that goes no further, and
@@ -470,7 +473,8 @@ has no such mode. This holds in a terminal as in Chord. That limit lasts
 until a run in Chord says the mode it is in, or a terminal run started under
 it shuts down by itself, after which the harness's own record decides. One
 that was killed leaves the limit, and so does one on a machine whose Chord
-does not know of it.
+does not know of it. A terminal does not use or clear a policy Chord
+keeps for a conversation.
 
 A session resumed from a phone or another computer is checked the same way,
 and starts on the conversation it has now, with the same limits. A machine

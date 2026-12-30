@@ -6098,46 +6098,36 @@ impl Core {
             .ok_or_else(|| format!("the session {token} has no conversation to go on from"))?;
         let by_hand = row.detached == Some(true);
         let project = Path::new(&row.project);
-        let mut policy = None;
-        let most;
-        let conversation = match self.current_of(&row.harness, project, &conversation, by_hand)? {
+        let moved = self.current_of(&row.harness, project, &conversation, by_hand)?;
+        let registry = self.registry();
+        let of = |agent: &str| Some(registry.adapter_for(agent)?.describe());
+        let data = self.session_store()?.get()?.data;
+        let from = crate::row_limits::From {
+            id: &conversation,
+            harness: of(&row.harness),
+            mode: row.mode.as_deref(),
+            reads_only: row.reads_only.filter(|_| !row.precaution),
+        };
+        let (conversation, limits) = match moved {
             None => {
-                most = self
-                    .session_store()?
-                    .get()
-                    .ok()
-                    .and_then(|stored| crate::row_limits::most(&stored.data, &conversation));
-                conversation
+                let limits = crate::row_limits::staying(&data, &from);
+                (conversation, limits)
             }
             Some((current, kept)) => {
-                let registry = self.registry();
-                let of = |agent: &str| Some(registry.adapter_for(agent)?.describe());
-                let limits = crate::row_limits::moved(
-                    &self.session_store()?.get()?.data,
-                    &crate::row_limits::From {
-                        id: &conversation,
-                        harness: of(&row.harness),
-                        mode: row.mode.as_deref(),
-                        reads_only: row.reads_only.filter(|_| !row.precaution),
-                    },
-                    &current,
-                    of(&kept.agent),
-                );
-                row.precaution &= limits.reads_only != Some(true);
-                if !row.precaution {
-                    row.reads_only = limits.reads_only;
-                }
-                (row.mode, most) = (limits.mode, limits.most);
-                policy = limits.policy;
+                let limits = crate::row_limits::moved(&data, &from, &current, of(&kept.agent));
                 if kept.agent != row.harness {
                     row.model = None;
                     (row.effort, row.profile) = (None, None);
                     row.harness = kept.agent;
                 }
                 row.harness_account = kept.account;
-                current
+                (current, limits)
             }
         };
+        row.precaution &= limits.reads_only != Some(true);
+        if !row.precaution {
+            row.reads_only = limits.reads_only;
+        }
         let account = match row.harness_account.as_deref() {
             Some(name) => Some(self.account_directories(name)?),
             None => None,
@@ -6154,7 +6144,7 @@ impl Core {
             Some(conversation.clone()),
             Some(token),
             row.model.as_deref(),
-            row.mode.as_deref(),
+            limits.mode.as_deref(),
             row.effort.as_deref(),
             config_dir.as_deref(),
             row.profile.as_deref(),
@@ -6179,9 +6169,9 @@ impl Core {
             None,
             None,
             Default::default(),
-            policy,
+            limits.policy,
             StartHold {
-                most,
+                most: limits.most,
                 // A member that reads only does so by its run.
                 precaution: row.precaution && !self.starts_reading_only(None, Some(token)),
             },
