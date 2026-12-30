@@ -5,6 +5,7 @@ import { closeUnder, forgetPlace, lockPlace, ownSheet, placeOf, screenUsed, type
 const opened = {
   menu: true, clone: "job", steps: true, rowMenu: "row", machines: true, rename: "", confirming: true,
   choice: "On", places: true, trusting: "job", sheet: "confirm", run: ["run"] as string[],
+  command: { offer: "o1", block: "b1", command: "npm ci", folder: "/work/shop" },
 } as const satisfies Partial<Record<Sheet, unknown>>;
 const fresh = Object.keys(opened) as Sheet[];
 

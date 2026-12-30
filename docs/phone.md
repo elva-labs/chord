@@ -73,8 +73,10 @@ sessions stay in the list while the computer is away. The
 explains how that list is restored and cleared.
 
 An unlocked, paired phone can [run a command offered by the agent](reference/phone.md#commands-offered-by-the-agent)
-as you on a connected computer. This includes sessions where the agent
-is limited to reading. A waiting command runs only after the account
+as you on a connected computer. The mark beside the command opens a sheet
+with the whole command, the computer and the folder, and only **Run** there
+starts it. A reply lost on the way is asked for and the command is never
+sent twice. This includes sessions where the agent is limited to reading. A waiting command runs only after the account
 confirms the phone still has access. See [what pairing allows](reference/phone.md#privacy).
 
 ## Account settings
