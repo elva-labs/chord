@@ -30,7 +30,7 @@ In All, a tag names the machine a remote session runs on. A child running elsewh
 
 When the agent leaves a line for you, it shows under the row's name, with the model the session runs on and the Codex profile it runs under, if any. A session you have not looked at since it changed is marked unread. Stopping it yourself leaves the mark unchanged. With the window in the background, a system notification says when a session starts waiting for you ([notifications](settings.md#notifications)). <kbd>Cmd</kbd><kbd>.</kbd> goes to the next session that needs you.
 
-An agent can leave a question when it needs you to go on. Reading the row leaves the question in place. Send a message to settle it.
+In a conversation an agent can leave a question when it needs you to go on. Reading the row leaves the question in place. Send a message to settle it.
 
 How well the dot keeps up depends on the harness and on whether [hooks](hooks.md) are on: [what a row says](reference/sessions.md#what-a-row-says) has the detail.
 

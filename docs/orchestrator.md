@@ -920,7 +920,8 @@ its row when it is done or stuck, so the pane, the board and the wait tool
 all say how it went, and to end with a short report that someone with none
 of its context could go on from: what it did and where, what state the
 files and the branch are in, and what is left or open. In a terminal the
-agent usually calls `notify` with that line. In a conversation Chord
+agent calls `notify` and the starter gets that line in the report.
+In a conversation Chord
 takes the first line of the report. A question left with `needs_user`
 goes only to the starter when the turn ends, alongside any report of
 work still running or a scheduled wake.

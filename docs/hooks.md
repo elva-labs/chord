@@ -211,7 +211,7 @@ The entry lets some of the server's own tools run without asking, each by
 a line of its own, `tools.notify.approval_mode = "approve"`:
 
 - `notify`, which puts one line of text on the session's row
-- `needs_user`, which says what the agent needs from the user to go on
+- `needs_user`, which a conversation uses to say what the agent needs to go on
 - `name`, which a session drawn as a conversation calls once to name its
   row, offered to such a session only (see
   [names](reference/sessions.md#names));
@@ -577,20 +577,14 @@ run its own commands itself.
 
 ![The agent types npm run dev into a new terminal; the user presses Enter and the server comes up under the panes.](tools-terminal.gif)
 
-`needs_user` takes one line in `text`. An agent calls it when the requested
-work depends on the user's answer, approval or action. Progress, completed
-work and offers of more help need no such call. The session must belong
-to Chord. In a terminal without turn reports, the agent is told to use
-`notify`. Calling `needs_user` there does the same thing immediately and
-tells the agent that no phone alert was sent.
+In a conversation, `needs_user` takes one line in `text`. An agent calls it
+when the requested work depends on the user's answer, approval or action.
+Progress, completed work and offers of more help need no such call.
 
 The last `needs_user` call supplies the [question on the row](reference/sessions.md#what-a-row-says)
 when the turn finishes successfully. Answering a permission or question
 card clears earlier statements in that turn. A call made after the
 answer still counts. An interruption or failure discards the statement.
-In a terminal a new prompt also ends any unfinished turn. Chord records
-who submitted each line, so its own reports, another session's messages
-and the harness's task completions leave a standing question alone.
 A failed turn can still send its usual finished alert. A question mark
 in the answer has no effect. A [phone alert](reference/phone.md#phone-notifications)
 follows the settings for questions.
@@ -606,16 +600,20 @@ it, which Chord puts in the agent's environment for the tool server
 to read. A `notify` call never sends a phone alert or changes a question
 left with `needs_user`.
 
-In a terminal with turn reports the agent is told to call `needs_user` or `notify` once,
-just before its final message. What an agent writes
-there before a tool call is folded into one line on screen, whatever the
+In a terminal, with or without hooks, the agent gets only `notify` for
+the row. A direct call to `needs_user` there leaves the same line and
+unread mark immediately. The reply explains that no question or phone
+alert was created.
+
+The agent is told to call `notify` once just before its final message.
+What an agent writes there before a tool call is folded into one line on screen, whatever the
 call is, and only the message after the last call of the turn shows in
 full; so the agent is told that its answer belongs in that message, written
 again there when a call had to follow it, and that a notify after the
 answer would fold the answer away. It cannot tell whether the user is
-watching, so it calls regardless, and never for progress. A turn that ends
-without the call leaves a line all the same: the stop hook brings the
-agent's last message, and the row takes its first line.
+watching, so it calls regardless, and never for progress. When a stop
+hook reports the agent's last message and the agent left no line, the
+row takes the first line of that message.
 
 A session drawn as a conversation is not asked to call notify. Chord sees each of its turns end, puts the first line of the turn's
 final message on the row and marks the row as wanting attention itself, so

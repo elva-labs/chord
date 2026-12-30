@@ -990,8 +990,7 @@ line.
 A question left at turn end opens the conversation with the message box.
 It has no buttons. Reading it leaves the session under **Needs you**.
 Writing to the session, stopping it or closing it clears the question on
-every device. A terminal session shows the question and points you to the
-desktop to reply.
+every device.
 
 A permission or a question with choices takes the message box's place, with its answers
 to tap. With a keyboard connected, the arrows move between the answers and a
@@ -2027,15 +2026,19 @@ blocks the whole app. [Messages not sent](#messages-not-sent) have a channel
 and no switch in Chord. On iPhone, Open Settings leads to one switch for
 Chord. Choose the kinds of alerts in Chord itself.
 
-An agent can [leave a question at turn end](sessions.md#what-a-row-says).
+In a conversation an agent can [leave a question at turn end](sessions.md#what-a-row-says).
 With Questions on, that turn sends one question alert with the line when
 details are shown. With Questions off and Finished turns on, it sends a
 finished turn alert instead. Either opens the session. A question held
 back by quiet time can alert you when the agent asks again. Once sent,
 the alert counts until you write again, even when the question changes.
-A terminal reporting that background work finished can still send the
-usual finished alert. A session another agent started asks its starter.
-Quick chats stay on the desktop.
+A session another agent started asks its starter. Quick chats stay on
+the desktop.
+
+For conversations on this computer and on other machines, a turn driven
+entirely by Chord or another session sends no Finished alert. In a
+terminal, a prompt reported when background work finishes can still
+lead to a Finished alert. The agent's row line sends no phone alert.
 
 Switching off a machine silences all its projects and keeps their settings.
 The phone lists projects by the folders each computer reports. Choices belong
@@ -2091,8 +2094,8 @@ must still have the request open to accept an answer.
 While App lock is open and the conversation is in front and connected,
 the phone [reports it open](../remote.md#notification-reports). Once
 the page has caught up, it marks the finished turn or request it shows
-as seen. A question left at turn end counts as seeing that turn. For a
-terminal the phone reports it only while the question line is visible. Other phones clear the notice when they learn it was seen.
+as seen. Seeing a question left at turn end counts as seeing that turn.
+Other phones clear the notice when they learn it was seen.
 Leaving the conversation, losing the connection, locking the app,
 going into the background or three minutes without input ends the report.
 
@@ -2270,7 +2273,8 @@ Signing out or changing accounts clears the host's queue.
 
 Seeing a turn or request clears its notice. An answer, withdrawal or turn
 end resolves a request. Starting the next turn clears a finished turn
-notice. A background turn can begin while a question still waits for you. The host keeps these changes together with the work left to send.
+notice. A background turn can begin while a question still waits for you.
+The host keeps these changes together with the work left to send.
 When a create may still arrive after the wait ends, the host sends a resolve
 under the same id so that the late create wakes nobody.
 

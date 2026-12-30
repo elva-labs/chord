@@ -683,8 +683,8 @@ included, and output decides neither. The dot says
 it on the row, with the words on hover and for a screen reader; the status
 bar spells the state out.
 
-An agent that needs your answer, approval or action to go on can leave
-a question at the end of its turn with [`needs_user`](../hooks.md).
+In a conversation, an agent that needs your answer, approval or action
+to go on can leave a question at the end of its turn with [`needs_user`](../hooks.md).
 The row shows the question with a ring and counts once under **Needs you**.
 Opening it marks it read. The ring, line and count stay through background
 work, a remote machine's idle shutdown and a restart. Another question
@@ -1386,7 +1386,7 @@ core leaves out before the window sees the call; the whole request still
 gives the name as the agent made it. Some of Chord's tools are not
 drawn at all: wait, which an agent calls to hear from the sessions it
 started, notify, which leaves a line on its row, needs_user, which leaves
-a question at turn end, name, which names the
+a question at turn end in a conversation, name, which names the
 row, and note and notes. None has a step, a
 count in the line work folds into, or a line at the foot of its own, and
 none folds anything: what the agent wrote before them stays the last
