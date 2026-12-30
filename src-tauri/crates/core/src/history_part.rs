@@ -747,6 +747,7 @@ mod tests {
                 at: 1,
                 model: None,
                 event: Event::Message {
+                    author: None,
                     sender: None,
                     message: "queued".into(),
                     state: MessageState::Queued,

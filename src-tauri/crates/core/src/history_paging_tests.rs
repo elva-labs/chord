@@ -35,6 +35,7 @@ fn text(block: &str, text: String) -> Event {
 }
 fn message(id: &str, words: &str) -> Event {
     Event::Message {
+        author: None,
         sender: None,
         message: id.into(),
         state: MessageState::Sent,

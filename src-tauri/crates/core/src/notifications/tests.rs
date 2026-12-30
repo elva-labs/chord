@@ -1544,7 +1544,8 @@ fn terminal_statements_follow_the_turn_and_the_phones_choices() {
             Answer::Ok
         });
         assert!(host.turn_question("pty").is_some());
-        host.terminal_input("pty").unwrap();
+        host.terminal_input("pty", crate::activity::Author::User, || Ok(()))
+            .unwrap();
         assert!(host.turn_question("pty").is_none());
     }
 }
@@ -1706,7 +1707,7 @@ fn a_task_completion_in_a_terminal_leaves_an_unanswered_question() {
     hook(json!(event));
     stop();
     assert_eq!(host.turn_question("pty").unwrap().as_str(), "East?");
-    assert_eq!(host.unseen("token").unwrap()["turn"], NOW);
+    assert_eq!(host.unseen("token").unwrap()["turn"], NOW + 1);
     hook(json!({"sessionId":"chat","kind":"prompt"}));
     assert!(host.turn_question("pty").is_none());
 }
@@ -1740,4 +1741,242 @@ fn a_main_session_answering_another_session_stays_silent_everywhere() {
         .is_none());
     assert!(host.turn_question("agent").is_none());
     assert_eq!(count(&host), 0);
+}
+
+fn terminal_turns() -> (Scratch, Arc<Host>) {
+    let (home, host, _) = setup();
+    host.start(
+        "pty",
+        "token",
+        "/project",
+        None,
+        None,
+        Some("chat"),
+        true,
+        "claude-code",
+    );
+    (home, host)
+}
+
+#[test]
+fn a_chord_prompt_keeps_the_standing_question() {
+    let (home, host) = terminal_turns();
+    let hook = |body| {
+        host.terminal(crate::activity::SESSION_EVENT, &body)
+            .unwrap()
+    };
+    let stop = || hook(json!({"sessionId":"chat","kind":"stop"}));
+    crate::needs_user::say(&home, "token", "East?").unwrap();
+    stop();
+    for author in ["chord", "session"] {
+        let mut prompt = json!({"sessionId":"chat","kind":"prompt"});
+        host.terminal_input(
+            "pty",
+            serde_json::from_value(json!(author)).unwrap(),
+            || Ok(()),
+        )
+        .unwrap();
+        host.terminal_event(crate::activity::SESSION_EVENT, &mut prompt)
+            .unwrap();
+        assert_eq!(prompt["author"], author);
+        assert_eq!(host.turn_question("pty").unwrap().as_str(), "East?");
+        crate::needs_user::say(&home, "token", "East?").unwrap();
+        stop();
+        assert_eq!(host.turn_question("pty").unwrap().as_str(), "East?");
+        if author == "chord" {
+            assert_eq!(host.unseen("token").unwrap()["turn"], NOW);
+        }
+    }
+}
+
+#[test]
+fn a_mixed_turn_can_ask_in_either_order() {
+    use crate::integrated::{MessageSender, MessageState, Outcome};
+    for first in ["user", "other"] {
+        let (home, host, _) = setup();
+        host.start(
+            "agent", "token", "/project", None, None, None, false, "codex",
+        );
+        let emit = |event| host.integrated("agent", &event).unwrap();
+        let second = if first == "user" { "other" } else { "user" };
+        for id in [first, second] {
+            let mut message = Event::message(id, MessageState::Sent, None);
+            if id == "other" {
+                if let Event::Message { sender, .. } = &mut message {
+                    *sender = Some(Some(MessageSender::Session {
+                        token: "other".into(),
+                        name: "other".into(),
+                    }));
+                }
+            }
+            emit(message);
+            if id == first {
+                emit(Event::TurnStarted {
+                    messages: vec![id.into()],
+                });
+            } else {
+                emit(Event::message(id, MessageState::Taken, None));
+            }
+        }
+        crate::needs_user::say(&home, "token", "East?").unwrap();
+        assert!(emit(end_turn(Outcome::Done)).is_some());
+        assert!(host.turn_question("agent").is_some());
+        assert_eq!(count(&host), 1);
+    }
+}
+
+#[test]
+fn quiet_time_leaves_one_alert_for_a_later_ask() {
+    use crate::integrated::Outcome;
+    let (home, host, _) = setup();
+    host.start(
+        "agent", "token", "/project", None, None, None, false, "codex",
+    );
+    for (idle, text, expected) in [
+        (0, "East?", 0),
+        (180_001, "West?", 1),
+        (200_000, "North?", 1),
+    ] {
+        host.quiet.lock().unwrap().idle = Some(Arc::new(move || idle));
+        crate::needs_user::say(&home, "token", text).unwrap();
+        host.integrated("agent", &end_turn(Outcome::Done)).unwrap();
+        host.flush().unwrap();
+        assert_eq!(count(&host), expected);
+    }
+    drain(&host, |op| {
+        assert_eq!(open(&host, &create(op)).text.as_deref(), Some("West?"));
+        Answer::Ok
+    });
+}
+
+#[test]
+fn a_task_prompt_still_reports_a_finished_terminal_turn() {
+    let (_home, host) = terminal_turns();
+    let hook = |body| {
+        host.terminal(crate::activity::SESSION_EVENT, &body)
+            .unwrap()
+    };
+    for automatic in [false, true] {
+        hook(json!({"sessionId":"chat","kind":"prompt","automatic":automatic}));
+        hook(json!({"sessionId":"chat","kind":"stop"}));
+        assert_eq!(count(&host), 1);
+    }
+    assert_eq!(host.unseen("token").unwrap()["turn"], NOW + 1);
+}
+
+#[test]
+fn a_task_prompt_discards_a_statement_from_an_interrupted_turn() {
+    let (home, host) = terminal_turns();
+    let hook = |body| {
+        host.terminal(crate::activity::SESSION_EVENT, &body)
+            .unwrap()
+    };
+    hook(json!({"sessionId":"chat","kind":"prompt"}));
+    crate::needs_user::say(&home, "token", "East?").unwrap();
+    hook(json!({"sessionId":"chat","kind":"prompt","automatic":true}));
+    assert!(hook(json!({"sessionId":"chat","kind":"stop"})).is_none());
+    assert!(host.turn_question("pty").is_none());
+}
+
+#[test]
+fn answering_a_card_preserves_a_question_from_an_earlier_turn() {
+    use crate::integrated::{Choice, Outcome};
+    let (home, host, _) = setup();
+    host.start(
+        "agent", "token", "/project", None, None, None, false, "codex",
+    );
+    let emit = |event| host.integrated("agent", &event).unwrap();
+    crate::needs_user::say(&home, "token", "East?").unwrap();
+    emit(end_turn(Outcome::Done));
+    emit(Event::TurnStarted { messages: vec![] });
+    crate::needs_user::say(&home, "token", "Push?").unwrap();
+    emit(Event::Answered {
+        request: "r".into(),
+        choice: Choice::Allow,
+        answers: None,
+        message: None,
+        in_chat: None,
+        by: None,
+    });
+    assert!(emit(end_turn(Outcome::Done)).is_none());
+    assert_eq!(host.turn_question("agent").unwrap().as_str(), "East?");
+}
+
+#[test]
+fn the_host_reports_only_still_unanswered_questions_after_idle_shutdown() {
+    let (home, host, _) = setup();
+    for token in ["left", "answered"] {
+        host.start(token, token, "/project", None, None, None, false, "codex");
+        crate::needs_user::say(&home, token, "East?").unwrap();
+        host.integrated(token, &end_turn(crate::integrated::Outcome::Done))
+            .unwrap();
+        if token == "answered" {
+            let mut settles = None;
+            host.integrated_event(
+                token,
+                &Event::message("reply", crate::integrated::MessageState::Sent, None),
+                &mut settles,
+            )
+            .unwrap();
+            assert_eq!(settles, Some(true));
+        }
+        host.stopped(token, true, false);
+    }
+    assert_eq!(
+        host.questions().unwrap(),
+        BTreeMap::from([("left".into(), "East?".into())])
+    );
+}
+
+#[test]
+fn the_launch_prompt_and_a_task_report_keep_their_own_authors() {
+    let (_home, host) = terminal_turns();
+    host.initial_prompt("pty", crate::activity::Author::Session);
+    for (automatic, author) in [(true, "harness"), (false, "session"), (false, "user")] {
+        let mut prompt = json!({"sessionId":"chat","kind":"prompt","automatic":automatic});
+        host.terminal_event(crate::activity::SESSION_EVENT, &mut prompt)
+            .unwrap();
+        assert_eq!(prompt["author"], author);
+        assert_eq!(prompt["settlesQuestion"], author == "user");
+    }
+}
+
+#[test]
+fn reconnect_does_not_share_a_quick_chat_question() {
+    let (home, host, _) = setup();
+    host.start(
+        "agent",
+        "chat",
+        crate::chats::path(&home).to_str().unwrap(),
+        None,
+        None,
+        None,
+        false,
+        "codex",
+    );
+    crate::needs_user::say(&home, "chat", "East?").unwrap();
+    host.integrated("agent", &end_turn(crate::integrated::Outcome::Done))
+        .unwrap();
+    assert!(host.turn_question("agent").is_some());
+    assert!(host.questions().unwrap().is_empty());
+}
+
+#[test]
+fn the_user_can_join_a_terminal_turn_before_the_agent_asks() {
+    use crate::activity::Author;
+    let (home, host) = terminal_turns();
+    host.terminal_input("pty", Author::Session, || Ok(()))
+        .unwrap();
+    let hook = |kind| {
+        host.terminal(
+            crate::activity::SESSION_EVENT,
+            &json!({"sessionId":"chat","kind":kind}),
+        )
+        .unwrap()
+    };
+    hook("prompt");
+    host.terminal_input("pty", Author::User, || Ok(())).unwrap();
+    crate::needs_user::say(&home, "token", "East?").unwrap();
+    assert!(hook("stop").is_some());
+    assert_eq!(count(&host), 1);
 }

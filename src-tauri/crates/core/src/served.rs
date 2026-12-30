@@ -474,6 +474,17 @@ impl Served {
             wanted.or_else(|| self.fresh_start())
         };
         // Read before joining: the core is not called under the hub's lock.
+        if !phone_list && !watch {
+            if let Some(questions) = self
+                .core
+                .integrated
+                .notifications
+                .as_ref()
+                .and_then(|host| host.questions().ok())
+            {
+                answer["questions"] = json!(questions);
+            }
+        }
         let running = if phone_list {
             Vec::new()
         } else {

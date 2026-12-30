@@ -35,11 +35,22 @@ const ROTATE_AT: u64 = 512 * 1024;
 /// over: no plugin hears that command.
 pub const LINE_MOST: usize = 256 * 1024;
 
+/// Who supplied a prompt. This carries no identity or authority to act.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Author {
+    #[default]
+    User,
+    Chord,
+    Session,
+    Harness,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionEvent {
     pub session_id: String,
-    /// `prompt`: the user sent one, the agent is at work. `stop`: the agent
+    /// `prompt`: a turn began, the agent is at work. `stop`: the agent
     /// finished its turn. `delegated`: it ended its turn with subagents of
     /// its own still running, whose report starts the next one. `failed`:
     /// an error from the model's service ended the turn, a usage limit

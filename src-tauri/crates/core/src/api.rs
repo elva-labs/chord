@@ -528,7 +528,7 @@ impl Sink for Overheard {
             SESSION_IDENTIFIED | pty::SESSION_ENDED | activity::SESSION_EVENT
         ) {
             if let Some(host) = &self.notifications {
-                if let Ok(Some(line)) = host.terminal(event, &payload) {
+                if let Ok(Some(line)) = host.terminal_event(event, &mut payload) {
                     payload["needsUser"] = line.as_str().into();
                 }
             }
@@ -2400,7 +2400,7 @@ impl Core {
         cwd: Option<&Path>,
         session: Option<String>,
         token: Option<&str>,
-        prompt: Option<&str>,
+        prompt: Option<(&str, crate::activity::Author)>,
         model: Option<&str>,
         mode: Option<&str>,
         effort: Option<&str>,
@@ -2479,7 +2479,7 @@ impl Core {
             cwd,
             session,
             token,
-            prompt,
+            prompt.map(|(text, _)| text),
             model,
             mode,
             effort,
@@ -2519,6 +2519,9 @@ impl Core {
                     true,
                     agent,
                 );
+                if let Some((_, author)) = prompt {
+                    host.initial_prompt(pty_id, author);
+                }
             }
             let mut window = output(pty_id);
             let sessions = Arc::clone(&self.sessions);
@@ -4460,6 +4463,7 @@ impl Core {
         request: Option<&str>,
     ) -> Result<(), String> {
         let request = request.filter(|_| sender.is_none());
+        let author = crate::activity::Author::of(sender.as_ref());
         let sender = sender.and_then(crate::integrated::MessageSender::trusted);
         if crate::integrated::given(&self.integrated, id, message) {
             return Err("that message was sent already".into());
@@ -4481,6 +4485,7 @@ impl Core {
             text,
             images,
             answering,
+            author,
             sender,
             request,
             written,
@@ -7037,13 +7042,25 @@ impl Core {
     }
 
     pub fn pty_write(&self, id: &str, data: &[u8]) -> Result<(), String> {
-        pty::write(&self.sessions, id, data)?;
-        if data.contains(&b'\r') || data.contains(&b'\n') {
-            if let Some(host) = &self.integrated.notifications {
-                let _ = host.terminal_input(id);
+        self.pty_write_as(id, data, crate::activity::Author::User)
+    }
+
+    pub fn pty_write_as(
+        &self,
+        id: &str,
+        data: &[u8],
+        author: crate::activity::Author,
+    ) -> Result<(), String> {
+        let write = || pty::write(&self.sessions, id, data);
+        if let Some(host) = &self.integrated.notifications {
+            if data == b"\r"
+                || data == b"\n"
+                || (author == crate::activity::Author::User && data.ends_with(b"\r"))
+            {
+                return host.terminal_input(id, author, write);
             }
         }
-        Ok(())
+        write()
     }
 
     pub fn pty_resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {

@@ -232,6 +232,9 @@ pub enum Event {
     /// message, `sent` or `queued`, carries its `text` and `images` as they
     /// were sent, so that any window can draw it; the others carry neither.
     Message {
+        /// The source of the input, even when its display identity is unverified.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author: Option<crate::activity::Author>,
         /// Absent for older records, null for a known user message, or its author.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sender: Option<Option<MessageSender>>,
@@ -1244,6 +1247,16 @@ pub enum MessageSender {
     Session { token: String, name: String },
 }
 
+impl crate::activity::Author {
+    pub(crate) fn of(sender: Option<&MessageSender>) -> Self {
+        match sender {
+            None => Self::User,
+            Some(MessageSender::Session { .. }) => Self::Session,
+            Some(MessageSender::Plugin { .. } | MessageSender::Chord) => Self::Chord,
+        }
+    }
+}
+
 impl MessageSender {
     /// Remote clients cannot claim an author on the session's computer.
     pub fn trusted(self) -> Option<Self> {
@@ -1313,6 +1326,7 @@ impl Event {
     /// said.
     pub fn message(message: &str, state: MessageState, error: Option<String>) -> Self {
         Event::Message {
+            author: None,
             sender: None,
             message: message.to_string(),
             state,
@@ -1344,6 +1358,8 @@ impl Event {
 /// session's events, as it goes out.
 #[derive(Serialize)]
 struct Payload<'a> {
+    #[serde(rename = "settlesQuestion", skip_serializing_if = "Option::is_none")]
+    settles: Option<bool>,
     #[serde(rename = "needsUser", skip_serializing_if = "Option::is_none")]
     needs_user: Option<chord_link::wait_line::WaitLine>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -5675,13 +5691,15 @@ fn watch_handovers(live: &Arc<Live>) {
 fn send_out(id: &str, sink: &Arc<dyn Sink>, outbox: &Outbox) {
     let mut seq = 0;
     let mut stopped = false;
+    let mut retained = None;
     loop {
         let item = outbox.next();
         let mut needs_user = None;
+        let mut settles = None;
         if let (Some(host), Out::Event(event)) =
             (outbox.notifications.as_ref().filter(|_| !stopped), &item)
         {
-            match host.integrated(id, event) {
+            match host.integrated_event(id, event, &mut settles) {
                 Ok(line) => needs_user = line,
                 Err(_) => eprintln!("could not record a notification transition"),
             }
@@ -5690,12 +5708,19 @@ fn send_out(id: &str, sink: &Arc<dyn Sink>, outbox: &Outbox) {
             Out::Stop(reason) => {
                 stopped = reason != Shutdown::Idle;
                 if let Some(host) = &outbox.notifications {
+                    if reason == Shutdown::Idle {
+                        retained = host.turn_question(id);
+                    }
                     host.stopped(id, reason == Shutdown::Idle, reason == Shutdown::Requested);
                 }
             }
             Out::Event(event) | Out::Silent(event) => {
                 seq += 1;
+                if matches!(event, Event::Ended { .. }) {
+                    needs_user = retained.take();
+                }
                 let payload = Payload {
+                    settles,
                     needs_user,
                     stopped,
                     id,
@@ -6220,6 +6245,7 @@ pub fn send_written(
         text,
         images,
         answering,
+        crate::activity::Author::of(sender.as_ref()),
         sender.and_then(MessageSender::trusted),
         request,
         written,
@@ -6235,12 +6261,13 @@ pub(crate) fn send_attributed(
     text: &str,
     images: &[Image],
     answering: &[String],
+    author: crate::activity::Author,
     sender: Option<MessageSender>,
     request: Option<&str>,
     written: Option<(u64, crate::late::Before)>,
 ) -> Result<(), String> {
     deliver_as(
-        sessions, id, message, text, images, answering, None, sender, request, written,
+        sessions, id, message, text, images, answering, None, author, sender, request, written,
     )?;
     moved_on(sessions, id, message);
     Ok(())
@@ -6306,6 +6333,7 @@ pub fn send_when_idle(
         &[],
         &[],
         Some((conversation, activity)),
+        crate::activity::Author::Chord,
         Some(MessageSender::Chord),
         None,
         None,
@@ -6611,6 +6639,7 @@ fn deliver_as(
     images: &[Image],
     replying: &[String],
     idle_in: Option<(&str, u64)>,
+    author: crate::activity::Author,
     sender: Option<MessageSender>,
     request: Option<&str>,
     written: Option<(u64, crate::late::Before)>,
@@ -6738,6 +6767,11 @@ fn deliver_as(
         }
         let text = joined.as_deref().unwrap_or(text);
         let told = Event::Message {
+            author: Some(if sender.is_some() {
+                crate::activity::Author::of(sender.as_ref())
+            } else {
+                author
+            }),
             // An unverified remote author stays absent so the originating
             // window can use its own record. A core author travels with it.
             sender: (sender.is_some() || crate::caller::current().is_none()).then_some(sender),
@@ -7244,6 +7278,7 @@ fn answer_restored(
                 &[],
                 &[],
                 None,
+                crate::activity::Author::Chord,
                 Some(MessageSender::Chord),
                 request,
                 None,
@@ -9746,6 +9781,7 @@ pub(crate) mod tests {
                 "same words",
                 &[],
                 &[],
+                crate::activity::Author::Chord,
                 Some(sender.clone()),
                 None,
                 None,
@@ -9758,6 +9794,7 @@ pub(crate) mod tests {
             .any(|e| e["message"] == M1 && e.get("sender").is_none()));
         assert!(events.iter().any(|e| e["message"] == M2
             && e["sender"]["name"] == "board"
+            && e["author"] == "chord"
             && e["by"]["client"] == "desk"));
         let snapshot = snapshot(&bench.sessions, "int-bench").unwrap();
         assert!(snapshot.messages.iter().any(|event| matches!(event, Event::Message { sender: Some(Some(author)), .. } if author == &sender)));
@@ -10711,7 +10748,7 @@ pub(crate) mod tests {
             json["messages"],
             serde_json::json!([{
                 "type": "message", "message": M2, "state": "queued",
-                "error": null, "text": "two", "images": [], "sender": null,
+                "error": null, "text": "two", "images": [], "sender": null, "author": "user",
             }]),
             "only what no turn has taken yet"
         );
@@ -11912,6 +11949,7 @@ pub(crate) mod tests {
             activity: None,
         };
         let value = serde_json::to_value(Payload {
+            settles: None,
             needs_user: None,
             stopped: false,
             id: "int-1",
@@ -11927,6 +11965,7 @@ pub(crate) mod tests {
         assert_eq!(value["usage"]["cachedTokens"], 0);
         assert_eq!(value["usage"]["reasoningTokens"], 0);
         let compacting = serde_json::to_value(Payload {
+            settles: None,
             needs_user: None,
             stopped: false,
             id: "int-1",

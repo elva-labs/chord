@@ -5,7 +5,7 @@ use crate::account_crypto::{
     keyring::EpochKeys,
     wire::*,
 };
-use rusqlite::{params, Connection, Result, Transaction, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Result, Transaction, TransactionBehavior};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -273,10 +273,10 @@ impl Host {
         Ok(result)
     }
 
-    fn wait(&self, wait: Wait) -> Result<()> {
+    fn wait(&self, mut wait: Wait) -> Result<()> {
         let now = self.now();
-        let token = &wait.session.token;
-        let conversation = wait.conversation();
+        let token = &wait.session.token.clone();
+        let conversation = wait.conversation().to_owned();
         let mut quiet = self.quiet.lock().unwrap();
         let account = self.account.lock().unwrap().clone();
         quiet.open.retain(|_, expiry| *expiry > now);
@@ -285,19 +285,32 @@ impl Host {
             // A question with no request is answered by the next message.
             // Its turn is what a device sees when it opens the conversation.
             let question = wait.kind == NotificationKind::Question && wait.request.is_empty();
-            // Further turns can revise a standing question. Keep its original
-            // turn, seen state and event, including while delivery is delayed.
-            if question && tx.execute(
-                "UPDATE waits SET question=? WHERE session=? AND question IS NOT NULL",
-                params![wait.text, token],
-            )? != 0 {
-                for pending in &mut quiet.pending {
-                    if pending.wait.session.token == *token && pending.turn.is_some()
-                        && pending.wait.kind == NotificationKind::Question {
-                        pending.wait.text.clone_from(&wait.text);
+            // A quiet-time decision can drop the pending delivery without
+            // creating an event. Only an event consumes the one alert.
+            if question {
+                let previous = tx.query_row(
+                    "UPDATE waits SET question=? WHERE session=? AND question IS NOT NULL
+                     RETURNING turn,event IS NOT NULL",
+                    params![wait.text, token],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
+                ).optional()?;
+                if let Some((turn, sent)) = previous {
+                    if sent {
+                        return Ok(());
                     }
+                    if let Some(pending) = quiet.pending.iter_mut().find(|p|
+                        p.wait.session.token == *token && p.turn == Some(turn)) {
+                        pending.wait.text.clone_from(&wait.text);
+                        return Ok(());
+                    }
+                    Self::end(tx, token, Some(""))?;
                 }
-                return Ok(());
+            } else if wait.kind == NotificationKind::Finished && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM waits WHERE session=? AND question IS NOT NULL)",
+                [token], |row| row.get::<_, bool>(0))? {
+                // A background turn can finish alongside an unanswered
+                // question. Give its wait a distinct internal key.
+                wait.request = uuid::Uuid::new_v4().to_string();
             }
             let turn = if question || wait.kind == NotificationKind::Finished {
                 Self::end_turn(tx, token)?;
@@ -315,7 +328,7 @@ impl Host {
                 params![token, conversation, wait.request, turn, wait.text.as_deref().filter(|_| question)],
             )?;
             if inserted == 0
-                || [token.as_str(), conversation, &wait.request]
+                || [token.as_str(), &conversation, &wait.request]
                     .iter()
                     .any(|s| s.len() > NOTIFICATION_TOKEN_BYTES || s.chars().any(char::is_control))
             {
@@ -405,7 +418,7 @@ impl Host {
         let id = outbox::new_id()?;
         let changed = tx.execute(
             "UPDATE waits SET event=? WHERE session=? AND request=? AND turn IS ? AND seen=0 AND event IS NULL",
-            params![id.to_string(), content.session, content.request.as_deref().unwrap_or(""), content.turn.map(|t| t as i64)],
+            params![id.to_string(), content.session, wait.request, content.turn.map(|t| t as i64)],
         )?;
         if changed == 0 {
             return Ok(());
@@ -564,7 +577,7 @@ impl Host {
     ) -> Result<()> {
         let mut stmt = tx.prepare(
             "DELETE FROM waits WHERE session=? AND (? IS NULL OR request=?)
-             AND (NOT ? OR request NOT GLOB 'conduct-*') RETURNING event",
+             AND (NOT ? OR (question IS NULL AND request NOT GLOB 'conduct-*')) RETURNING event",
         )?;
         for event in stmt.query_map(params![token, request, request, turn_only], |r| {
             r.get::<_, Option<String>>(0)
@@ -597,7 +610,7 @@ impl Host {
             // on that page use the same id, neither can be inferred.
             let mut stmt = tx.prepare(
                 "UPDATE waits SET seen=1 WHERE seen=0 AND
-                 ((conversation=?1 AND turn<=?2 AND turn=(SELECT last FROM turns WHERE token=?1 AND seen=last))
+                 ((conversation=?1 AND turn<=?2 AND turn<=(SELECT last FROM turns WHERE token=?1 AND seen=last))
                  OR (turn IS NULL AND request=?3 AND (session=?1 OR conversation=?1)
                      AND 1=(SELECT count(*) FROM waits WHERE turn IS NULL AND request=?3
                             AND (session=?1 OR conversation=?1)))) RETURNING event",
