@@ -86,3 +86,53 @@ test("a session with a wrong and a missing link is one row, also after an end wi
     if (pass === 0) await page.reload();
   }
 });
+
+for (const link of ["wrong", "missing"] as const)
+  for (const [kind, shown] of [["terminal", true], ["integrated", true], ["integrated", false]] as const)
+    test(`a session that ran as the app ended goes on in its latest conversation: link ${link}, ${kind}, ${shown ? "on screen" : "in the list"}`, async ({ page }) => {
+      const now = Math.floor(Date.now() / 1000);
+      await installFakeCore(page, { open: [PROJECT], settings: { integrated: kind === "integrated" ? ["claude-code"] : [] }, transcripts: ["first", "second", "third"].map((id, at) =>
+        ({ id, title: `Checkout ${id}`, modified: now - 100 + at, size: 100 })) });
+      await page.addInitScript(({ project, file, link, kind, shown, now }) => {
+        const ids = ["first", "second", "third"], after = { from: "first", back: null, took: "first" };
+        localStorage.setItem(file, JSON.stringify({ version: 1, revision: 1, mine: { [project]: ids },
+          names: Object.fromEntries(ids.map((id) => [id, `Checkout ${id}`])), ownNames: [], placeholderNames: [],
+          tokens: Object.fromEntries(ids.map((id) => [id, { token: "checkout", project }])),
+          continuations: { second: after, ...(link === "wrong" ? { third: after } : {}) } }));
+        localStorage.setItem("chord.open", JSON.stringify({ version: "1.0.0-test", run: "run-before", waiting: true, active: shown ? "second" : null,
+          open: [{ project, id: "second", token: "checkout", agent: "claude-code", startIn: null, model: null, account: null, kind,
+            ...(kind === "integrated" ? { handle: "int-before", spoken: true } : {}), ran: true, active: (now - 99) * 1000 }] }));
+      }, { project: PROJECT, file: SESSION_STORE_FILE, link, kind, shown, now });
+      await page.goto("/");
+      await expect.poll(() => page.evaluate(() => {
+        const w = window as unknown as { __spawns?: { session?: string }[]; __integrated: { calls: { method: string; options?: { session?: string } }[] } };
+        return [...(w.__spawns ?? []).map(({ session }) => session), ...w.__integrated.calls.flatMap(({ method, options }) => method === "start" ? [options?.session] : [])];
+      })).toEqual(["third"]);
+      const rows = page.getByTestId("session-row").filter({ hasText: "Checkout" });
+      await expect(rows).toHaveCount(1);
+      await expect(rows).toContainText("Checkout third");
+    });
+
+test("a session whose latest conversation cannot be told is not started until it can", async ({ page }) => {
+  await installFakeCore(page, { open: [PROJECT], transcripts: [] });
+  await page.clock.install();
+  await page.addInitScript(({ project, file }) => {
+    (window as unknown as { __settleRow: string }).__settleRow = "never";
+    const ids = ["first", "second"];
+    localStorage.setItem(file, JSON.stringify({ version: 1, revision: 1, mine: { [project]: ids },
+      names: { first: "Checkout", second: "Checkout" }, ownNames: [], placeholderNames: [],
+      tokens: Object.fromEntries(ids.map((id) => [id, { token: "checkout", project }])), continuations: {} }));
+    localStorage.setItem("chord.open", JSON.stringify({ version: "1.0.0-beta.49", active: "first",
+      open: [{ project, id: "first", token: "checkout", agent: "claude-code", startIn: null, model: null, ran: true }] }));
+  }, { project: PROJECT, file: SESSION_STORE_FILE });
+  await page.goto("/");
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __settles?: unknown[] }).__settles?.length ?? 0)).toBe(1);
+  await page.clock.runFor(6_000);
+  const status = page.getByTestId("agent-status");
+  await expect(status).toContainText("could not tell which of its conversations");
+  expect(await page.evaluate(() => (window as unknown as { __spawns?: unknown[] }).__spawns ?? [])).toEqual([]);
+  await page.evaluate(() => delete (window as unknown as { __settleRow?: string }).__settleRow);
+  await page.getByTestId("start-undecided").click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __spawns?: unknown[] }).__spawns?.length ?? 0)).toBe(1);
+  await expect(status).toHaveCount(0);
+});

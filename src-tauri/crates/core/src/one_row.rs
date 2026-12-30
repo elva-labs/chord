@@ -84,6 +84,20 @@ fn reach<'a>(data: &'a SessionData, id: &'a str, into: &mut BTreeSet<&'a str>) {
     }
 }
 
+/// All that `ids` went on from, by the links alone.
+pub(crate) fn behind<'a>(
+    data: &'a SessionData,
+    ids: impl Iterator<Item = &'a String>,
+) -> BTreeSet<&'a str> {
+    let mut behind = BTreeSet::new();
+    for id in ids {
+        for at in earlier(data, id) {
+            reach(data, at, &mut behind);
+        }
+    }
+    behind
+}
+
 fn group<'a>(
     data: &'a SessionData,
     token: &str,

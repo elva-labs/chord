@@ -3448,9 +3448,9 @@ export function wake(key: string) {
   changed(session);
 }
 
-/** The rows left at rest because nothing said which conversation their
-    session has now, until they are woken again. */
-const undecided = new SvelteSet<string>();
+/** Why each row is left at rest until it is woken again: nothing said which
+    conversation its session has now, or another row has that one. */
+const undecided = new SvelteMap<string, string>();
 
 /** Whether a row stays at rest until the user starts it. */
 export function restsUndecided(key: string): boolean {
@@ -3476,7 +3476,9 @@ export async function onCurrent(key: string): Promise<boolean> {
   if (settled?.current === id) return true;
   const to = settled?.current ?? null;
   if (to === null || sessions.all.some((row) => row.id === to)) {
-    undecided.add(key);
+    undecided.set(key, to === null
+      ? "Chord could not tell which of its conversations this session was last in, so it was not started."
+      : "This session went on in another row, so this one was not started.");
     session.status = "dormant";
     changed(session);
     return false;
@@ -4716,11 +4718,9 @@ export function statusMessage(session: Session): string {
     return `Stopped from ${session.stoppedFrom}.`;
   switch (session.status) {
     case "dormant":
-      if (undecided.has(session.key))
-        return "Chord could not tell which of its conversations this session was last in, so it was not started.";
-      return unprompted(session)
+      return undecided.get(session.key) ?? (unprompted(session)
         ? "It was never prompted, so it has no conversation to resume: a new one starts when selected."
-        : "Starts when selected.";
+        : "Starts when selected.");
     case "starting":
       return "Starting…";
     case "running":

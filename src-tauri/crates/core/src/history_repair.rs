@@ -282,8 +282,8 @@ impl crate::Core {
     /// Settles which conversation the row at `id` has now: by the briefings
     /// that name the one before, and where several still came last, by the
     /// times of that session's conversations alone. `by_hand` is whether the
-    /// row was opened by hand as a session of its own. An error where one of
-    /// them cannot be read, since it may be the latest.
+    /// row was opened by hand as a session of its own. An error where one
+    /// that nothing went on from cannot be read, since it may be the latest.
     pub fn settle_row(
         &self,
         agent: &str,
@@ -318,6 +318,7 @@ impl crate::Core {
         // though they can share a token.
         let starts = store.held_starters(&data);
         let mut conversations = BTreeMap::new();
+        let mut unread = Vec::new();
         for one in &named {
             if starts.contains_key(one) != starts.contains_key(id) {
                 continue;
@@ -327,8 +328,14 @@ impl crate::Core {
                     conversations.insert(one.clone(), kept);
                 }
                 None if self.surely_gone(agent, project, one) => {}
-                None => return Err(format!("the conversation {one} could not be read")),
+                None => unread.push(one),
             }
+        }
+        // One that a conversation read here went on from is not the latest,
+        // whatever its record says.
+        let behind = crate::one_row::behind(&data, conversations.keys());
+        if let Some(one) = unread.iter().find(|one| !behind.contains(one.as_str())) {
+            return Err(format!("the conversation {one} could not be read"));
         }
         let current = if conversations.is_empty() {
             id.to_owned()
@@ -353,12 +360,18 @@ impl crate::Core {
     }
 
     /// Whether the harness of the row says that nothing is stored of a
-    /// conversation, rather than that it could not look.
+    /// conversation, under each of its directories there are, rather than
+    /// that it could not look.
     fn surely_gone(&self, agent: &str, project: &Path, id: &str) -> bool {
-        self.each_records(|of, _, records, ctx| {
-            (of == agent && records.missing(ctx, project, None, id)).then_some(())
-        })
-        .is_some()
+        let mut looked = false;
+        let doubt = self.each_records(|of, _, records, ctx| {
+            if of != agent || matches!(ctx.dir.try_exists(), Ok(false)) {
+                return None;
+            }
+            looked = true;
+            (!records.missing(ctx, project, None, id)).then_some(())
+        });
+        looked && doubt.is_none()
     }
 
     /// Oldest first, as the window lays the thread. Only the requested
@@ -752,6 +765,174 @@ mod tests {
         let project = home.join("project");
         let read = core.history_lineage("claude-code", &project, None, "c", None);
         assert_eq!(read.unwrap(), ["a", "b", "c"]);
+    }
+
+    /// Writes a conversation's record, with a message at each of `turns`,
+    /// in seconds after ten o'clock, and its first the briefing from `from`.
+    fn said(home: &Path, id: &str, from: Option<&str>, turns: &[u32]) {
+        let folder =
+            crate::claude_records::directory_for(&home.join(".claude"), &home.join("project"));
+        let lines: Vec<_> = turns
+            .iter()
+            .enumerate()
+            .map(|(at, second)| {
+                let text = match from {
+                    Some(from) if at == 0 => briefing(from),
+                    _ => "Go on".to_owned(),
+                };
+                json!({"type":"user","timestamp":format!("2026-01-01T10:00:{second:02}.000Z"),
+                    "message":{"content":text}})
+                .to_string()
+            })
+            .collect();
+        fs::write(folder.join(format!("{id}.jsonl")), lines.join("\n") + "\n").unwrap();
+    }
+
+    fn settled(core: &Core, home: &Path, id: &str, by_hand: bool) -> Result<Settled, String> {
+        core.settle_row("claude-code", &home.join("project"), id, by_hand)
+    }
+
+    #[test]
+    fn a_row_is_settled_by_the_briefing_that_names_the_one_before() {
+        for wrong in [Some("a"), None] {
+            let home = Scratch::new("settle-briefing");
+            let mut links = json!({"b":{"from":"a","took":"a"}});
+            if let Some(from) = wrong {
+                links["c"] = json!({"from":from,"took":from});
+            }
+            let core = one_token(&home, &["a", "b", "c"], links, &[]);
+            said(&home, "a", None, &[1, 2]);
+            // Its last message is later than any in the one after it.
+            said(&home, "b", Some("a"), &[10, 40]);
+            said(&home, "c", Some("b"), &[20, 30]);
+            for from in ["a", "b", "c"] {
+                assert_eq!(settled(&core, &home, from, false).unwrap().current, "c");
+            }
+            assert_eq!(from_of(&core, "c").as_deref(), Some("b"));
+        }
+    }
+
+    #[test]
+    fn a_row_is_settled_by_the_times_of_its_own_session_where_nothing_else_says() {
+        let home = Scratch::new("settle-times");
+        let core = one_token(&home, &["a", "b", "c"], json!({}), &[]);
+        said(&home, "a", None, &[1, 2]);
+        said(&home, "b", None, &[10, 40]);
+        said(&home, "c", None, &[20, 30]);
+        said(&home, "elsewhere", None, &[50]);
+        let read = settled(&core, &home, "a", false).unwrap();
+        assert_eq!(read.current, "b");
+        assert_eq!(
+            read.conversations.keys().collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
+        let of_b = &read.conversations["b"];
+        assert_eq!(of_b.turns.last.unwrap() - of_b.turns.began.unwrap(), 30);
+        assert_eq!(of_b.agent, "claude-code");
+    }
+
+    #[test]
+    fn a_row_opened_by_hand_is_settled_apart_from_its_sessions_own() {
+        let home = Scratch::new("settle-by-hand");
+        let core = one_token(&home, &["a", "b", "c"], json!({}), &[]);
+        said(&home, "a", None, &[1, 50]);
+        said(&home, "b", None, &[10, 20]);
+        said(&home, "c", None, &[30, 40]);
+        assert_eq!(settled(&core, &home, "a", true).unwrap().current, "a");
+        assert_eq!(settled(&core, &home, "b", false).unwrap().current, "a");
+        let open = json!([{"id":"a","project":home.join("project"),"token":"row","detached":true}]);
+        core.session_store()
+            .unwrap()
+            .update(
+                &crate::session_store::Change::Desktop {
+                    snapshot: json!({"rows":{"open":open}}),
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(settled(&core, &home, "b", false).unwrap().current, "c");
+    }
+
+    #[test]
+    fn a_row_is_not_settled_while_one_that_may_be_the_latest_cannot_be_read() {
+        let home = Scratch::new("settle-unread");
+        let links = json!({"b":{"from":"a","took":"a"}});
+        let core = one_token(&home, &["a", "b", "c"], links, &[]);
+        said(&home, "b", None, &[10]);
+        said(&home, "c", None, &[20]);
+        // Nothing is kept of the first, and the second went on from it.
+        assert_eq!(settled(&core, &home, "b", false).unwrap().current, "c");
+        // With no project folder nothing says the others are gone.
+        fs::rename(
+            home.join(".claude").join("projects"),
+            home.join(".claude").join("unmounted"),
+        )
+        .unwrap();
+        assert!(settled(&core, &home, "b", false).is_err());
+    }
+
+    #[test]
+    fn one_whose_record_has_gone_gives_way_to_the_latest_there_is() {
+        let home = Scratch::new("settle-gone");
+        let core = one_token(&home, &["a", "b", "c"], json!({}), &[]);
+        said(&home, "a", None, &[1]);
+        said(&home, "b", None, &[10]);
+        assert_eq!(settled(&core, &home, "a", false).unwrap().current, "b");
+    }
+
+    #[test]
+    fn a_session_whose_links_are_whole_is_started_with_nothing_read() {
+        let home = Scratch::new("settle-whole");
+        let links = json!({"b":{"from":"a","took":"a"},"c":{"from":"b","took":"b"}});
+        let core = one_token(&home, &["a", "b", "c"], links, &[]);
+        fs::remove_dir(crate::claude_records::directory_for(
+            &home.join(".claude"),
+            &home.join("project"),
+        ))
+        .unwrap();
+        let of = core.current_of("claude-code", &home.join("project"), "c", false);
+        assert_eq!(of.unwrap(), "c");
+    }
+
+    #[test]
+    fn another_device_starts_no_conversation_the_session_has_gone_on_from() {
+        for wrong in [
+            json!({}),
+            json!({"b":{"from":"a","took":"a"},"c":{"from":"a","took":"a"}}),
+        ] {
+            let home = Scratch::new("settle-phone");
+            let core = one_token(&home, &["a", "b", "c"], wrong, &[]);
+            said(&home, "a", None, &[1]);
+            said(&home, "b", None, &[10]);
+            said(&home, "c", None, &[20]);
+            core.sessions_held_here(vec![serde_json::from_value(json!({
+                "token":"row","project":home.join("project"),"title":"Fix the relay",
+                "harness":"claude-code","conversation":"b","harnessAccount":null,
+                "started":null,"lastTurn":null,"running":false,"cwd":null,"run":null
+            }))
+            .unwrap()]);
+            let refused = core.sessions_held_resume("row").unwrap_err();
+            assert!(refused.contains("has gone on since"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn an_earlier_conversation_opened_by_hand_reads_nothing_later_than_itself() {
+        for wrong in [
+            json!({}),
+            json!({"b":{"from":"a","took":"a"},"c":{"from":"a","took":"a"}}),
+        ] {
+            let home = Scratch::new("settle-thread");
+            let core = one_token(&home, &["a", "b", "c"], wrong, &[]);
+            for (id, turns) in [("a", [1]), ("b", [10]), ("c", [20])] {
+                said(&home, id, None, &turns);
+            }
+            let project = home.join("project");
+            let read = |id| core.history_lineage("claude-code", &project, None, id, None);
+            assert_eq!(read("a").unwrap(), ["a"]);
+            assert_eq!(read("b").unwrap(), ["a", "b"]);
+            assert_eq!(read("c").unwrap(), ["a", "b", "c"]);
+        }
     }
 
     #[test]
