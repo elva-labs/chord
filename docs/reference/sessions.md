@@ -2914,9 +2914,10 @@ since nothing was said in it after it was opened.
 
 Until a run started elsewhere reports its conversation, the window reads
 the one named at the start. The window looks for a row on the run's
-conversation and follows the links back to the first row it finds. Next it
-looks for a row on the conversation named at the start, then for the
-session's own row. That row follows the run. What another machine tells of its
+conversation first. As it follows the links back, it skips rows opened
+by hand unless the run belongs to one. A run of the session's own gets
+a row of its own when only an earlier conversation is open by hand.
+What another machine tells of its
 sessions finds its row the same way. Word that gives only the session's
 token, such as a read mark, goes to the row that runs, else to the session's
 own.

@@ -235,6 +235,17 @@ describe("another computer's starts", () => {
       expect(rows).toHaveLength(2);
     });
 
+    it.each(["conv-0", "conv-2"])("leave a row opened by hand alone after two continuations from a start naming %s", (id) => {
+      rows.push({ key: "hand", id: "conv-0", token: "tok-1", project: PROJECT, status: "dormant", unread: false, ptyId: null, detached: true });
+      const after = (from: string) => ({ from, took: from, back: null });
+      takeStoredContinuations("box", {
+        ...emptySessionStore(), continuations: { "conv-2": after("conv-1"), "conv-1": after("conv-0") },
+      });
+      adopt(started({ sessionId: "conv-2" }, { id }));
+      expect(rows.map(row => row.id)).toEqual(["conv-0", "conv-2"]);
+      expect(rows[0]).toMatchObject({ key: "hand", detached: true, status: "dormant" });
+    });
+
     it("go to the session's own row where none is named, or no row has it", () => {
       two();
       adopt(started({ sessionId: null }));

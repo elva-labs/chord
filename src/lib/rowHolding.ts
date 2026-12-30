@@ -34,15 +34,19 @@ export function holderOf(held: Held, fits: (row: Session) => boolean = () => tru
     const running = rows.find((row) => handleOf(row.key) === run || row.ptyId === run);
     if (running) return running;
   }
+  const sameKind = (row: Session) => isDetached(row) === (byHand === true);
   const seen = new Set<string>();
   let id = conversation;
   while (id !== null && !seen.has(id)) {
     const row = on(id);
-    if (row) return row;
+    // A row opened by hand has only what went on from it by hand.
+    if (row && (id === conversation || sameKind(row))) return row;
     seen.add(id);
     id = predecessorOf(project, id) ?? null;
   }
-  return on(from)
-    ?? rows.find((row) => isDetached(row) === (byHand === true))
-    ?? ((conversation === null && from === null) || rows[0]?.id === null ? rows[0] : undefined);
+  // An explicit start can identify a row before there are links. It
+  // cannot claim an earlier row we already passed over.
+  const source = on(from);
+  if (source && from !== null && !seen.has(from) && (byHand === undefined || sameKind(source))) return source;
+  return rows.find(sameKind);
 }
