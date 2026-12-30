@@ -29,7 +29,7 @@
   } from "$lib/integrated.svelte";
   import { pickNotes, switchAsks, uncommittedIn, endAskWords } from "$lib/teamSwitch.svelte";
   import { agentByKey, agents, allAgents, loadInstalled } from "$lib/agents.svelte";
-  import { loadProjectTeams, teamByName, teams, teamsFor, teamSummary } from "$lib/teams.svelte";
+  import { loadProjectTeams, teamByName, teamMatches, teams, teamsFor, teamSummary } from "$lib/teams.svelte";
   import TeamFlow from "../TeamFlow.svelte";
   import { switches } from "$lib/switches.svelte";
   import { agentOfRow } from "$lib/sessionAgents.svelte";
@@ -2142,11 +2142,11 @@
     if (switches.agents && (workflow === null || kept.agent))
       list.push({
         key: "agent",
-        name: "Agent",
+        name: "Agent or team",
         value: chipTeam ?? working?.title ?? "None",
         text: chipTeam ?? working?.title ?? "No agent",
         icon: chipTeam === null ? "agent" : "team",
-        label: chipTeam === null ? `Agent: ${working?.title ?? "none"}` : `Team: ${chipTeam}`,
+        label: chipTeam === null ? `Agent or team: ${working?.title ?? "none"}` : `Team: ${chipTeam}`,
         title:
           chipTeam === null
             ? (workingAgent?.firstLine ?? "Who the session works as")
@@ -2497,7 +2497,7 @@
     />
   {:else if which === "agent"}
     <ChoiceMenu
-      label="Agent"
+      label="Agent or team"
       heading={fresh ? "Agents" : "Agent, from your next message"}
       choices={agentChoices}
       extra={fresh ? [{ value: NEW_AGENT, name: "New agent…", about: null, icon: "plus" }] : []}
@@ -2507,6 +2507,8 @@
       {end}
       within={box}
       filter
+      finds={(choice, typed) =>
+        choice.value.startsWith(TEAM) ? teamMatches(choice.name, typed) : choice.name.toLowerCase().includes(typed)}
       most={fresh || leading !== null ? 9 : 8}
       testid="agent-menu"
       optionTestid="agent-option"
@@ -2514,7 +2516,7 @@
     >
       {#snippet aside(value)}
         {const team = $derived(teamByName(value.slice(TEAM.length), teamsFor(projectPath)))}
-        {#if team !== undefined}<TeamFlow {team} self={!fresh} notes={notesFor(value)} testid="team-preview" />{/if}
+        {#if team !== undefined}<TeamFlow {team} notes={notesFor(value)} testid="team-preview" />{/if}
       {/snippet}
     </ChoiceMenu>
   {:else if which === "model"}

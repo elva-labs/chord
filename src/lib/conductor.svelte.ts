@@ -200,6 +200,7 @@ import { startsIn } from "$lib/orchestratorFolder.svelte";
 import { kindFor } from "$lib/sessionKind.svelte";
 import { editStarts, sameAnswer, startAsk } from "$lib/startAsk.svelte";
 import { switches } from "$lib/switches.svelte";
+import { roundsText } from "$lib/teams.svelte";
 import { forgetTeamNews, loadTeamNews, resetTeamNews, teamNews as pendingTeamNews, toldTeamNews, watchTeamNews, type TeamNews } from "$lib/teamNews.svelte";
 import { asksUserInSandbox, firstMode, fitMode, fitsBetween, modeName, narrowerOf, narrowestMode } from "$lib/modeFit";
 
@@ -749,7 +750,8 @@ export function conductOffers(ask: Ask): ConductQuestion["choices"] {
   const standing = standingChoice(ask);
   const offer = (choice: PermissionChoice, label: string, remembers: string | null = null) =>
     ({ choice, label, remembers, message: false });
-  if (ask.round) return [offer("allow", "Allow one more"), offer("deny", "Stop here")];
+  if (ask.round)
+    return [offer("allow", ask.round.gate ? `Allow round ${ask.round.limit + 1}` : "Allow one more"), offer("deny", "Stop here")];
   return [
     offer("allow", "Allow once"),
     offer("deny", "Don't allow"),
@@ -4178,16 +4180,16 @@ function reviewRested(caller: string, review: ReviewStep, piece: string, round: 
     they know the work by: "Review has run twice on Fix the cache, as many
     times as the workflow allows. Allow another round?" For a team's gate,
     the round is named against the gate's own rounds: "Reviewer asked for
-    changes to the change 5 times, and its gate waits for you. Allow round
-    6? The gate allows 5." */
+    changes to the change 5 times, and its approval waits for you. Allow
+    round 6? The team allows 5 rounds." */
 export function roundQuestion(beyond: Beyond): string {
   const times =
     beyond.done === 1 ? "once" : beyond.done === 2 ? "twice" : `${beyond.done} times`;
   if (beyond.gate !== undefined) {
     const { rounds } = beyond.gate;
     const more = beyond.limit - rounds;
-    const allows = more > 0 ? `The gate allows ${rounds}, and you allowed ${more} more.` : `The gate allows ${rounds}.`;
-    return `${beyond.step} asked for changes to ${beyond.name} ${times}, and its gate waits for you. Allow round ${beyond.limit + 1}? ${allows}`;
+    const allows = more > 0 ? `The team allows ${roundsText(rounds)}, and you allowed ${more} more.` : `The team allows ${roundsText(rounds)}.`;
+    return `${beyond.step} asked for changes to ${beyond.name} ${times}, and its approval waits for you. Allow round ${beyond.limit + 1}? ${allows}`;
   }
   const most =
     beyond.done === beyond.limit + 1

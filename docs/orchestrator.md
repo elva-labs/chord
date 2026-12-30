@@ -1062,7 +1062,7 @@ screen, with the same two choices taken as the dock takes any request (see
 [sessions](reference/sessions.md#sessions-in-chord)), so it never covers the
 header that says where the run stands; anywhere else it stands over the
 window as above, and it moves into the dock once the caller is on
-screen. A team gate that waits for you also asks each time.
+screen. A team's approval that waits for you also asks each time.
 A start under another account needs its own answer. Where the account
 keeps no directory for a harness, an answer for that harness applies
 to it alone. A refusal is an answer the agent
@@ -1336,7 +1336,7 @@ sessions you can open, type in and take over at any point.
 
 ## Reviewer takeover
 
-Team gate reviewers can continue on a saved fallback after a harness reports
+A team's approvers can continue on a saved fallback after a harness reports
 an exhausted usage limit. This uses the same review round and scope. The
 lead hears the replacement identity and the usage-limit reason through its
 tool news. The full rules and pending reset behavior are in

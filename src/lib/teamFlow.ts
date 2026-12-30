@@ -45,14 +45,19 @@ function approves(gate: TeamGate): FlowRow {
   return { step: "approves", who: gate.who, model: null, touches: gate.touches ?? [] };
 }
 
-/** The team's flow, top to bottom. With `self`, the session the team is
-    picked in leads it, which the Lead row says where no agent leads. */
-export function flowOf(team: Team, self = false): Flow {
+/** Whom the person talks to while the team works, and when it is done. */
+export function leadWords(team: Team): string {
+  return team.gates.length === 0 ? "You talk to the lead." : "You talk to the lead. It hands over when everyone has approved.";
+}
+
+/** The team's flow, top to bottom. The session it is picked for leads it,
+    which the Lead row says where no agent leads. */
+export function flowOf(team: Team): Flow {
   const leadAgent = team.lead?.agent?.trim() || null;
   const planner = team.plan?.trim() || null;
   const builder = team.build?.trim() || null;
   const rows: FlowRow[] = [
-    { step: "lead", who: leadAgent ?? (self ? "This session" : "No agent"), model: firstModel(team.lead?.models), touches: [] },
+    { step: "lead", who: leadAgent ?? "This session", model: firstModel(team.lead?.models), touches: [] },
     { step: "plan", who: planner ?? "Lead", model: planner === null ? null : memberModel(team, planner), touches: [] },
     ...team.gates.filter((gate) => gate.when === "plan").map(approves),
     { step: "build", who: builder ?? "Lead", model: builder === null ? null : memberModel(team, builder), touches: [] },

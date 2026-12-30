@@ -1748,7 +1748,7 @@ reading only refuses and what it asks.
 In Codex's Full access, reading only keeps the read-only sandbox and asks
 the user before a command goes outside it. The chip and its menu describe
 that combination; the thread adds no notice that repeats them. A refused
-file change or a push held by a gate is explained to the agent and in the
+file change or a push held by an approval is explained to the agent and in the
 thread. See [permissions](../integrated.md#permissions).
 
 While the session reads only, the mode chip has a lock and says Reads only
@@ -3159,7 +3159,7 @@ turn that ended done, of a goal that is active and not paused, is judged
 where it is still the session's last turn, no message of the user's came
 after it, and the session waits on nothing: a question or a permission it
 asked, a message of the user's queued for the next turn, a session it
-started that is still at work, or a gate of its team's run that is open.
+started that is still at work, or an open approval in its team's run.
 A turn the user stopped, or one that failed, is not judged.
 
 A turn that fails, or a line of Chord's the session refuses, which drops
@@ -3182,8 +3182,8 @@ turn as it starts, and a turn's end says the count it ended at; the turn
 is still the last while the count is still that, whether or not Chord
 has yet heard of what moved it on.
 
-A turn, or a goal's start, held back by a session still at work, a gate
-open or a team's run that cannot be read is kept and taken up once that
+A turn, or a goal's start, held back by a session still at work, an
+open approval or a team's run that cannot be read is kept and taken up once that
 clears: when another session's turn
 or session ends, and every fifteen seconds besides. It is not judged
 while it is held. A message of the user's or a turn that starts drops

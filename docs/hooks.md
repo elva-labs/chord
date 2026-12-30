@@ -78,15 +78,15 @@ gets its first prompt, which logs it, notes the conversation's id and
 gives a session under a workflow its instructions; one before each call
 of the model, whose first of a turn is the prompt; and one at a turn's
 end, which says whether an error ended it and, where the daemon is on the
-machine, asks a team's gate whether to hold the stop. Where the daemon is
+machine, asks whether a team's approval holds the stop. Where the daemon is
 on the machine, two more run before a tool: one approves the calls of
 Chord's tools that run without asking, and one denies a held push or
-pull request with the gate's reason. The command check also runs in
+pull request with the approval's reason. The command check also runs in
 Antigravity CLI conversations. Subagent hooks, which carry a `rootConversationId` different
 from their own `conversationId`, are left aside: a subagent's start does
 not record its id or take the workflow's instructions, its model calls and
 stop do not count against the root conversation's row, and its stop is not
-held by a team gate. Every command does nothing for a session Chord did not
+held by a team's approval. Every command does nothing for a session Chord did not
 start, and prints nothing but those answers, since `agy` takes any output
 before a tool as its decision. Every other key of the file stays as it was.
 Nothing is installed on Windows.

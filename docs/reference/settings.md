@@ -505,7 +505,7 @@ reads as on. Versions that do not know the field keep it when saving.
 
 ### Agents and teams
 
-Whether [agents](#agents), [teams](#teams) and their gates are offered,
+Whether [agents](#agents), [teams](#teams) and their approvals are offered,
 on to begin with, kept as `agentsOn`. Off:
 
 - the composer has no agent chip and its menu no agent, and a session is
@@ -520,7 +520,7 @@ on to begin with, kept as `agentsOn`. Off:
   start suggests no agent;
 - the start tool has no `agent`, and a start that names one is refused;
 - the run's tools, `plan`, `gate_add`, `keep`, `hand_over`, `verdict` and `gates`, are
-  neither listed nor answered, and no session shows a gate line;
+  neither listed nor answered, and no session shows a run's line;
 - no team's run begins: a session picked as a team's lead starts as a
   plain one, which its conversation says, and so does a lead resumed.
 
@@ -532,7 +532,7 @@ offer no workflow to pick, and As stays available. A session already
 running under a workflow keeps it.
 
 A session that already works as an agent keeps working as one. A team's
-run already going on is kept as it is, its plan, gates and verdicts, but
+run already going on is kept as it is, its plan, approvals and verdicts, but
 holds nothing: building, a push, a pull request and the lead's stop all
 go ahead as in a session of no team, and work the run held when the
 switch went off goes through. A session that joins the run while
@@ -608,10 +608,10 @@ asks. A list received through account sync waits for approval on this
 machine before it can be used, as other agent changes do. Older Chord
 preserves the list when saving the agent.
 
-Automatic takeover applies to a team's gate reviewers that read only.
+Automatic takeover applies to a team's approvers that read only.
 Agents that edit do not use the list automatically. The attempt keeps the
 list it began with. The [team run](../teams.md#reviewer-usage-limits) describes
-the handoff, the reset wait and the gate's record.
+the handoff, the reset wait and the approval's record.
 
 Under them, the agents the user installed for the harnesses in the active
 project are listed under where each was found. From Claude Code reads the
@@ -791,7 +791,7 @@ A project's choices are kept with the settings, by project path.
 ## Teams
 
 A team names who leads, who plans, who builds, the other agents the lead
-may call and the gates their work passes, as [teams](../teams.md)
+may call and the approvals their work needs, as [teams](../teams.md)
 describes. The settings file keeps them in `teams`, a list in the order the
 user keeps them, beside `workflows`.
 
@@ -802,7 +802,7 @@ title, optional) and `models` (each a harness and a model's name, 16 at
 most, optional); optionally `plan` and `build`, each naming one of its
 members by title, where leaving either out means the lead does that step;
 `members`, from 1 to 16, each an agent's title once, with `models`, each a
-harness and a model's name, 16 at most; and `gates`, 16 at most, each
+harness and a model's name, 16 at most; and `gates`, the approvals, 16 at most, each
 naming one of its members in `who`, `plan` or `change` in `when`, and
 optionally `touches`, from 1 to 16 globs relative to the project of 200
 characters at most, with no part that is empty, `.` or `..`, and no
@@ -824,16 +824,16 @@ last chosen. The lead's model is only a starting choice: the user may
 change it afterwards, and resuming the lead does not reset it. A lead whose agent only reads, on a team that names no builder,
 stays reading only and is told to leave the change to the user. A team
 does not set how many sessions of a member run at once: Chord runs three.
-It may set `rounds`, how many times each of its gates asks for changes
-before it waits for the user, and a gate may set its own `rounds` in place
+It may set `rounds`, how many times each of its approvers may ask for changes
+before the approval waits for the user, and an approval may set its own `rounds` in place
 of the team's; each is a whole number from 1 to 10, and where neither is
-set a gate has 3. A change or the editor that sets another value is
+set an approval has 3. A change or the editor that sets another value is
 refused. A value in the file that is not a whole number from 1 to 10 sets
 no team aside: it is kept as written and not used. A `count` in the file,
 and any unknown field inside `lead` such as an earlier single harness and
 model, is kept as written and not used too. A version of Chord from before
 rounds keeps both fields as written, also when the team is changed there,
-and gives every gate 3. A run takes each gate's rounds when it begins and
+and gives every approval 3. A run takes each approval's rounds when it begins and
 keeps them, so a version from before reads a run begun with other rounds
 by them.
 
@@ -848,7 +848,7 @@ so a team no one changed reads the same on machines running either
 version and is not sent again after an upgrade.
 
 The [agents](#agents) tab lists the teams in use above the agents, each
-as one line, such as "Lead plans · Developer builds · 4 gates", with the
+as one line, such as "Developer builds, Reviewer approves", with the
 model its lead starts on where it names one, and New team at the foot.
 With no teams in use, the list offers the shipped teams to add, smallest
 first, then Blank team, which opens an empty team. A team opens on one
@@ -887,7 +887,7 @@ under the team. None of them stops the save. Taking the agent that plans
 or builds off the team, as a settings file or another tool may, leaves
 that step to the lead. A team that a session in a run leads can be
 changed: a run in progress starts the agents the team then has, and keeps
-who leads, plans and builds and its gates as it began, as
+who leads, plans and builds and its approvals as it began, as
 [teams](../teams.md#a-teams-run) says. The rest of the change applies to
 runs begun after it. The first change writes every team in use to
 the file as `teams`, and leaves its workflows as they were.
@@ -903,14 +903,14 @@ never changed has only the shipped teams. Of a workflow:
 - the work steps become one Developer, on every model they list, or any
   where one lists none;
 - the review steps become one Reviewer, on the models they list in the
-  same way, and a gate on the change;
-- a workflow with no review has no gate;
+  same way, and approves the change;
+- a workflow with no review gives a team with no approval;
 - a workflow whose orchestrator delegates only sets `build` to Developer,
   and one with `startOnly: false` leaves `build` to the lead;
 - how many times a review may send the work back becomes the team's
   `rounds`, one more than the review's limit, at most 10, and none where
   that is 3: a review with a limit of 3 runs 4 times before the user is
-  asked, each one but a passing one a request for changes, and a gate with
+  asked, each one but a passing one a request for changes, and an approval with
   4 rounds waits for the user after its 4th request. Of several reviews the
   largest is taken. While the team is still the workflow's, Review rounds
   says where its number came from;
@@ -929,7 +929,7 @@ never given them again.
 
 A team in the file that does not read or keep the rules is not used, and
 is kept as written in its place in the list until a team of its name
-replaces it. A field of a team, its lead, a member, a gate or a model that
+replaces it. A field of a team, its lead, a member, an approval or a model that
 this version does not know is kept as written.
 
 ## Setup
@@ -1004,7 +1004,7 @@ Your data, the tab's last group, exports and deletes the account. Export my data
 
 A change made on another machine to an agent, a team, a workflow, the hooks or the plugins waits for a yes before it is used here. Each waits as a row that Look opens to the change itself, with the answer to use it here and the answer to keep this machine's. An answered row says what was kept and offers Undo, which puts the change back to wait, until Settings closes. Once per new change, an offer over the session says what waits and from which machine. A theme, style sheet, agent, team, workflow or harness manifest that is gone from the account without a deletion this machine can check stays here and joins the same list, with Remove here too and Write it back. Remove here too asks in the row before removing the copy from this machine.
 
-Signing in on a machine that has settings of its own, when the account has others, opens a dialog once: which settings go on, the account's or this machine's, and for each name both sides use for different things, which to keep, or both, with this machine's copy renamed after the machine. Each copy of an agent, team or workflow shows as a few lines: an agent's description, a workflow's starting model and steps, a team's lead, who plans and who builds, its members and its gates. When those lines show every way the two copies differ, keeping the account's copy, or both, counts as approving the account's copy, so it is not asked about again until it changes. When a copy runs past the lines shown, or differs in something they leave out, such as an agent's model or whether it only reads, the account's copy waits for your approval with the other changes. So does the account's copy when keeping both could not rename this machine's. A new install where nobody has changed a setting takes the account's without the dialog, unless a style sheet, a plugin or a harness manifest on it differs from the account's.
+Signing in on a machine that has settings of its own, when the account has others, opens a dialog once: which settings go on, the account's or this machine's, and for each name both sides use for different things, which to keep, or both, with this machine's copy renamed after the machine. Each copy of an agent, team or workflow shows as a few lines: an agent's description, a workflow's starting model and steps, a team's lead, who plans and who builds, its members and its approvals. When those lines show every way the two copies differ, keeping the account's copy, or both, counts as approving the account's copy, so it is not asked about again until it changes. When a copy runs past the lines shown, or differs in something they leave out, such as an agent's model or whether it only reads, the account's copy waits for your approval with the other changes. So does the account's copy when keeping both could not rename this machine's. A new install where nobody has changed a setting takes the account's without the dialog, unless a style sheet, a plugin or a harness manifest on it differs from the account's.
 
 The mark at the right end of the status bar is a person in outline signed out, the account's picture signed in, greyed while offline, and a plain disc until the app has read the keychain. It has words beside it only while sync is not happening or something waits: Offline, Sign in again, a count of changes to approve, Update to sync, Choose to sync, Not set up, Save your key, A machine asks to join. The count stays beside any other words until nothing waits. A turning ring shows while it syncs. Its popover names the account and where the sync stands, with the way out of a state that has one, and leads to the Chord account tab.
 
@@ -1139,7 +1139,7 @@ Equal nondefault directory values share a login. A directory can be changed by h
 
 Beta.27 reads these accounts and their global choice. It preserves `own` when it rewrites settings, and a start inheriting an account with no directory for a harness uses that harness’s own login. It still labels and counts limits by account and cannot edit accounts. The saved session login is an additive session-store field preserved by its reader and writer. Captured beta.27 round trips cover both named directories and Default’s absent override.
 
-Harness-account directory choices sync as one approval-gated change. The receiving machine applies them only after approval. Paths are interpreted on that machine; `~` names its home. Credentials, configuration and conversations are not copied with those choices. Project overrides and the global account choice stay on the machine. An older or unreachable remote machine uses the account directory without saved-login support, and does not hold up another machine’s history or account edits. An unreadable session store allows a start under the supplied directory but prevents account edits on that machine.
+Harness-account directory choices sync as one change that waits for your approval, and the receiving machine applies them only after it. Paths are interpreted on that machine; `~` names its home. Credentials, configuration and conversations are not copied with those choices. Project overrides and the global account choice stay on the machine. An older or unreachable remote machine uses the account directory without saved-login support, and does not hold up another machine’s history or account edits. An unreadable session store allows a start under the supplied directory but prevents account edits on that machine.
 
 ### Command review
 

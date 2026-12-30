@@ -604,8 +604,8 @@ the mode allows. A command it runs is left to the mode, as are the tools
 that watch, read or stop a command running in the background, its tools
 that only read, a subagent, whose own calls are held to the same, and Chord's own tools that change no file of the project and reach nothing
 outside Chord, such as notes, note, sessions, read, wait and
-selection, and the tools of a [team's run](teams.md#the-runs-tools), plan,
-gate_add, keep, hand_over, verdict and gates. A session that leads a team's run while agents
+selection, and the tools of a [team's run](teams.md#the-runs-tools), `plan`,
+`gate_add`, `keep`, `hand_over`, `verdict` and `gates`. A session that leads a team's run while agents
 are switched on also has start left to the mode, since the run starts only
 its team's agents, and send and stop where the session they name is a
 member of its run. Any other tool is put to the user whatever the mode or
@@ -635,7 +635,7 @@ command runs, so only what the agent is told keeps one from changing
 files. In Codex's Full access, reading only keeps the read-only sandbox
 but uses the on-request policy, with the user answering. A command that
 needs more permission asks; a file change is refused. The mode stays
-Full access, and its chip says Reads only. A gate's waiver changes no
+Full access, and its chip says Reads only. Waiving an approval changes no
 reading role. In Auto review the questions come to the user rather than
 to Codex's reviewer. Antigravity CLI reads only by its Plan mode: it
 works in Plan meanwhile, and goes back to the mode chosen once reading
@@ -976,9 +976,9 @@ is at most 90% of the limit.
 
 A command awaiting approval shows the entire proposal, the reason,
 project and branch when known. The card offers the agent's one-time
-answers. A team gate that holds a push or pull request takes precedence
-over every mode. Chord refuses it and shows the reason without offering
-approval.
+answers. A team's approval that holds a push or pull request takes precedence
+over every mode. Chord refuses the command and shows the reason without offering
+to allow it.
 
 #### The reviewer in Auto
 
@@ -997,7 +997,7 @@ Without a reviewer, Auto asks you about every command the rules cannot
 settle. Auto consults a reviewer only when the rules found no
 known risk and something they could not verify. Publishing, network access,
 secrets, paths outside the project and other known risks always come to
-you, and a team gate still refuses what it holds.
+you, and a team's approval still refuses what it holds.
 
 On Windows, a command line comes to you, not to the reviewer. The agent does
 not say which shell reads it, and that can change what it does.
@@ -1036,7 +1036,7 @@ seen. The files a script imports are not followed: one of them can change
 while the review runs, or do what the command does not show.
 
 The reviewer can allow the command once or leave it to you with a reason.
-Before Chord passes on an allow, it checks the rules, the gate, the mode and
+Before Chord passes on an allow, it checks the rules, the team's approvals, the mode and
 the command again. A new message, a change of mode or a changed command
 has the request judged afresh, and stopping the turn ends the review.
 Choosing another reviewer or changing hosted permissions or their order
@@ -1609,7 +1609,7 @@ events, counted from 1:
   agent on is a goal line instead, left out of the notice. A subagent's Stop hook is not told apart from
   the main agent's in what the harness writes, so its notice says only
   that a stop hook reported a problem. When Chord's own hold sent a team's
-  lead back, the notice says so in Chord's words, with the gate that
+  lead back, the notice says so in Chord's words, with the approval that
   holds, and with what another stop hook said in the same stop.
 - **retrying**: a request to the model failed and the harness tries again;
   the turn goes on.
@@ -2235,7 +2235,7 @@ window has that one, and its chip says so.
 The chip is there for Claude Code and Codex conversations whose account's
 figures hold a session window. An account metered some other way has no
 such window and is offered nothing. Terminal sessions are not offered it.
-A reviewer whose gate owns continuation on a fallback does not also resume
+A reviewer whose approval goes on with a fallback does not also resume
 its limited conversation.
 
 Only the harness's own word is taken that the limit ended a turn. Claude
