@@ -51,6 +51,7 @@ const NUDGE_GAP: Duration = Duration::from_secs(1);
 pub type Carriers = Vec<Carrier>;
 
 enum Event {
+    LocalAccess,
     Poll,
     RelayRead(Box<Renewal>),
     Heard(u64, Heard),
@@ -414,6 +415,10 @@ impl Running {
         for (from, head) in waited {
             self.wanted.entry(from).or_insert(head);
         }
+        let events = self.events.clone();
+        self.authority.watch(&*account, &me, move || {
+            let _ = events.send(Event::LocalAccess);
+        });
         let (peers, withheld) = self.authority.read(&*account, &me, log, &mut self.wanted)?;
         self.keep_removals(&me.account, &me.device, &me.aspks, peers.removals());
         self.peers_read = Instant::now();
@@ -572,6 +577,14 @@ impl Running {
     fn event(&mut self, event: Event) -> bool {
         let now = Instant::now();
         match event {
+            Event::LocalAccess => {
+                if let Some(host) = &mut self.host {
+                    match host.local_access(&self.authority, now) {
+                        Ok(out) => self.apply(out),
+                        Err(_) => self.signed_out(now),
+                    }
+                }
+            }
             Event::Line(session, line) => {
                 if let Some(host) = &mut self.host {
                     let out = host.send(session, &line, now);
@@ -773,16 +786,7 @@ impl Running {
             }
             // No session goes on, and the connection ends, so none opens
             // again before a bring-up reads the account afresh.
-            Err(Unready::SignedOut) => {
-                let now = Instant::now();
-                self.runner.served.core.phone_host_closed();
-                let mut out = self.host_mut().close_all(CloseReason::Removed, now);
-                out.extend(self.host_mut().withhold(now));
-                self.apply(out);
-                if let Some(up) = self.up.take() {
-                    up.connection.disconnect();
-                }
-            }
+            Err(Unready::SignedOut) => self.signed_out(Instant::now()),
             Err(Unready::RelayUnavailable(_)) => (),
             Err(Unready::Failed(why)) => {
                 eprintln!("reading the account's devices: {why}");
@@ -793,6 +797,16 @@ impl Running {
                 }
             }
         }
+    }
+
+    fn signed_out(&mut self, now: Instant) {
+        self.runner.served.core.phone_host_closed();
+        let out = self.host_mut().close_all(CloseReason::Removed, now);
+        self.apply(out);
+        if let Some(up) = self.up.take() {
+            up.connection.disconnect_by(now + Duration::from_secs(1));
+        }
+        self.replaced.clear();
     }
 
     /// Takes up a new account key the account may hold, and has the host
@@ -897,7 +911,9 @@ impl Running {
             match item {
                 Out::Publish { to, frame } => {
                     if let Some(up) = &self.up {
-                        let _ = up.connection.publish(to, frame);
+                        let _ = self
+                            .authority
+                            .submit(to, frame, |frame| up.connection.publish(to, frame));
                     }
                 }
                 Out::Attach { session, peer } => {

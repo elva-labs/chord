@@ -279,6 +279,7 @@ pub struct Connection {
     device: Id,
     heard: mpsc::Receiver<Heard>,
     driver: Option<thread::JoinHandle<()>>,
+    finished: mpsc::Receiver<()>,
 }
 
 impl std::fmt::Debug for Connection {
@@ -399,9 +400,11 @@ impl Connection {
         let receiving = Arc::clone(&waiting);
         let written = Arc::clone(&progress);
         let checking_client = client.clone();
+        let (done, finished) = mpsc::channel();
         let driver = thread::Builder::new()
             .name("relay-mqtt".into())
             .spawn(move || {
+                let _done = done;
                 let mut ready = Some(ready_tx);
                 let mut granted = 0;
                 for event in connection.iter() {
@@ -481,6 +484,7 @@ impl Connection {
             device,
             heard: heard_rx,
             driver: Some(driver),
+            finished,
         };
         match outcome {
             Ok(()) => Ok(connection),
@@ -547,9 +551,28 @@ impl Connection {
     /// drains independently for up to a second once it sees the barrier.
     /// Dropping the join handle lets the new broker serve immediately.
     pub fn leave_broker(mut self) {
+        if self.queue_disconnect(Duration::from_secs(1)) {
+            self.driver.take();
+        }
+    }
+
+    /// Keep the process waiting for the writer through the last close.
+    /// A stalled socket cannot hold up shutdown past the deadline.
+    pub fn disconnect_by(mut self, deadline: Instant) {
+        if self.queue_disconnect(deadline.saturating_duration_since(Instant::now())) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if !matches!(
+                self.finished.recv_timeout(left),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ) {
+                self.driver.take();
+            }
+        }
+    }
+
+    fn queue_disconnect(&self, within: Duration) -> bool {
         self.waiting.stop();
-        if self
-            .client
+        self.client
             .try_disconnect_with_properties_timeout(
                 DisconnectReasonCode::DisconnectWithWillMessage,
                 DisconnectProperties {
@@ -558,12 +581,9 @@ impl Connection {
                     user_properties: Vec::new(),
                     server_reference: None,
                 },
-                Duration::from_secs(1),
+                within,
             )
             .is_ok()
-        {
-            self.driver.take();
-        }
     }
 
     /// Disconnects on purpose, asking the broker to publish the will, so

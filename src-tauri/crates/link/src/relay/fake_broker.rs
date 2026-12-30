@@ -134,6 +134,7 @@ impl Quota {
 #[derive(Default)]
 struct State {
     down: bool,
+    sealed_closes: HashSet<(Id, Id)>,
     limited: HashMap<String, Arc<Mutex<Traffic>>>,
     tokens: HashMap<String, (String, Id)>,
     clients: HashMap<String, Client>,
@@ -372,6 +373,15 @@ impl Broker {
     pub fn drop_socket(&self, device: Id) {
         let state = self.state.lock().unwrap();
         let _ = state.clients[&device.to_string()].out.send(Out::Close);
+    }
+
+    /// The broker routed a sealed close to this device for this session.
+    pub fn routed_close(&self, device: Id, session: Id) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .sealed_closes
+            .contains(&(device, session))
     }
 
     pub fn connected_now(&self, device: Id) -> bool {
@@ -808,6 +818,9 @@ fn route(state: &mut State, account: Id, publish: &Publish) {
             delivery.pkid = client.pkid;
         }
         if let Ok((header, _)) = FrameHeader::parse(&publish.payload) {
+            if header.kind == FrameKind::Close && header.counter != 0 {
+                state.sealed_closes.insert((client.device, header.session));
+            }
             if header.kind == FrameKind::Data {
                 if let Some(delay) = client.faults.remove(&header.counter) {
                     if delay {

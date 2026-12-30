@@ -82,12 +82,14 @@ impl Sent {
         false
     }
 
-    /// Only an unsent sealed close survives revocation. A reserved copy
-    /// belongs to replay or repair, and a clear refusal has counter zero.
-    pub fn keep_on_removal(&mut self, peer: Id, frame: &[u8]) -> bool {
+    /// An original close carries no session content. A disconnect or a
+    /// withheld read also preserves an original refusal (counter zero).
+    /// Reserved copies belong to replay or repair and always go.
+    pub fn keep_close(&mut self, peer: Id, frame: &[u8], allow_refusal: bool) -> bool {
         !self.discard_queued(peer, frame)
-            && FrameHeader::parse(frame)
-                .is_ok_and(|(header, _)| header.kind == FrameKind::Close && header.counter != 0)
+            && FrameHeader::parse(frame).is_ok_and(|(header, _)| {
+                header.kind == FrameKind::Close && (allow_refusal || header.counter != 0)
+            })
     }
 
     /// Notes a publication, keeping each original just once.
@@ -224,6 +226,25 @@ mod tests {
             sent.sent(now, *to, frame);
         }
         again
+    }
+
+    #[test]
+    fn only_original_closes_and_refusals_survive_a_temporary_cut() {
+        let peer = id(7);
+        let mut sent = Sent::default();
+        for counter in [0, 1] {
+            let close = FrameHeader {
+                kind: FrameKind::Close,
+                session: id(8),
+                counter,
+            }
+            .frame(&[1])
+            .unwrap();
+            assert!(sent.keep_close(peer, &close, true));
+            assert!(sent.retry(peer, &close));
+            assert!(!sent.keep_close(peer, &close, true));
+            assert!(sent.retry(peer, &close));
+        }
     }
 
     #[test]
