@@ -153,6 +153,17 @@ export interface Command {
   placed: boolean;
 }
 
+/** What is said under a command, with what can be done about it. */
+export interface CommandLine {
+  text: string;
+  /** A second line. */
+  more?: string;
+  /** Marked as at work. */
+  dot?: boolean;
+  bad?: boolean;
+  acts?: { label: string; name: string; testid: string; run: () => void }[];
+}
+
 /** Whether a command has run its course, or never will. */
 export function commandOver(state: CommandState): boolean {
   return state !== "sending" && state !== "queued" && state !== "running";
@@ -834,7 +845,8 @@ export class Conversation {
   }
 
   /** A failed message or command is taken back, its words to be sent
-      again, or one that waits was withdrawn. */
+      again, or one that waits was withdrawn. With `retryDropped` also one
+      that came to nothing and stands in the thread. */
   forget(id: string, retryDropped = false) {
     this.#changed();
     const message = this.messages[id];
@@ -842,6 +854,9 @@ export class Conversation {
     if (retryDropped && message?.state === "dropped" && message.placed) {
       this.entries = this.entries.filter(entry => entry.kind !== "user" || entry.message !== id);
       delete this.messages[id];
+    } else if (retryDropped && command?.placed && (command.state === "dropped" || command.state === "failed")) {
+      this.entries = this.entries.filter((entry) => entry.kind !== "command" || entry.command !== id);
+      delete this.commands[id];
     } else if (message !== undefined && !message.placed) delete this.messages[id];
     else if (command !== undefined && !command.placed) delete this.commands[id];
     else return;

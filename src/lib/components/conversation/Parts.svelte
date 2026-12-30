@@ -28,14 +28,17 @@
     nested?: boolean;
     /** Runs a command the agent wrote in its text for the user to run.
         Its thinking and its plan, and a subagent's text, get no Run. */
-    onrun?: (command: string) => void;
+    onrun?: (command: string, block: string) => void;
+    /** The commands in a block of text that may be run, where not every one
+        may. */
+    offered?: (block: string) => ReadonlySet<string>;
     /** The parts are a review's. */
     review?: boolean;
     /** The run is over: nothing more comes into it. */
     over?: boolean;
   }
 
-  let { parts, results = [], row = "", root, nested = false, onrun, review = false, over = false }: Props = $props();
+  let { parts, results = [], row = "", root, nested = false, onrun, offered, review = false, over = false }: Props = $props();
 
   // A host can show a tool's result in place, outside the work fold.
   const result = getContext<((call: string) => Snippet<[string]> | undefined) | undefined>("thread-tool-result");
@@ -88,7 +91,7 @@
       {@render segment.render(segment.id)}
     {:else if segment.kind === "text"}
       <div class="text" data-testid="agent-text" data-find={segment.part.block}>
-        <Markdown text={segment.part.text} streaming={!segment.part.done} onrun={nested ? undefined : onrun} />
+        <Markdown text={segment.part.text} streaming={!segment.part.done} onrun={nested || onrun === undefined ? undefined : (command) => onrun(command, segment.part.block)} runs={offered?.(segment.part.block)} />
         {#if segment.part.gap && segment.part.done}
           <p class="gap" data-find-skip>Some of this did not reach the window.</p>
         {/if}
