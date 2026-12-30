@@ -73,12 +73,12 @@ const SMALL = new Set(
     "backgrounds", "cards", "compact", "editorSize", "keys", "layout", "look", "mono", "palette",
     "quickChatGeometry", "renderer", "sans", "theme", "themes", "userStyles", "wordWrap", "zoom",
     // Answers and choices of a fixed size.
-    "clones", "desktopRun", "hooks", "hostingOffer", "notices", "orchestratorFolder",
+    "clones", "desktopRun", "firstConversations", "hintDay", "hintsShown", "hooks", "hostingOffer", "notices", "orchestratorFolder",
     "recordsInUse", "recordsUnread",
     // One entry for each project, machine, account or plugin.
     "account.offered", "agents", "filed", "foldedProjects", "harnesses", "lastAgents",
     "machines.awayCardsClosed", "machines.desktops", "machines.seen", "pickedAccounts",
-    "pickedAgents", "pickedProfiles", "plugins.trusted", "sessionStoreHandedOver", "used",
+    "pickedAgents", "pickedProfiles", "pickedWays", "plugins.trusted", "sessionStoreHandedOver", "used",
     "workspace",
     // At most 500 ids, and followed through storage events.
     "earlierSessions",

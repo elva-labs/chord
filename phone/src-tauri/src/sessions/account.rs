@@ -308,6 +308,8 @@ impl Records for AccountRecords {
                 if self.reader.inbox_enabled() {
                     crate::background_android::sync(false);
                 }
+                // What does not reach the account waits for the next refresh.
+                let _ = chord_link::account_hints::send(&self.reader);
                 if refreshed.records {
                     (self.changed)();
                 }

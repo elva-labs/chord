@@ -19,6 +19,7 @@
   import PushedBar from "./pairing/PushedBar.svelte";
   import { offers } from "./platform";
   import { followAppearance } from "./appearance.svelte";
+  import { countSessions, followHints, hints, notificationsKnown } from "./hints.svelte";
 
   import { onMount, untrack } from "svelte";
   import CheckDigits from "./pages/CheckDigits.svelte";
@@ -98,6 +99,16 @@
 
   $effect(() => {
     if (open && pairing.view.state === "paired") return followAppearance(phone());
+  });
+
+  $effect(() => {
+    if (open && pairing.view.state === "paired") return untrack(() => followHints(phone()));
+  });
+  $effect(() => {
+    if (!sample) countSessions(following.list);
+  });
+  $effect(() => {
+    if (hints.known && accountCopy.data?.notifications?.choices.on) untrack(notificationsKnown);
   });
 
   /** Which account Settings are read for, none while there is none to read. */

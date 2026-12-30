@@ -11,6 +11,8 @@
   import { display, following } from "../sessions.svelte";
   import { theme } from '../../../src/lib/themePaint.svelte';
   import ProfilePicture from '../components/ProfilePicture.svelte';
+  import { hints, hintsOn, setHintsOn } from '../hints.svelte';
+  import { noticeSystem } from '../notifications.svelte';
   import { accountCopy, addedDate, computersOf, computerSummary, profilePicture, refreshSettings, renamePhone, signOutPhone } from '../settings.svelte';
   import { covered, push } from '../route.svelte';
   const page = placeOf();
@@ -54,7 +56,7 @@
       if (from instanceof HTMLElement && from.isConnected) from.focus();
     };
   });
-  const denied = () => window.ChordSystem?.noticeState ? !JSON.parse(window.ChordSystem.noticeState()).enabled : false;
+  const denied = () => noticeSystem()?.enabled === false;
   let blocked = $state(denied());
   function refreshPermission() {
     blocked = denied();
@@ -137,6 +139,10 @@
           <span class="value">{!choices ? "" : !choices.on ? "Off" : blocked ? `Off in ${says.noticesIn}` : "On"}<Chevron open={false} size={14}/></span>
         </button>
       {/if}
+      <button class="row" role="switch" aria-label="Hints" aria-checked={hintsOn()} data-testid="settings-hints" disabled={!hints.known} onclick={() => setHintsOn(!hintsOn())}>
+        <span>Hints<small>A line now and then about something Chord can do. Each shows once.</small></span>
+        <i class={{ on: hintsOn() }}></i>
+      </button>
     </section>
     <h3>Appearance <small>From your account</small></h3>
     <section data-card>
@@ -330,6 +336,31 @@
     font-size: 13px;
     line-height: 1.4;
     margin-top: 3px;
+  }
+
+  i {
+    flex: none;
+    width: 40px;
+    padding: 3px;
+    border-radius: 16px;
+    background: var(--rule-strong);
+  }
+
+  i::before {
+    content: "";
+    display: block;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: white;
+  }
+
+  i.on {
+    background: var(--accent);
+  }
+
+  i.on::before {
+    margin-left: auto;
   }
 
   h3 small {

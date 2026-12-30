@@ -7,6 +7,7 @@
   import {platformWords} from "../platform";
   import {back} from "../route.svelte";
   import {following,machineName} from "../sessions.svelte";
+  import {notificationsKnown} from "../hints.svelte";
   import {noteNotifications} from "../settings.svelte";
   import {notificationStore, channels, kinds, outdated, toggle, type Kind} from "../notifications.svelte";
 
@@ -23,6 +24,8 @@
   $effect(() => {
     if (state.data && !state.busy && !state.error) noteNotifications(JSON.parse(JSON.stringify(state.data)));
   });
+  // Whoever has been here needs no hint of it.
+  $effect(() => notificationsKnown());
   function retry() {
     window.ChordSystem?.retryNotices?.();
     void store.load();

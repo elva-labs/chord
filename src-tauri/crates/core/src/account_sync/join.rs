@@ -41,6 +41,16 @@
 //! else by the time the choice is made, or the caller did not say what was
 //! shown, the account's copy waits as any other.
 //!
+//! The one-time hints are never a difference: what either side holds is
+//! joined with the other's, see [`hints`](super::hints).
+//!
+//! A machine whose settings are only what a new install wrote by itself has
+//! nothing of its own to keep, so it takes the account's without asking,
+//! with its own set aside as for [`Choice::Account`], unless what differs
+//! is kept outside the settings: a plugin, the style sheet or a harness
+//! manifest. The account's things of a kind that waits for approval wait
+//! there too.
+//!
 //! A field this machine syncs and the account's record does not hold is not
 //! a difference: with either choice it is written from this machine. A
 //! plugin on in the account's record and not installed here is offered,
@@ -197,7 +207,21 @@ impl Engine {
         let mut skipped = Vec::new();
         let listing = self.list(&parts, &mut skipped)?;
         let differences = self.differ(&listing)?;
-        if !differences.is_empty() {
+        if !differences.is_empty() && self.nothing_chosen(&differences) {
+            let clashes = |kind: &Kind, id: &str| {
+                let named = |clash: &Clash| clash.kind == kind.kind && clash.id == id;
+                differences.names.iter().any(named).then_some(Keep::Account)
+            };
+            let aside = self.aside(
+                &self.here()?,
+                &self.ids()?,
+                &parts,
+                Choice::Account,
+                &clashes,
+            );
+            let locked = self.folder().lock()?;
+            locked.set_aside(now / 1000, Value::Object(aside))?;
+        } else if !differences.is_empty() {
             let mut locked = self.folder().lock()?;
             locked.state.setup = Setup::Choosing;
             locked.save()?;
@@ -207,6 +231,24 @@ impl Engine {
         self.finish_setup(listing.feed, now)?;
         self.flush(now, true)?;
         Ok(Started::Ready)
+    }
+
+    /// Whether everything that differs is a setting as a new install wrote
+    /// it, which nobody here chose.
+    fn nothing_chosen(&self, differences: &Differences) -> bool {
+        let in_settings = |kind: &str| {
+            kinds::find(kind).is_some_and(|kind| {
+                !matches!(kind.shape, Shape::Plugins | Shape::Style | Shape::Harness)
+            })
+        };
+        let names = differences.names.iter().map(|clash| clash.kind);
+        differences
+            .kinds
+            .iter()
+            .copied()
+            .chain(names)
+            .all(in_settings)
+            && self.local.untouched()
     }
 
     /// Lays the listed records `take` names over this machine, as they
@@ -337,7 +379,7 @@ impl Engine {
             if kind.named() {
                 kept(kind, id) != Some(Keep::ThisMachine)
             } else {
-                choice == Choice::Account
+                kind.shape == Shape::Hints || choice == Choice::Account
             }
         };
         self.take_listing(&listing, &take, now)?;
@@ -345,7 +387,7 @@ impl Engine {
             if kind.named() {
                 kept(kind, id) == Some(Keep::ThisMachine)
             } else {
-                choice == Choice::ThisMachine
+                kind.shape != Shape::Hints && choice == Choice::ThisMachine
             }
         };
         {
@@ -388,7 +430,7 @@ impl Engine {
                 continue;
             };
             if !kind.named() {
-                if choice == Choice::Account {
+                if choice == Choice::Account && kind.shape != Shape::Hints {
                     if let Some(item) = items.get(MAIN) {
                         aside.insert(kind.kind.to_string(), Value::Object(item.clone()));
                     }
@@ -480,7 +522,7 @@ impl Engine {
             match part {
                 Part::Look => state.switches.look = on,
                 Part::AgentsAndPreferences => state.switches.agents_and_preferences = on,
-                Part::Moves => return Ok(pulled),
+                Part::Moves | Part::Hints => return Ok(pulled),
             }
             locked.save()?;
             if was == on || !on {
@@ -510,6 +552,10 @@ impl Engine {
         let values = kinds::values(&here.settings);
         let mut differences = Differences::default();
         for (kind, id) in &listing.order {
+            if kind.shape == Shape::Hints {
+                // Joined, whatever the two sides hold.
+                continue;
+            }
             let (_, body) = &listing.records[&(kind.kind, id.clone())];
             let Some(items) = items::items(kind, &here, &ids) else {
                 continue;

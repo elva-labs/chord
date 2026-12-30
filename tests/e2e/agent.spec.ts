@@ -2686,7 +2686,7 @@ test.describe("a new session from the palette", () => {
     expect(Math.abs(first.y + first.height / 2 - (input.y + input.height / 2))).toBeLessThanOrEqual(1);
     expect(input.x + input.width).toBeLessThanOrEqual(dialog.x + dialog.width);
     await expect(chosen(page)).toHaveAttribute("data-kind", "ready");
-    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Claude Code");
+    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Claude Code · in a terminal");
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("palette")).toHaveCount(0);
     await expect.poll(() => spawnCount(page)).toBe(1);
@@ -2849,7 +2849,7 @@ test.describe("a new session from the palette", () => {
     await page.keyboard.type("two");
     await page.keyboard.press("Enter");
     await expect(ready(page)).toBeVisible();
-    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Claude Code");
+    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Claude Code · in a terminal");
     await expect(chips(page)).toHaveText(["New session", "two"]);
     await askChange(page);
     await expect(field(page)).toHaveAttribute("placeholder", "How should it run");
@@ -2899,7 +2899,7 @@ test.describe("a new session from the palette", () => {
     // it.
     await open(page, { open: [ONE] });
     await askNew(page, "new session in");
-    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Claude Code");
+    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Claude Code · in a terminal");
     await expect(change(page)).toHaveCount(0);
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("palette")).toHaveCount(0);
@@ -2925,7 +2925,7 @@ test.describe("a new session from the palette", () => {
     await open(page, { open: [ONE], codex: "/usr/local/bin/codex", withWorkflow: true, agentsOff: true });
     await askNew(page, "new session in");
     // The project follows the workflow, so the defaults say so.
-    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Build and review");
+    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Build and review · in a terminal");
     await askChange(page);
     await expect(field(page)).toHaveAttribute("placeholder", "How should it run");
     await expect(page.getByTestId("palette-group")).toHaveText(["Workflows", "No workflow"]);
@@ -2960,7 +2960,7 @@ test.describe("a new session from the palette", () => {
   }) => {
     await open(page, { open: [ONE], codex: "/usr/local/bin/codex", withWorkflow: true, agentsOff: true });
     await page.locator("[data-testid='project-head'].on [data-testid='project-new-session']").click();
-    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Build and review");
+    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Build and review · in a terminal");
     await page.keyboard.press("Enter");
     await expect.poll(() => spawnCount(page)).toBe(1);
     expect((await spawns(page))[0]).toMatchObject({ agent: "claude-code", model: "fable" });
@@ -2994,7 +2994,7 @@ test.describe("a new session from the palette", () => {
   }) => {
     await open(page, { open: [ONE], codex: "/usr/local/bin/codex", withWorkflow: true });
     await page.locator("[data-testid='project-head'].on [data-testid='project-new-session']").click();
-    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Claude Code");
+    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Claude Code · in a terminal");
     await page.keyboard.press("Enter");
     await expect.poll(() => spawnCount(page)).toBe(1);
     expect((await spawns(page))[0].agent).toBe("claude-code");
@@ -3029,10 +3029,10 @@ test.describe("a new session from the palette", () => {
     await page.keyboard.press("Enter");
     await expect.poll(() => spawnCount(page)).toBe(1);
     await askNew(page, "new session in");
-    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Codex");
+    await expect(ready(page).getByTestId("palette-detail")).toHaveText("Codex · in a terminal");
     await askChange(page);
     await expect(chosen(page)).toContainText("Codex");
-    await expect(chosen(page)).toContainText("last used");
+    await expect(chosen(page)).toContainText("last picked");
   });
 
   test("Escape closes it from any step and the keyboard goes back", async ({ page }) => {

@@ -228,11 +228,17 @@ export const daemonSeen = (seen: Record<string, unknown>) => ({
 export const remoteCalls = (page: Page) =>
   page.evaluate(() => (window as unknown as { __remoteCalls?: string[] }).__remoteCalls ?? []);
 
-/** The row of a palette step that offers choices, by its label. */
-export const paletteChoice = (page: Page, label: string) =>
-  page
+/** The row of a palette step that offers choices, by its label. A harness
+    has a row for each way it runs: its name alone is the one in a terminal,
+    and its name with "in Chord" after it the other. */
+export const paletteChoice = (page: Page, label: string) => {
+  const name = label.replace(/ in Chord$/, "");
+  const inChord = page.locator("[data-testid='palette-detail']", { hasText: /^in Chord/ });
+  return page
     .locator("[data-testid='palette-row']")
-    .filter({ has: page.locator("[data-testid='palette-label']", { hasText: new RegExp(`^${label}$`) }) });
+    .filter({ has: page.locator("[data-testid='palette-label']", { hasText: new RegExp(`^${name}$`) }) })
+    .filter(name === label ? { hasNot: inChord } : { has: inChord });
+};
 
 /** Opens every folder of a tree of `paths` as if each had been opened by
     hand, kept for the project, and loads the page again on them. `first`
@@ -4174,7 +4180,7 @@ export async function installFakeCore(
             } else if (field === "integrated") {
               if (!Array.isArray(value) || value.some((agent) => !integrable.includes(agent)))
                 throw new Error(`only ${integrable.join(", ")} can run integrated, not ${JSON.stringify(value)}`);
-            } else if (["userStyles", "notifications", "chime", "askEveryStart", "notesOn", "agentsOn", "stepTools", "compact", "autoResume", "wordWrap"].includes(field)) {
+            } else if (["userStyles", "notifications", "chime", "askEveryStart", "notesOn", "agentsOn", "stepTools", "compact", "autoResume", "wordWrap", "hints"].includes(field)) {
               if (typeof value !== "boolean") throw new Error(`${field} is true or false`);
             } else if (field === "ownCompactAt" || field === "startedCompactAt") {
               if (value !== null && value !== "none" && (!Number.isInteger(value) || (value as number) < 100_000 || (value as number) > 1_000_000))
@@ -4210,11 +4216,15 @@ export async function installFakeCore(
                 Object.values(value).some((share) => typeof share !== "number" || share < 0 || share > 0.25)
               )
                 throw new Error("cards is a table of shares by palette or theme, each from 0 to 0.25");
+            } else if (field === "hintsShown") {
+              if (!Array.isArray(value) || value.some((id) => typeof id !== "string")) throw new Error("hintsShown is a list of hints");
             } else if (!["startEdit", "keys", "hooks", "accounts", "workflows", "agents", "teams", "themes"].includes(field)) {
               throw new Error(`there is no setting called ${field}`);
             }
           }
           const next: Record<string, unknown> = { ...before, ...change };
+          if (change.hintsShown)
+            next.hintsShown = [...new Set([...(((before as Record<string, unknown>).hintsShown ?? []) as string[]), ...(change.hintsShown as string[])])];
           const edit = change.startEdit as StartEdit | undefined;
           const list = (next.accounts as { list: Record<string, StoredAccount> }).list;
           if (edit) {

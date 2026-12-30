@@ -314,7 +314,7 @@ test("walks the settings, every section and its controls, and never leaves them"
     await page.keyboard.press("Enter");
     expect(await walk(page, "Tab", stops.length), tab).toEqual([...stops]);
   }
-  expect(await walk(page, "Tab", 3)).toEqual(["chime", "settings-tab-notifications", "settings-close"]);
+  expect(await walk(page, "Tab", 4)).toEqual(["chime", "hints", "settings-tab-notifications", "settings-close"]);
   // Enter on a button presses it.
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("settings")).toHaveCount(0);

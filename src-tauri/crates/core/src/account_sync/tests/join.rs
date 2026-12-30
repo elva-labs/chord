@@ -127,6 +127,66 @@ fn a_machine_whose_values_match_the_accounts_starts_without_asking() {
     );
 }
 
+/// Writes a machine's first settings file, as its window does on a new
+/// install.
+fn first_run(machine: &super::world::Machine) {
+    let held = serde_json::to_value(crate::settings::Settings::default()).unwrap();
+    machine.settings.hand_over(&held).unwrap();
+    assert!(!machine.settings().integrated.is_empty());
+}
+
+#[test]
+fn a_new_install_takes_the_accounts_settings_without_asking() {
+    let world = World::new();
+    let a = world.machine(2);
+    a.set(json!({"palette": "amber", "integrated": []}));
+    let a = a.started(T0);
+    let b = world.machine(3);
+    first_run(&b);
+    assert_eq!(b.engine.start(T0 + 10).unwrap(), Started::Ready);
+    assert_eq!(palette(&b), "amber");
+    assert!(b.settings().integrated.is_empty(), "the account's terminal");
+    assert_eq!(b.state().setup, Setup::Done);
+    let aside = b.engine.folder().aside();
+    assert_eq!(aside.len(), 1);
+    assert_eq!(aside[0]["values"]["look"]["palette"], "teal");
+    assert_eq!(value_of(&world.held("prefs"), "integrated"), json!([]));
+    a.engine.pull(T0 + 20).unwrap();
+    assert!(a.settings().integrated.is_empty());
+}
+
+#[test]
+fn a_new_install_where_a_setting_was_changed_is_asked() {
+    let world = World::new();
+    let a = world.machine(2);
+    a.set(json!({"integrated": []}));
+    let _a = a.started(T0);
+    let b = world.machine(3);
+    first_run(&b);
+    b.change_unstamped(json!({"wordWrap": true}));
+    assert_eq!(
+        b.engine.start(T0 + 10).unwrap(),
+        Started::Choose(kinds(&["prefs"]))
+    );
+    assert!(!b.settings().integrated.is_empty());
+}
+
+#[test]
+fn a_new_install_with_a_style_sheet_of_its_own_is_asked() {
+    let world = World::new();
+    let a = world.machine(2);
+    a.settings.set_styles("a { color: red }").unwrap();
+    let _a = a.started(T0);
+    let b = world.machine(3);
+    first_run(&b);
+    b.settings.set_styles("a { color: blue }").unwrap();
+    assert!(b.settings.untouched());
+    assert!(matches!(
+        b.engine.start(T0 + 10).unwrap(),
+        Started::Choose(_)
+    ));
+}
+
 #[test]
 fn a_switch_off_neither_sends_nor_applies_and_the_feed_moves_past() {
     let world = World::new();

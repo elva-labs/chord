@@ -189,7 +189,7 @@ test("the palette shows the team under the cursor beside the list", async ({ pag
   await page.goto("/");
   await page.getByTestId("start-agent").click();
   await page.locator("[data-testid='palette-row'][data-kind='as']").click();
-  await expect(page.getByTestId("palette-field")).toHaveAttribute("placeholder", "As which agent");
+  await expect(page.getByTestId("palette-field")).toHaveAttribute("placeholder", "As which agent or team");
 
   const side = page.getByTestId("palette-side");
   await expect(side).toBeVisible();

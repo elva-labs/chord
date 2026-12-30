@@ -2,7 +2,8 @@
   import { core } from "$lib/core";
   import { runnable } from "$lib/bang";
   import { arrived, saidBlocks, settled } from "$lib/markdown";
-  import { mount, tick, unmount, untrack } from "svelte";
+  import { getContext, mount, tick, unmount, untrack } from "svelte";
+  import { linkOpened } from "$lib/linkOpened";
   import Copy from "./Copy.svelte";
   import Run from "./Run.svelte";
 
@@ -34,6 +35,7 @@
   }
 
   let { text, streaming = false, flat = false, onrun, runs: only }: Props = $props();
+  const opened = getContext<((href: string) => void) | undefined>(linkOpened);
 
   // Drawn with its text from the first render, so the row it is in has its
   // full height when the thread measures it.
@@ -162,7 +164,9 @@
     const button = target?.closest("button");
     if (button !== null && button !== undefined && anchor.contains(button)) return;
     const href = anchor.getAttribute("href") ?? "";
-    if (/^https?:\/\//i.test(href)) core().openUrl(href).catch(() => {});
+    if (!/^https?:\/\//i.test(href)) return;
+    core().openUrl(href).catch(() => {});
+    opened?.(href);
   }
 </script>
 

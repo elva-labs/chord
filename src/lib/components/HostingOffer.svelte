@@ -4,6 +4,7 @@
   import { chordAccount, loadMachines } from "$lib/chordAccount.svelte";
   import { hosting, readHosting, setOpen } from "$lib/hosting.svelte";
   import { hostingOffer } from "$lib/hostingOffer";
+  import { ACTIVITY, inFront, interrupted } from "$lib/quietMoment";
   import { machineLists } from "$lib/machineLists.svelte";
   import { relay } from "$lib/relay.svelte";
   import AskCard from "./AskCard.svelte";
@@ -30,17 +31,7 @@
     if (!owner || !due || !agentVisible() || browser.covered) return;
     let timer: ReturnType<typeof setTimeout>;
     let claim: AbortController | undefined;
-    const events = ["keydown", "keyup", "input", "pointerdown", "pointerup", "pointercancel"];
-    // In-pane prompts and completion menus need not cover the native browser.
-    const blockers = [
-      'dialog[open]', '[role="dialog"]', '[role="alertdialog"]', '[aria-modal="true"]',
-      '[role="menu"]', '[aria-haspopup][aria-expanded="true"]', '.menu', '.picker [role="listbox"]',
-      '.wpop', '.ask-card:not([data-testid="hosting-offer"])',
-    ].join(",");
-    function blocked() {
-      return document.hidden || !document.hasFocus() ||
-        Array.from(document.querySelectorAll(blockers)).some(el => el.getClientRects().length && !el.closest("[inert]"));
-    }
+    const blocked = () => !inFront() || interrupted('.ask-card:not([data-testid="hosting-offer"])');
     function release() {
       clearTimeout(timer);
       claim?.abort();
@@ -79,7 +70,7 @@
       } else void display();
     }
     const observer = new MutationObserver(check);
-    for (const event of events) window.addEventListener(event, wait, true);
+    for (const event of ACTIVITY) window.addEventListener(event, wait, true);
     window.addEventListener("focus", check);
     window.addEventListener("blur", release);
     document.addEventListener("visibilitychange", check);
@@ -87,7 +78,7 @@
     return () => {
       observer.disconnect();
       release();
-      for (const event of events) window.removeEventListener(event, wait, true);
+      for (const event of ACTIVITY) window.removeEventListener(event, wait, true);
       window.removeEventListener("focus", check);
       window.removeEventListener("blur", release);
       document.removeEventListener("visibilitychange", check);

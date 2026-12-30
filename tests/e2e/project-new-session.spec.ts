@@ -76,7 +76,7 @@ const change = (page: Page) => page.locator("[data-testid='palette-row'][data-ki
 async function askingInOther(page: Page) {
   await expect(page.getByTestId("palette")).toHaveAttribute("data-mode", "new");
   await expect(ready(page)).toBeVisible();
-  await expect(ready(page).getByTestId("palette-detail")).toHaveText("Claude Code");
+  await expect(ready(page).getByTestId("palette-detail")).toHaveText("Claude Code · in a terminal");
   await expect(head(page, "demo")).toHaveClass(/\bon\b/);
   await expect(head(page, "other")).not.toHaveClass(/\bon\b/);
   await expect(section(page, "demo").locator(".session.on")).toHaveCount(1);
@@ -156,7 +156,7 @@ test("New session in an inactive project's menu opens the palette on it and the 
   await page.getByTestId("project-menu-new").click();
 
   await expect(page.getByTestId("palette")).toHaveAttribute("data-mode", "new");
-  await expect(ready(page).getByTestId("palette-detail")).toHaveText("Claude Code");
+  await expect(ready(page).getByTestId("palette-detail")).toHaveText("Claude Code · in a terminal");
   await expect(section(page, "demo").locator(".session.on")).toHaveCount(1);
   expect(await spawned(page)).toEqual(["on-screen"]);
 
