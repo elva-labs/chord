@@ -364,7 +364,7 @@ async function placed(page: Page, name: Locator) {
 
 const NAMED = `${LONG}\n\n\`src/cache/mod.rs:5\` holds the cache.\n\n${LONG}\n\n${LONG}`;
 
-for (const width of [1200, 1050, 1000, 760])
+for (const width of [1200, 1050, 970, 760])
   for (const pane of ["shown", "hidden"])
     test(`leads back to the name at its height at ${width} px with the pane ${pane}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 800 });
@@ -377,7 +377,7 @@ for (const width of [1200, 1050, 1000, 760])
       const before = await placed(page, name);
       await name.click();
       await expect(path(page)).toHaveText("src/cache/mod.rs");
-      if (width > 1000) {
+      if (width > 970) {
         await still(page, name);
         expect(Math.abs((await top(name)) - before)).toBeLessThan(2);
       } else await expect(name).toBeHidden();
