@@ -295,9 +295,11 @@ jobs:
   # in WebKit as an iPhone's page.
   # The page takes the desktop's style sheets and shared components, so a
   # change to those runs this too. It runs in the Playwright image, as the
-  # browser tests do, and a warming run skips it.
+  # browser tests do, and a warming run skips it. The browser tests take
+  # most of the time, so they run in two parts side by side, and the first
+  # part does the rest too.
   phone:
-    name: Phone
+    name: Phone (${{ matrix.part }} of 2)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     needs: gate
@@ -305,6 +307,10 @@ jobs:
     container:
       image: mcr.microsoft.com/playwright:v1.66.1-noble
       options: --init --ipc=host
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - uses: actions/checkout@v7
       - name: Image matches the locked Playwright version
@@ -320,16 +326,19 @@ jobs:
           node-version: ^26.14.0
           cache: npm
       - run: npm ci
-      - run: npm run phone:check
-      - run: npm run phone:test:unit
-      - run: npm run phone:build
-      - run: npm run phone:test:e2e
+      - if: matrix.part == 1
+        run: npm run phone:check
+      - if: matrix.part == 1
+        run: npm run phone:test:unit
+      - if: matrix.part == 1
+        run: npm run phone:build
+      - run: npm run phone:test:e2e -- --shard=${{ matrix.part }}/2
         env:
           CI: true
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: playwright-report-phone
+          name: playwright-report-phone-${{ matrix.part }}
           path: phone/playwright-report
           retention-days: 7
 

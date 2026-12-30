@@ -447,6 +447,9 @@ test("a lock keeps the places and the question of trust, and Back still puts the
   const lock = async () => {
     await tellGate(page, { state: "locked", ask: false });
     await expect(by(page, "locked")).toBeVisible();
+    // The history leaves what the lock took away on its own time, and a
+    // Back before it is done would count as part of that.
+    await expect.poll(() => page.evaluate(() => history.state?.covers ?? 0)).toBe(0);
     await tellGate(page, { state: "open", ask: false });
   };
   await by(page, "folder-place").click();

@@ -346,6 +346,10 @@ fn its_records_are_listed_and_replayed_through_acp() {
         update("user_message_chunk", "Say "),
         update("user_message_chunk", "hello"),
         update("agent_thought_chunk", "Easy."),
+        update("agent_message_chunk", "`! child`").replace("newer", "child"),
+        update("agent_message_chunk", "`! missing`").replace(r#""sessionId":"newer","#, ""),
+        update("agent_message_chunk", "`! resource`")
+            .replace(r#""type":"text""#, r#""type":"resource""#),
         update("agent_message_chunk", "Hello"),
         update("user_message_chunk", "Again"),
         update("agent_message_chunk", "Hello again"),
