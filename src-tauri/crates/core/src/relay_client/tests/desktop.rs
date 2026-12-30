@@ -66,6 +66,8 @@ struct FakeAccount {
     token_gate: AccountReadGate,
     clock: Mutex<Option<Instant>>,
     authority: Mutex<Duration>,
+    /// Turns of the serving loop, which reads this clock once each.
+    turns: std::sync::atomic::AtomicUsize,
     ticket: Mutex<Result<Option<String>, Unready>>,
     relay_gate: AccountReadGate,
     account_gate: Arc<AccountReadGate>,
@@ -114,6 +116,7 @@ impl HostAccount for FakeAccount {
     }
 
     fn relay_now(&self) -> Instant {
+        self.turns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.clock.lock().unwrap().unwrap_or_else(Instant::now)
     }
 
@@ -176,6 +179,7 @@ fn fake(
         token_gate: AccountReadGate::default(),
         clock: Mutex::new(None),
         authority: Mutex::default(),
+        turns: Default::default(),
         ticket: Mutex::new(Ok(None)),
         relay_gate: AccountReadGate::default(),
         account_gate: Arc::new(AccountReadGate::default()),
@@ -220,7 +224,6 @@ struct Desktops {
     #[cfg(unix)]
     window: Arc<crate::events::testing::Recorder>,
     served: Arc<Served>,
-    #[cfg(unix)]
     devices: DeviceList,
 }
 
@@ -233,6 +236,35 @@ impl Drop for Desktops {
 
 #[path = "direct.rs"]
 mod direct;
+fn save_removal(world: &Desktops, reading: &FakeAccount, local: &Machine, peer: Id) {
+    use chord_link::account_crypto::rotation::RemovedDevices;
+    use chord_link::account_store::{keychain::MemoryKeychain, AccountStore, Tokens};
+    let store = AccountStore::new(MemoryKeychain::default(), world._scratch.path());
+    store.enter(&account()).unwrap();
+    store
+        .update(&account(), |record| {
+            record.set_device(local.id, local.keys.clone());
+            record.set_tokens(Tokens::new(
+                Zeroizing::new("access".into()),
+                UNIX,
+                Zeroizing::new("refresh".into()),
+            ));
+            Ok(())
+        })
+        .unwrap();
+    store.watch_access(&reading.access.lock().unwrap().upgrade().unwrap());
+    store
+        .update(&account(), |record| {
+            let mut gone = RemovedDevices::default();
+            gone.insert(peer);
+            record.remember_removed(&gone);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[path = "direct_review.rs"]
+mod direct_review;
 
 #[path = "processes.rs"]
 mod processes;
@@ -325,7 +357,6 @@ fn desktops_beside(host: Option<&Machine>) -> Desktops {
         #[cfg(unix)]
         window,
         served,
-        #[cfg(unix)]
         devices,
     }
 }

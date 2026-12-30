@@ -179,6 +179,17 @@ pub enum Event<H: Hosts> {
     Sleeping(mpsc::Sender<()>),
 }
 
+impl<H: Hosts> Event<H> {
+    pub(super) fn link_change(&self) -> Option<Change> {
+        match self {
+            Self::Network | Self::Woke => Some(Change::Network),
+            Self::Check => Some(Change::Foreground),
+            Self::Sleeping(_) => Some(Change::Sleep),
+            _ => None,
+        }
+    }
+}
+
 fn line_event<H: Hosts>(session: Id, line: String) -> Event<H> {
     Event::Line(session, line)
 }
@@ -227,6 +238,8 @@ pub(super) fn start<H: Hosts>(
                 opening: HashMap::new(),
                 sessions: HashMap::new(),
                 direct: None,
+                #[cfg(any(test, feature = "test-support"))]
+                wake_pending: Default::default(),
                 quiet_interval: Duration::from_secs(15 * 60),
                 seen: SeenOpens::default(),
                 checks: Checks::new(records),
@@ -556,6 +569,8 @@ struct Running<H: Hosts> {
     opening: HashMap<Id, Pending>,
     sessions: HashMap<Id, Held>,
     direct: Option<Driver>,
+    #[cfg(any(test, feature = "test-support"))]
+    wake_pending: Arc<std::sync::atomic::AtomicBool>,
     quiet_interval: Duration,
     /// The session ids devices opened with while it does not host.
     seen: SeenOpens,
@@ -856,9 +871,7 @@ impl<H: Hosts> Running<H> {
                 let _ = self.events.send(Event::Poll);
                 marker = Some(now);
             }
-            let event = self
-                .receiver
-                .recv_timeout(deadline.saturating_duration_since(now));
+            let event = self.next_event(deadline.saturating_duration_since(now));
             let now = Instant::now();
             match event {
                 // Earlier connections on this broker can still carry session
@@ -953,10 +966,16 @@ impl<H: Hosts> Running<H> {
                         .as_ref()
                         .and_then(|me| self.authority.direct_access(self.account.clone(), me))
                     {
-                        lock(&self.shared).direct_epoch = Some(access.epoch.clone());
-                        let driver = Driver::testing(network, access, move || {
-                            let _ = events.send(Event::Direct);
-                        });
+                        lock(&self.shared).direct_epochs[usize::from(host)] =
+                            Some(access.epoch.clone());
+                        let driver = Driver::testing(
+                            network,
+                            access,
+                            self.wake_pending.clone(),
+                            move || {
+                                let _ = events.send(Event::Direct);
+                            },
+                        );
                         if host {
                             self.host.install_direct(driver);
                         } else {
@@ -965,11 +984,7 @@ impl<H: Hosts> Running<H> {
                     }
                 }
                 #[cfg(any(test, feature = "test-support"))]
-                Ok(Event::BackgroundForTest) => {
-                    if let Some(driver) = &mut self.direct {
-                        driver.change(Change::Background, now);
-                    }
-                }
+                Ok(Event::BackgroundForTest) => {}
                 Ok(Event::Flush) => flush_queued = false,
                 Ok(Event::HostGone(session)) => self.host_gone(session, now),
                 #[cfg(any(test, feature = "test-support"))]
@@ -979,7 +994,6 @@ impl<H: Hosts> Running<H> {
                 }
                 Ok(Event::Disconnect(device)) => self.host_disconnect(&device, now),
                 Ok(Event::Sleeping(done)) => {
-                    self.change_link(Change::Sleep);
                     self.host_sleeping(now);
                     // The announcement goes, as far as the pace lets it,
                     // before the machine may sleep.
@@ -1028,7 +1042,6 @@ impl<H: Hosts> Running<H> {
                     }
                 }
                 Ok(Event::Network) => {
-                    self.change_link(Change::Network);
                     self.lookup.retry_now();
                     self.journal.record(Recorded::NetworkRenewal);
                     // The sessions go on across a renewed connection. Where
@@ -1072,12 +1085,6 @@ impl<H: Hosts> Running<H> {
                     let _ = done.send(());
                 }
                 Ok(Event::Check) => {
-                    if let Some(driver) = &mut self.direct {
-                        driver.change(Change::Foreground, now);
-                    } else {
-                        let out = self.host.drive(Some(Change::Foreground));
-                        self.apply_host(out);
-                    }
                     let due = Check::new(now);
                     if let Some(up) = &mut self.up {
                         if up.check_due.is_none() {
@@ -1087,7 +1094,6 @@ impl<H: Hosts> Running<H> {
                     }
                 }
                 Ok(Event::Woke) => {
-                    self.change_link(Change::Network);
                     self.lookup.retry_now();
                     // A connection made now takes the client id over from
                     // one that may have died in the sleep, and the sessions
@@ -1180,12 +1186,29 @@ impl<H: Hosts> Running<H> {
         }
     }
 
-    fn change_link(&mut self, change: Change) {
-        if let Some(driver) = &mut self.direct {
-            driver.change(change, Instant::now());
+    // A generation raised by tell must be adopted even during reconnect.
+    fn next_event(&mut self, wait: Duration) -> Result<Event<H>, mpsc::RecvTimeoutError> {
+        let event = self.receiver.recv_timeout(wait)?;
+        #[cfg(any(test, feature = "test-support"))]
+        match &event {
+            Event::Direct => self
+                .wake_pending
+                .store(false, std::sync::atomic::Ordering::Release),
+            Event::BackgroundForTest => {
+                if let Some(driver) = &mut self.direct {
+                    driver.change(Change::Background, Instant::now());
+                }
+            }
+            _ => {}
         }
-        let out = self.host.drive(Some(change));
-        self.apply_host(out);
+        if let Some(change) = event.link_change() {
+            if let Some(driver) = &mut self.direct {
+                driver.change(change, Instant::now());
+            }
+            let out = self.host.drive(Some(change));
+            self.apply_host(out);
+        }
+        Ok(event)
     }
 
     fn drive(&mut self) {
@@ -1299,7 +1322,7 @@ impl<H: Hosts> Running<H> {
             }
         }
         if !blocked {
-            let waiting = self.client_waiting(now);
+            let waiting = self.client_waiting(now).map(|(_, size)| size);
             if let Some(paced) = self.pace.due(now, waiting, self.host.waiting(now)) {
                 deadline = deadline.min(paced);
             }
@@ -1331,7 +1354,7 @@ impl<H: Hosts> Running<H> {
                 continue;
             }
             let left = due.min(until) - now;
-            match self.receiver.recv_timeout(left) {
+            match self.next_event(left) {
                 Ok(Event::Stop { deadline, done }) => {
                     self.stop_deadline = Some(deadline);
                     self.quitting = Some(done);
@@ -2039,22 +2062,18 @@ impl<H: Hosts> Running<H> {
             .is_some_and(|up| broker_blocks(up.upload.is_some(), up.check_due))
     }
 
+    fn client_waiting(&self, now: Instant) -> Option<(Option<Id>, usize)> {
+        Driver::next_relay(
+            self.direct.as_ref(),
+            self.outbox.front().map(|(_, frame)| frame.len()),
+            self.sessions
+                .iter()
+                .filter_map(|(&id, held)| Some((id, held.session.waiting(now)?))),
+        )
+    }
+
     /// Publishes what the pace lets go at `now`, the client's frames and
     /// the hosting's in turn. Both queues wait for a live connection.
-    fn path_waiting(&self, now: Instant) -> Option<(Id, usize)> {
-        self.direct.as_ref()?;
-        self.sessions
-            .iter()
-            .find_map(|(&id, held)| Some((id, held.session.waiting(now)?)))
-    }
-
-    fn client_waiting(&self, now: Instant) -> Option<usize> {
-        self.outbox
-            .front()
-            .map(|(_, frame)| frame.len())
-            .or_else(|| self.path_waiting(now).map(|(_, size)| size))
-    }
-
     fn flush(&mut self, now: Instant) {
         if self.up.is_none() || self.waiting_for_broker() {
             return;
@@ -2062,22 +2081,28 @@ impl<H: Hosts> Running<H> {
         let mut uploaded = 0;
         loop {
             let client = self.client_waiting(now);
-            match self.pace.take(now, client, self.host.waiting(now)) {
+            match self
+                .pace
+                .take(now, client.map(|(_, size)| size), self.host.waiting(now))
+            {
                 Some(Side::Client) => {
-                    let (to, frame, shared) = if let Some((to, frame)) = self.outbox.pop_front() {
-                        (to, frame, true)
-                    } else {
-                        let (id, _) = self.path_waiting(now).expect("a paced session");
+                    let (queue, _) = client.expect("a paced frame");
+                    let (to, frame) = if let Some(id) = queue {
                         let held = self.sessions.get_mut(&id).unwrap();
                         let Ok(Some(frame)) =
                             self.sent.take_relay(held.session.paths().unwrap(), now)
                         else {
                             break;
                         };
-                        (held.peer, frame, false)
+                        (held.peer, frame)
+                    } else {
+                        self.outbox.pop_front().unwrap()
                     };
+                    if let Some(driver) = &mut self.direct {
+                        driver.last_relay = queue;
+                    }
                     let header = FrameHeader::parse(&frame).ok().map(|(header, _)| header);
-                    if shared {
+                    if queue.is_none() {
                         if let Some(header) = &header {
                             if let Some(held) = self.sessions.get_mut(&header.session) {
                                 held.session.published(header, &frame, now);

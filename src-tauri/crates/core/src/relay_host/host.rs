@@ -1118,18 +1118,20 @@ impl Host {
         if let Some(n) = self.notices.iter().find(|n| n.pending && now < n.cut.until) {
             return Some(n.cut.frame.len());
         }
-        self.ready_index(now)
-            .map(|i| self.outbox[i].1.len())
-            .or_else(|| self.path_waiting(now).map(|(_, size)| size))
+        self.next_relay(now, self.ready_index(now))
+            .map(|(_, size)| size)
     }
 
-    fn path_waiting(&self, now: Instant) -> Option<(Id, usize)> {
-        if self.direct.is_none() || self.offline_until.is_some() {
-            return None;
-        }
-        self.sessions
-            .iter()
-            .find_map(|(&id, held)| Some((id, held.session.waiting(now)?)))
+    fn next_relay(&self, now: Instant, index: Option<usize>) -> Option<(Option<Id>, usize)> {
+        Driver::next_relay(
+            self.direct
+                .as_ref()
+                .filter(|_| self.offline_until.is_none()),
+            index.map(|i| self.outbox[i].1.len()),
+            self.sessions
+                .iter()
+                .filter_map(|(&id, held)| Some((id, held.session.waiting(now)?))),
+        )
     }
 
     /// Takes the frame waiting to be published next, published at `now`,
@@ -1150,12 +1152,17 @@ impl Host {
             }
             return Some(notice);
         }
-        let Some(index) = self.ready_index(now) else {
-            let (id, _) = self.path_waiting(now)?;
+        let index = self.ready_index(now);
+        if let (Some(id), _) = self.next_relay(now, index)? {
             let held = self.sessions.get_mut(&id)?;
             let frame = self.sent.take_relay(held.session.paths()?, now).ok()??;
+            self.direct.as_mut()?.last_relay = Some(id);
             return Some((Some(held.peer), frame));
-        };
+        }
+        let index = index?;
+        if let Some(driver) = &mut self.direct {
+            driver.last_relay = None;
+        }
         let (_, frame) = &self.outbox[index];
         if let Ok((header, _)) = FrameHeader::parse(frame) {
             if let Some(held) = self.sessions.get_mut(&header.session) {
