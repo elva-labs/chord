@@ -331,6 +331,7 @@ impl Host {
         out
     }
 
+    #[cfg(unix)]
     pub(super) fn local_access(
         &mut self,
         authority: &chord_link::relay_client::Authority,
