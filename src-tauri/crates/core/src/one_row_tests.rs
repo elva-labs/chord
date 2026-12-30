@@ -971,6 +971,29 @@ fn a_window_change_of_unknown_age_cannot_widen_a_run_choice() {
 }
 
 #[test]
+fn a_terminal_can_leave_a_later_mode_than_the_core_run() {
+    let (core, home, project) = core_with("terminal-later", &["a"], json!({}));
+    fs::write(home.join(".one/a"), "1").unwrap();
+    core.session_store_update(
+        &Change::RunMode {
+            id: "a".into(),
+            harness: "one".into(),
+            mode: Some("free".into()),
+        },
+        None,
+    )
+    .unwrap();
+    let params = json!({"agent":"one", "project":project, "session":"a", "mode":"free", "cols":80, "rows":24});
+    let output = |_: &str| -> crate::events::Output { Box::new(|_: &[u8]| true) };
+    let spawned = crate::protocol::dispatch(&core, "pty_spawn", params, output).unwrap();
+    core.sessions
+        .wait_until_gone(spawned["ptyId"].as_str().unwrap());
+    fs::write(project.join("a.mode"), "plan").unwrap();
+    resumed(&core).unwrap();
+    assert_eq!(fs::read_to_string(project.join("mode")).unwrap(), "plan");
+}
+
+#[test]
 fn a_later_ceiling_of_unknown_age_still_limits_the_run() {
     let (core, home, project) = core_with("later-ceiling", &["a"], json!({}));
     fs::write(home.join(".one/a"), "1").unwrap();
