@@ -455,9 +455,8 @@ seconds, the row stays at rest and starts by itself once it is known.
 the conversation the row shows, just this once. It keeps the narrowest
 limits of that conversation and the others that could be the latest.
 Where another row already has the session's conversation, the row stays
-at rest and says that instead,
-so a session never runs twice. A row whose links say it is on the latest
-conversation starts without this check.
+at rest and says that instead, so a session never runs twice. A row whose
+links say it is on the latest conversation starts without this check.
 
 What limits a session goes with it to the conversation it has now, and is
 never less than what either of the two was held by. It reads only where the
@@ -481,14 +480,24 @@ does not know of it. A terminal does not use or clear a policy Chord
 keeps for a conversation. Codex does not report its terminal's last mode to
 Chord. After a normal shutdown, its configuration decides the next start.
 
+The computer running the session keeps the mode or selected policy for
+each conversation, even without a window. A choice made on the phone
+then carries over to the next start, including one in a reopened window.
+When a run confirms a choice, the computer remembers which desktop
+record it replaces. Where Chord cannot tell which choice came last, the
+narrower one applies. For older conversations with no choice saved by
+the core, Chord uses the mode the harness recorded before falling back
+to the window's saved mode.
+
 A session resumed from a phone or another computer is checked the same way,
 and starts on the conversation it has now, with the same limits. A machine
 with no window starts a session reading only where nothing says whether it
 does. That is a precaution of that start alone: it is not kept, and later
 starts do not go by it unless reading only is turned on during the run. A
 machine with no window lists the session with a reason while a conversation
-that may be the latest cannot be read. Chord refuses to start the session
-or move it to another machine until it can tell which conversation to resume.
+that may be the latest cannot be read. Chord waits until it can tell which
+conversation to resume before starting the session from another device or
+moving it to another machine.
 
 A session on this machine that was running when the app quit or stopped
 unexpectedly starts again by itself as the app starts, as Resume would,
@@ -2919,10 +2928,9 @@ the one named at the start. The window looks for a row on the run's
 conversation first. As it follows the links back, it skips rows opened
 by hand unless the run belongs to one. A run of the session's own gets
 a row of its own when only an earlier conversation is open by hand.
-What another machine tells of its
-sessions finds its row the same way. Word that gives only the session's
-token, such as a read mark, goes to the row that runs, else to the session's
-own.
+The window follows the same rule for rows reported by another machine.
+A read mark or other message with only the session's token goes to the
+row that runs, else to the session's own.
 
 Back replacements fold under the conversation that replaced them. Clean saved rows fold too; a run,
 cut turn, live handle or pty, draft, question, unread mark or later activity
