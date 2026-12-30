@@ -19,6 +19,10 @@
  * never heard, as when the app quit under it, which hangs up on it: it is
  * let go then.
  *
+ * A session whose row moved to a conversation the window knows no mode of
+ * goes no further there than the mode the row ran in: that mode is kept for
+ * the conversation, marked as such, until a run of it says its own.
+ *
  * Each conversation's record is its own and is never taken for another's.
  * The newest few hundred are kept.
  */
@@ -30,10 +34,13 @@ const KEY = "chord.modes";
 const MOST = 500;
 /** How a record a terminal run holds is marked where it is stored. */
 const HELD = "terminal";
+/** How a record is marked that only says how far the conversation goes. */
+const MOST_IT_GOES = "most";
 
 interface Kept {
   mode: string;
   held: boolean;
+  most?: boolean;
 }
 
 let kept: Map<string, Kept> | null = null;
@@ -51,7 +58,7 @@ function read(): Map<string, Kept> {
         // Held by a terminal run when the window last went: that run's
         // agent wrote down its own mode as it was hung up on.
         if (entry[2] === HELD) lapsed = true;
-        else kept.set(entry[0], { mode: entry[1], held: false });
+        else kept.set(entry[0], { mode: entry[1], held: false, ...(entry[2] === MOST_IT_GOES ? { most: true } : {}) });
       }
   } catch {
     // No mode is kept, then: each conversation starts as its agent's
@@ -70,7 +77,7 @@ function store(modes: Map<string, Kept>) {
   try {
     windowStorage.setItem(
       KEY,
-      JSON.stringify([...modes].map(([id, { mode, held }]) => (held ? [id, mode, HELD] : [id, mode]))),
+      JSON.stringify([...modes].map(([id, { mode, held, most }]) => (held ? [id, mode, HELD] : most ? [id, mode, MOST_IT_GOES] : [id, mode]))),
     );
   } catch {
     // Non-fatal: the modes do not outlast the window.
@@ -79,7 +86,15 @@ function store(modes: Map<string, Kept>) {
 
 /** The mode the conversation last ran in where the window knows it. */
 export function modeOf(id: string): string | null {
-  return read().get(id)?.mode ?? null;
+  const known = read().get(id);
+  return known === undefined || known.most ? null : known.mode;
+}
+
+/** The mode the conversation goes no further than, where the one it ran in
+    is not known. */
+export function mostOf(id: string): string | null {
+  const known = read().get(id);
+  return known?.most ? known.mode : null;
 }
 
 /** The conversations a mode is kept for. */
@@ -96,10 +111,20 @@ export function keepMode(id: string, mode: string | null, offered: boolean) {
     return;
   }
   const was = modes.get(id);
-  if (was?.mode === mode && !was.held) return;
+  if (was?.mode === mode && !was.held && !was.most) return;
+  put(modes, id, { mode, held: false });
+}
+
+/** The session goes no further than `mode` on the conversation, whose own
+    mode is not known. */
+export function keepMost(id: string, mode: string) {
+  if (mostOf(id) !== mode) put(read(), id, { mode, held: false, most: true });
+}
+
+function put(modes: Map<string, Kept>, id: string, record: Kept) {
   // The newest last, so the oldest go first.
   modes.delete(id);
-  modes.set(id, { mode, held: false });
+  modes.set(id, record);
   while (modes.size > MOST) modes.delete(modes.keys().next().value!);
   write(modes);
 }

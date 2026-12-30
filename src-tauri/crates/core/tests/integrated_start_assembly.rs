@@ -159,6 +159,7 @@ impl Bench {
                 harness_agent.as_deref(),
                 Default::default(),
                 None,
+                Default::default(),
             )
         };
         let started = match launch() {

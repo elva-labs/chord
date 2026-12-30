@@ -66,10 +66,10 @@ function adoptSession(
     const was = handleOf(holding.key);
     if (was === handle) return null;
     // A run that went on to another conversation since the row's brings the
-    // row on to it.
+    // row on to it, by the one its start names until it says its own.
     const attachment = {
       following: true,
-      ...(conversation !== null && holding.id !== null && holding.id !== conversation ? { conversation, of: { agent: about.agent, account: about.account ?? null } } : {}),
+      ...(id !== null && holding.id !== null && holding.id !== id ? { conversation: id, of: { agent: about.agent, account: about.account ?? null } } : {}),
     };
     if (was === null && holding.status !== "running") {
       void reattach(holding.key, handle, true, attachment);

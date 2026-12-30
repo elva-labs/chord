@@ -213,6 +213,14 @@ describe("another computer's starts", () => {
       expect(calls).toEqual(["reattach hand chord://box#int-4"]);
     });
 
+    it("bring the row on to the conversation the start names before the agent does", () => {
+      const row = (key: string): Row => ({ key, id: "conv-0", token: "tok-1", project: PROJECT, status: "dormant", unread: false, ptyId: null });
+      rows.push(row("own"));
+      adopt(started({ sessionId: null }, { id: "conv-1", account: "Work" }));
+      expect(calls).toEqual(["reattach own chord://box#int-4 on conv-1"]);
+      expect(of).toEqual([{ agent: "claude-code", account: "Work" }]);
+    });
+
     it("go to the session's own row where none is named, or no row has it", () => {
       two();
       adopt(started({ sessionId: null }));

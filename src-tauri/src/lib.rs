@@ -456,6 +456,7 @@ async fn integrated_start(
     token: Option<String>,
     model: Option<String>,
     mode: Option<String>,
+    most_mode: Option<String>,
     effort: Option<String>,
     config_dir: Option<String>,
     profile: Option<String>,
@@ -536,7 +537,8 @@ async fn integrated_start(
             harness_agent.as_deref(),
             agent_settings.clone(),
             policy,
-        )?),
+chord_core::api::StartHold { most: most_mode.clone(), precaution: false },
+)?),
         Route::Remote { host, rest } => {
             let connection = remotes.connection(&host)?;
             if policy.is_some() {
@@ -547,7 +549,7 @@ async fn integrated_start(
             }
             let started = connection.call(
                 "integrated_start",
-                json!({ "briefing": briefing, "policy": policy, "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "continues": continues, "name": name, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account, "fork": fork.as_ref().map(|fork| json!({ "run": fork.run, "message": fork.message })), "forked": forked, "harnessAgent": harness_agent, "agentSettings": agent_settings, "about": remote::about_outward(about, &rest) }),
+                json!({ "briefing": briefing, "policy": policy, "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "mostMode": most_mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "continues": continues, "name": name, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account, "fork": fork.as_ref().map(|fork| json!({ "run": fork.run, "message": fork.message })), "forked": forked, "harnessAgent": harness_agent, "agentSettings": agent_settings, "about": remote::about_outward(about, &rest) }),
             )?;
             let id = started["id"].as_str().ok_or("no session id")?;
             let id = with_host_id(&host, id);

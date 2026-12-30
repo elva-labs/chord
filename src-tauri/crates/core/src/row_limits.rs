@@ -9,6 +9,30 @@ use crate::session_store::SessionData;
 /// Where a mode that asks before anything changes stands.
 const ASKS: u8 = 1;
 
+/// The mode a conversation is kept to go no further than, where the one it
+/// ran in is not known.
+pub(crate) fn most(data: &SessionData, id: &str) -> Option<String> {
+    let most = &data.extra.get("desktop")?["limits"][id]["most"];
+    most.as_str().map(str::to_owned)
+}
+
+/// `mode` where it goes no further than `most`, else `most`, or the widest
+/// the harness starts in that goes no further.
+pub(crate) fn within(harness: &Description, mode: Option<String>, most: &str) -> Option<String> {
+    let at = standing(harness, most).filter(|_| harness.conversation_policies.is_none());
+    let Some(at) = at else {
+        return mode;
+    };
+    let own = mode.as_deref().and_then(|mode| standing(harness, mode));
+    if own.is_some_and(|own| own <= at) {
+        return mode;
+    }
+    if harness.starts_in(most) {
+        return Some(most.to_owned());
+    }
+    fitted(harness, at).map(|(mode, _)| mode).or(mode)
+}
+
 /// What a conversation is kept with, by the window's record of it and by
 /// what the core keeps of its own runs.
 fn kept<'a>(data: &'a SessionData, id: &str) -> (Option<bool>, Option<&'a str>) {
@@ -71,6 +95,8 @@ pub(crate) struct From<'a> {
 pub(crate) struct Limits {
     pub reads_only: Option<bool>,
     pub mode: Option<String>,
+    /// The mode it goes no further than where `mode` says none.
+    pub most: Option<String>,
     pub policy: Option<Selection>,
 }
 
@@ -97,7 +123,8 @@ pub(crate) fn moved(
             .into_iter()
             .any(|id| id != from.id && !passed.contains(id) && kept(data, id).0 == Some(true));
     }
-    let mode = from.mode.or(was_in);
+    let (was_most, own_most) = (most(data, from.id), most(data, to));
+    let mode = from.mode.or(was_in).or(was_most.as_deref());
     let at = mode.and_then(|mode| standing(from.harness?, mode));
     let own_at = own_mode.and_then(|mode| standing(onto?, mode));
     let mut next = own_mode.map(str::to_owned);
@@ -113,10 +140,24 @@ pub(crate) fn moved(
     }
     // A harness Chord judges for starts under a policy and in no mode.
     let judged = onto.is_some_and(|onto| onto.conversation_policies.is_some());
+    // What the conversation ran in is only known to its harness, which is
+    // held to what the row ran in.
+    let most = onto.filter(|_| next.is_none() && !judged).and_then(|onto| {
+        let row = at.and_then(|at| {
+            let same = from.harness.is_some_and(|it| it.id == onto.id);
+            let same = mode.filter(|_| same).map(str::to_owned);
+            same.or_else(|| fitted(onto, at).map(|(mode, _)| mode))
+        });
+        match (row, own_most) {
+            (row, Some(own)) => within(onto, row, &own),
+            (row, None) => row,
+        }
+    });
     let selected = next.as_deref().filter(|_| judged).and_then(policy);
     Limits {
         reads_only: if limited { Some(true) } else { from.reads_only },
         mode: next.filter(|_| !judged),
+        most,
         policy: selected.map(|selected| Selection {
             selected: Some(selected),
             parent_standing: None,

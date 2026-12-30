@@ -133,7 +133,7 @@ import {
   goesOnAt,
   toldFor,
 } from "$lib/sessions.svelte";
-import { keepMode, modeOf, resetModes } from "$lib/sessionModes";
+import { keepMode, keepMost, modeOf, resetModes } from "$lib/sessionModes";
 import { resetModels, ranOn } from "$lib/sessionModels";
 import { adoptLastChosen, anyChosen, chosenFor, lastChosen, resetLastChosen } from "$lib/lastChosen.svelte";
 import { choose } from "$lib/settingChoices";
@@ -567,6 +567,44 @@ describe("a row at rest whose conversation went cold and large", () => {
     expect(session).toMatchObject({ id: next.sessionId, account: "Work" });
     expect(readsOnlyNext(session)).toBe(row || run);
     expect(readsOnlyByHand("another", next.sessionId!)).toBe(row || run);
+  });
+
+  it("keeps nothing of a run that reads only as a precaution, until it is turned to it", async () => {
+    // The fake gives each test the same ids, by which both are kept.
+    for (const kept of ["chord.readsOnly", "chord.sessionAgents"]) localStorage.removeItem(kept);
+    resetReadsOnly();
+    resetSessionAgents();
+    onTestFinished(resetReadsOnly);
+    onTestFinished(resetSessionAgents);
+    const { key, session, handle } = await large();
+    fake.end(handle, true);
+    await settled();
+    const next = fake.start({ project: PROJECT, agent: session.agent, token: session.token, readsOnly: true });
+    fake.precautions.add(next.id);
+    startAs(key, { key: "Developer", title: "Developer", readsOnly: false }, null);
+    expect(await followHeldRun(session, next.id, next.sessionId!, true, { agent: session.agent, account: null })).toBe("up");
+    expect(conversationOf(key).readsOnly).toBe(true);
+    expect(readsOnlyByHand(key, next.sessionId!)).toBeNull();
+    // What its start says of itself right after it is ready is no choice.
+    fake.emit(next.id, fake.snapshot(next.id).ready!);
+    await settled();
+    expect(conversationOf(key).readsOnly).toBe(true);
+    expect(readsOnlyNext(session)).toBe(false);
+    await turnReadsOnly(key, true);
+    expect(readsOnlyNext(session)).toBe(true);
+    expect(readsOnlyByHand("another", next.sessionId!)).toBe(true);
+  });
+
+  it("a start on a conversation whose mode is not known names how far it goes", async () => {
+    onTestFinished(resetModes);
+    storedOnly(() => WARM).kept.add("moved-to");
+    keepMost("moved-to", "acceptEdits");
+    const { key } = reopened(PROJECT, "moved-to", "claude-code", null, null, null, "integrated");
+    wake(key);
+    await launch(key);
+    const start = fake.calls.filter((call) => call.method === "start").at(-1) as { options: { mode?: string; mostMode?: string } };
+    expect(start.options.mode).toBeUndefined();
+    expect(start.options.mostMode).toBe("acceptEdits");
   });
 
   it("a reload takes the core's receipt over the window copy left before a phone send", async () => {

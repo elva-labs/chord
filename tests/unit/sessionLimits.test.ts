@@ -5,7 +5,7 @@ import { modeGoesOn } from "$lib/modeFit";
 import { readsOnlyByHand, resetReadsOnly, tellReadsOnly, turnedByHand } from "$lib/readsOnly.svelte";
 import { agentOfRow, pickAgent, resetSessionAgents } from "$lib/sessionAgents.svelte";
 import { limitRecords, limitsGoOn, takeStoredReadsOnly } from "$lib/sessionLimits";
-import { keepMode, modeOf, resetModes } from "$lib/sessionModes";
+import { keepMode, modeOf, mostOf, resetModes } from "$lib/sessionModes";
 import { emptySessionStore } from "$lib/sessionStore";
 import { movedForward, reopened, reset as resetSessions, sessions } from "$lib/sessions.svelte";
 import { describeMadeUp } from "../madeUpHarness";
@@ -126,10 +126,27 @@ describe("the mode as a row moves on", () => {
       ["auto", "auto", "auto"],
       ["plan", null, "plan"],
       ["default", null, "default"],
-      ["auto", null, null],
       [null, "auto", "auto"],
     ] as const)
       expect(modeGoesOn(claude, from, claude, to), `${from} to ${to}`).toEqual({ mode: then, readsOnly: false });
+  });
+
+  it("is how far the agent may go where that of the other is not known", () => {
+    expect(modeGoesOn(claude, "auto", claude, null)).toEqual({ mode: null, readsOnly: false, most: "auto" });
+    expect(modeGoesOn(claude, "acceptEdits", "codex", null)).toEqual({ mode: null, readsOnly: false, most: "read-only" });
+    keepMode("a", "acceptEdits", true);
+    moveOn("a", "b");
+    expect([modeOf("b"), mostOf("b")]).toEqual([null, "acceptEdits"]);
+    // It goes on with the row, after a restart too, and never widens.
+    resetModes();
+    moveOn("b", "c");
+    keepMode("d", "auto", true);
+    moveOn("d", "c");
+    expect(mostOf("c")).toBe("acceptEdits");
+    expect(limitRecords()).toMatchObject({ b: { most: "acceptEdits" } });
+    // A run says its own.
+    keepMode("c", "acceptEdits", true);
+    expect([modeOf("c"), mostOf("c")]).toEqual(["acceptEdits", null]);
   });
 
   it("is fitted to another harness, and reads only where that has none as narrow", () => {
@@ -177,6 +194,19 @@ it("the core is told what limits each conversation", () => {
   keepMode("b", "auto", true);
   keepMode("c", "plan", true);
   expect(limitRecords()).toEqual({ a: { readsOnly: true }, b: { readsOnly: false, mode: "auto" }, c: { mode: "plan" } });
+});
+
+it("a precaution of a run the row takes up counts for nothing, and what is known does", () => {
+  const move = (from: string, to: string) =>
+    limitsGoOn({ key: null, project: A, from: { id: from, agent: claude }, to: { id: to, agent: claude }, running: null });
+  move("a", "b");
+  expect(readsOnlyByHand("r", "b")).toBeNull();
+  turned("c", true);
+  move("c", "d");
+  expect(readsOnlyByHand("r", "d")).toBe(true);
+  takeStoredReadsOnly(null, { f: true });
+  move("e", "f");
+  expect(readsOnlyByHand("r", "f")).toBe(true);
 });
 
 it("limitsGoOn keeps what a run the row takes up reads", () => {

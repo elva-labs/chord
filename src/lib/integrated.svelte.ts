@@ -62,7 +62,7 @@ import { userRequest } from "$lib/userRequest";
 import { leftOut, leftOutOf, senderFor, senderOf, sentAt, sentBy, sentFrom, starterOf, typedAs, typedOf, WORKBENCH } from "$lib/senders.svelte";
 import { pluginMarkFor } from "$lib/pluginStarts.svelte";
 import { choseDefault, keepRunSettings, ranOn } from "$lib/sessionModels";
-import { keepMode, modeOf } from "$lib/sessionModes";
+import { keepMode, modeOf, mostOf } from "$lib/sessionModes";
 import { asksUserInSandbox, modeName as nameOfMode, nextNarrower, policyKept } from "$lib/modeFit";
 import { limitsGoOn } from "$lib/sessionLimits";
 import { chosenFor, heardOffers, modelToStart } from "$lib/lastChosen.svelte";
@@ -811,7 +811,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
     const open = new Set(link.conversation.open.map((each) => draftKey(each.request, each.asked.mark)));
     for (const key of [...link.questionDrafts.keys()]) if (!open.has(key)) link.questionDrafts.delete(key);
   }
-  if (body.type === "readsOnly") agentReadsOnly(key, byKey(key)?.id ?? null, body.on);
+  if (body.type === "readsOnly" && !link.conversation.precaution) agentReadsOnly(key, byKey(key)?.id ?? null, body.on);
   if (granting !== null) link.granted = [...link.granted, granting];
   if (back !== undefined) restore(key, back);
   if (backRun !== undefined) restoreCommand(key, backRun);
@@ -1309,6 +1309,8 @@ async function begin(key: string, link: Link, starting: Session, told: Told, sto
   link.announced = null;
   link.answered = false;
   link.refused = false;
+  link.conversation.precaution = false;
+  const most = policies || mode !== undefined || starting.resumedFrom === null ? null : mostOf(starting.resumedFrom);
   const started = await launchWithTrust(key, {
     agent: starting.agent,
     project: starting.project,
@@ -1321,6 +1323,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told, sto
     token: starting.token,
     model: starting.model ?? undefined,
     ...(policies ? { policy: { selected: previous?.selected ?? policyKept(starting.agent, starting.resumedFrom === null ? null : modeOf(starting.resumedFrom)), parentStanding: previous?.parentStanding ?? null } } : { mode }),
+    ...(most === null ? {} : { mostMode: most }),
     effort,
     configDir: sessionDir(starting),
     account: dirsFor(starting.account),
@@ -2418,11 +2421,13 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
         const id = snapshot.ready?.sessionId ?? conversation;
         coreBriefing(key, snapshot.briefing, id === session.id ? id : undefined);
       }
+      thread.precaution = snapshot.precaution ?? false;
       if (moved) {
         const { id, agent } = session;
         Object.assign(session, attachment.of);
         // A team's run holds its lead for as long as it goes on.
-        const running = session.team === null && (snapshot.settings.readsOnly ?? false);
+        // A precaution of its start says nothing of the conversation.
+        const running = session.team !== null ? false : thread.precaution ? null : (snapshot.settings.readsOnly ?? false);
         if (id !== null) limitsGoOn({ key, project: session.project, from: { id, agent }, to: { id: conversation, agent: session.agent }, running });
         identify(session, conversation);
       }

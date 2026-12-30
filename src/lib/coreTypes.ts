@@ -660,6 +660,9 @@ export interface IntegratedStartOptions {
   model?: string;
   /** The mode to start in, one of those `ready` lists. */
   mode?: string;
+  /** Where `mode` names none, the mode it goes no further than whatever
+      its agent recorded, and starts in where that recorded none. */
+  mostMode?: string;
   /** The effort to start at, one of those `ready` lists. */
   effort?: string;
   /** The account's configuration directory, as for `spawn`. */
@@ -1560,6 +1563,9 @@ export interface IntegratedSnapshot {
   /** Where the session was started to compact, as on its start. */
   compactAt?: number | null;
   compactsAsSet?: boolean;
+  /** It reads only because nothing said whether it does as it started, not
+      because that was chosen. */
+  precaution?: boolean;
   /** The `seq` of the last event that went out before it, 0 where none
       did; absent from a core that does not say. */
   seq?: number;
@@ -4327,7 +4333,7 @@ export interface SessionStoreData {
   /** Conversations identified by the serving core's usage logs. */
   usageStarters?: string[];
   usageOwners?: Record<string, string>;
-  desktop?: { rows: unknown; waiting: unknown; models?: unknown; limits?: Record<string, { readsOnly?: boolean; mode?: string }>; starters?: Record<string, string>; links?: Record<string, boolean>; detached?: Record<string, string>; remoteDetached?: Record<string, Record<string, string>> };
+  desktop?: { rows: unknown; waiting: unknown; models?: unknown; limits?: Record<string, { readsOnly?: boolean; mode?: string; most?: string }>; starters?: Record<string, string>; links?: Record<string, boolean>; detached?: Record<string, string>; remoteDetached?: Record<string, Record<string, string>> };
   continuations?: Record<string, SessionContinuation>;
   sessionLogins?: Record<string, SessionLogin>;
   version?: number;

@@ -122,6 +122,48 @@ impl Records for Files {
     }
 }
 
+/// Keeps the mode each start is given in the project's `mode`, and has a
+/// conversation's own on record in the project's file named after it.
+struct InMode;
+
+impl crate::integrated::Protocol for InMode {
+    fn name(&self) -> &'static str {
+        "in-mode"
+    }
+    fn command(
+        &self,
+        launch: &crate::integrated::Launch,
+    ) -> Result<crate::integrated::Prepared, String> {
+        fs::write(launch.project.join("mode"), launch.mode.unwrap_or("")).unwrap();
+        Launching.command(launch)
+    }
+    fn driver(&self, launch: &crate::integrated::Launch) -> Box<dyn crate::integrated::Driver> {
+        Launching.driver(launch)
+    }
+    fn resumed_mode(
+        &self,
+        _: &Path,
+        _: Option<&Path>,
+        _: &HashMap<String, String>,
+        folder: &Path,
+        session: &str,
+    ) -> Option<String> {
+        fs::read_to_string(folder.join(format!("{session}.mode"))).ok()
+    }
+    fn trusted(&self, _: &Path, _: Option<&Path>, _: &HashMap<String, String>, _: &Path) -> bool {
+        true
+    }
+    fn trust(
+        &self,
+        _: &Path,
+        _: Option<&Path>,
+        _: &HashMap<String, String>,
+        _: &Path,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 impl adapter::Harness for Files {
     fn describe(&self) -> &Description {
         self.0
@@ -136,7 +178,7 @@ impl adapter::Harness for Files {
         unreachable!()
     }
     fn integrated(&self) -> Option<&dyn crate::integrated::Protocol> {
-        Some(&Launching)
+        Some(&InMode)
     }
     fn records(&self) -> Option<&dyn Records> {
         Some(self)
@@ -383,12 +425,14 @@ fn of_two_rows_of_a_session_other_devices_are_told_the_one_that_went_on() {
 }
 
 /// Has a row on `a` started from another device, where the session went on
-/// to `b` of `harness`, and answers whether it reads only, and its mode.
+/// to `b` of `harness`, which recorded the mode `ended`, and answers whether
+/// it reads only, and the mode it starts in.
 fn started_on(
     name: &str,
     harness: &str,
     row: Value,
     more: Value,
+    ended: Option<&str>,
 ) -> (Option<String>, bool, Option<String>) {
     let mut all = json!({"continuations": {"b": {"from": "a", "took": "a"}}});
     for (key, value) in more.as_object().unwrap() {
@@ -397,6 +441,9 @@ fn started_on(
     let (core, home, project) = core_with(name, &["a", "b"], all);
     fs::write(home.join(".one/a"), "1").unwrap();
     fs::write(home.join(format!(".{harness}/b")), "2").unwrap();
+    if let Some(ended) = ended {
+        fs::write(project.join("b.mode"), ended).unwrap();
+    }
     let mut held = serde_json::to_value(held(&project, "a")).unwrap();
     for (key, value) in row.as_object().unwrap() {
         held[key] = value.clone();
@@ -409,7 +456,9 @@ fn started_on(
     (
         on.as_str().map(str::to_owned),
         run.reads_only.unwrap(),
-        run.mode,
+        fs::read_to_string(project.join("mode"))
+            .ok()
+            .filter(|mode| !mode.is_empty()),
     )
 }
 
@@ -450,7 +499,7 @@ fn a_session_starts_reading_only_where_its_row_or_the_conversation_it_went_on_to
         ("limit-none", json!(false), json!({}), false),
         ("limit-unsaid", json!(null), json!({}), false),
     ] {
-        let (session, reading, _) = started_on(name, "one", json!({"readsOnly": row}), more);
+        let (session, reading, _) = started_on(name, "one", json!({"readsOnly": row}), more, None);
         assert_eq!(session.as_deref(), Some("b"), "{name}");
         assert_eq!(reading, reads, "{name}");
     }
@@ -497,7 +546,7 @@ fn a_session_starts_in_the_narrower_mode_of_its_row_and_the_conversation_it_went
             false,
         ),
         ("mode-asks", "one", "asks", None, Some("asks"), false),
-        ("mode-unknown", "one", "free", None, None, false),
+        ("mode-unknown", "one", "free", None, Some("free"), false),
         (
             "mode-over",
             "two",
@@ -518,9 +567,113 @@ fn a_session_starts_in_the_narrower_mode_of_its_row_and_the_conversation_it_went
     ] {
         let more = json!({"desktop": {"limits": {"b": {"mode": own}}}});
         let said = json!({"mode": row, "readsOnly": false});
-        let (session, reading, started) = started_on(name, onto, said, more);
+        let (session, reading, started) = started_on(name, onto, said, more, None);
         assert_eq!(session.as_deref(), Some("b"), "{name}");
         assert_eq!((started.as_deref(), reading), (mode, reads), "{name}");
+    }
+}
+
+#[test]
+fn a_session_goes_no_further_than_its_row_where_only_the_transcript_names_a_mode() {
+    let kept = |most: &str| json!({"desktop": {"limits": {"b": {"most": most}}}});
+    for (name, onto, row, more, ended, mode) in [
+        (
+            "most-row",
+            "one",
+            json!("edits"),
+            json!({}),
+            Some("free"),
+            "edits",
+        ),
+        (
+            "most-own",
+            "one",
+            json!("edits"),
+            json!({}),
+            Some("plan"),
+            "plan",
+        ),
+        ("most-none", "one", json!("edits"), json!({}), None, "edits"),
+        (
+            "most-over",
+            "two",
+            json!("edits"),
+            json!({}),
+            Some("wide"),
+            "careful",
+        ),
+        (
+            "most-kept",
+            "one",
+            json!("free"),
+            kept("edits"),
+            Some("free"),
+            "edits",
+        ),
+        (
+            "most-only",
+            "one",
+            json!(null),
+            kept("edits"),
+            Some("free"),
+            "edits",
+        ),
+        (
+            "most-unsaid",
+            "one",
+            json!(null),
+            json!({}),
+            Some("free"),
+            "free",
+        ),
+    ] {
+        let said = json!({"mode": row, "readsOnly": false});
+        let (session, _, started) = started_on(name, onto, said, more, ended);
+        assert_eq!(session.as_deref(), Some("b"), "{name}");
+        assert_eq!(started.as_deref(), Some(mode), "{name}");
+    }
+}
+
+#[test]
+fn a_row_already_moved_goes_no_further_than_it_is_kept_to() {
+    let more = json!({"desktop": {"limits": {"a": {"most": "edits"}}}});
+    let (core, home, project) = core_with("most-stays", &["a"], more);
+    fs::write(home.join(".one/a"), "1").unwrap();
+    fs::write(project.join("a.mode"), "free").unwrap();
+    core.sessions_held_here(vec![held(&project, "a")]);
+    assert_eq!(resumed(&core).unwrap().0, "a");
+    assert_eq!(fs::read_to_string(project.join("mode")).unwrap(), "edits");
+}
+
+#[test]
+fn a_session_that_reads_only_as_a_precaution_is_not_kept_so() {
+    let links = json!({"b": {"from": "a", "took": "a"}});
+    for (name, limits, cautious) in [
+        ("cautious", json!({}), true),
+        ("cautious-chosen", json!({"a": {"readsOnly": true}}), false),
+    ] {
+        let more = json!({"continuations": links, "desktop": {"limits": limits}});
+        let (core, home, project) = core_with(name, &["a", "b"], more);
+        fs::write(home.join(".one/a"), "1").unwrap();
+        fs::write(home.join(".one/b"), "2").unwrap();
+        // As a machine with no window lists a conversation it knows nothing of.
+        let mut row = held(&project, "a");
+        (row.reads_only, row.precaution) = (Some(true), true);
+        core.sessions_held_here(vec![row]);
+        let started = core.sessions_held_resume("row").unwrap();
+        let run = core.runs_here().remove(0);
+        let snapshot = core.integrated_snapshot(&started.id).unwrap();
+        crate::integrated::stop(&core.integrated, &started.id).unwrap();
+        assert_eq!(run.reads_only, Some(true), "{name}");
+        assert_eq!(
+            (run.precaution, snapshot.precaution),
+            (cautious, cautious),
+            "{name}"
+        );
+        let mut run = run;
+        run.conversation = Some("b".into());
+        let kept = crate::sessions_held::reads_only_unkept(&[run], &SessionData::default());
+        assert_eq!(kept.is_empty(), cautious, "{name}");
     }
 }
 

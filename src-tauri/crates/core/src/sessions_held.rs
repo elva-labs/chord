@@ -205,6 +205,9 @@ pub struct HeldRow {
     /// keeps a member of a team's run that reads only reading only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reads_only: Option<bool>,
+    /// It reads only because nothing kept says whether it does.
+    #[serde(skip)]
+    pub precaution: bool,
 }
 
 /// A run on a machine with no window, as the core knows it.
@@ -227,6 +230,8 @@ pub struct RunHere {
     pub effort: Option<String>,
     pub profile: Option<String>,
     pub reads_only: Option<bool>,
+    /// It reads only because nothing said whether it does as it started.
+    pub precaution: bool,
 }
 
 /// A conversation the session store keeps, as its harness's records say
@@ -327,6 +332,7 @@ pub fn headless(
                 effort: run.effort,
                 profile: run.profile,
                 reads_only: run.reads_only,
+                precaution: run.precaution,
             })
         })
         .collect();
@@ -403,6 +409,7 @@ pub fn headless(
                 effort: None,
                 profile: None,
                 reads_only: Some(store.reads_only.get(id).copied().unwrap_or(true)),
+                precaution: !store.reads_only.contains_key(id),
             });
         }
     }
@@ -420,10 +427,11 @@ pub fn headless(
 }
 
 /// Whether each integrated run reads only, by its conversation, where the
-/// store does not keep it so already.
+/// store does not keep it so already. One that does so as a precaution says
+/// nothing of its conversation.
 pub fn reads_only_unkept(runs: &[RunHere], store: &SessionData) -> Vec<(String, bool)> {
     runs.iter()
-        .filter(|run| !run.terminal)
+        .filter(|run| !run.terminal && !run.precaution)
         .filter_map(|run| Some((run.conversation.clone()?, run.reads_only?)))
         .filter(|(id, on)| store.reads_only.get(id) != Some(on))
         .collect()
@@ -887,6 +895,7 @@ mod tests {
             effort: None,
             profile: None,
             reads_only: None,
+            precaution: false,
         }
     }
 

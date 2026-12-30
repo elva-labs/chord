@@ -154,6 +154,8 @@ export interface FakeIntegrated {
       test says so, through `ready`. */
   holdReady: boolean;
   keepsBriefings: boolean;
+  /** The runs that read only as a precaution of their start. */
+  precautions: Set<string>;
   /** A compaction asked for is refused with this, while it is set. */
   compactRefusal: string | null;
   /** The computer the machine names behind what is done while this is
@@ -1149,6 +1151,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     handed: [],
     holdReady: false,
     keepsBriefings: false,
+    precautions: new Set(),
     compactRefusal: null,
     by: null,
     serverSignInPage: "https://linear.app/oauth/authorize?client_id=8f2c",
@@ -1528,6 +1531,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         next.effort !== session.settings.effort
       )
         fake.emit(id, { type: "configured", ...next, efforts: efforts(next.model) });
+      if (settings.readsOnly !== undefined) fake.precautions.delete(id);
       if (settings.readsOnly !== undefined && settings.readsOnly !== session.readsOnly)
         fake.emit(id, { type: "readsOnly", on: settings.readsOnly });
       const agent = settings.agent ?? {};
@@ -1565,6 +1569,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         commands: [...session.ran.values()].map((ran) => ({ ...ran })),
         ...(fake.keepsBriefings ? { briefing: session.started.briefing } : {}),
         ...compactionOf(session.started),
+        ...(fake.precautions.has(id) ? { precaution: true } : {}),
         ...(options.unmarked ? {} : { seq: session.seq }),
       };
     },
@@ -1948,6 +1953,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       const event = { ...named, id, ...numbered(session) } as IntegratedEvent;
       fake.events.push(event);
       for (const handler of handlers) handler(event);
+      // A session started reading only says so right after it is ready.
+      if (body.type === "ready" && session.readsOnly) fake.emit(id, { type: "readsOnly", on: true });
       if (body.type === "turnEnded") afterTurn(id);
       if (body.type === "turnEnded" || (body.type === "command" && body.state !== "queued"))
         nextCommand(id);
@@ -1955,8 +1962,6 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         release(id);
         settle(id);
       }
-      // A session started reading only says so right after it is ready.
-      if (body.type === "ready" && session.readsOnly) fake.emit(id, { type: "readsOnly", on: true });
     },
 
     startTurn(id, messages) {

@@ -1166,6 +1166,7 @@ fn a_fork_started_again_is_handed_what_was_left_too() {
             None,
             Default::default(),
             None,
+            Default::default(),
         )
         .unwrap();
     assert_eq!(place.given(1).len(), 1);

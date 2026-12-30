@@ -461,14 +461,20 @@ never less than what either of the two was held by. It reads only where the
 row or that conversation did. Where nothing is known of that conversation,
 it reads only if one the session had in between did. It starts in the
 narrower of the two permission modes. Where the mode of that conversation is
-not known, its harness decides, unless the row was in a mode that cannot
-edit or asks before anything changes, which is kept. On another harness the
-mode is the nearest that goes no further, and a session that could not edit
-reads only where that harness has no such mode.
+not known, a row in a mode that cannot edit or asks before anything changes
+keeps it. Any other mode is the most the session starts in: it takes the mode
+its harness recorded for that conversation where that goes no further, and
+the row's own otherwise. On another harness the mode is the nearest that goes
+no further, and a session that could not edit reads only where that harness
+has no such mode.
 
 A session resumed from a phone or another computer is checked the same way,
-and starts on the conversation it has now, with the same limits. A machine with no window does not
-offer a session while the one that may be the latest cannot be read.
+and starts on the conversation it has now, with the same limits. A machine
+with no window starts a session reading only where nothing says whether it
+does. That is a precaution of that start alone: it is not kept, and later
+starts do not go by it unless reading only is turned on during the run. A
+machine with no window does not offer a session while the one that may be the
+latest cannot be read.
 
 A session on this machine that was running when the app quit or stopped
 unexpectedly starts again by itself as the app starts, as Resume would,

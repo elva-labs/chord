@@ -10,11 +10,11 @@
 import type { HarnessId } from "$lib/core";
 import { wholeLineageOf } from "$lib/goingOn.svelte";
 import { followLimits } from "$lib/limitsChange";
-import { modeGoesOn } from "$lib/modeFit";
+import { modeGoesOn, narrowerOf } from "$lib/modeFit";
 import { holdReadsOnly, readsOnlyByHand, readsOnlyGoesOn, turnedConversations } from "$lib/readsOnly.svelte";
 import { hostOf } from "$lib/remotePath";
 import { agentConversations, agentGoesOn, agentOfRow } from "$lib/sessionAgents.svelte";
-import { keepMode, modeOf, modesKept } from "$lib/sessionModes";
+import { keepMode, keepMost, modeOf, modesKept, mostOf } from "$lib/sessionModes";
 import { switches } from "$lib/switches.svelte";
 
 /** Whether each conversation last ran reading only, as each machine's core
@@ -37,9 +37,9 @@ interface Moving {
   project: string;
   from: { id: string; agent: HarnessId; mode?: string | null };
   to: { id: string; agent: HarnessId };
-  /** Whether the run the row takes up reads only. The mode is then that
-      run's own. */
-  running?: boolean;
+  /** Whether the run the row takes up reads only, or null where it does
+      only as a precaution. The mode is then that run's own. */
+  running?: boolean | null;
 }
 
 /** Keeps for `to` the limits of the session that moves to it from `from`. */
@@ -56,8 +56,9 @@ export function limitsGoOn({ key, project, from, to, running }: Moving) {
   }
   if (running === undefined) {
     const kept = modeOf(to.id);
-    const next = modeGoesOn(from.agent, from.mode ?? modeOf(from.id), to.agent, kept);
+    const next = modeGoesOn(from.agent, from.mode ?? modeOf(from.id) ?? mostOf(from.id), to.agent, kept);
     if (next.mode !== kept) keepMode(to.id, next.mode, true);
+    else if (next.most !== undefined) keepMost(to.id, narrowerOf(to.agent, next.most, mostOf(to.id)) ?? next.most);
     limited ||= next.readsOnly;
   }
   agentGoesOn(key, from.id, to.id);
@@ -67,14 +68,14 @@ export function limitsGoOn({ key, project, from, to, running }: Moving) {
 
 /** What limits each conversation, for the core, which starts one without
     this window when another device asks. */
-export function limitRecords(): Record<string, { readsOnly?: boolean; mode?: string }> {
+export function limitRecords(): Record<string, { readsOnly?: boolean; mode?: string; most?: string }> {
   followLimits();
   const ids = new Set([...turnedConversations(), ...agentConversations(), ...modesKept()]);
   return Object.fromEntries(
     [...ids].flatMap((id) => {
-      const readsOnly = reads(id), mode = modeOf(id);
-      if (readsOnly === undefined && mode === null) return [];
-      return [[id, { ...(readsOnly === undefined ? {} : { readsOnly }), ...(mode === null ? {} : { mode }) }]];
+      const readsOnly = reads(id), mode = modeOf(id), most = mostOf(id);
+      if (readsOnly === undefined && mode === null && most === null) return [];
+      return [[id, { ...(readsOnly === undefined ? {} : { readsOnly }), ...(mode === null ? {} : { mode }), ...(most === null ? {} : { most }) }]];
     }),
   );
 }
