@@ -190,6 +190,11 @@ impl Session {
         self.frames(records)
     }
 
+    pub(super) fn flush(&mut self, now: Instant) -> Result<Vec<Vec<u8>>, End> {
+        let records = self.batcher.flush(now);
+        self.frames(records)
+    }
+
     pub(super) fn next(&self) -> u64 {
         self.reorder.next()
     }

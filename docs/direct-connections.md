@@ -290,12 +290,19 @@ Today, when either device renews its relay connection, frames published in the
 last 3 seconds are published again. A phone that leaves Wi-Fi renews its
 connection and loses its link at the same moment, so the two replays meet.
 
-A session that has had a link uses only its own. At the join its frames are
-removed from the 3-second store, with their reservations, and later ones are
-not put there. On a renewal at either end the sender starts again from the
-oldest unconfirmed frame submitted to the relay, as after a failed link, and
-drops copies already queued. Frames that arrive late from the old connection
-are still accepted. Other sessions and handshakes keep today's replay.
+Once both ready messages arrive, the session uses only its own replay,
+even while one direction waits for the cut. Its data and controls leave the
+3-second store and the shared queue, releasing their reservations. When
+this removes queued copies, the session starts its own replay at the oldest
+unconfirmed frame. The session keeps its data and controls out of the
+shared store until it ends. Other sessions and handshakes keep today's
+replay.
+
+On renewal at either end, a sender on the relay starts again at the oldest
+unconfirmed frame, replacing any replay or requested copy still waiting.
+A sender on a working link repeats only an unconfirmed copy it sent through
+the relay on request. Renewal leaves the send limit and the link alone.
+Frames arriving late from the old connection are still accepted.
 
 The phone pauses all publishing while it waits for the broker to answer a
 check. That holds back only the relay, never the link or a deadline.
@@ -361,10 +368,23 @@ again after anything that blocks.
 ## Ending a session
 
 **Normal end.** When a session that has had a link finishes, its last line may
-still be in the 100 ms batch. The end that closes stops taking input, sends
-the batch, waits for confirmation for at most 1 second, and then seals one
-close and sends it on each path that is up. If the wait runs out the close
-still goes, and the end is reported as an interruption.
+still be in the 100 ms batch. The end that closes stops accepting new
+records and flushes the batch. It allows 1 second in all for the waiting
+frames to leave and for everything submitted to be confirmed. It still
+handles incoming frames during this wait.
+
+It sends any waiting receipt before the close. It seals one close and sends
+the same bytes through the relay and on the link while that direction is
+open. Nothing follows a finish on the link. The relay carries the final
+receipt and close through its ordinary queue and keeps them in the
+3-second store for renewal. When the wait runs out, the close still goes
+and the sender reports an interruption. A close cannot skip a missing
+number at the receiver.
+
+When both ends close, one may receive the other's close while it still has
+frames waiting or unconfirmed. It reports an interruption and sends no
+close of its own. An end that was not closing treats the outcome of each
+unanswered command as unknown, as it does today.
 
 **Forced end.** Removal, signing out, hosting turned off, a change of identity
 and silence discard queued session content without waiting. At a disconnect
