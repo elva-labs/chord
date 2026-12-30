@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -16,6 +17,8 @@ use crate::account_crypto::wire::{
     CloseReason, DeviceCertificate, DeviceList, Id, Platform, RemovalHead, RemovalPage,
     RemovalStatement, RotationStatement, Sha256, SigningPublicKey,
 };
+
+use crate::account_store::Access;
 
 use super::HostAccount;
 use super::Unready;
@@ -206,10 +209,57 @@ fn continuous_time() -> Option<Duration> {
 /// Retry scheduling uses a separate clock.
 #[derive(Default)]
 pub struct Authority {
+    local: Option<Arc<Access>>,
     verified: Option<(Id, Id, Duration)>,
 }
 
 impl Authority {
+    pub fn watch(
+        &mut self,
+        account: &dyn HostAccount,
+        me: &Identity,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) {
+        if self.local.as_ref().is_some_and(|access| {
+            access.matches(me.account, me.device) && access.removed().is_some()
+        }) {
+            return;
+        }
+        self.verified = None;
+        let access = Arc::new(Access::new(me.account, me.device, Arc::new(wake)));
+        account.watch_access(&access);
+        self.local = Some(access);
+    }
+
+    pub fn apply_local(&self, peers: &mut Peers) -> Result<(), Unready> {
+        if let Some(access) = &self.local {
+            peers
+                .removed_here
+                .extend(access.removed().ok_or(Unready::SignedOut)?);
+            peers
+                .listed
+                .retain(|d| !peers.removed_here.contains(&d.device));
+        }
+        Ok(())
+    }
+
+    /// Only the sealed close may go to a revoked device. The writer takes
+    /// ownership of one frame per admission, including on a failed write.
+    pub fn submit<T>(
+        &self,
+        to: Option<Id>,
+        frame: Vec<u8>,
+        write: impl FnOnce(Vec<u8>) -> T,
+    ) -> Option<T> {
+        use crate::account_crypto::wire::{FrameHeader, FrameKind};
+        if FrameHeader::parse(&frame)
+            .is_ok_and(|(header, _)| header.kind == FrameKind::Close && header.counter != 0)
+        {
+            return Some(write(frame));
+        }
+        self.local.as_ref()?.submit(to, || write(frame))
+    }
+
     pub fn now() -> Option<Duration> {
         continuous_time()
     }
@@ -228,8 +278,10 @@ impl Authority {
         wanted: &mut HashMap<Id, RemovalHead>,
     ) -> Result<(Peers, bool), Unready> {
         // The machine may sleep between the request and its verification.
-        let started = Self::now();
-        let (peers, withheld, complete) = read_list(account, me, log, wanted)?;
+        let started = account.authority_now();
+        let (mut peers, withheld, complete) = read_list(account, me, log, wanted)?;
+        self.apply_local(&mut peers)?;
+        let withheld = withheld || matches!(peers.allowed(&me.device), Err(CloseReason::Removed));
         if complete && !withheld {
             self.verified = started.map(|at| (me.account, me.device, at));
         }
@@ -242,8 +294,7 @@ impl Authority {
 /// devices said they hold, each by the device that said it; a head counts
 /// as [`Peers::counted`] says and is dropped once the log holds it. A
 /// removal is withheld while any head is left, or the log does not hold the
-/// last removal this machine signed: the log the server gives does not
-/// reach it, or forks from it.
+/// last removal this machine signed or the head in the device list.
 pub fn read_peers(
     account: &dyn HostAccount,
     me: &Identity,
@@ -259,29 +310,49 @@ fn read_list(
     mut log: RemovalLog,
     wanted: &mut HashMap<Id, RemovalHead>,
 ) -> Result<(Peers, bool, bool), Unready> {
-    let list = account.devices()?;
-    let mut last = None;
-    let holds_own = read_log_with_own(
-        |after| {
-            let page = account.removals(after)?;
-            // A refused suffix leaves a usable prefix in the log.
-            last = page
-                .next
-                .is_none()
-                .then_some(after as usize + page.removals.len());
-            Ok::<_, Unready>(page)
-        },
-        (&me.account, &me.device),
-        &me.aspks,
-        &mut log,
-        &list,
-        account.signed_here(&me.device),
-    )?;
+    let read = |log: &mut RemovalLog| {
+        let list = account.devices()?;
+        let (own, removed) = account.local_removals(me)?;
+        let mut last = None;
+        let holds_own = read_log_with_own(
+            |after| {
+                let page = account.removals(after)?;
+                // A refused suffix leaves a usable prefix in the log.
+                last = page
+                    .next
+                    .is_none()
+                    .then_some(after as usize + page.removals.len());
+                Ok::<_, Unready>(page)
+            },
+            (&me.account, &me.device),
+            &me.aspks,
+            log,
+            &list,
+            own,
+        )?;
+        Ok::<_, Unready>((list, removed, holds_own, last))
+    };
+    let mut result = read(&mut log)?;
+    // A list and its log can disagree across two requests. Give them one
+    // fresh read before ending every session. A failed retry cannot clear
+    // the evidence of a missing removal.
+    if !log.holds(&result.0.removals) {
+        let mut retry = log.clone();
+        match read(&mut retry) {
+            Ok(fresh) => {
+                result = fresh;
+                log = retry;
+            }
+            Err(Unready::SignedOut) => return Err(Unready::SignedOut),
+            Err(_) => {}
+        }
+    }
+    let (list, removed, holds_own, last) = result;
     let aspk = me
         .aspks
         .first()
         .ok_or_else(|| Unready::Failed("no account signing key is trusted".into()))?;
-    let mut peers = Peers::new(&me.account, aspk, &list, log, account.removed_here());
+    let mut peers = Peers::new(&me.account, aspk, &list, log, removed);
     let mut labels = account.labels(&list);
     peers.listed = list
         .devices
@@ -305,7 +376,7 @@ fn read_list(
         })
         .collect();
     wanted.retain(|from, head| peers.counted(from).is_some() && !peers.removals().holds(head));
-    let withheld = !holds_own || !wanted.is_empty();
+    let withheld = !holds_own || !wanted.is_empty() || !peers.removals().holds(&list.removals);
     let complete = last == Some(peers.removals().hashes().len())
         && peers.removals().unverified().next().is_none()
         && peers.certificates.len() == list.devices.len()

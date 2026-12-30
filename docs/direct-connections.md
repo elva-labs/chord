@@ -311,17 +311,18 @@ comes within 10 more seconds.
 
 ### Is the session still there?
 
-A working socket does not say that the Mac still holds the session. Today any
-frame that can be opened counts as life, including a late duplicate. That is
-changed for all sessions: **only a newly delivered numbered frame counts.** A
-frame held for a gap does not count until it is delivered.
+A working socket does not say that the Mac still holds the session. On either
+path **only a newly delivered numbered frame counts.** A frame held for a
+gap counts when it is delivered in order.
 
-- The phone probes with a numbered ping after 15 minutes of quiet, as today,
-  and also after returning to the front and after a failed link.
+- The phone uses the [relay probe timers](remote.md#when-the-connection-goes-away).
+  It probes after 15 minutes of quiet and on return to the foreground.
+  A failed link also triggers a probe. A ping stalled in the queue for
+  10 seconds ends the session. A broker check blocking publication has
+  its own deadline.
 - After a return or a failed link, only the answer to that ping settles it.
-- The 10 seconds for the answer start when that very frame is submitted, and
-  not by a count of all publications as today. A probe not submitted within 10
-  seconds also ends the session.
+  The 10 seconds for the answer start with the first submission of the
+  ping's own frame. A replay does not restart them.
 - Until it is settled the views show the reconnecting state they have today,
   with its delay. If the session ends, they catch up by position or snapshot
   before actions are allowed.
@@ -352,7 +353,10 @@ close and sends it on each path that is up. If the wait runs out the close
 still goes, and the end is reported as an interruption.
 
 **Forced end.** Removal, signing out, hosting turned off, a change of identity
-and silence do not wait and do not send what is queued.
+and silence discard queued session content without waiting. At a disconnect
+or when a read shows a withheld removal, both ends still send any sealed
+close or refusal waiting for its first send. Neither carries session content.
+Both ends discard all queued replays, including copies of closes.
 
 The 24 hours count from when the session was opened, whatever paths it used.
 They are checked, with the shorter limits for greetings and updates, before an
@@ -374,18 +378,22 @@ on neither system: `CLOCK_BOOTTIME` on Android, `CLOCK_MONOTONIC` on macOS. The
 session then returns to the relay, where the device's token is checked at each
 renewal. A new link needs a good read first.
 
+When the device list names a removal head missing from the log, both ends
+immediately reread the list and log once. A head still missing means a
+removal is withheld.
+
 **When a device is removed** none of the ten minutes apply. The same goes for
 removals found to be withheld, signing out, hosting turned off and a change of
 identity. In this order:
 
 1. The number that says who is allowed changes.
 2. Offers, dials, listeners and writers are cancelled, and the link is closed.
-3. Everything queued for that device is removed: the session's queue, the
-   outbox, the 3-second store and its reservations.
+3. The session's queue, the outbox, the 3-second store and its reservations
+   are cleared for that device, with the exception for waiting closes and
+   refusals described above.
 4. The session is detached and a close is sent. The other end may see a gap
    before it.
 
-Today step 3 is missing at a removal, and frames already queued still go out.
 Closing a link for this reason never starts a replay. The number is checked
 again when a link is installed and before anything it delivers is handled, so
 a device removed between proof and ready gets nothing. Bytes already given to

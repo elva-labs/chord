@@ -26,6 +26,7 @@ type Watch = Box<dyn Fn(&Account) + Send + Sync>;
 
 #[derive(Default)]
 pub(super) struct BuiltKeys {
+    pub(super) access: super::access::Watches,
     pub(super) watch: std::sync::OnceLock<Watch>,
     pub(super) session_changed: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
     pub(super) without_tokens: Mutex<HashSet<Id>>,
@@ -57,6 +58,7 @@ impl BuiltKeys {
     /// Keeps the device keys of `account` as saved, in place of those kept
     /// for it before.
     pub(super) fn keep(&self, account: &Account) {
+        self.access.record(account);
         // A refusal can reach any account caller before the sync runner
         // next reads the record. A failed network call changes no tokens.
         let changed = {

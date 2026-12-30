@@ -250,3 +250,179 @@ fn a_return_keeps_a_queued_foreground_ping_until_it_can_go() {
     let reply = Incoming::Line(r#"{"id":91,"result":null}"#.into());
     assert!(probe.answered(&[reply], returned + PROBE_WAIT / 2));
 }
+
+mod life {
+    use super::super::{
+        pending_probe, submit, Authority, Duration, FrameHeader, FrameKind, HashMap, Held, Id,
+        Instant, Outgoing, Session,
+    };
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    fn pair(now: Instant) -> (Held, Session, Vec<u8>) {
+        let (client, host) = crate::relay::tests::session_keys();
+        let mut held = Held {
+            peer: client.ends().host,
+            session: Session::new(client, now),
+            lines: std::sync::mpsc::channel().0,
+            why: Default::default(),
+            probed: None,
+            next_probe: 91,
+            last_data: now,
+            screen: None,
+        };
+        let mut host = Session::new(host, now);
+        let hello = send(
+            &mut held.session,
+            r#"{"method":"hello","params":{"can":["frameRepair"]}}"#,
+            now,
+        );
+        let (header, body) = FrameHeader::parse(&hello).unwrap();
+        assert!(host.receive(&header, body, now).delivered());
+        let greeting = send(
+            &mut host,
+            r#"{"result":{"protocol":4,"can":["frameRepair"]}}"#,
+            now,
+        );
+        let (header, _) = FrameHeader::parse(&greeting).unwrap();
+        host.published(&header, &greeting, now);
+        receive(&mut held, &greeting, now);
+        (held, host, greeting)
+    }
+
+    fn send(sender: &mut Session, line: &str, now: Instant) -> Vec<u8> {
+        let mut frames = sender.send(&Outgoing::Message(line.into()), now).unwrap();
+        assert_eq!(frames.len(), 1);
+        frames.pop().unwrap()
+    }
+
+    fn receive(held: &mut Held, frame: &[u8], now: Instant) -> bool {
+        let (header, body) = FrameHeader::parse(frame).unwrap();
+        let received = held.session.receive(&header, body, now);
+        assert!(received.end.is_none());
+        held.answered(&received, now)
+    }
+
+    fn submit_ping(held: &mut Held, now: Instant) {
+        let frames = held.queue_probe(false, now).unwrap();
+        let (header, _) = FrameHeader::parse(frames.last().unwrap()).unwrap();
+        held.probed.as_mut().unwrap().submitted(header.counter, now);
+    }
+
+    #[test]
+    fn late_copies_and_held_output_move_neither_clock_after_detach() {
+        let start = Instant::now();
+        let (mut held, mut host, greeting) = pair(start);
+        let missing = send(&mut host, "first", start);
+        let early = send(&mut host, "second", start);
+        drop(host);
+
+        let quiet = 900 * SECOND;
+        receive(&mut held, &greeting, start + quiet - SECOND);
+        assert_eq!(held.quiet_probe(quiet), Some(start + quiet));
+
+        let sent = start + quiet;
+        let due = sent + 10 * SECOND;
+        submit_ping(&mut held, sent);
+        for frame in [&greeting, &early, &early] {
+            assert!(!receive(&mut held, frame, due - SECOND));
+            assert_eq!(held.last_data, start);
+            assert_eq!(held.probed.as_ref().unwrap().deadline(false), Some(due));
+        }
+        let filled = due - SECOND / 2;
+        assert!(receive(&mut held, &missing, filled));
+        assert_eq!(held.quiet_probe(quiet), Some(filled + quiet));
+        receive(&mut held, &early, due);
+        assert_eq!(held.quiet_probe(quiet), Some(filled + quiet));
+    }
+
+    #[test]
+    fn fresh_repair_controls_cannot_answer_a_probe() {
+        let start = Instant::now();
+        let (mut held, mut host, _) = pair(start);
+        let check = host.poll(start + SECOND).unwrap().pop().unwrap();
+        let (header, body) = FrameHeader::parse(&check).unwrap();
+        let due = start + 10 * SECOND;
+        submit_ping(&mut held, start);
+        let received = held.session.receive(&header, body, due - SECOND);
+        assert!(received.fresh);
+        assert!(!held.answered(&received, due - SECOND));
+        assert_eq!(held.last_data, start);
+        assert!(held.probe_expired(false, due));
+    }
+
+    #[test]
+    fn a_stuck_ping_expires_in_the_queue_even_with_incoming_output() {
+        let start = Instant::now();
+        let (mut held, mut host, _) = pair(start);
+        let _waiting = held.queue_probe(false, start).unwrap();
+        let due = start + 10 * SECOND;
+        let output = send(&mut host, "output", due - SECOND);
+        assert!(!receive(&mut held, &output, due - SECOND));
+        assert!(!held.probe_expired(false, due - SECOND));
+        assert!(held.probe_expired(false, due));
+    }
+
+    #[test]
+    fn a_ping_refused_before_the_writer_stays_queued() {
+        let start = Instant::now();
+        let (mut held, _, _) = pair(start);
+        let peer = held.peer;
+        let frame = held.queue_probe(false, start).unwrap().pop().unwrap();
+        let (header, _) = FrameHeader::parse(&frame).unwrap();
+        let id = header.session;
+        let mut sessions = HashMap::from([(id, held)]);
+        let probe = pending_probe(&mut sessions, peer, header);
+        let result: Option<()> = submit(&Authority::default(), Some(peer), frame, probe, |_| {
+            panic!("no access")
+        });
+        assert!(result.is_none());
+        assert!(sessions[&id].probed.as_ref().unwrap().queued.is_some());
+    }
+
+    fn submitted(sessions: &mut HashMap<Id, Held>, to: Id, header: FrameHeader, now: Instant) {
+        if let Some((probe, counter)) = pending_probe(sessions, to, header) {
+            probe.submitted(counter, now);
+        }
+    }
+
+    #[test]
+    fn unrelated_publications_cannot_start_or_extend_a_probe() {
+        let start = Instant::now();
+        let (mut held, _, _) = pair(start);
+        let session = held.session.id();
+        let peer = held.peer;
+        let other = Id::from([9; 16]);
+        let due = start + 10 * SECOND;
+        let waiting = held.queue_probe(true, start).unwrap();
+        let (ping, _) = FrameHeader::parse(waiting.last().unwrap()).unwrap();
+        let n = ping.counter;
+        let mut sessions = HashMap::from([(session, held)]);
+        let deadline = |sessions: &HashMap<Id, Held>| {
+            sessions[&session].probed.as_ref().unwrap().deadline(false)
+        };
+        for (to, id, kind, counter) in [
+            (peer, other, FrameKind::Data, n),
+            (other, session, FrameKind::Data, n),
+            (peer, session, FrameKind::Close, n),
+            (peer, session, FrameKind::Data, n + 1),
+            (peer, session, FrameKind::Data, (1 << 63) | n),
+        ] {
+            submitted(
+                &mut sessions,
+                to,
+                FrameHeader {
+                    session: id,
+                    kind,
+                    counter,
+                },
+                start + SECOND,
+            );
+            assert_eq!(deadline(&sessions), Some(due));
+        }
+        let handoff = due - SECOND;
+        submitted(&mut sessions, peer, ping, handoff);
+        submitted(&mut sessions, peer, ping, due);
+        assert_eq!(deadline(&sessions), Some(handoff + 10 * SECOND));
+    }
+}

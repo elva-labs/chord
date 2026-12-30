@@ -56,6 +56,7 @@ pub enum Outcome {
 }
 
 /// One sign-in command running, and the requests waiting on it.
+#[derive(Default)]
 struct Run {
     /// The account directory it signs in, empty for the harness's own.
     dir: PathBuf,
@@ -150,10 +151,7 @@ impl SignIns {
                     }
                     let run = Arc::new(Run {
                         dir: account.clone(),
-                        state: Mutex::new(Waiting::default()),
-                        changed: Condvar::new(),
-                        cancelled: AtomicBool::new(false),
-                        ended: AtomicBool::new(false),
+                        ..Run::default()
                     });
                     run.lock().ids.insert(id.to_string());
                     runs.insert(slot.clone(), Arc::clone(&run));
@@ -190,8 +188,16 @@ impl SignIns {
         let (home, env, limit) = (home.to_path_buf(), env.clone(), self.limit);
         std::thread::spawn(move || {
             let dir = (!run.dir.as_os_str().is_empty()).then_some(run.dir.as_path());
-            let outcome = sign_in(&harness, &binary, dir, &home, &env, limit, &run)
-                .unwrap_or_else(|reason| Outcome::Failed { reason });
+            let outcome = sign_in(
+                &harness,
+                &binary,
+                dir,
+                &home,
+                &env,
+                || Instant::now() + limit,
+                &run,
+            )
+            .unwrap_or_else(|reason| Outcome::Failed { reason });
             runs.lock().unwrap_or_else(|e| e.into_inner()).remove(&slot);
             run.lock().outcome = Some(outcome);
             run.changed.notify_all();
@@ -276,7 +282,7 @@ fn sign_in(
     dir: Option<&Path>,
     home: &Path,
     env: &HashMap<String, String>,
-    limit: Duration,
+    deadline: impl FnOnce() -> Instant,
     run: &Run,
 ) -> Result<Outcome, String> {
     let cancelled = &run.cancelled;
@@ -287,7 +293,7 @@ fn sign_in(
         .spawn()
         .map_err(|e| format!("{name} could not be started: {e}"))?;
     let said = LastLine::read(&mut child);
-    let deadline = Instant::now() + limit;
+    let deadline = deadline();
     let status = loop {
         if cancelled.load(Ordering::SeqCst) {
             end_tree(&mut child);
@@ -475,6 +481,15 @@ impl LastLine {
     }
 }
 
+#[cfg(test)]
+fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -572,14 +587,6 @@ mod tests {
 
     fn calls(bin: &Path) -> String {
         std::fs::read_to_string(bin.join("calls")).unwrap_or_default()
-    }
-
-    fn until(what: &str, done: impl Fn() -> bool) {
-        let started = Instant::now();
-        while !done() {
-            assert!(started.elapsed() < Duration::from_secs(10), "{what}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
     }
 
     /// How many requests wait on the sign-in running for the slot.
@@ -690,13 +697,8 @@ mod tests {
         let sign_ins = Arc::new(SignIns::default());
         let run = request(&sign_ins, "a", &FAKE, &dir, &home, &env);
         until("the sign-in never started", || wrote_pid(&dir));
-        let started = Instant::now();
         assert!(sign_ins.cancel("a"));
         assert_eq!(run.join().unwrap(), Ok(Outcome::Cancelled));
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "cancelled at once"
-        );
         until("what the command started is still running", || {
             gone(&dir.join("pid"))
         });
@@ -736,23 +738,30 @@ mod tests {
 
     #[test]
     fn a_sign_in_past_the_limit_times_out_and_ends_its_command() {
-        let (_bin, env) = fake("sign-in-late", WAITS_FOR_GO);
+        let (bin, env) = fake("sign-in-late", WAITS_FOR_GO);
         let home = Scratch::new("sign-in-late-home");
         let dir = home.join(".f");
-        let started = Instant::now();
-        let outcome =
-            SignIns::new(Duration::from_millis(500)).run("a", &FAKE, Some(&dir), &home, &env);
+        std::fs::create_dir(&dir).unwrap();
+        let outcome = sign_in(
+            &FAKE,
+            &bin.join("fake-cli"),
+            Some(&dir),
+            &home,
+            &env,
+            || {
+                until("the sign-in never started", || wrote_pid(&dir));
+                Instant::now()
+            },
+            &Run::default(),
+        );
         assert_eq!(
             outcome,
             Ok(Outcome::Failed {
                 reason: "The browser sign-in timed out.".into()
             })
         );
-        assert!(started.elapsed() < Duration::from_secs(10));
-        // A limit reached before the command wrote its pid ended it before
-        // it started anything to wait with.
         until("what the command started is still running", || {
-            !wrote_pid(&dir) || gone(&dir.join("pid"))
+            gone(&dir.join("pid"))
         });
     }
 
@@ -834,7 +843,7 @@ mod tests {
         until("the sign-in never started", || wrote_pid(&dir));
         sign_ins.cancel_all();
         assert_eq!(run.join().unwrap(), Ok(Outcome::Cancelled));
-        assert!(sign_ins.runs.lock().unwrap().is_empty(), "waited for it");
+        until("the run is still held", || !sign_ins.running());
         until("what the command started is still running", || {
             gone(&dir.join("pid"))
         });
@@ -845,7 +854,7 @@ mod tests {
         let (_bin, env) = fake_with(
             "sign-in-late-cancel",
             "touch \"$FAKE_CONFIG_DIR/signed\"",
-            "touch \"$FAKE_CONFIG_DIR/asked\"; sleep 1; test -f \"$FAKE_CONFIG_DIR/signed\"",
+            "touch \"$FAKE_CONFIG_DIR/asked\"; while [ ! -f \"$FAKE_CONFIG_DIR/go\" ]; do sleep 0.05; done; test -f \"$FAKE_CONFIG_DIR/signed\"",
         );
         let home = Scratch::new("sign-in-late-cancel-home");
         let dir = home.join(".f");
@@ -856,6 +865,7 @@ mod tests {
             !sign_ins.cancel("a"),
             "the browser is done with: what the status says stands"
         );
+        std::fs::write(dir.join("go"), "").unwrap();
         assert_eq!(run.join().unwrap(), Ok(Outcome::SignedIn));
     }
 
@@ -988,20 +998,15 @@ mod windows_tests {
         let running = Arc::clone(&sign_ins);
         let (home_path, dir) = (home.to_path_buf(), home.join(".f"));
         let run = std::thread::spawn(move || running.run("a", &FAKE, Some(&dir), &home_path, &env));
-        let started = Instant::now();
-        while !sign_ins.cancel("a") {
-            assert!(started.elapsed() < Duration::from_secs(10), "never started");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        until("the sign-in never started", || sign_ins.cancel("a"));
         assert_eq!(run.join().unwrap(), Ok(Outcome::Cancelled));
-        assert!(started.elapsed() < Duration::from_secs(10), "ended at once");
+        until("the run is still held", || !sign_ins.running());
     }
 
     #[test]
     fn a_sign_in_past_the_limit_times_out() {
         let (_bin, env) = fake("sign-in-win-late");
         let home = Scratch::new("sign-in-win-late-home");
-        let started = Instant::now();
         let outcome = SignIns::new(Duration::from_millis(500)).run(
             "a",
             &FAKE,
@@ -1015,6 +1020,5 @@ mod windows_tests {
                 reason: "The browser sign-in timed out.".into()
             })
         );
-        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

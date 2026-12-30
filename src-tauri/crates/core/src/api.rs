@@ -2692,7 +2692,7 @@ impl Core {
                 self.vouch_in_terminal(adapter, &mut start, expanded.as_deref(), vars, project)?;
             } else if crate::chats::beneath(home, project)
                 && protocol.trusted(home, expanded.as_deref(), vars, project)
-                && !self.trusted_beneath_chats(protocol, expanded.as_deref(), vars, project)
+                && !Self::folder_trusted(home, protocol, expanded.as_deref(), vars, project)
             {
                 return Err(beneath_chats(project, &adapter.describe().product));
             }
@@ -4221,13 +4221,10 @@ impl Core {
         vars: &HashMap<String, String>,
         folder: &Path,
     ) -> Result<(), String> {
-        let trusted = self.home.as_deref().is_some_and(|home| {
-            if crate::chats::beneath(home, folder) {
-                self.trusted_beneath_chats(protocol, config_dir, vars, folder)
-            } else {
-                protocol.trusted(home, config_dir, vars, folder)
-            }
-        });
+        let trusted = self
+            .home
+            .as_deref()
+            .is_some_and(|home| Self::folder_trusted(home, protocol, config_dir, vars, folder));
         if trusted {
             Ok(())
         } else {
@@ -4240,19 +4237,20 @@ impl Core {
         }
     }
 
-    /// Whether the agent trusts a folder inside the chats folder by a
-    /// record other than the chats folder's own, which the workbench may
-    /// have written and which is not the user's answer for this folder.
-    fn trusted_beneath_chats(
-        &self,
+    /// A folder inside the chats folder cannot inherit the chats folder's
+    /// own record, which Chord may have written without asking.
+    fn folder_trusted(
+        home: &Path,
         protocol: &dyn crate::integrated::Protocol,
         config_dir: Option<&Path>,
         env: &HashMap<String, String>,
         folder: &Path,
     ) -> bool {
-        self.home.as_deref().is_some_and(|home| {
+        if crate::chats::beneath(home, folder) {
             protocol.trusted_apart_from(home, config_dir, env, folder, &crate::chats::path(home))
-        })
+        } else {
+            protocol.trusted(home, config_dir, env, folder)
+        }
     }
 
     /// Reads the harness's current answer without consuming a chats pass.
@@ -4264,30 +4262,36 @@ impl Core {
         config_dir: Option<&str>,
     ) -> Result<serde_json::Value, String> {
         let registry = self.registry.snapshot();
+        let home = self.home.clone().ok_or("no home directory")?;
+        let agent = agent.to_owned();
+        let config_dir = config_dir.map(str::to_owned);
+        crate::trust::Lookup::new().read(folder, move |path| {
+            Self::trust_status(&registry, &home, &agent, path, config_dir.as_deref())
+        })?
+    }
+
+    fn trust_status(
+        registry: &adapter::Registry,
+        home: &Path,
+        agent: &str,
+        folder: &Path,
+        config_dir: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
         let adapter = registry
             .adapter_for(agent)
             .ok_or_else(|| format!("no adapter for {agent}"))?;
         let protocol = adapter
             .integrated()
             .ok_or_else(|| format!("{agent} has no trust check"))?;
-        let home = self.home.as_deref().ok_or("no home directory")?;
         let expanded = adapter
             .describe()
             .account_dir(config_dir)
             .map(|dir| account::expand(home, dir));
         let vars = &env::environment().vars;
-        let foreign = crate::chats::own(&registry, home, folder, vars);
+        let foreign = crate::chats::own(registry, home, folder, vars);
         let trusted = match &foreign {
             Some(files) => files.is_empty(),
-            None => self
-                .require_trust(
-                    protocol,
-                    &adapter.describe().product,
-                    expanded.as_deref(),
-                    vars,
-                    folder,
-                )
-                .is_ok(),
+            None => Self::folder_trusted(home, protocol, expanded.as_deref(), vars, folder),
         };
         let resolved = dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_owned());
         let target = if foreign.is_some() {
@@ -4357,7 +4361,10 @@ impl Core {
                 return Ok(());
             }
         }
-        if crate::trust::chats(home, folder) {
+        let user_home = home.to_owned();
+        if crate::trust::Lookup::new()
+            .read(folder, move |path| crate::trust::chats(&user_home, path))?
+        {
             return Err("The chats folder cannot be trusted permanently.".into());
         }
         match expected {
@@ -6916,21 +6923,19 @@ impl Core {
     ) -> Result<String, String> {
         let registry = self.registry.snapshot();
         let path = git::worktree_add(project, name)?;
-        // The agents ask about a directory they have not run in; a worktree
-        // is the project under another path, and has the project's answer,
-        // under every account. It has the project's hooks too, so a session
-        // there reports its state as one in the project does; a session
-        // without them still runs, read off its output, so a failure to give
-        // them is logged rather than refused.
+        // A worktree can run without copied trust or hooks. The agent
+        // asks for trust and Chord can read the session's output.
         if let Some(home) = &self.home {
-            hook::trust_like(
+            if let Err(error) = hook::trust_like(
                 &registry,
                 home,
                 project,
                 Path::new(&path),
                 accounts,
                 &env::environment().vars,
-            )?;
+            ) {
+                eprintln!("trust for the worktree {path}: {error}");
+            }
             if let Err(error) = hook::share(
                 &registry,
                 home,
@@ -9114,9 +9119,21 @@ pub(crate) mod tests {
         let account = home.join("claude-account");
         claude.trust(&home, Some(&account), &vars, &chats).unwrap();
         assert!(claude.trusted(&home, Some(&account), &vars, &inner));
-        assert!(!core.trusted_beneath_chats(claude, Some(&account), &vars, &inner));
+        assert!(!Core::folder_trusted(
+            &home,
+            claude,
+            Some(&account),
+            &vars,
+            &inner
+        ));
         claude.trust(&home, Some(&account), &vars, &inner).unwrap();
-        assert!(core.trusted_beneath_chats(claude, Some(&account), &vars, &inner));
+        assert!(Core::folder_trusted(
+            &home,
+            claude,
+            Some(&account),
+            &vars,
+            &inner
+        ));
     }
 
     #[test]
@@ -11547,6 +11564,18 @@ pub(crate) mod tests {
         std::fs::create_dir_all(daemon.parent().unwrap()).unwrap();
         std::fs::write(&daemon, "").unwrap();
         (base, home, project)
+    }
+
+    #[test]
+    fn a_worktree_is_made_when_its_trust_cannot_be_copied() {
+        let (_base, home, project) = hooked_repository("worktree-trust-fail", &[]);
+        let config = home.join(".codex/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, "[broken").unwrap();
+        let core = core_at(&home);
+        let tree = core.worktree_add(&project, "fix", &[]).unwrap();
+        assert!(Path::new(&tree).join(".git").exists());
+        assert_eq!(std::fs::read_to_string(config).unwrap(), "[broken");
     }
 
     // The session works without the hooks, read off its output, so their
