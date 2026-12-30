@@ -234,6 +234,34 @@ impl Drop for Desktops {
 #[path = "direct.rs"]
 mod direct;
 
+#[path = "processes.rs"]
+mod processes;
+
+fn desktop_hub() -> (
+    Arc<Served>,
+    Arc<crate::events::Both>,
+    Arc<crate::events::testing::Recorder>,
+) {
+    crate::scratch::isolate();
+    let hub = Hub::new(Limits::default());
+    let window = Arc::new(crate::events::testing::Recorder::default());
+    let sink = Arc::new(crate::events::Both {
+        first: window.clone(),
+        second: hub.clone(),
+    });
+    let core = Arc::new(Core::new(sink.clone()));
+    hub.know_core(&core);
+    hub.conduct_here(
+        crate::caller::By {
+            client: "desk-here".into(),
+            label: "here".into(),
+        },
+        window.clone(),
+    );
+    let served = Served::desktop(core, hub);
+    (served, sink, window)
+}
+
 const HERE_MACHINE: &str = "machine-of-the-desktop";
 
 fn desktops() -> Desktops {
@@ -256,23 +284,9 @@ fn desktops_beside(host: Option<&Machine>) -> Desktops {
     let devices = listed(&machines);
     let scratch = Scratch::new("relay-desktops");
 
-    crate::scratch::isolate();
-    let hub = Hub::new(Limits::default());
-    let window = Arc::new(crate::events::testing::Recorder::default());
-    let sink = Arc::new(crate::events::Both {
-        first: window.clone(),
-        second: hub.clone(),
-    });
-    let core = Arc::new(Core::new(sink.clone()));
-    hub.know_core(&core);
-    hub.conduct_here(
-        crate::caller::By {
-            client: "desk-here".into(),
-            label: "here".into(),
-        },
-        window.clone(),
-    );
-    let served = Served::desktop(core, hub);
+    let (served, sink, window) = desktop_hub();
+    #[cfg(not(unix))]
+    let _ = window;
     let account_gate = Arc::new(AccountReadGate::default());
     let start = |of: &Machine, token: &str, folder: &str| {
         let mut account = fake(of, token, broker.port, RelayState::On, devices.clone());
