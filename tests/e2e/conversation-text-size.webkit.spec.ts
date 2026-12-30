@@ -186,13 +186,27 @@ for (const turns of [12, 200])
          }, 15);`,
       );
       await expect(thread(page)).toContainText("live20 ");
+      // The size changes once text has come after the press, and in any case
+      // while the press is still a new one.
+      await thread(page).evaluate((node) => {
+        const pressed = () => {
+          const since = performance.now();
+          const look = () => {
+            const away = node.scrollHeight - node.scrollTop - node.clientHeight;
+            if (away < 40 && performance.now() - since < 300) return void requestAnimationFrame(look);
+            localStorage.setItem("chord.textSize", "110");
+            window.dispatchEvent(new StorageEvent("storage", { key: "chord.textSize" }));
+          };
+          requestAnimationFrame(look);
+        };
+        for (const type of ["pointerdown", "keydown"]) node.addEventListener(type, pressed, { once: true });
+      });
       if (how === "click") await thread(page).click({ position: { x: 5, y: 200 } });
       else {
         // Onto the last link in view, which moves nothing.
         await thread(page).focus();
         await page.keyboard.press("ArrowUp");
       }
-      await page.keyboard.press(LARGER);
       await expect.poll(() => scale(page)).toBe("1.1");
       await expect(thread(page)).toContainText("live120 ");
       await page.evaluate(() => clearInterval((window as unknown as { streaming: number }).streaming));
