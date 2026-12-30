@@ -85,7 +85,7 @@ describe("a session in the list", () => {
     expect(rows()).toEqual(["b", "c"]);
     expect(wholeLineageOf("c", P)).toEqual(["a", "c"]);
     // Gone on from its notes twice, the second link wrong and then missing.
-    for (const wrong of [{ d: after("a") }, {}]) {
+    for (const wrong of [{ d: after("a") }, {}] as Record<string, SessionContinuation>[]) {
       list(["a", "b", "c", "d"], { b: after("a"), c: after("a"), ...wrong }, byHand("a", "c", "d"));
       expect(rows()).toEqual(["b", "d"]);
       expect(wholeLineageOf("d", P)).toEqual(["a", "c", "d"]);
@@ -103,7 +103,7 @@ describe("a session in the list", () => {
 
   it("folds one marked by an end without warning, which had no turn since the next began", () => {
     const inOrder = { a: { began: 1, last: 10 }, b: { began: 11, last: 20 }, c: { began: 21, last: 30 } };
-    for (const links of [{}, { b: after("a"), c: after("a") }]) {
+    for (const links of [{}, { b: after("a"), c: after("a") }] as Record<string, SessionContinuation>[]) {
       list(["a", "b", "c"], links, byHand("b"), undefined, inOrder);
       expect(rows()).toEqual(["c"]);
       expect(wholeLineageOf("c", P)).toEqual(["a", "b", "c"]);
