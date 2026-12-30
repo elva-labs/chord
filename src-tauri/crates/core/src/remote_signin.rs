@@ -596,6 +596,17 @@ impl HostAccount for NamingAccount {
         }
     }
 
+    fn watch_access(&self, access: &Arc<chord_link::account_store::Access>) {
+        self.inner.watch_access(access);
+    }
+
+    fn local_removals(
+        &self,
+        me: &HostIdentity,
+    ) -> Result<(Option<RemovalStatement>, Vec<Id>), Unready> {
+        self.inner.local_removals(me)
+    }
+
     fn removed_here(&self) -> Vec<Id> {
         self.inner.removed_here()
     }

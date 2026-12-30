@@ -409,6 +409,7 @@ mod through_the_broker {
         ticket: Mutex<Result<Option<String>, Unready>>,
         relay_gate: AccountReadGate,
         account_gate: Arc<AccountReadGate>,
+        access: Mutex<std::sync::Weak<chord_link::account_store::Access>>,
         address: Address,
         state: Mutex<RelayState>,
         devices: Mutex<DeviceList>,
@@ -486,6 +487,10 @@ mod through_the_broker {
             })
         }
 
+        fn watch_access(&self, access: &Arc<chord_link::account_store::Access>) {
+            *self.access.lock().unwrap() = Arc::downgrade(access);
+        }
+
         fn removed_here(&self) -> Vec<Id> {
             Vec::new()
         }
@@ -508,6 +513,7 @@ mod through_the_broker {
             ticket: Mutex::new(Ok(None)),
             relay_gate: AccountReadGate::default(),
             account_gate: Arc::new(AccountReadGate::default()),
+            access: Mutex::default(),
             device: of.id,
             keys: DeviceKeys::from_secrets(&of.keys.secrets()),
             aspk: ask(1).public(),
@@ -2148,27 +2154,137 @@ mod through_the_broker {
         (world, connection)
     }
 
+    fn save_removal(world: &Desktops, reading: &FakeAccount, local: &Machine, peer: Id) {
+        use chord_link::account_crypto::rotation::RemovedDevices;
+        use chord_link::account_store::{keychain::MemoryKeychain, AccountStore, Tokens};
+        let store = AccountStore::new(MemoryKeychain::default(), world._scratch.path());
+        store.enter(&account()).unwrap();
+        store
+            .update(&account(), |record| {
+                record.set_device(local.id, local.keys.clone());
+                record.set_tokens(Tokens::new(
+                    Zeroizing::new("access".into()),
+                    UNIX,
+                    Zeroizing::new("refresh".into()),
+                ));
+                Ok(())
+            })
+            .unwrap();
+        store.watch_access(&reading.access.lock().unwrap().upgrade().unwrap());
+        store
+            .update(&account(), |record| {
+                let mut gone = RemovedDevices::default();
+                gone.insert(peer);
+                record.remember_removed(&gone);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_saved_removal_detaches_before_the_server_replies() {
+        let world = desktops();
+        world.host();
+        let (_connection, events) = world.open();
+        save_removal(&world, &world.opening_account, &world.there, world.here.id);
+        let (reply, wait) = std::sync::mpsc::channel();
+        world.opening.tell(Event::SessionsForTest(reply));
+        assert!(wait.recv_timeout(PATIENCE).unwrap().is_empty());
+        assert!(closed_why(&events).contains("removed from your account"));
+        // The server still lists the removed device.
+        world.opening.look();
+        assert_eq!(
+            world.opening.open(world.here.id).err().as_deref(),
+            Some("the machine is no longer in your account")
+        );
+    }
+
+    fn queue_client_output(client: &RelayClient) -> (Id, usize) {
+        let (reply, wait) = std::sync::mpsc::channel();
+        client.tell(Event::SessionsForTest(reply));
+        let sessions = wait.recv_timeout(PATIENCE).unwrap();
+        assert_eq!(sessions.len(), 1);
+        client.pace_for_test(0);
+        let before = client.published().len();
+        let line = json!({"id":7,"method":"ping","params":{"blob":noise(8192)}}).to_string();
+        client.tell(Event::Line(sessions[0], line));
+        client.pace_for_test(0);
+        (sessions[0], before)
+    }
+
+    fn assert_no_payload(client: &RelayClient, before: usize) {
+        assert!(client.published()[before..]
+            .iter()
+            .all(|(_, bytes)| *bytes < 4096));
+    }
+
+    fn wait_for_client_close(world: &Desktops, session: Id) {
+        // The discarded frame leaves a gap before the close. Observe the
+        // handoff independently of how the receiver reports that gap.
+        until("the broker routes the client's sealed close", || {
+            world._broker.routed_close(world.here.id, session)
+        });
+    }
+
+    #[test]
+    fn a_withheld_read_sends_the_waiting_client_close_without_the_payload() {
+        use crate::account_crypto::removals::statement_hash;
+        let world = desktops();
+        world.host();
+        let (_connection, _) = world.open();
+        let (session, before) = queue_client_output(&world.opening);
+        world.opening.tell(Event::Gone(session));
+        world.opening.pace_for_test(0);
+        let missing = removal(&world.here, &id(77));
+        world.opening_account.devices.lock().unwrap().removals =
+            missing.head(statement_hash(&account(), &missing));
+        world.opening.look();
+        world.opening.pace_for_test(80);
+        wait_for_client_close(&world, session);
+        assert_no_payload(&world.opening, before);
+    }
+
+    #[test]
+    fn a_received_access_close_discards_client_output_for_the_session() {
+        for removed in [true, false] {
+            let world = desktops();
+            world.host();
+            let (_connection, events) = world.open();
+            let (_, before) = queue_client_output(&world.opening);
+            if removed {
+                save_removal(&world, &world.hosting_account, &world.here, world.there.id);
+            } else {
+                world.hosting.host(None);
+            }
+            assert!(closed_why(&events).contains("no longer lets"));
+            world.opening.pace_for_test(80);
+            world.opening.pace_for_test(80);
+            assert_no_payload(&world.opening, before);
+        }
+    }
+
+    #[test]
+    fn a_forced_stop_sends_only_the_close_past_a_full_queue() {
+        let world = desktops();
+        world.host();
+        let (_connection, _) = world.open();
+        let (session, before) = queue_client_output(&world.opening);
+        world.opening.stop();
+        wait_for_client_close(&world, session);
+        assert_no_payload(&world.opening, before);
+    }
+
     #[test]
     fn removal_discards_client_output_waiting_for_a_send_slot() {
         let (world, connection) = opened_world();
-        let (reply, wait) = std::sync::mpsc::channel();
-        world.client.tell(Event::SessionsForTest(reply));
-        let sessions = wait.recv_timeout(PATIENCE).unwrap();
-        assert_eq!(sessions.len(), 1);
-        world.client.pace_for_test(0);
-        let before = world.client.published().len();
-        let line = json!({"id":7,"method":"ping","params":{"blob":noise(8192)}}).to_string();
-        world.client.tell(Event::Line(sessions[0], line));
-        world.client.pace_for_test(0);
+        let (_, before) = queue_client_output(&world.client);
         *world.reading.devices.lock().unwrap() = listed(&[&world.desktop]);
         world.client.look();
         until("the removed host is detached", || !connection.is_alive());
         world.client.pace_for_test(80);
         // The second event runs after the first one's flush.
         world.client.pace_for_test(80);
-        assert!(world.client.published()[before..]
-            .iter()
-            .all(|(_, bytes)| *bytes < 4096));
+        assert_no_payload(&world.client, before);
     }
 
     #[test]

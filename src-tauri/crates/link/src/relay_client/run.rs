@@ -114,6 +114,8 @@ pub enum Event<H: Hosts> {
     Gone(Id),
     /// Read the account again now, and ask who is there.
     Look,
+    /// A saved account record revoked access.
+    LocalAccess,
     /// The machine woke: the connection may have died while it slept.
     Woke,
     /// The app came to the front: the broker is asked for a sign of life,
@@ -141,7 +143,11 @@ pub enum Event<H: Hosts> {
     PollHostForTest(Duration),
     #[cfg(any(test, feature = "test-support"))]
     PollClientForTest(Duration),
-    Stop,
+    /// A forced stop discards session content and bounds the writer wait.
+    Stop {
+        deadline: Instant,
+        done: mpsc::Sender<()>,
+    },
     /// Stop, saying so once every machine attached was told.
     Quit(mpsc::Sender<()>),
     /// Let the account's other machines open this device, or stop.
@@ -214,6 +220,7 @@ pub(super) fn start<H: Hosts>(
                 sent: Sent::default(),
                 host,
                 quitting: None,
+                stop_deadline: None,
             }
             .run()
         })
@@ -471,6 +478,7 @@ struct Running<H: Hosts> {
     host: H,
     /// Who asked the client to quit, told once it has.
     quitting: Option<mpsc::Sender<()>>,
+    stop_deadline: Option<Instant>,
 }
 
 impl<H: Hosts> Running<H> {
@@ -633,6 +641,10 @@ impl<H: Hosts> Running<H> {
         for (from, head) in waited {
             self.wanted.entry(from).or_insert(head);
         }
+        let events = self.events.clone();
+        self.authority.watch(&*self.account, &me, move || {
+            let _ = events.send(Event::LocalAccess);
+        });
         let (peers, withheld) = self
             .authority
             .read(&*self.account, &me, log, &mut self.wanted)?;
@@ -801,10 +813,20 @@ impl<H: Hosts> Running<H> {
                         self.replaced.retain(|(of, _)| *of != seq);
                     }
                 },
-                Ok(Event::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ended::Stop,
+                Ok(Event::Stop { deadline, done }) => {
+                    self.stop_deadline = Some(deadline);
+                    self.quitting = Some(done);
+                    return Ended::Stop;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ended::Stop,
                 Ok(Event::Quit(done)) => {
                     self.quitting = Some(done);
                     return Ended::Stop;
+                }
+                Ok(Event::LocalAccess) => {
+                    if self.local_access().is_err() {
+                        return Ended::Reconnect("the local identity changed");
+                    }
                 }
                 Ok(Event::Look) => {
                     if self.lookup.retry_now() {
@@ -1087,10 +1109,18 @@ impl<H: Hosts> Running<H> {
             }
             let left = due.min(until) - now;
             match self.receiver.recv_timeout(left) {
-                Ok(Event::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return true,
+                Ok(Event::Stop { deadline, done }) => {
+                    self.stop_deadline = Some(deadline);
+                    self.quitting = Some(done);
+                    return true;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return true,
                 Ok(Event::Quit(done)) => {
                     self.quitting = Some(done);
                     return true;
+                }
+                Ok(Event::LocalAccess) => {
+                    let _ = self.local_access();
                 }
                 Ok(Event::Look | Event::Woke | Event::Network) => {
                     self.lookup.retry_now();
@@ -1651,13 +1681,7 @@ impl<H: Hosts> Running<H> {
                 .and_then(|probe| probe.deadline(blocked))
                 .is_some_and(|due| drained >= due)
             {
-                self.outbox.retain(|(to, frame)| {
-                    if FrameHeader::parse(frame).is_ok_and(|(header, _)| header.session == id) {
-                        self.sent.discard_queued(*to, frame);
-                        return false;
-                    }
-                    true
-                });
+                self.purge_session(id);
                 self.end(
                     id,
                     End::Close(CloseReason::Done),
@@ -1682,6 +1706,16 @@ impl<H: Hosts> Running<H> {
         }
     }
 
+    fn purge_session(&mut self, session: Id) {
+        self.outbox.retain(|(to, frame)| {
+            if FrameHeader::parse(frame).is_ok_and(|(header, _)| header.session == session) {
+                self.sent.discard_queued(*to, frame);
+                return false;
+            }
+            true
+        });
+    }
+
     /// Ends a session: a `close` goes when this side ends it, and the
     /// stream the router reads ends with `why`.
     fn end(&mut self, session: Id, end: End, why: &str) {
@@ -1701,6 +1735,12 @@ impl<H: Hosts> Running<H> {
             eprintln!("chord-relay: session ended {detail} {end:?}");
         }
         self.sent.forget_session(session);
+        if matches!(
+            end,
+            End::Closed(CloseReason::Removed | CloseReason::NotAllowed)
+        ) {
+            self.purge_session(session);
+        }
         if let End::Close(reason) = end {
             let frame = held.session.close(reason);
             self.outbox.push_back((held.peer, frame));
@@ -1773,7 +1813,9 @@ impl<H: Hosts> Running<H> {
                         }
                     }
                     uploaded += frame.len();
-                    self.sent.submitted(now, to, &frame);
+                    if !self.withheld && self.peers.allowed(&to).is_ok() {
+                        self.sent.submitted(now, to, &frame);
+                    }
                     let _ = self.publish(now, Some(to), frame);
                     if uploaded >= 64 * 1024 {
                         break;
@@ -1824,11 +1866,15 @@ impl<H: Hosts> Running<H> {
         let Some(up) = &self.up else {
             return Err(ConnectError::Network("no connection is up".into()));
         };
-        #[cfg(any(test, feature = "test-support"))]
-        lock(&self.shared).published.push((now, frame.len()));
-        #[cfg(not(any(test, feature = "test-support")))]
-        let _ = now;
-        up.connection.publish(to, frame)
+        self.authority
+            .submit(to, frame, |frame| {
+                #[cfg(any(test, feature = "test-support"))]
+                lock(&self.shared).published.push((now, frame.len()));
+                #[cfg(not(any(test, feature = "test-support")))]
+                let _ = now;
+                up.connection.publish(to, frame)
+            })
+            .unwrap_or_else(|| Err(ConnectError::Network("relay access ended".into())))
     }
 
     /// Reads the device list and the removals again, wanting `wanted` too
@@ -1855,25 +1901,7 @@ impl<H: Hosts> Running<H> {
                     eprintln!("the server withholds a removal another device holds: nothing is opened through the relay until it gives it");
                 }
                 let added = peers.newly_allowed(&self.peers);
-                self.withheld = withheld;
-                self.peers = peers;
-                let disallowed = {
-                    let mut shared = lock(&self.shared);
-                    let before = shared.heard.len();
-                    shared
-                        .heard
-                        .retain(|device, _| self.peers.allowed(device).is_ok());
-                    let changed = shared
-                        .roster
-                        .replace((owner, self.peers.listed.clone()))
-                        .is_none_or(|(_, old)| old != self.peers.listed);
-                    changed || shared.heard.len() != before
-                };
-                if disallowed {
-                    (self.changed)();
-                }
-                self.end_unallowed();
-                self.sync_host();
+                self.apply_peers(owner, peers, withheld);
                 if !withheld && !self.host.hosting() {
                     if let Some(number) = self.up.as_ref().map(|up| up.number) {
                         for device in added {
@@ -1885,31 +1913,88 @@ impl<H: Hosts> Running<H> {
                 }
             }
             Err(Unready::SignedOut) => {
-                self.host_close_all(CloseReason::Removed, Instant::now());
-                self.withheld = true;
-                self.outbox.clear();
-                self.sent = Sent::default();
-                let closed = self.checks.close(|_| Some(CloseReason::Removed));
-                self.outbox.extend(closed);
-                let why = "this app signed out of your account";
-                for (_, pending) in self.opening.drain() {
-                    let _ = pending.reply.send(Err(why.to_owned()));
-                }
-                let ids: Vec<Id> = self.sessions.keys().copied().collect();
-                for id in ids {
-                    self.end(id, End::Close(CloseReason::Done), why);
-                }
+                self.force_end("this app signed out of your account");
             }
             Err(Unready::RelayUnavailable(_)) => (),
             Err(Unready::Failed(why)) => {
                 eprintln!("reading the account's devices: {why}");
                 if !self.wanted.is_empty() {
                     // A head another device holds is not checked yet.
-                    self.withheld = true;
-                    self.end_unallowed();
+                    self.replace_peers(self.peers.clone(), true);
                     self.host_withhold(Instant::now());
                 }
             }
+        }
+    }
+
+    fn local_access(&mut self) -> Result<(), Unready> {
+        let mut peers = self.peers.clone();
+        if let Err(error) = self.authority.apply_local(&mut peers) {
+            self.force_end("this app signed out of your account");
+            if let Some(up) = self.up.take() {
+                up.connection
+                    .disconnect_by(Instant::now() + Duration::from_secs(1));
+            }
+            self.replaced.clear();
+            return Err(error);
+        }
+        if let Some(me) = &self.me {
+            self.apply_peers(me.account, peers, self.withheld);
+        }
+        Ok(())
+    }
+
+    fn replace_peers(&mut self, peers: Peers, withheld: bool) {
+        let allowed = |device: &Id| !withheld && peers.allowed(device).is_ok();
+        self.sent.keep_devices(allowed);
+        self.outbox.retain(|(to, frame)| {
+            allowed(to)
+                || (self.sent.keep_close(*to, frame, withheld)
+                    && (withheld || self.withheld || self.peers.allowed(to).is_err()))
+        });
+        self.peers = peers;
+        self.withheld = withheld;
+        self.end_unallowed();
+    }
+
+    fn apply_peers(&mut self, owner: Id, peers: Peers, withheld: bool) {
+        self.replace_peers(peers, withheld);
+        self.sync_host();
+        let disallowed = {
+            let mut shared = lock(&self.shared);
+            let before = shared.heard.len();
+            shared
+                .heard
+                .retain(|device, _| self.peers.allowed(device).is_ok());
+            let changed = shared
+                .roster
+                .replace((owner, self.peers.listed.clone()))
+                .is_none_or(|(_, old)| old != self.peers.listed);
+            changed || shared.heard.len() != before
+        };
+        if disallowed {
+            (self.changed)();
+        }
+    }
+
+    fn force_end(&mut self, why: &str) {
+        self.withheld = true;
+        self.outbox.clear();
+        self.sent = Sent::default();
+        self.host_close_all(CloseReason::Removed, Instant::now());
+        let closed = self.checks.close(|_| Some(CloseReason::Removed));
+        self.outbox.extend(closed);
+        for (_, pending) in self.opening.drain() {
+            let _ = pending.reply.send(Err(why.to_owned()));
+        }
+        let ids: Vec<Id> = self.sessions.keys().copied().collect();
+        for id in ids {
+            self.end(id, End::Close(CloseReason::Done), why);
+        }
+        // Only newly sealed closes remain. They precede the disconnect
+        // even while a broker check or the pace holds up ordinary output.
+        while let Some((to, frame)) = self.outbox.pop_front() {
+            let _ = self.publish_at_once(Some(to), frame);
         }
     }
 
@@ -1918,10 +2003,6 @@ impl<H: Hosts> Running<H> {
     /// otherwise those of every device the account no longer lets this one
     /// open.
     fn end_unallowed(&mut self) {
-        let allowed = |device: &Id| !self.withheld && self.peers.allowed(device).is_ok();
-        self.sent.keep_devices(allowed);
-        self.outbox
-            .retain(|(to, frame)| allowed(to) || self.sent.keep_on_removal(*to, frame));
         let ending: Vec<(Id, CloseReason)> = self
             .sessions
             .iter()
@@ -2094,14 +2175,18 @@ impl<H: Hosts> Running<H> {
 
     fn quit(&mut self) {
         self.journal.record(Recorded::Stopped);
-        if self.quitting.is_none() {
-            self.outbox.clear();
-            self.sent = Sent::default();
-            self.host_close_all(CloseReason::Removed, Instant::now());
+        if self.stop_deadline.is_some() || self.quitting.is_none() {
+            self.force_end("this app's relay client stopped");
             self.host.let_go();
-        } else {
-            self.host_quit(Instant::now());
+            if let Some(up) = self.up.take() {
+                up.connection.disconnect_by(
+                    self.stop_deadline
+                        .unwrap_or_else(|| Instant::now() + Duration::from_secs(1)),
+                );
+            }
+            return;
         }
+        self.host_quit(Instant::now());
         let ids: Vec<Id> = self.sessions.keys().copied().collect();
         for id in ids {
             self.end(

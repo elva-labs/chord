@@ -352,7 +352,10 @@ close and sends it on each path that is up. If the wait runs out the close
 still goes, and the end is reported as an interruption.
 
 **Forced end.** Removal, signing out, hosting turned off, a change of identity
-and silence do not wait and do not send what is queued.
+and silence discard queued session content without waiting. At a disconnect
+or when a read shows a withheld removal, both ends still send any sealed
+close or refusal waiting for its first send. Neither carries session content.
+Both ends discard all queued replays, including copies of closes.
 
 The 24 hours count from when the session was opened, whatever paths it used.
 They are checked, with the shorter limits for greetings and updates, before an
@@ -374,18 +377,22 @@ on neither system: `CLOCK_BOOTTIME` on Android, `CLOCK_MONOTONIC` on macOS. The
 session then returns to the relay, where the device's token is checked at each
 renewal. A new link needs a good read first.
 
+When the device list names a removal head missing from the log, both ends
+immediately reread the list and log once. A head still missing means a
+removal is withheld.
+
 **When a device is removed** none of the ten minutes apply. The same goes for
 removals found to be withheld, signing out, hosting turned off and a change of
 identity. In this order:
 
 1. The number that says who is allowed changes.
 2. Offers, dials, listeners and writers are cancelled, and the link is closed.
-3. Everything queued for that device is removed: the session's queue, the
-   outbox, the 3-second store and its reservations.
+3. The session's queue, the outbox, the 3-second store and its reservations
+   are cleared for that device, with the exception for waiting closes and
+   refusals described above.
 4. The session is detached and a close is sent. The other end may see a gap
    before it.
 
-Today step 3 is missing at a removal, and frames already queued still go out.
 Closing a link for this reason never starts a replay. The number is checked
 again when a link is installed and before anything it delivers is handled, so
 a device removed between proof and ready gets nothing. Bytes already given to
