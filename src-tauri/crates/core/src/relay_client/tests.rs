@@ -1968,33 +1968,6 @@ mod through_the_broker {
         (world, connection)
     }
 
-    fn save_removal(world: &Desktops, reading: &FakeAccount, local: &Machine, peer: Id) {
-        use chord_link::account_crypto::rotation::RemovedDevices;
-        use chord_link::account_store::{keychain::MemoryKeychain, AccountStore, Tokens};
-        let store = AccountStore::new(MemoryKeychain::default(), world._scratch.path());
-        store.enter(&account()).unwrap();
-        store
-            .update(&account(), |record| {
-                record.set_device(local.id, local.keys.clone());
-                record.set_tokens(Tokens::new(
-                    Zeroizing::new("access".into()),
-                    UNIX,
-                    Zeroizing::new("refresh".into()),
-                ));
-                Ok(())
-            })
-            .unwrap();
-        store.watch_access(&reading.access.lock().unwrap().upgrade().unwrap());
-        store
-            .update(&account(), |record| {
-                let mut gone = RemovedDevices::default();
-                gone.insert(peer);
-                record.remember_removed(&gone);
-                Ok(())
-            })
-            .unwrap();
-    }
-
     #[test]
     fn a_saved_removal_detaches_before_the_server_replies() {
         let world = desktops();

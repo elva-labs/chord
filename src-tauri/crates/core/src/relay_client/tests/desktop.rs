@@ -224,7 +224,6 @@ struct Desktops {
     #[cfg(unix)]
     window: Arc<crate::events::testing::Recorder>,
     served: Arc<Served>,
-    #[cfg(unix)]
     devices: DeviceList,
 }
 
@@ -237,6 +236,33 @@ impl Drop for Desktops {
 
 #[path = "direct.rs"]
 mod direct;
+fn save_removal(world: &Desktops, reading: &FakeAccount, local: &Machine, peer: Id) {
+    use chord_link::account_crypto::rotation::RemovedDevices;
+    use chord_link::account_store::{keychain::MemoryKeychain, AccountStore, Tokens};
+    let store = AccountStore::new(MemoryKeychain::default(), world._scratch.path());
+    store.enter(&account()).unwrap();
+    store
+        .update(&account(), |record| {
+            record.set_device(local.id, local.keys.clone());
+            record.set_tokens(Tokens::new(
+                Zeroizing::new("access".into()),
+                UNIX,
+                Zeroizing::new("refresh".into()),
+            ));
+            Ok(())
+        })
+        .unwrap();
+    store.watch_access(&reading.access.lock().unwrap().upgrade().unwrap());
+    store
+        .update(&account(), |record| {
+            let mut gone = RemovedDevices::default();
+            gone.insert(peer);
+            record.remember_removed(&gone);
+            Ok(())
+        })
+        .unwrap();
+}
+
 #[path = "direct_review.rs"]
 mod direct_review;
 
@@ -317,7 +343,6 @@ fn desktops_beside(host: Option<&Machine>) -> Desktops {
         #[cfg(unix)]
         window,
         served,
-        #[cfg(unix)]
         devices,
     }
 }

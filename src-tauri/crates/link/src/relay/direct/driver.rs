@@ -121,6 +121,7 @@ pub struct Driver {
     access: Access,
     wake: Waker,
     generation: u64,
+    pub last_relay: Option<Id>,
     selected: Option<Id>,
     foreground: bool,
     request: Option<Instant>,
@@ -134,19 +135,29 @@ pub struct Driver {
 }
 
 impl Driver {
+    /// Each negotiated session has a turn in id order. None is the shared
+    /// queue, between the highest id and the lowest. Peeking spends no turn.
+    pub fn next_relay(
+        driver: Option<&Self>,
+        shared: Option<usize>,
+        ready: impl Iterator<Item = (Id, usize)>,
+    ) -> Option<(Option<Id>, usize)> {
+        let shared = shared.map(|size| (None, size));
+        let Some(driver) = driver else { return shared };
+        ready
+            .map(|(id, size)| (Some(id), size))
+            .chain(shared)
+            .min_by_key(|&(id, _)| (id <= driver.last_relay, id))
+    }
+
     pub fn advertise(&self, line: &str, client: bool) -> Option<String> {
-        use crate::protocol::{can, FRAME_REPAIR};
+        use crate::relay::repair::{greeting_for_repair, regular};
         let mut value: serde_json::Value = serde_json::from_str(line).ok()?;
-        if client && value["method"] != "hello" {
+        if !greeting_for_repair(&value, client) {
             return None;
         }
         let params = &mut value[if client { "params" } else { "result" }];
-        if (!client && !params["protocol"].is_u64())
-            || params["watchHeld"] == true
-            || params["update"] == true
-            || !can(params, FRAME_REPAIR)
-            || can(params, "directPath")
-        {
+        if (client && !regular(params)) || crate::protocol::can(params, "directPath") {
             return None;
         }
         params["can"].as_array_mut()?.push("directPath".into());
@@ -517,7 +528,10 @@ impl Driver {
         }
         if closed {
             if paths.linked() {
-                paths.failed(now)?;
+                if let Err(stop) = paths.failed(now) {
+                    // Both runners consult stopped() after delivering the lines.
+                    return received.map(Some).ok_or(stop);
+                }
                 self.failed(now);
             } else {
                 self.cancel();

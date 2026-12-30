@@ -62,10 +62,15 @@ impl Drop for Sockets<'_> {
     }
 }
 
-struct Signal(Box<dyn Fn() + Send + Sync>);
+struct Signal {
+    pending: Arc<AtomicBool>,
+    send: Box<dyn Fn() + Send + Sync>,
+}
 impl Wake for Signal {
     fn wake(self: Arc<Self>) {
-        (self.0)();
+        if !self.pending.swap(true, SeqCst) {
+            (self.send)();
+        }
     }
 }
 
@@ -98,6 +103,7 @@ impl Driver {
     pub(crate) fn testing(
         network: TestNetwork,
         access: Access,
+        pending: Arc<AtomicBool>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let mut endpoint = Endpoint::default();
@@ -115,7 +121,11 @@ impl Driver {
             endpoint,
             network: Box::new(network),
             access,
-            wake: Waker::from(Arc::new(Signal(Box::new(wake)))),
+            wake: Waker::from(Arc::new(Signal {
+                pending,
+                send: Box::new(wake),
+            })),
+            last_relay: None,
             selected: None,
             generation: 0,
             foreground: true,
@@ -183,7 +193,7 @@ fn a_new_trigger_waits_for_backoff_and_a_network_change_resets_it() {
         epoch: Default::default(),
         remaining: Arc::new(|| Some(Duration::from_secs(600))),
     };
-    let mut driver = Driver::testing(TestNetwork::default(), access, || {});
+    let mut driver = Driver::testing(TestNetwork::default(), access, Default::default(), || {});
     driver.select(id, now);
     for seconds in [10, 20, 40, 80, 160, 320, 600, 600] {
         driver.request = None;

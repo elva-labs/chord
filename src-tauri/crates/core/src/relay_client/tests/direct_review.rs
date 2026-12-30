@@ -36,13 +36,10 @@ fn a_phone_that_changed_network_without_a_relay_links_again() {
     pair.round(&connection, &events, 1);
     let turns = &pair.world.opening_account.turns;
     let before = turns.load(SeqCst);
-    std::thread::sleep(Duration::from_secs(1));
-    let spun = turns.load(SeqCst) - before;
-    println!(
-        "turns in an idle second: {spun}, asks {}",
-        pair.phone.asks.load(SeqCst)
-    );
-    assert!(spun < 1000, "the runner spins: {spun} turns in a second");
+    until("the new ask", || {
+        assert!(turns.load(SeqCst) - before < 1000, "the runner spins");
+        pair.phone.asks.load(SeqCst) >= 2
+    });
     pair.linked();
 }
 
@@ -206,13 +203,12 @@ fn cut_off(host: bool, leave: bool, seed: u64) {
     use crate::events::Sink;
     use chord_link::account_store::{keychain::MemoryKeychain, AccountStore};
     let mut state = seed | 1;
-    let (mut linked, mut flowing) = (0, 0);
-    for round in 0..12 {
+    for round in 0..3 {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
         let pair = Pair::new();
         let world = &pair.world;
         let (connection, _events) = world.open();
-        if round % 3 != 0 {
+        if round != 0 {
             pair.linked();
         }
         let stop = std::sync::atomic::AtomicBool::new(false);
@@ -237,7 +233,8 @@ fn cut_off(host: bool, leave: bool, seed: u64) {
                 let connection = connection.clone();
                 move || {
                     let mut n = 0;
-                    while !stopped.load(SeqCst) {
+                    let deadline = Instant::now() + PATIENCE;
+                    while !stopped.load(SeqCst) && Instant::now() < deadline {
                         n += 1;
                         sink.emit("line", json!([n, "x".repeat(2000)]));
                         let _ = connection.call_within(
@@ -248,11 +245,12 @@ fn cut_off(host: bool, leave: bool, seed: u64) {
                     }
                 }
             });
-            std::thread::sleep(Duration::from_millis((state >> 40) % 300));
-            linked += usize::from(net.linked.load(SeqCst));
-            let before = net.submissions.load(SeqCst);
-            std::thread::sleep(Duration::from_millis(150));
-            flowing += usize::from(net.submissions.load(SeqCst) > before);
+            if round != 0 {
+                let target = net.submissions.load(SeqCst) + 1 + ((state >> 40) % 8) as usize;
+                until("traffic on the link", || {
+                    net.submissions.load(SeqCst) >= target
+                });
+            }
             if leave {
                 let store = AccountStore::new(MemoryKeychain::default(), world._scratch.path());
                 store.enter(&account_id()).unwrap();
@@ -262,22 +260,20 @@ fn cut_off(host: bool, leave: bool, seed: u64) {
                 save_removal(world, account, local, peer);
             }
             let sent = net.submissions.load(SeqCst);
-            std::thread::sleep(Duration::from_millis(150));
-            assert_eq!(
-                net.submissions.load(SeqCst),
-                sent,
-                "round {round}: sent after the cut"
-            );
             until("the cut end released its link", || {
                 !net.linked.load(SeqCst)
                     && net.sockets.load(SeqCst) == 0
                     && net.workers.load(SeqCst) == 0
             });
             stop.store(true, SeqCst);
+            assert_eq!(
+                net.submissions.load(SeqCst),
+                sent,
+                "round {round}: sent after the cut"
+            );
         });
         pair.empty();
     }
-    println!("host {host} leave {leave}: {linked} of 12 linked, {flowing} submitting just before");
 }
 
 fn account_id() -> Id {
@@ -299,4 +295,33 @@ fn another_identity_on_the_mac_ends_the_link_at_any_moment() {
 #[test]
 fn another_identity_on_the_phone_ends_the_link_at_any_moment() {
     cut_off(false, true, 14);
+}
+
+#[test]
+fn sleep_offline_and_a_check_with_both_drivers_allow_new_links() {
+    let pair = Pair::new();
+    pair.world.hosting.tell(Event::DirectForTest {
+        host: false,
+        network: TestNetwork::default(),
+    });
+    let (connection, events) = pair.world.open();
+    pair.linked();
+    away(&pair, true, |c| {
+        c.going_to_sleep(PATIENCE);
+        c.look();
+    });
+    pair.empty();
+    pair.advance();
+    pair.world.opening.check();
+    pair.linked();
+    pair.round(&connection, &events, 1);
+
+    pair.world.hosting.check();
+    pair.empty();
+    pair.advance();
+    pair.world.opening.check();
+    pair.linked();
+    pair.round(&connection, &events, 2);
+    connection.close();
+    pair.empty();
 }

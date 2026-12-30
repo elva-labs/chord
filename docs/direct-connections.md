@@ -193,6 +193,10 @@ numbered frames still waiting for their first submission from the shared
 outbox, in order. This can include the Mac's greeting. Copies held for
 renewal stay in the shared outbox until the ready exchange.
 
+On each end, the shared outbox and the negotiated sessions take turns on
+the relay, starting after the last queue served and skipping empty or
+blocked queues.
+
 - A frame is waiting, submitted or confirmed. Its sealed bytes are kept from
   before it is handed to a writer until it is confirmed.
 - A frame handed to a writer counts as submitted, even if the write failed or
@@ -364,6 +368,8 @@ gap counts when it is delivered in order.
 - **Relay loss:** when either end loses its relay connection without a renewed
   one in its place, it closes the link, and today's recovery runs. The Mac
   must do this itself, since the sessions it hosts outlive its connection.
+  Both ends still handle network changes, sleep, wake and foreground
+  events while the relay is away.
 - **While the link is used** the relay connection keeps its subscriptions,
   pings and renewals, and presence is handled as today.
 
