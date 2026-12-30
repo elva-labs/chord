@@ -1102,9 +1102,10 @@ A ping waiting ten seconds in the queue ends the session. While a broker
 check blocks publishing, its own deadline applies. Each confirmed upload
 batch or renewal gives a queued ping another ten seconds to leave.
 
-The wait for an answer starts when the client hands the ping’s own frame
-to the relay writer. The client allows ten seconds for newly delivered
-data on that session. Duplicates and frames waiting for a gap do not count.
+The wait for an answer starts when the client first hands the frame
+that completes the ping to the relay writer. A replay does not restart
+the wait. The client allows ten seconds for newly delivered data on that
+session. Duplicates, repair controls and frames waiting for a gap do not count.
 After a foreground check the client needs the reply to that particular ping.
 Returning to the foreground again while the reply is pending keeps the
 same ping and its answer deadline.

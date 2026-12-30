@@ -24,7 +24,9 @@ use crate::relay::mqtt::{Carrier, ConnectError, Connection, Ending, Heard as Got
 use crate::relay::pace::{Side, Turns};
 use crate::relay::records::{Incoming, Outgoing};
 use crate::relay::resend::{Sent, RESEND_WINDOW};
-use crate::relay::session::{handshake_frame, refusal_frame, End, Opening, SeenOpens, Session};
+use crate::relay::session::{
+    handshake_frame, refusal_frame, End, Opening, Received, SeenOpens, Session,
+};
 
 use crate::relay::journal::{Event as Recorded, Journal};
 
@@ -342,6 +344,56 @@ struct Held {
 }
 
 impl Held {
+    fn queue_probe(&mut self, foreground: bool, now: Instant) -> Result<Vec<Vec<u8>>, End> {
+        let request = self.next_probe;
+        self.next_probe -= 1;
+        let mut line = format!(r#"{{"id":{request},"method":"ping""#);
+        if let Some(params) = self
+            .screen
+            .as_deref()
+            .and_then(|line| line.strip_prefix(crate::protocol::SCREEN_PING))
+        {
+            line.push_str(r#","params":"#);
+            line.push_str(params);
+        } else {
+            line.push('}');
+        }
+        let frames = self.session.send(&Outgoing::Message(line), now)?;
+        // A request flushes the batch. Its last part completes the ping.
+        let (header, _) =
+            FrameHeader::parse(frames.last().expect("a client request emits a frame"))
+                .expect("sealed frame");
+        self.probed = Some(Probe {
+            queued: Some(header.counter),
+            reply: foreground.then_some(request),
+            due: now + PROBE_WAIT,
+        });
+        Ok(frames)
+    }
+
+    fn probe_expired(&self, blocked: bool, drained: Instant) -> bool {
+        self.probed
+            .as_ref()
+            .and_then(|probe| probe.deadline(blocked))
+            .is_some_and(|due| drained >= due)
+    }
+
+    fn answered(&mut self, received: &Received, now: Instant) -> bool {
+        if !received.delivered() {
+            return false;
+        }
+        self.last_data = now;
+        if self
+            .probed
+            .as_mut()
+            .is_some_and(|probe| probe.answered(&received.incoming, now))
+        {
+            self.probed = None;
+            return true;
+        }
+        false
+    }
+
     fn quiet_probe(&self, interval: Duration) -> Option<Instant> {
         (self.probed.is_none() && self.session.repairing()).then_some(self.last_data + interval)
     }
@@ -415,6 +467,35 @@ impl Probe {
             matches!(record, Incoming::Line(line) if serde_json::from_str::<Reply>(line).is_ok_and(|reply| reply.id == id))
         })
     }
+}
+
+// A probe belongs to one peer, session and numbered data frame.
+fn pending_probe(
+    sessions: &mut HashMap<Id, Held>,
+    peer: Id,
+    header: FrameHeader,
+) -> Option<(&mut Probe, u64)> {
+    let held = sessions.get_mut(&header.session)?;
+    if header.kind != FrameKind::Data || held.peer != peer {
+        return None;
+    }
+    Some((held.probed.as_mut()?, header.counter))
+}
+
+// The writer takes ownership under the access lock, even on a failed write.
+fn submit<T>(
+    authority: &Authority,
+    to: Option<Id>,
+    frame: Vec<u8>,
+    probe: Option<(&mut Probe, u64)>,
+    write: impl FnOnce(Vec<u8>) -> T,
+) -> Option<T> {
+    authority.submit(to, frame, |frame| {
+        if let Some((probe, counter)) = probe {
+            probe.submitted(counter, Instant::now());
+        }
+        write(frame)
+    })
 }
 
 enum Ended {
@@ -1417,30 +1498,8 @@ impl<H: Hosts> Running<H> {
         let Some(held) = self.sessions.get_mut(&id) else {
             return;
         };
-        let request = held.next_probe;
-        held.next_probe -= 1;
-        let mut line = format!(r#"{{"id":{request},"method":"ping""#);
-        if let Some(params) = held
-            .screen
-            .as_deref()
-            .and_then(|line| line.strip_prefix(crate::protocol::SCREEN_PING))
-        {
-            line.push_str(r#","params":"#);
-            line.push_str(params);
-        } else {
-            line.push('}');
-        }
-        match held.session.send(&Outgoing::Message(line), now) {
+        match held.queue_probe(foreground, now) {
             Ok(frames) => {
-                // A request flushes the batch. Its last part completes the ping.
-                let (header, _) =
-                    FrameHeader::parse(frames.last().expect("a client request emits a frame"))
-                        .expect("sealed frame");
-                held.probed = Some(Probe {
-                    queued: Some(header.counter),
-                    reply: foreground.then_some(request),
-                    due: now + PROBE_WAIT,
-                });
                 self.outbox
                     .extend(frames.into_iter().map(|frame| (held.peer, frame)));
                 self.journal.record(Recorded::ProbeQueued);
@@ -1587,16 +1646,8 @@ impl<H: Hosts> Running<H> {
         let restate = (!gap && held.session.has_gap() || received.retry.is_some())
             .then(|| held.screen.clone())
             .flatten();
-        if received.delivered() {
-            held.last_data = now;
-            if held
-                .probed
-                .as_mut()
-                .is_some_and(|probe| probe.answered(&received.incoming, now))
-            {
-                held.probed = None;
-                self.journal.record(Recorded::ProbeAnswered);
-            }
+        if held.answered(&received, now) {
+            self.journal.record(Recorded::ProbeAnswered);
         }
         for incoming in received.incoming {
             let _ = held.lines.send(incoming_line(incoming));
@@ -1675,12 +1726,7 @@ impl<H: Hosts> Running<H> {
                 self.probe_session(id, false, now);
                 continue;
             }
-            if held
-                .probed
-                .as_ref()
-                .and_then(|probe| probe.deadline(blocked))
-                .is_some_and(|due| drained >= due)
-            {
+            if held.probe_expired(blocked, drained) {
                 self.purge_session(id);
                 self.end(
                     id,
@@ -1802,21 +1848,17 @@ impl<H: Hosts> Running<H> {
             match self.pace.take(now, client, self.host.waiting(now)) {
                 Some(Side::Client) => {
                     let (to, frame) = self.outbox.pop_front().expect("there is a front");
-                    if let Ok((header, _)) = FrameHeader::parse(&frame) {
+                    let header = FrameHeader::parse(&frame).ok().map(|(header, _)| header);
+                    if let Some(header) = &header {
                         if let Some(held) = self.sessions.get_mut(&header.session) {
-                            held.session.published(&header, &frame, now);
-                            if header.kind == FrameKind::Data {
-                                if let Some(probe) = &mut held.probed {
-                                    probe.submitted(header.counter, Instant::now());
-                                }
-                            }
+                            held.session.published(header, &frame, now);
                         }
                     }
                     uploaded += frame.len();
                     if !self.withheld && self.peers.allowed(&to).is_ok() {
                         self.sent.submitted(now, to, &frame);
                     }
-                    let _ = self.publish(now, Some(to), frame);
+                    let _ = self.publish(now, Some(to), frame, header);
                     if uploaded >= 64 * 1024 {
                         break;
                     }
@@ -1825,7 +1867,7 @@ impl<H: Hosts> Running<H> {
                     let Some((to, frame)) = self.host.take_waiting(now) else {
                         break;
                     };
-                    let _ = self.publish(now, to, frame);
+                    let _ = self.publish(now, to, frame, None);
                 }
                 None => break,
             }
@@ -1857,24 +1899,32 @@ impl<H: Hosts> Running<H> {
     fn publish_at_once(&mut self, to: Option<Id>, frame: Vec<u8>) -> Result<(), ConnectError> {
         let now = Instant::now();
         self.pace.sent(now, frame.len());
-        self.publish(now, to, frame)
+        self.publish(now, to, frame, None)
     }
 
     /// Publishes `frame` on the connection that is up, to `to` or to every
     /// device.
-    fn publish(&self, now: Instant, to: Option<Id>, frame: Vec<u8>) -> Result<(), ConnectError> {
+    fn publish(
+        &mut self,
+        now: Instant,
+        to: Option<Id>,
+        frame: Vec<u8>,
+        client: Option<FrameHeader>,
+    ) -> Result<(), ConnectError> {
         let Some(up) = &self.up else {
             return Err(ConnectError::Network("no connection is up".into()));
         };
-        self.authority
-            .submit(to, frame, |frame| {
-                #[cfg(any(test, feature = "test-support"))]
-                lock(&self.shared).published.push((now, frame.len()));
-                #[cfg(not(any(test, feature = "test-support")))]
-                let _ = now;
-                up.connection.publish(to, frame)
-            })
-            .unwrap_or_else(|| Err(ConnectError::Network("relay access ended".into())))
+        let probe = to
+            .zip(client)
+            .and_then(|(peer, header)| pending_probe(&mut self.sessions, peer, header));
+        submit(&self.authority, to, frame, probe, |frame| {
+            #[cfg(any(test, feature = "test-support"))]
+            lock(&self.shared).published.push((now, frame.len()));
+            #[cfg(not(any(test, feature = "test-support")))]
+            let _ = now;
+            up.connection.publish(to, frame)
+        })
+        .unwrap_or_else(|| Err(ConnectError::Network("relay access ended".into())))
     }
 
     /// Reads the device list and the removals again, wanting `wanted` too

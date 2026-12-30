@@ -43,7 +43,7 @@ pub struct Carried {
 
 #[cfg(test)]
 #[path = "relay/tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(all(
     test,

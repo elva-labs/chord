@@ -311,17 +311,18 @@ comes within 10 more seconds.
 
 ### Is the session still there?
 
-A working socket does not say that the Mac still holds the session. Today any
-frame that can be opened counts as life, including a late duplicate. That is
-changed for all sessions: **only a newly delivered numbered frame counts.** A
-frame held for a gap does not count until it is delivered.
+A working socket does not say that the Mac still holds the session. On either
+path **only a newly delivered numbered frame counts.** A frame held for a
+gap counts when it is delivered in order.
 
-- The phone probes with a numbered ping after 15 minutes of quiet, as today,
-  and also after returning to the front and after a failed link.
+- The phone uses the [relay probe timers](remote.md#when-the-connection-goes-away).
+  It probes after 15 minutes of quiet and on return to the foreground.
+  A failed link also triggers a probe. A ping stalled in the queue for
+  10 seconds ends the session. A broker check blocking publication has
+  its own deadline.
 - After a return or a failed link, only the answer to that ping settles it.
-- The 10 seconds for the answer start when that very frame is submitted, and
-  not by a count of all publications as today. A probe not submitted within 10
-  seconds also ends the session.
+  The 10 seconds for the answer start with the first submission of the
+  ping's own frame. A replay does not restart them.
 - Until it is settled the views show the reconnecting state they have today,
   with its delay. If the session ends, they catch up by position or snapshot
   before actions are allowed.
