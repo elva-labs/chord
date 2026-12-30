@@ -58,7 +58,6 @@ impl Run {
             host.wrote(&self.session.token)?;
             if self.since.is_some() {
                 self.turn.wrote = true;
-                self.since = self.since.map(|_| SystemTime::now());
             }
             return Ok(true);
         }
@@ -282,6 +281,11 @@ impl Host {
                 MessageState::Sent | MessageState::Queued => {
                     let sender = sender.as_ref().and_then(Option::as_ref);
                     let author = author.unwrap_or_else(|| Author::of(sender));
+                    // A presentation counts from when the user sent the
+                    // message, even if the agent takes it later.
+                    if author == Author::User {
+                        run.since = run.since.map(|_| SystemTime::now());
+                    }
                     let owner = match sender {
                         Some(MessageSender::Session { token, .. }) => Some(token.clone()),
                         _ => None,

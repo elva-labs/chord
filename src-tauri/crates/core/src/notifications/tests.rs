@@ -1136,9 +1136,9 @@ fn conduct_waits_are_permissions_in_the_callers_conversation_until_closed() {
 
 #[test]
 fn presentation_is_bound_at_the_wait_and_user_input_breaks_the_link() {
-    use crate::integrated::{MessageState, Outcome};
+    use crate::integrated::{CommandState, MessageState, Outcome};
     for mode in [
-        "ask", "message", "finish", "answered", "wide", "next", "conduct",
+        "ask", "message", "finish", "answered", "wide", "next", "conduct", "taken", "command",
     ] {
         let (home, host, _) = setup();
         host.start(
@@ -1168,6 +1168,9 @@ fn presentation_is_bound_at_the_wait_and_user_input_breaks_the_link() {
             });
             drain(&host, |_| Answer::Ok);
         }
+        if mode == "taken" {
+            emit(Event::message("more", MessageState::Queued, None));
+        }
         crate::presentations::present(
             &home,
             &crate::show::PresentRequest {
@@ -1178,13 +1181,20 @@ fn presentation_is_bound_at_the_wait_and_user_input_breaks_the_link() {
             },
         )
         .unwrap();
+        if mode == "taken" {
+            emit(Event::message("more", MessageState::Taken, None));
+        }
+        if mode == "command" {
+            emit(Event::command("c", CommandState::Queued, "ls"));
+            emit(Event::command("c", CommandState::Running, "ls"));
+        }
         if mode == "message" {
             emit(Event::message("more", MessageState::Queued, None));
         }
         if mode == "next" {
             emit(Event::TurnStarted { messages: vec![] });
         }
-        if matches!(mode, "finish" | "answered" | "wide") {
+        if matches!(mode, "finish" | "answered" | "wide" | "taken") {
             emit(Event::Text {
                 complete_reply: false,
                 may_offer_command: false,
@@ -1232,14 +1242,17 @@ fn presentation_is_bound_at_the_wait_and_user_input_breaks_the_link() {
             .unwrap();
             assert_eq!(
                 notice.presentation.is_some(),
-                matches!(mode, "ask" | "finish" | "answered" | "wide"),
+                matches!(
+                    mode,
+                    "ask" | "finish" | "answered" | "wide" | "taken" | "command"
+                ),
                 "{mode}"
             );
             if let Some(p) = notice.presentation {
                 assert_eq!(p["about"], "2 mockups");
                 assert_eq!(p["row"]["files"][0]["name"], "a.html");
                 assert_eq!(p["row"]["id"], p["id"]);
-                if matches!(mode, "finish" | "answered" | "wide") {
+                if matches!(mode, "finish" | "answered" | "wide" | "taken") {
                     if mode == "wide" {
                         let words = p["closing"].as_str().unwrap();
                         assert!(words.starts_with('…') && words.ends_with("Which?"));
@@ -1749,6 +1762,27 @@ fn answering_a_card_preserves_a_question_from_an_earlier_turn() {
     });
     assert!(emit(end_turn(Outcome::Done)).is_none());
     assert_eq!(host.turn_question("agent").unwrap().line.as_str(), "East?");
+
+    // The card answer earns a Finished alert alongside the question.
+    let alerts = Mutex::new(Vec::new());
+    drain(&host, |op| {
+        alerts.lock().unwrap().push(open(&host, &create(op)).kind);
+        Answer::Ok
+    });
+    assert_eq!(
+        alerts.into_inner().unwrap(),
+        [NotificationKind::Question, NotificationKind::Finished]
+    );
+    emit(Event::message(
+        "reply",
+        crate::integrated::MessageState::Sent,
+        None,
+    ));
+    drain(&host, |op| {
+        assert!(matches!(op, Operation::Resolve(_)));
+        Answer::Ok
+    });
+    assert_eq!(count(&host), 0);
 }
 
 #[test]

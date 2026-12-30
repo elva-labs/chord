@@ -579,11 +579,13 @@ impl Host {
         request: Option<&str>,
         turn_only: bool,
     ) -> Result<()> {
+        // The empty request covers both a turn question and any Finished
+        // notice beside it, which has its own internal key.
         let mut stmt = tx.prepare(
-            "DELETE FROM waits WHERE session=? AND (? IS NULL OR request=?)
-             AND (NOT ? OR (question IS NULL AND request NOT GLOB 'conduct-*')) RETURNING event",
+            "DELETE FROM waits WHERE session=?1 AND (?2 IS NULL OR request=?2 OR (?2='' AND turn IS NOT NULL))
+             AND (NOT ?3 OR (question IS NULL AND request NOT GLOB 'conduct-*')) RETURNING event",
         )?;
-        for event in stmt.query_map(params![token, request, request, turn_only], |r| {
+        for event in stmt.query_map(params![token, request, turn_only], |r| {
             r.get::<_, Option<String>>(0)
         })? {
             if let Some(id) = event? {
@@ -596,7 +598,12 @@ impl Host {
         let mut quiet = self.quiet.lock().unwrap();
         self.write(|tx| Self::end(tx, token, request))?;
         quiet.pending.retain(|p| {
-            p.wait.session.token != token || request.is_some_and(|id| p.wait.request != id)
+            p.wait.session.token != token
+                || match request {
+                    None => false,
+                    Some("") => p.turn.is_none(),
+                    Some(id) => p.wait.request != id,
+                }
         });
         Ok(())
     }
