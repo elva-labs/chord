@@ -16,7 +16,7 @@ one here; the work happens on the machine the path names.
 ### Installing the daemon
 
 ```
-curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | CHORD_VERSION=v1.0.0-beta.48 sh
+curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | CHORD_VERSION=v1.0.0-beta.49 sh
 ```
 
 puts the build of that release for the machine under `~/.chord/bin`, and
