@@ -62,8 +62,7 @@ export function startsIn(path: string | null): boolean {
 /** The folder while the sessions pane lists it: a session of it has a row,
     or, until the user closes it, it holds past sessions the pane lists or
     is the project on screen. Null otherwise. Past sessions the pane does
-    not list, aged past the setting or never the window's own, do not
-    bring it back. */
+    not list, never the window's own, do not bring it back. */
 export function folderShown(onScreen: string | null): string | null {
   const dir = orchestratorFolder.dir;
   if (dir === null) return null;

@@ -1333,8 +1333,7 @@ give a reason in the user's terms. It is checked whole before the user
 sees it: a value a setting does not take, an action that does not exist, a
 shortcut two actions would share or one the agent's terminal needs, and the
 agent is told why without the user being troubled. The agent hooks, the
-plugins, the accounts, which workflow a project follows, how long past
-sessions stay listed, how long a project stays active, whether every
+plugins, the accounts, which workflow a project follows, how long a project stays active, whether every
 start of a session is asked about, whether notes are kept, whether list tools are offered, whether agents
 and teams are offered, the notifications and the chime are refused
 outright, as the user's to change. Compact mode is a matter of how the
@@ -1436,7 +1435,7 @@ on, whichever machine the agent runs on.
 
 The appearance, the look, compact mode, word wrap, the palette, the fonts, the shortcuts, the answer
 on hooks, the accounts, your own agents, the workflows and the projects' choices among them, the teams,
-how long past sessions stay listed, how long a project stays active, what
+how long a project stays active, what
 new sessions start on, the notes, list tools and agents switches, the notifications, your own themes, the backgrounds and the cards' shares are kept for the machine, in `settings.json` under `~/.chord`, and every
 window on the machine follows the same file.
 The window reads it at start and hears of every change to it, whether made
