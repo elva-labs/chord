@@ -438,6 +438,7 @@ fn observe(
                 &sink,
                 crate::activity::SESSION_EVENT,
                 &crate::activity::SessionEvent {
+                    automatic: false,
                     session_id: activity.id.clone().unwrap(),
                     kind: if cut { "stop" } else { kind }.to_string(),
                     note: None,

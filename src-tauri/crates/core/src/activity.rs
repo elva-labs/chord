@@ -46,6 +46,9 @@ pub struct SessionEvent {
     /// among them, and the agent did not finish it. `permission`: it is
     /// asking. `idle`: it has been waiting a while and said so.
     pub kind: String,
+    /// A background task woke the agent without a message from the user.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
     /// With a stop, the first line of what the agent last said, for the
     /// row: how the turn ended, in the agent's own words, when the agent
     /// left no line of its own. With a failed turn, the first line of the
@@ -207,7 +210,13 @@ pub fn classify(registry: &crate::adapter::Registry, line: &str) -> Option<Sessi
                 .collect::<String>()
         })
         .filter(|word| !word.is_empty());
+    let automatic = kind == "prompt"
+        && value["hook_event_name"] == "UserPromptSubmit"
+        && value["prompt"]
+            .as_str()
+            .is_some_and(|text| text.trim_start().starts_with("<task-notification>"));
     Some(SessionEvent {
+        automatic,
         session_id,
         kind: kind.to_string(),
         note,

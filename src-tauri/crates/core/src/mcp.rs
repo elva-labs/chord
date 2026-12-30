@@ -42,7 +42,13 @@ macro_rules! instructions_head {
 /// last call, written again there when a call had to follow it.
 macro_rules! turn_in_a_terminal {
     () => {
-        "Just before your final message, call needs_user only if the requested work is blocked on the user's answer, approval or action, never for a follow-up offer. Otherwise call the notify tool with one line for the session's row. Call one, once, never for progress. Text written before a tool call is folded into one line on screen, whatever the call; only the message after the turn's last call shows in full. So write the answer whole in that final message, opening with the line that matters, never above a call with a pointer below it, and if a call is needed after you have answered, write the answer again in full after it. "
+        turn_in_a_terminal!("Just before your final message, call the notify tool with one line for the session's row. Chord cannot detect turn ends here. ")
+    };
+    (woken) => {
+        turn_in_a_terminal!("Just before your final message, call needs_user only if the requested work is blocked on the user's answer, approval or action, never for a follow-up offer. Otherwise call the notify tool with one line for the session's row. Call one, once, never for progress. ")
+    };
+    ($rule:literal) => {
+        concat!($rule, "Text written before a tool call is folded into one line on screen, whatever the call; only the message after the turn's last call shows in full. So write the answer whole in that final message, opening with the line that matters, never above a call with a pointer below it, and if a call is needed after you have answered, write the answer again in full after it. ")
     };
 }
 
@@ -142,7 +148,7 @@ pub const INSTRUCTIONS: &str = concat!(
 /// turns end.
 pub const WOKEN_INSTRUCTIONS: &str = concat!(
     instructions_head!(),
-    turn_in_a_terminal!(),
+    turn_in_a_terminal!(woken),
     instructions_rest!(),
     sessions_when_woken!(terminal)
 );
@@ -168,7 +174,7 @@ pub const ORCHESTRATOR_INSTRUCTIONS: &str = concat!(
 /// The same where the workbench hears its turns end.
 pub const ORCHESTRATOR_WOKEN_INSTRUCTIONS: &str = concat!(
     instructions_head!(),
-    turn_in_a_terminal!(),
+    turn_in_a_terminal!(woken),
     instructions_rest!(),
     sessions_when_woken!(terminal),
     orchestrator_instructions!()
@@ -785,7 +791,7 @@ pub fn name_tool() -> Value {
 }
 
 /// When a terminal session calls notify.
-const NOTIFY_IN_A_TERMINAL: &str = "Call it when handing back to the user unless you call needs_user, whether or not they are watching, once, just before your final message and never after it: what is done, why you stopped, or what you need. The row shows about forty characters, so write it like a commit subject: 'Tests green, ready to merge', 'Build failed'. Not for progress.";
+const NOTIFY_IN_A_TERMINAL: &str = "Call it when handing back to the user unless you call needs_user, whether or not they are watching, once, just before your final message and never after it: what is done or why you stopped. The row shows about forty characters, so write it like a commit subject: 'Tests green, ready to merge', 'Build failed'. Not for progress.";
 
 /// The note tool as the agent sees it, told as the session it serves is
 /// drawn as a conversation or not.
@@ -1684,6 +1690,12 @@ fn call(
         "terminal" => terminal_call(home, cwd, session, &arguments),
         "needs_user" => {
             let token = session.ok_or("This call needs a Chord session.")?;
+            if !woken_here() {
+                notify_call(home, cwd, session, &arguments)?;
+                return Ok(
+                    json!({ "content": [{ "type": "text", "text": "Left on the session's row. Chord cannot detect turn ends here, so no phone alert is sent." }] }),
+                );
+            }
             let text = arguments["text"].as_str().ok_or("needs_user needs text")?;
             crate::needs_user::say(home, token, text)?;
             Ok(
@@ -5803,34 +5815,58 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_without_turn_reports_leaves_a_row_line_immediately() {
+        let home = home("unheard");
+        let answer = test_handle(&home, Path::new("/p"), Some("s"), r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"needs_user","arguments":{"text":"East?"}}}"#).unwrap();
+        assert!(crate::needs_user::take(&home, "s").is_none());
+        assert!(
+            matches!(first(&home), Request::Notify(r) if r.text == "East?" && r.session.as_deref() == Some("s"))
+        );
+        assert!(answer["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("row"));
+        for told in [INSTRUCTIONS, ORCHESTRATOR_INSTRUCTIONS] {
+            assert!(!told.contains("needs_user"));
+        }
+    }
+
+    #[test]
+    fn terminal_notify_describes_only_status() {
+        assert!(!NOTIFY_IN_A_TERMINAL.contains("what you need"));
+    }
+
+    #[test]
     fn only_a_statement_records_a_question_for_the_turn() {
-        let home = home("needs-user");
-        let call = |name: &str, text: &str, session| {
-            test_handle(
-                &home,
-                Path::new("/p"),
-                session,
-                &json!({"jsonrpc":"2.0","id":1,
+        started_with(&[(crate::adapter::WAKE_VAR, crate::adapter::WAKES)], || {
+            let home = home("needs-user");
+            let call = |name: &str, text: &str, session| {
+                test_handle(
+                    &home,
+                    Path::new("/p"),
+                    session,
+                    &json!({"jsonrpc":"2.0","id":1,
                 "method":"tools/call","params":{"name":name,"arguments":{"text":text}}})
-                .to_string(),
-            )
-            .unwrap()["result"]
-                .clone()
-        };
-        let session = Some("session");
-        assert_ne!(call("notify", "Which region?", session)["isError"], true);
-        assert!(crate::needs_user::take(&home, "session").is_none());
-        assert_eq!(call("needs_user", "  ", session)["isError"], true);
-        assert_eq!(call("needs_user", "Which region?", None)["isError"], true);
-        assert_ne!(
-            call("needs_user", "Which region?", session)["isError"],
-            true
-        );
-        call("notify", "Tests passed", session);
-        assert_eq!(
-            crate::needs_user::take(&home, "session").unwrap().as_str(),
-            "Which region?"
-        );
+                    .to_string(),
+                )
+                .unwrap()["result"]
+                    .clone()
+            };
+            let session = Some("session");
+            assert_ne!(call("notify", "Which region?", session)["isError"], true);
+            assert!(crate::needs_user::take(&home, "session").is_none());
+            assert_eq!(call("needs_user", "  ", session)["isError"], true);
+            assert_eq!(call("needs_user", "Which region?", None)["isError"], true);
+            assert_ne!(
+                call("needs_user", "Which region?", session)["isError"],
+                true
+            );
+            call("notify", "Tests passed", session);
+            assert_eq!(
+                crate::needs_user::take(&home, "session").unwrap().as_str(),
+                "Which region?"
+            );
+        });
     }
 
     #[test]

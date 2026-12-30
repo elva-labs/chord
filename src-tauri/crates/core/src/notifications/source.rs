@@ -1,7 +1,7 @@
 //! Only a run launched here can introduce a wait. Window rows supply
 //! names and conversation bindings, never the decision to notify.
 use super::*;
-use crate::integrated::{CommandState, Event, MessageSender, MessageState};
+use crate::integrated::{CommandState, Event, MessageSender, MessageState, Outcome};
 use crate::needs_user;
 use crate::sessions_held::HeldRow;
 use chord_link::wait_line::WaitLine;
@@ -27,12 +27,16 @@ pub(super) struct Run {
 impl Run {
     /// A queued message can be withdrawn or dropped. Its author only
     /// matters when the harness actually takes it.
-    fn taken(&mut self, message: &str) {
+    fn taken(&mut self, message: &str, host: &Host) -> Result<()> {
         match self.messages.remove(message) {
-            Some(Author::User) => self.user = true,
+            Some(Author::User) => {
+                self.user = true;
+                host.wrote(&self.session.token)?;
+            }
             Some(Author::Session(token)) => self.owner = Some(token),
             None => (),
         }
+        Ok(())
     }
 
     fn destination(&self) -> Session {
@@ -223,7 +227,7 @@ impl Host {
                         run.messages.insert(message.clone(), Author::User);
                     }
                 }
-                MessageState::Taken => run.taken(message),
+                MessageState::Taken => run.taken(message, self)?,
                 _ => {
                     run.messages.remove(message);
                 }
@@ -236,7 +240,7 @@ impl Host {
                 run.since = Some(SystemTime::now());
                 run.closing = None;
                 for message in messages {
-                    run.taken(message);
+                    run.taken(message, self)?;
                 }
                 // A background task can start a turn without an answer.
                 let token = &run.session.token;
@@ -305,13 +309,14 @@ impl Host {
             }
             Event::Answered { request, .. } | Event::Withdrawn { request } => {
                 if matches!(event, Event::Answered { .. }) {
+                    self.wrote(token)?;
                     run.user = true;
                     run.since = run.since.map(|_| SystemTime::now());
                 }
                 self.resolve(token, Some(request))?;
             }
             Event::TurnEnded { outcome, .. } => {
-                return self.finish(run, matches!(outcome, crate::integrated::Outcome::Done));
+                return self.finish(run, *outcome);
             }
             Event::Ended { .. } => {
                 needs_user::discard(&self.home, token);
@@ -385,15 +390,18 @@ impl Host {
         Ok(())
     }
 
-    fn finish(&self, run: &mut Run, done: bool) -> Result<Option<WaitLine>> {
+    fn finish(&self, run: &mut Run, outcome: Outcome) -> Result<Option<WaitLine>> {
         let statement = needs_user::take(&self.home, &run.session.token);
         // A stop can follow a background task without a prompt, or repeat
         // a turn end already reported by the harness.
         if run.terminal && !run.user && run.terminal_request.is_none() && statement.is_none() {
             return Ok(None);
         }
-        let cancelled = !done && statement.is_some();
-        let question = statement.filter(|_| done);
+        let done = outcome == Outcome::Done;
+        let cancelled = outcome == Outcome::Interrupted && statement.is_some();
+        // Only a child has a starter to receive a delegated question.
+        let question =
+            statement.filter(|_| done && (run.owner.is_none() || run.session.starter.is_some()));
         run.terminal_request = None;
         let since = run.since.take().filter(|_| done);
         let delegated = run.owner.take().is_some() || run.session.starter.is_some();
@@ -471,6 +479,7 @@ impl Host {
             return Ok(None);
         };
         match payload["kind"].as_str() {
+            Some("prompt") if payload["automatic"] == true => (),
             Some("prompt") => {
                 needs_user::discard(&self.home, &run.session.token);
                 self.resolve(&run.session.token, None)?;
@@ -489,7 +498,12 @@ impl Host {
                 run.terminal_request = Some(request);
             }
             Some("stop" | "failed" | "idle") => {
-                return self.finish(run, payload["kind"] == "stop" && payload["cut"] != true);
+                let outcome = match payload["kind"].as_str() {
+                    Some("failed") => Outcome::Failed,
+                    Some("stop") if payload["cut"] != true => Outcome::Done,
+                    _ => Outcome::Interrupted,
+                };
+                return self.finish(run, outcome);
             }
             Some("delegated") => {
                 run.user = false;

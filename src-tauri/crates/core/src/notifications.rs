@@ -285,6 +285,20 @@ impl Host {
             // A question with no request is answered by the next message.
             // Its turn is what a device sees when it opens the conversation.
             let question = wait.kind == NotificationKind::Question && wait.request.is_empty();
+            // Further turns can revise a standing question. Keep its original
+            // turn, seen state and event, including while delivery is delayed.
+            if question && tx.execute(
+                "UPDATE waits SET question=? WHERE session=? AND question IS NOT NULL",
+                params![wait.text, token],
+            )? != 0 {
+                for pending in &mut quiet.pending {
+                    if pending.wait.session.token == *token && pending.turn.is_some()
+                        && pending.wait.kind == NotificationKind::Question {
+                        pending.wait.text.clone_from(&wait.text);
+                    }
+                }
+                return Ok(());
+            }
             let turn = if question || wait.kind == NotificationKind::Finished {
                 Self::end_turn(tx, token)?;
                 Some(tx.query_row(
