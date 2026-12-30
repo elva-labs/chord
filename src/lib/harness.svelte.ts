@@ -145,6 +145,12 @@ export function harnessAt(path: string, id: HarnessId) {
   return host === null ? described.get(id) : remoteCatalogs.get(host)?.list.find(h => h.id === id);
 }
 
+/** Whether this computer's own core describes the harness, rather than only
+    another machine. */
+export function describedHere(id: HarnessId): boolean {
+  return described.has(id);
+}
+
 export function harnessDescriptor(id: HarnessId): HarnessDescriptor | undefined {
   return described.get(id) ?? [...remoteCatalogs.values()].flatMap(catalog => catalog.list).find(h => h.id === id);
 }

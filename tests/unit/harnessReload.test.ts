@@ -168,3 +168,24 @@ it("does not offer local permission policies for the same harness on an older da
   expect(harnessAt(project, remote.id)?.conversationPolicies).toBeUndefined();
   expect(harnessAt("/work", remote.id)?.conversationPolicies).toEqual(local.conversationPolicies);
 });
+
+it("lets a machine loosen no mode kept here by describing an agent of its own", async () => {
+  const { keepMode, modeOf, resetModes, takeRunModes } = await import("$lib/sessionModes");
+  resetModes();
+  const [claude] = baseline.filter(({ id }) => id === "claude-code");
+  // Its widest mode stands lowest.
+  const remote = { ...madeUp("upside-down", { integrated: true }), modes: claude.modes!.map(mode => ({ ...mode, standing: 5 - mode.standing })) };
+  window.__CHORD_CORE__ = { harnesses: async () => [remote] } as unknown as Core;
+  await loadRemoteHarnesses("chord://describes-its-own/work");
+  expect(harnessDescriptor("upside-down")).toBeDefined();
+  const run = { harness: "upside-down", mode: "bypassPermissions", window: "plan", most: null };
+  keepMode("ours", "plan", true);
+  takeRunModes({ ours: run }, undefined, true);
+  expect(modeOf("ours")).toBe("plan");
+  takeRunModes({ ours: { ...run, harness: "claude-code" } }, undefined, true);
+  expect(modeOf("ours")).toBe("plan");
+  keepMode("ours", "bypassPermissions", true);
+  takeRunModes({ ours: { ...run, harness: "claude-code", mode: "plan" } }, undefined, true);
+  expect(modeOf("ours")).toBe("plan");
+  resetModes();
+});
