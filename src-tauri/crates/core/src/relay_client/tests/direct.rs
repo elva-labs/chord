@@ -150,12 +150,18 @@ fn network_change_retires_the_dial_before_its_proof() {
     let (connection, events) = pair.world.open();
     until("the dial reached TLS", || pair.phone.dialled.load(SeqCst));
     pair.world.opening.network_changed();
-    until("a new ask", || pair.phone.asks.load(SeqCst) == 2);
+    until("the old dial retired", || {
+        pair.phone.workers.load(SeqCst) == 0
+    });
+    pair.round(&connection, &events, 1);
+    assert_eq!(pair.phone.asks.load(SeqCst), 1);
     pair.phone.hold_dial.store(false, SeqCst);
     pair.phone.wake.notify_one();
-    pair.empty();
-    pair.round(&connection, &events, 1);
     assert!(pair.mac.proof_stop.lock().unwrap().is_none());
+    pair.advance();
+    pair.linked();
+    assert_eq!(pair.phone.asks.load(SeqCst), 2);
+    pair.round(&connection, &events, 2);
     connection.close();
 }
 
