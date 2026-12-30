@@ -133,7 +133,7 @@ import {
   goesOnAt,
   toldFor,
 } from "$lib/sessions.svelte";
-import { keepMode, keepMost, modeOf, resetModes } from "$lib/sessionModes";
+import { holdMode, keepMode, keepMost, modeOf, mostOf, resetModes, terminalEnded } from "$lib/sessionModes";
 import { resetModels, ranOn } from "$lib/sessionModels";
 import { adoptLastChosen, anyChosen, chosenFor, lastChosen, resetLastChosen } from "$lib/lastChosen.svelte";
 import { choose } from "$lib/settingChoices";
@@ -605,6 +605,17 @@ describe("a row at rest whose conversation went cold and large", () => {
     const start = fake.calls.filter((call) => call.method === "start").at(-1) as { options: { mode?: string; mostMode?: string } };
     expect(start.options.mode).toBeUndefined();
     expect(start.options.mostMode).toBe("acceptEdits");
+  });
+
+  it("a terminal run leaves how far a conversation goes as it is", () => {
+    onTestFinished(resetModes);
+    keepMost("moved-to", "acceptEdits");
+    holdMode("moved-to");
+    resetModes();
+    expect(mostOf("moved-to")).toBe("acceptEdits");
+    holdMode("moved-to");
+    terminalEnded("moved-to", true);
+    expect(mostOf("moved-to")).toBe("acceptEdits");
   });
 
   it("a reload takes the core's receipt over the window copy left before a phone send", async () => {

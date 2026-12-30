@@ -130,11 +130,12 @@ function put(modes: Map<string, Kept>, id: string, record: Kept) {
 }
 
 /** A terminal run of the conversation is up, in the mode kept for it where
-    there is one: that run holds the record until it ends. */
+    there is one: that run holds the record until it ends. One that only says
+    how far the conversation goes is no mode it ran in, and stays. */
 export function holdMode(id: string) {
   const modes = read();
   const was = modes.get(id);
-  if (was === undefined || was.held) return;
+  if (was === undefined || was.held || was.most) return;
   was.held = true;
   write(modes);
 }
