@@ -222,8 +222,9 @@ asks through its encrypted session. The listener uses one
 temporary TCP port on the private address and interface that reach the
 phone. The Mac sends the address, port and a fresh key and secret inside
 the session. Nothing is broadcast. One authenticated connection carries
-the encrypted frames, with the relay still connected. The daemon, Linux
-and Windows open no such port.
+the encrypted frames, with the relay still connected. A session that has
+used the link has [longer waits for recovery](direct-connections.md#limits-on-sending-without-an-answer)
+during a relay renewal. The daemon, Linux and Windows open no such port.
 
 The desktop's core then has a hub in front of it, as a daemon's does. The
 core's events go to the window and to the hub, and a terminal the window

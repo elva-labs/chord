@@ -447,8 +447,10 @@ references to them unresolved.
 ## Connection recovery
 
 A lost direct connection sends unconfirmed frames back over the relay
-in order. The phone checks the session there. A brief pause during the
-switch shows no notice. The same delay applies when that check fails.
+in order. The phone [checks the session](../direct-connections.md#is-the-session-still-there)
+with 30 seconds for the reply, allowing time for a relay renewal at either
+end. A brief pause during the switch shows no notice. The same delay
+applies when that check fails.
 
 The sessions list and open conversation allow 12 seconds for each computer
 to reconnect. The phone keeps the last live rows and their colours during
@@ -489,7 +491,8 @@ publish is pending restarts that limit until the check is issued. After
 the check is sent, only socket reads extend its three-second response
 window, within the remaining limit. The phone probes retained sessions
 on return to the foreground, after the broker check and on renewal.
-After a foreground check only the reply to that ping settles the probe.
+After a foreground check or a failed direct connection only the reply
+to that ping settles the probe.
 Other probes accept newly delivered data on their own session. The
 [probe timers](../remote.md#when-the-connection-goes-away) allow for a
 slow upload or output ahead of the reply.
@@ -506,7 +509,7 @@ underlying moves, so socket failure and foreground checks remain necessary.
 | --- | --- | --- |
 | Idle broker stops replying | Normally the next 60-second ping and following 60-second response window; blocked TCP writes can take longer | Reconnect begins and retains rows during grace. |
 | Foreground broker check | 3 seconds after check, extended by reads within the 30-second limit above | Retry retains the rows and their colours. |
-| Silent peer after a broker reply | 10 seconds from the first handoff of the ping's frame to the relay writer | The phone retries and keeps the conversation and draft open. |
+| Silent peer after a broker reply | 10 seconds from the first handoff of the ping's frame to the writer, 30 seconds for a failed direct connection | The phone retries and keeps the conversation and draft open. |
 | Interrupted relay or computer connection | 12 seconds from the first interrupted list | The list and conversation report continuing trouble. |
 | Discovery after broker return | 31 seconds | An unheard computer shows as offline. |
 | Missing frame exposed by a later frame | 2 seconds without in-order progress, 4 seconds per held frame | An unrepaired gap ends the session and starts a retry. |
@@ -548,7 +551,9 @@ connection releases a paused producer without waiting for the consumer.
 Devices that both advertise [frame repair](../remote.md#frame-repair)
 can fill a gap or recover a missing last frame without starting over.
 With output outstanding a connected host can drop the reader after
-20 seconds of silence. Upload progress can extend this limit as described
+20 seconds of silence. A session that has used a direct connection has
+[its own limits](../direct-connections.md#limits-on-sending-without-an-answer).
+Upload progress can extend the ordinary relay limit as described
 under frame repair. On return even older phones can receive a sealed
 close while the host still remembers the session. A missing frame can
 delay that close until the gap times out. The phone then retries with

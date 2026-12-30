@@ -27,17 +27,19 @@ One Android phone, one Mac running the desktop app, one session.
   other computers and the daemon without a window stay on the relay.
 - A phone and a Mac have one link each at most, used by one session in both
   directions. Each end names one address, and an attempt is one dial.
-- Both ends need a working relay connection the whole time.
+- Both ends keep their relay connection or a renewal in progress.
 - The session joins and leaves the link at a **confirmed cut**, a point where
   everything submitted has been confirmed. Only a failed link is left in any
   other way.
 
-Whatever goes wrong with a link, the session continues on the relay under the
-rules it has today. Tests and diagnostic records tell three outcomes apart:
-**seamless** (every line once and in order, in the same session), a **pause**
+When a link fails, the session falls back to the relay. Tests and diagnostic
+records distinguish a **seamless** return (every line once and in order,
+in the same session), a **pause**
 (the same, with output standing still for a moment) and an **interruption**
 (the session ends, is opened again and catches up from its last position or a
-snapshot). Losing the link and the relay together is an interruption.
+snapshot). During a relay renewal both paths can go quiet together. The
+session can resume on the first usable path within the
+[limits on silence](#limits-on-sending-without-an-answer).
 
 ## Finding each other
 
@@ -339,23 +341,31 @@ check. That holds back only the relay, never the link or a deadline.
 
 ## Limits on sending without an answer
 
-**Whether the other end answers.** The Mac's 10 seconds start with the first
-unconfirmed submission, on either path. A receipt or request that confirms
-more, or a new numbered frame delivered from the phone, starts them again
-while something is outstanding. Full confirmation stops them. A change of
-path, a duplicate, presence, a broker's reply and a pong do not touch them. At
-expiry both paths are emptied and the session is detached without a close.
-Noticing a dead link normally leaves about 8 seconds for the replay, but after
-a sleep or a delay there may be less.
+**Whether the other end answers.** Before the first link the Mac allows
+the relay's usual 20 seconds for progress. Once both ready messages arrive
+it allows 30 seconds. A change of network can break the link while either
+end is still getting credentials for the relay. The longer wait gives
+recovery the time allowed for one relay connection attempt.
+
+Each end enforces its own deadlines. A peer with a shorter limit can still
+end the session sooner. Neither end needs to know the other's limits.
+
+The clock starts with the first unconfirmed submission on either path.
+A receipt or request that confirms more, or a new numbered frame delivered
+from the phone, restarts it while something is outstanding. Full confirmation
+stops it. Changing paths, renewing the relay, duplicates, presence, a broker's
+reply and a pong do not restart it. At expiry both paths are emptied and the
+session is detached without a close.
 
 **What the relay is made to carry.** The Mac's 800 units count every
 publication to the relay for the session in that interval: data, controls,
 frames sent again and copies made at a renewal. Frames on the link count
 nothing. With fewer than 24 units left the session waits and others go on.
 
-The phone has no such limit today. For a session that has had a link, three
-checks without a receipt that advances make it uncertain. It ends if none
-comes within 10 more seconds.
+The phone has no unit limit. For a session that has had a link, three
+checks without a receipt that advances start a 30-second wait for one.
+Only advancing confirmation clears this deadline. Replaying a frame or
+renewing the relay cannot put it off.
 
 ### Is the session still there?
 
@@ -363,14 +373,17 @@ A working socket does not say that the Mac still holds the session. On either
 path **only a newly delivered numbered frame counts.** A frame held for a
 gap counts when it is delivered in order.
 
-- The phone uses the [relay probe timers](remote.md#when-the-connection-goes-away).
-  It probes after 15 minutes of quiet and on return to the foreground.
-  A failed link also triggers a probe. A ping stalled in the queue for
-  10 seconds ends the session. A broker check blocking publication has
-  its own deadline.
+- The phone probes after 15 minutes of quiet and on return to the foreground.
+  The [ordinary limits](remote.md#when-the-connection-goes-away) are 10
+  seconds in the queue and 10 seconds for an answer. A failed link triggers
+  a probe with 30 seconds for each wait, so the probe can survive the same
+  renewal as the frames it follows. A broker check blocking publication
+  has its own deadline.
 - After a return or a failed link, only the answer to that ping settles it.
-  The 10 seconds for the answer start with the first submission of the
-  ping's own frame. A replay does not restart them.
+  The wait starts with the first submission of the ping's own frame.
+  A link failure during a foreground probe gives that same ping the longer
+  limit. Neither the failure nor a replay restarts the answer clock. Each
+  newly delivered frame restarts it since output can precede the answer.
 - Until it is settled the views show the reconnecting state they have today,
   with its delay. If the session ends, they catch up by position or snapshot
   before actions are allowed.
@@ -389,6 +402,10 @@ gap counts when it is delivered in order.
   must do this itself, since the sessions it hosts outlive its connection.
   Both ends still handle network changes, sleep, wake and foreground
   events while the relay is away.
+- **During renewal** a working link can carry the session while
+  credentials are pending. When both paths fail, a successful takeover on
+  the same broker replays unconfirmed frames within the limits above. A
+  failed takeover with the old socket gone still starts ordinary reconnect.
 - **While the link is used** the relay connection keeps its subscriptions,
   pings and renewals, and presence is handled as today.
 
