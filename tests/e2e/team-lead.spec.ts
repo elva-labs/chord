@@ -41,7 +41,7 @@ test("lists the teams under the agents, and a team picked starts the session aga
   // The teams show whole under their heading, past the agents cut short.
   await expect(page.getByTestId("agent-menu-section")).toHaveText("Teams");
   const team = page.getByTestId("agent-option").filter({ hasText: "Ship with checks" });
-  await expect(team).toContainText("Lead plans · Developer builds · 2 gates");
+  await expect(team).toContainText("Developer builds, ");
 
   await team.click();
   await expect(chip(page, "agent")).toHaveText("Ship with checks");

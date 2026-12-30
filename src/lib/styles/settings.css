@@ -233,6 +233,35 @@
   color: var(--ground-quiet);
 }
 
+/* The row the settings were opened at. */
+.s-dialog [data-lit] {
+  background: var(--accent-soft);
+}
+
+.s-dialog h3[data-lit] {
+  border-radius: var(--radius-sm);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+
+/* A figure with a step to either side of it. */
+.s-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.s-step .s-btn {
+  width: 28px;
+  padding: 0;
+}
+
+.s-step output {
+  min-width: 46px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
 /* A choice of a few, one of them taken. */
 .s-seg {
   display: inline-flex;
@@ -342,6 +371,14 @@
 
 .s-btn:disabled,
 .s-quiet:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* One that keeps the keyboard with nothing left to do. */
+.s-btn[aria-disabled="true"],
+.s-btn[aria-disabled="true"]:hover {
+  background: var(--field-bg);
   opacity: 0.5;
   cursor: default;
 }

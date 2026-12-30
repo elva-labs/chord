@@ -1324,7 +1324,9 @@ What the agent did between two things it said folds into one line, such as
 Worked for 3m, changed 3 files, ran 1 command, which opens into the steps:
 each tool call with what it did to what, its input, a command's output as it
 came, the files it changed as diffs, and a subagent's own run under the call
-that started it. The changes pane stays the place to review changes. While a
+that started it. When the work changed one file, "changed 1 file" opens
+[that file](#files-an-answer-names) and the rest of the line the steps. The
+changes pane stays the place to review changes. While a
 turn runs, a line at its foot says what the agent is doing now: running a
 command, reading a file, thinking, waiting for an answer. The time a stretch
 of work counts stands still while the agent waits for your answer, and leaves
@@ -1747,7 +1749,7 @@ reading only refuses and what it asks.
 In Codex's Full access, reading only keeps the read-only sandbox and asks
 the user before a command goes outside it. The chip and its menu describe
 that combination; the thread adds no notice that repeats them. A refused
-file change or a push held by a gate is explained to the agent and in the
+file change or a push held by an approval is explained to the agent and in the
 thread. See [permissions](../integrated.md#permissions).
 
 While the session reads only, the mode chip has a lock and says Reads only
@@ -2163,6 +2165,40 @@ its own name, who sent each message and when, and the line where a resumed
 run began. That holds for an orchestrator's sessions and for an in-Chord
 session another session started, which comes back under its starter, as
 after a restart, when it waits to be resumed like any other.
+
+### Files an answer names
+
+A file's name in an agent's answer, written as code, is a link when the file
+is in the folder the session works in, on this computer or another, or has
+uncommitted changes there. It looks as code does, with a thin underline that
+darkens under the pointer. The name can be a path from where the agent runs
+or from the folder itself, the whole path, or the end of a path that only
+one file has. A path within a command stays text, and so does the name of a
+file that is not there or that fits two files. Names in the agent's thinking,
+in a subagent's own run, in a plan and in quick chats stay text.
+
+A click, or <kbd>Enter</kbd> on the name, opens the file in the
+[viewer](layout.md#inside-the-viewer): its diff when it has uncommitted
+changes, at the line or lines named after a colon, as in
+`src/cache.rs:40-52`. When the file has no uncommitted changes but still
+holds what the turn left in it, the diff is that turn's change, under a line
+saying that there are no uncommitted changes and that this is what the turn
+changed. While a rename is not committed it says only the second, because git
+names a renamed file by the path it had. Any other
+file opens whole, with the tree showing all files. A Markdown file without
+changes opens rendered, or as its source when a line is named. In editor mode
+the file opens as a tab and the keyboard stays on the name.
+
+"changed 1 file" in the line work folds into opens that file the same way.
+With several files changed the whole line opens the steps.
+
+The name stays at the height it was clicked at while the viewer takes its
+part of the window. The keyboard goes to the changes pane, and
+<kbd>Esc</kbd> there closes the viewer and gives the keyboard back to the
+name, at the same height, if it is still in view. In a window too narrow for
+both, the viewer takes the conversation's place, and the name is back where
+it was when the viewer closes. Another session in between changes nothing of
+this: each session's viewer leads back to its own name.
 
 ### When a page stops answering
 
@@ -3142,7 +3178,7 @@ turn that ended done, of a goal that is active and not paused, is judged
 where it is still the session's last turn, no message of the user's came
 after it, and the session waits on nothing: a question or a permission it
 asked, a message of the user's queued for the next turn, a session it
-started that is still at work, or a gate of its team's run that is open.
+started that is still at work, or an open approval in its team's run.
 A turn the user stopped, or one that failed, is not judged.
 
 A turn that fails, or a line of Chord's the session refuses, which drops
@@ -3165,8 +3201,8 @@ turn as it starts, and a turn's end says the count it ended at; the turn
 is still the last while the count is still that, whether or not Chord
 has yet heard of what moved it on.
 
-A turn, or a goal's start, held back by a session still at work, a gate
-open or a team's run that cannot be read is kept and taken up once that
+A turn, or a goal's start, held back by a session still at work, an
+open approval or a team's run that cannot be read is kept and taken up once that
 clears: when another session's turn
 or session ends, and every fifteen seconds besides. It is not judged
 while it is held. A message of the user's or a turn that starts drops

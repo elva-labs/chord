@@ -74,7 +74,10 @@
     forkLinesOf,
     isForking,
   } from "$lib/forks.svelte";
-  import { mentionOpener } from "$lib/show.svelte";
+  import { mentionOpener, openNamed } from "$lib/show.svelte";
+  import { fileLinks, type FileLinks } from "$lib/fileLinks";
+  import { cameAndWent, fileNamed, namesRead, paneReads, readNames } from "$lib/fileNames.svelte";
+  import { turnChange } from "$lib/turnChange";
   import { files, setScope, showBrowser, showDiff, showPicture, showRangeChanges } from "$lib/files.svelte";
   import { reviewedChanges, type ReviewedChanges } from "$lib/review";
   import { unsent } from "$lib/mention";
@@ -109,8 +112,8 @@
   import Icon from "./Icon.svelte";
   import Thread from "./Thread.svelte";
   import Plain from "./Plain.svelte";
-  import { tick, untrack, type Snippet } from "svelte";
-  import { agentHeld, enterReview, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
+  import { flushSync, tick, untrack, type Snippet } from "svelte";
+  import { agentHeld, agentVisible, enterReview, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import { switches } from "$lib/switches.svelte";
   import { chats, isChat, isChatsFolder, lookAgain } from "$lib/chats.svelte";
   import { shareCaller } from "$lib/stepCaller";
@@ -216,6 +219,81 @@
   /** The keyboard back to the composer, once a control above it closes. */
   function toComposer() {
     view?.querySelector<HTMLTextAreaElement>("[data-testid='composer-input']")?.focus();
+  }
+
+  /** The folder the session's files are listed from, which the names in
+      its answers are looked up in, and where in it the agent runs. */
+  let filesRoot = $derived(sessionRoot(session));
+  let runsIn = $derived(session.cwd ?? session.startIn ?? session.project);
+
+  /** What the names were last read for: the folder, and the files that had
+      come and gone in it. */
+  let readFor: { root: string; moved: string | null } | null = null;
+  // The names are the pane's own listing while it has one. Otherwise they
+  // are read as the conversation comes to the front, as a turn ends, and as
+  // files come and go, though not while the agent works: what it makes is
+  // known from the pane's list of changes.
+  $effect(() => {
+    const root = filesRoot;
+    if (!active || floating || root === null || conversation.entries.length === 0) {
+      readFor = null;
+      return;
+    }
+    const moved = cameAndWent(root);
+    if (paneReads(root) || (conversation.current !== null && namesRead(root))) {
+      readFor = null;
+      return;
+    }
+    const was = readFor;
+    readFor = { root, moved };
+    // The pane's first word of what had come and gone is no change of it.
+    if (was?.root === root && (was.moved === moved || was.moved === null)) return;
+    untrack(() => void readNames(root));
+  });
+
+  /** What the turn of the run `row` did to a file, while the file still
+      holds it. */
+  async function changeIn(row: string, path: string) {
+    const run = conversation.entries.find((entry) => entry.key === row);
+    if (run?.kind !== "agent" || filesRoot === null) return null;
+    const parts = conversation.entries.flatMap((entry) => (entry.kind === "agent" && entry.turn === run.turn ? entry.parts : []));
+    return turnChange(filesRoot, path, parts, (named) => fileNamed(named, filesRoot!, runsIn)?.path === path);
+  }
+
+  setContext<FileLinks>(fileLinks, {
+    find: (text) => (floating || filesRoot === null ? null : fileNamed(text, filesRoot, runsIn)),
+    open: (file, row, from) => {
+      clickOpened = true;
+      void openNamed(session.key, file, () => changeIn(row, file.path), {
+        hold: () => thread?.hold(from) === true,
+        focus: () => {
+          // The conversation is drawn again where the viewer had its place.
+          if (from.getClientRects().length === 0) flushSync();
+          layout.focus = "agent";
+          from.focus({ preventScroll: true });
+        },
+      });
+    },
+  });
+
+  /** The last click opened a file from its name. */
+  let clickOpened = false;
+
+  /** A second press of that click, as of a double click, does nothing of
+      its own, whatever stands under it by then: the name moved, or in a
+      narrow window the file tree. The keyboard stays in the viewer. */
+  function onPressAgain(e: MouseEvent) {
+    if (e.detail < 2) clickOpened = false;
+    if (!clickOpened) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (layout.mode === "reviewing") focusPane("changes");
+  }
+
+  function onClickAgain(e: MouseEvent) {
+    if (!clickOpened || e.detail < 2) return;
+    e.preventDefault();
+    e.stopPropagation();
   }
 
   /** The turn that ended while this window watched, until the next. */
@@ -707,7 +785,12 @@
   }
 </script>
 
-<svelte:window onblur={() => page.left()} onfocus={() => page.returned()} />
+<svelte:window
+  onblur={() => page.left()}
+  onfocus={() => page.returned()}
+  onmousedowncapture={onPressAgain}
+  onclickcapture={onClickAgain}
+/>
 
 {#snippet command()}
   <div class="cmd">
@@ -856,6 +939,7 @@
         {chatCards}
         bind:this={thread}
         room={finding ? 28 : 0}
+        inView={active && (floating || agentVisible())}
         {conversation}
         stalled={offLine !== null}
         root={folder}
@@ -1027,11 +1111,12 @@
     background: var(--clear-surface);
     font-family: var(--chrome);
     /* The conversation's type scale, from the look's own sizes: what is
-       said, what goes beside it, what notes it, and the finest print. */
-    --conv-size: 13.5px;
-    --conv-small: var(--row-size);
-    --conv-meta: var(--meta-size);
-    --conv-fine: calc(var(--meta-size) - 0.5px);
+       said, what goes beside it, what notes it, and the finest print,
+       all at the size chosen for conversations. */
+    --conv-size: calc(13.5px * var(--text-scale, 1));
+    --conv-small: calc(var(--row-size) * var(--text-scale, 1));
+    --conv-meta: calc(var(--meta-size) * var(--text-scale, 1));
+    --conv-fine: calc((var(--meta-size) - 0.5px) * var(--text-scale, 1));
     /* How long a line of words grows before it wraps. */
     --conv-measure: 140ch;
   }
@@ -1050,7 +1135,7 @@
   }
 
   :global(:root:not([data-look="modern"])) .conv {
-    --conv-size: 12.5px;
+    --conv-size: calc(12.5px * var(--text-scale, 1));
   }
 
   /* A conversation not in front is out of layout, so a window that holds
@@ -1061,8 +1146,26 @@
   }
 
   .foot {
-    flex: none;
+    flex: 0 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
     padding: 0 max(14px, min(var(--conv-gutter), var(--conv-wide))) 14px;
+  }
+
+  /* The thread is never shorter than its own room above and below, which
+     would else be drawn over what stands under it. */
+  .conv > :global(.frame) {
+    min-height: 44px;
+  }
+
+  /* Only the card on the dock gives way where the conversation is short. */
+  .foot > :global(*) {
+    flex: none;
+  }
+
+  .foot > .lead {
+    width: 100%;
   }
 
   /* A run, a goal and the agent's steps share at most two lines.
@@ -1164,7 +1267,7 @@
   }
 
   .fork-acts button {
-    height: 24px;
+    height: calc(24px * max(1, var(--text-scale, 1)));
     padding: 0 10px;
     font-weight: 400;
   }
@@ -1178,7 +1281,7 @@
     display: block;
     margin-top: 2px;
     color: var(--ink-3);
-    font-size: var(--label-size);
+    font-size: calc(var(--label-size) * var(--text-scale, 1));
   }
 
   .gate {
@@ -1255,7 +1358,7 @@
   }
 
   button {
-    height: 28px;
+    height: calc(28px * max(1, var(--text-scale, 1)));
     padding: 0 12px;
     border: 0;
     border-radius: var(--radius);
@@ -1305,7 +1408,7 @@
   .acct {
     display: inline-flex;
     align-items: center;
-    height: 19px;
+    height: calc(19px * max(1, var(--text-scale, 1)));
     padding: 0 7px;
     border-radius: 999px;
     background: var(--surface-2);

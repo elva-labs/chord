@@ -73,7 +73,7 @@ const SINGLE_NAMES: Record<string, string> = {
 const FIELD_NAMES: Record<string, Record<string, string>> = {
   agent: { title: "title", description: "description", model: "model", effort: "effort", readsOnly: "files" },
   workflow: { orchestrator: "orchestrator", steps: "steps", startOnly: "delegation" },
-  team: { lead: "lead", plan: "planner", build: "builder", startOnly: "builder", members: "members", gates: "gates" },
+  team: { lead: "lead", plan: "planner", build: "builder", startOnly: "builder", members: "members", gates: "approvals" },
 };
 
 /** The fields of an agent drawn as facts rather than as text. */
@@ -338,7 +338,7 @@ export function workflowLines(item: Item | null): string[] {
 }
 
 /** A team as lines: its lead, who plans when a member does, who builds,
-    then a line per member and a line per gate. */
+    then a line per member and a line per approval. */
 export function teamLines(item: Item | null): string[] {
   if (item === null) return [];
   const lines: string[] = [];
@@ -360,9 +360,9 @@ export function teamLines(item: Item | null): string[] {
   }
   for (const gate of list(item.gates)) {
     const who = text(gate.who) ?? "Someone";
-    const when = gate.when === "plan" ? "the plan" : "the change";
-    const touches = Array.isArray(gate.touches) && gate.touches.length > 0 ? ` touching ${gate.touches.join(", ")}` : "";
-    lines.push(`Gate: ${who} approves ${when}${touches}`);
+    const when = gate.when === "plan" ? "plan" : "change";
+    const touches = Array.isArray(gate.touches) && gate.touches.length > 0 ? `, touching ${gate.touches.join(", ")}` : "";
+    lines.push(`Approves the ${when}: ${who}${touches}`);
   }
   return lines;
 }

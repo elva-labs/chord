@@ -49,7 +49,8 @@ import { catalogName } from "$lib/modelCatalog.svelte";
 import { chosenFor, defaultModelOf, modelToStart } from "$lib/lastChosen.svelte";
 import { newQuickChat } from "$lib/quickChats.svelte";
 import { core, type HarnessId } from "$lib/core";
-import { openSetup } from "$lib/settings.svelte";
+import { openSettingsAt, openSetup } from "$lib/settings.svelte";
+import { findSettings, type SettingEntry } from "$lib/settingsList.svelte";
 import { wrapApplies } from "$lib/editor.svelte";
 import { toggleWrap, wrap } from "$lib/wrap.svelte";
 import {
@@ -112,7 +113,7 @@ import { compact } from "$lib/compact.svelte";
 import { browser } from "$lib/browser.svelte";
 import { paletteCommands, pickPluginCommand, type PluginCommand } from "$lib/pluginPalette.svelte";
 import { agentByKey, allAgents, loadInstalled, agents } from "$lib/agents.svelte";
-import { loadProjectTeams, teams, teamsFor, teamSummary } from "$lib/teams.svelte";
+import { loadProjectTeams, teamMatches, teams, teamsFor, teamSummary } from "$lib/teams.svelte";
 import { agentPickedIn, pickAgentIn, projectsPickedIn } from "$lib/sessionAgents.svelte";
 import { canIntegrate, kindFor, onKindSwitched, type SessionKind } from "$lib/sessionKind.svelte";
 import { pickWay, wayPickedIn, wayToStart } from "$lib/pickedWays.svelte";
@@ -139,6 +140,10 @@ import { lead, workAs } from "$lib/integrated.svelte";
  * with its plugin's name beside it and matched by that name too. A plugin
  * cannot take a label the app's commands use: a command that would read as
  * one of the app's is left out.
+ *
+ * The settings a query finds follow the commands under a heading of their
+ * own, or come first where the query is in a setting's name and in no
+ * command's. Picking one opens the settings at its row.
  *
  * A new session asks for the project when it is not known, then offers
  * one line: the session it would start, on the agent it used last, the way
@@ -310,6 +315,18 @@ export type PaletteItem =
       command: PluginCommand;
     }
   | {
+      /** A setting, which picking opens and never changes. */
+      kind: "setting";
+      id: string;
+      label: string;
+      group: string;
+      /** The tab it is on. */
+      detail: string;
+      /** What it is set to. */
+      end: string;
+      setting: SettingEntry;
+    }
+  | {
       /** The session the defaults start, which Enter takes. */
       kind: "ready";
       id: "ready";
@@ -356,6 +373,8 @@ export const LAST_SEEN = "Last seen";
 export const NOT_OPENED = "Not opened yet";
 export const CHATS = "Chats";
 export const PROJECTS = "Projects";
+export const SETTINGS = "Settings";
+export const COMMANDS = "Commands";
 
 interface ProjectScope {
   paths: string[];
@@ -944,6 +963,36 @@ export function commandItems(query: string): PaletteItem[] {
   );
 }
 
+/** The settings a query finds. */
+function settingItems(query: string): PaletteItem[] {
+  return findSettings(query).map((setting) => ({
+    kind: "setting",
+    id: `setting:${setting.row ?? `tab:${setting.tab}`}`,
+    label: setting.label,
+    group: SETTINGS,
+    detail: setting.where,
+    end: setting.value,
+    setting,
+  }));
+}
+
+/** The commands, then the settings. A setting whose name holds the words
+    typed as they stand comes before commands that only have each of them
+    somewhere, so Enter opens what was named. The commands then follow under
+    a heading, apart from the settings. */
+function commandsAndSettings(query: string): PaletteItem[] {
+  const commands = commandItems(query);
+  const settings = settingItems(query);
+  const named = ({ label }: PaletteItem) => normal(label).includes(normal(query));
+  const first = settings.filter(named);
+  if (first.length === 0 || commands.length === 0 || commands.some(named)) return [...commands, ...settings];
+  return [
+    ...first,
+    ...settings.filter((item) => !named(item)),
+    ...commands.map((item) => ({ ...item, group: COMMANDS }) as PaletteItem),
+  ];
+}
+
 /** A label as two labels that read the same share it: lowercase, with any
     run of whitespace one space. */
 function normal(label: string): string {
@@ -1462,6 +1511,12 @@ function wordsOf(item: PaletteItem): string {
   return item.kind === "choice" && item.step.kind === "agent" ? `${item.label} ${WAY[item.step.way]}` : item.label;
 }
 
+/** Whether what is typed finds an entry, a team also by the word "team". */
+function found(item: PaletteItem, query: string): boolean {
+  if (item.kind === "choice" && item.step.kind === "as" && item.step.team !== null) return teamMatches(item.label, query);
+  return matches(wordsOf(item), query);
+}
+
 /** Everything Change and As would ask about a project's new session,
     narrowed by what is typed: how it runs, then the account, then the Codex
     profile, then the agent it works as and the team it leads, each under its
@@ -1481,14 +1536,14 @@ function readySearch(project: string, query: string): PaletteItem[] {
       : [],
     ...(canBeAs(defaults, project)
       ? (() => {
-          const found = asChoices(project, AS_WHICH, LEADING);
-          return [found.filter((item) => item.group === AS_WHICH), found.filter((item) => item.group === LEADING)];
+          const as = asChoices(project, AS_WHICH, LEADING);
+          return [as.filter((item) => item.group === AS_WHICH), as.filter((item) => item.group === LEADING)];
         })()
       : []),
   ];
   return groups.flatMap((items) => {
-    const found = items.filter((item) => matches(wordsOf(item), query));
-    return [...found.filter((item) => begins(item, query)), ...found.filter((item) => !begins(item, query))];
+    const hits = items.filter((item) => found(item, query));
+    return [...hits.filter((item) => begins(item, query)), ...hits.filter((item) => !begins(item, query))];
   });
 }
 
@@ -1508,7 +1563,7 @@ export function stepItems(
   if (asking !== "project" && (project === null || !startable(project)))
     return [];
   if (palette.ready && project !== null && palette.as)
-    return asChoices(project, AGENTS, TEAMS).filter((item) => matches(item.label, query));
+    return asChoices(project, AGENTS, TEAMS).filter((item) => found(item, query));
   if (palette.ready && project !== null)
     return query.trim() === "" ? readyItems(project) : readySearch(project, query);
   const all =
@@ -1536,7 +1591,7 @@ export function paletteItems(): PaletteItem[] {
   if (palette.mode === "new") return stepItems(palette.query);
   return palette.mode === "goto"
     ? goToItems(palette.query)
-    : [...commandItems(palette.query), ...(palette.query.trim() && machineView.machines.length ? goToItems(palette.query).filter(item => item.kind === "listed" || item.kind === "session") : [])];
+    : [...commandsAndSettings(palette.query), ...(palette.query.trim() && machineView.machines.length ? goToItems(palette.query).filter(item => item.kind === "listed" || item.kind === "session") : [])];
 }
 
 /** Whether picking an item does anything: the jump with nothing waiting
@@ -1964,6 +2019,8 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
       palette.as = true;
       palette.query = "";
       return { type: "stay" };
+    case "setting":
+      return { type: "close", then: () => openSettingsAt(item.setting.tab, item.setting.row) };
     case "attention":
       return { type: "perform", action: { type: "attention" } };
     case "command":

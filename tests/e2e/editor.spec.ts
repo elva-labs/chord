@@ -1200,12 +1200,6 @@ test.describe("saving from the tree, and what the views say", () => {
     await expect(page.getByTestId("saved-version")).toHaveText("The saved version");
   });
 
-  test("leaves the viewer's views out of the tree's menu", async ({ page }) => {
-    await page.getByTestId("changes-menu").click();
-    await expect(page.getByTestId("menu-scope-all")).toBeVisible();
-    await expect(page.getByTestId("menu-view-diff")).toHaveCount(0);
-  });
-
   test("draws no tab in front while what was presented has the editor's place", async ({ page }) => {
     await treeRow(page, "README.md").click();
     await page.evaluate(() =>

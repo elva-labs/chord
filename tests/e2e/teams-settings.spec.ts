@@ -42,7 +42,7 @@ test("lists the teams the workflows give, and the first change keeps them all", 
   const row = page.getByTestId("team-row");
   await expect(row).toHaveCount(1);
   await expect(row).toContainText("Ship with checks");
-  await expect(row).toContainText("Lead plans · Developer builds · 2 gates");
+  await expect(row).toContainText("Developer builds, Researcher and Reviewer approve");
 
   await page.getByTestId("team-new").click();
   await expect(page.getByTestId("team-name")).toBeFocused();
@@ -85,7 +85,7 @@ test("lists the teams the workflows give, and the first change keeps them all", 
   await page.getByTestId("team-gate-touches-done").click();
   await page.getByTestId("team-save").click();
   await expect(page.getByTestId("team-problem")).toHaveText(
-    'The gate of Cloud architect in Infra holds for paths in the project, such as infra/**, not "/etc".',
+    'Cloud architect\'s approval in Infra holds for paths in the project, such as infra/**, not "/etc".',
   );
   await page.getByTestId("team-gate-more").click();
   await page.getByTestId("team-gate-touches").fill("infra/**, deploy/*.yml");
@@ -99,7 +99,7 @@ test("lists the teams the workflows give, and the first change keeps them all", 
   await page.getByTestId("team-save").click();
 
   await expect(row).toHaveCount(2);
-  await expect(page.locator("[data-team='Infra']")).toContainText("Lead plans · Lead builds · 1 gate");
+  await expect(page.locator("[data-team='Infra']")).toContainText("Lead builds, Cloud architect approves some plans");
   await expect(page.locator("[data-team='Infra']")).toBeFocused();
   await expect.poll(() => file(page)).toMatchObject({
     workflows,
@@ -147,7 +147,7 @@ test("an agent left with no step is one the lead can also call, taken off there,
   await expect(page.getByTestId("team-member")).toHaveCount(1);
 
   await page.getByTestId("team-save").click();
-  await expect(page.locator("[data-team='Ship with checks']")).toContainText("Lead plans · Lead builds · 1 gate");
+  await expect(page.locator("[data-team='Ship with checks']")).toContainText("Lead builds, Researcher approves");
   await expect
     .poll(async () => (await file(page))?.teams)
     .toEqual([
@@ -231,7 +231,7 @@ test("the lead, who plans and who builds are picked with their models, and a lea
 
   await page.getByTestId("team-save").click();
   await expect(page.getByTestId("team-editor")).toHaveCount(0);
-  await expect(page.locator("[data-team='Ship with checks']")).toContainText("Tester plans · Developer builds · 3 gates");
+  await expect(page.locator("[data-team='Ship with checks']")).toContainText("Developer builds, 3 agents approve");
   await expect(page.locator("[data-team='Ship with checks']").getByTestId("team-row-model")).toHaveText("Opus");
   await expect
     .poll(async () => (await file(page))?.teams)
@@ -395,10 +395,10 @@ test("with no teams, the starters are offered to add, then a blank one", async (
   const starters = page.getByTestId("team-starter");
   await expect(starters).toHaveCount(3);
   await expect(starters.nth(0)).toContainText("Solo with a review");
-  await expect(starters.nth(0)).toContainText("Lead plans · Lead builds · 1 gate");
+  await expect(starters.nth(0)).toContainText("Lead builds, Reviewer approves");
   await expect(starters.nth(1)).toContainText("Quick fix");
   await expect(starters.nth(2)).toContainText("Ship with checks");
-  await expect(starters.nth(2)).toContainText("Lead plans · Developer builds · 4 gates");
+  await expect(starters.nth(2)).toContainText("Developer builds, up to 3 agents approve");
   await expect(page.getByTestId("team-new")).toHaveText("Blank team");
   await expect(page.getByTestId("team-about")).toBeVisible();
 
@@ -503,7 +503,7 @@ test("Enter in the name saves, and the core's problems show together, the weight
   await expect(problems).toHaveCount(0);
   await page.getByTestId("team-name").press("Enter");
   await expect(page.getByTestId("team-editor")).toHaveCount(0);
-  await expect(page.locator("[data-team='Infra']")).toContainText("Lead plans · Lead builds · 1 gate");
+  await expect(page.locator("[data-team='Infra']")).toContainText("Lead builds, Cloud architect approves some changes");
 });
 
 test("refuses a seventeenth team", async ({ page }) => {

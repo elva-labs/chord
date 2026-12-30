@@ -1003,13 +1003,20 @@
     font-size: var(--conv-meta);
   }
 
+  /* It gives way to the answers, down to a line of it, or a few where there
+     is more to read or to answer in it. */
   .body {
     flex: 0 1 auto;
-    min-height: 0;
+    min-height: calc(1lh - 4px);
     overflow: auto;
     display: flex;
     flex-direction: column;
     gap: 8px;
+  }
+
+  .body.asked,
+  .body:has(> .details) {
+    min-height: 3lh;
   }
 
   .body:empty {
@@ -1024,8 +1031,8 @@
     border-radius: var(--radius-tag);
     background: var(--accent-soft);
     color: var(--accent);
-    font-size: var(--label-size);
-    line-height: 17px;
+    font-size: calc(var(--label-size) * var(--text-scale, 1));
+    line-height: calc(17px * var(--text-scale, 1));
     vertical-align: 1px;
     letter-spacing: var(--label-track-fine);
     text-transform: var(--label-case);
@@ -1221,7 +1228,7 @@
     min-width: 180px;
   }
 
-  .question-note { margin: 0 0 8px; font-size: 13px; color: var(--ink-2); }
+  .question-note { margin: 0 0 8px; font-size: calc(13px * var(--text-scale, 1)); color: var(--ink-2); }
 
   .asked {
     container-type: inline-size;
@@ -1271,7 +1278,7 @@
   .optional {
     margin-left: 7px;
     font-family: var(--chrome);
-    font-size: var(--label-size);
+    font-size: calc(var(--label-size) * var(--text-scale, 1));
     letter-spacing: var(--label-track-fine);
     text-transform: var(--label-case);
     color: var(--ink-3);
@@ -1288,8 +1295,8 @@
     border-radius: var(--radius-tag);
     background: var(--accent-soft);
     color: var(--accent);
-    font-size: var(--label-size);
-    line-height: 17px;
+    font-size: calc(var(--label-size) * var(--text-scale, 1));
+    line-height: calc(17px * var(--text-scale, 1));
   }
 
   .options {
@@ -1373,7 +1380,7 @@
   }
 
   input {
-    height: 30px;
+    height: calc(30px * max(1, var(--text-scale, 1)));
     padding: 0 10px;
     border: 0;
     border-radius: var(--radius);

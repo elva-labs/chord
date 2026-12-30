@@ -4,9 +4,9 @@ import { join, resolve } from "node:path";
 import * as ts from "typescript/ast";
 import { parseTypeScript } from "../../../scripts/parse-typescript.mjs";
 import type { IntegratedHistory, IntegratedSnapshot } from "../../src/core";
-import type { PhoneApprovals } from "../../src/phone";
+import type { PhoneApprovals, PhoneCommandOffers, PhoneCommandState } from "../../src/phone";
 import { demoPhone } from "../../src/demo/phone";
-import { firstReply, nextReply } from "../../src/demo/sample";
+import { firstReply, nextReply, publish } from "../../src/demo/sample";
 import { startDemo, endDemo, followPairing, pairing, cancelPairing } from "../../src/pairing.svelte";
 import { fakePhone } from "./fakePhone";
 import { following, putAway, setGroup, setOrder, view } from "../../src/sessions.svelte";
@@ -77,6 +77,62 @@ describe("a sample computer", () => {
     phone.dispose();
     expect(vi.getTimerCount()).toBe(0);
     expect(await thread(demoPhone(), "links")).not.toContain(nextReply);
+  });
+});
+
+describe("the sample's offered command", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const offers = (phone: ReturnType<typeof demoPhone>, token = "links") => phone.conversationCall<PhoneCommandOffers>("sample", token, "phone_command_offers");
+  const asked = (phone: ReturnType<typeof demoPhone>, id: string) => phone.conversationCall<PhoneCommandState>("sample", "links", "phone_command_state", { id });
+  const events = async (phone: ReturnType<typeof demoPhone>) =>
+    (await phone.conversationCall<IntegratedHistory>("sample", "links", "integrated_history")).items.map(({ event }) => event);
+  async function run(phone: ReturnType<typeof demoPhone>, id = "c1") {
+    const { folder, offers: [{ offer }] } = await offers(phone);
+    return phone.conversationCall<PhoneCommandState>("sample", "links", "phone_command_run", { id, offer, folder });
+  }
+
+  it("is in one session, as its text has it", async () => {
+    const phone = demoPhone();
+    const { offers: [offer] } = await offers(phone);
+    expect(await events(phone)).toContainEqual(expect.objectContaining({ type: "text", block: offer.block, text: expect.stringContaining(`\`! ${offer.command}\``) }));
+    expect((await offers(phone, "search")).offers).toEqual([]);
+  });
+
+  it("runs once for an id, prints and has the agent go on", async () => {
+    const phone = demoPhone();
+    expect(await asked(phone, "c1")).toEqual({ state: "notRun", reason: null });
+    expect(await run(phone)).toMatchObject({ state: "running" });
+    await run(phone);
+    vi.runAllTimers();
+    expect(await asked(phone, "c1")).toMatchObject({ state: "ended" });
+    const all = await events(phone);
+    expect(all.filter((event) => event.type === "command").map(({ state, output }) => [state, output])).toEqual([["running", null], ["done", publish.output.join("")]]);
+    expect(all.slice(-2)).toMatchObject([{ type: "text", text: publish.reply }, { type: "turnEnded", outcome: "done" }]);
+  });
+
+  it("can be stopped, which the agent goes on from", async () => {
+    const phone = demoPhone();
+    await run(phone);
+    vi.advanceTimersByTime(1000);
+    await phone.conversationCall("sample", "links", "integrated_stop_command", { command: "c1" });
+    vi.runAllTimers();
+    const all = await events(phone);
+    expect(all.findLast((event) => event.type === "command")).toMatchObject({ state: "stopped", output: publish.output[0] });
+    expect(all.at(-2)).toMatchObject({ type: "text", text: publish.stopped });
+  });
+
+  it("ends behind the reply to a message sent meanwhile, and with the visit", async () => {
+    const phone = demoPhone();
+    await run(phone);
+    vi.advanceTimersByTime(3000);
+    await phone.conversationCall("sample", "links", "integrated_send", { message: "next", text: "Thanks" });
+    vi.runAllTimers();
+    expect((await events(phone)).flatMap((event) => event.type === "text" ? [event.text] : []).slice(-2)).toEqual([firstReply, publish.reply]);
+    await run(phone, "c2");
+    phone.dispose();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

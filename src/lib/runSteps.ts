@@ -102,6 +102,9 @@ export function allowedRound(gate: RunGateState): number | null {
   return allowed > 0 ? gate.gate.rounds + allowed : null;
 }
 
+/** The round the user would allow next, counted from the gate's first. */
+export const nextRound = (gate: RunGateState): number => gate.gate.rounds + (gate.allowed ?? 0) + 1;
+
 /** Whether the round a gate's approver is at is one the user allowed: one
     was, and the gate asked for changes as many times as its rounds. */
 export const inAllowedRound = (gate: RunGateState) =>
@@ -115,11 +118,17 @@ export function roundOf(gate: RunGateState): string | null {
   return `Round ${gate.asks + 1} of ${gate.gate.rounds}`;
 }
 
-/** The core's words on a gate, which name the user, as the user reads
-    them. */
+/** The core's words on a gate, which name the user and call an approval a
+    gate as the agents do, as the user reads them. What the user wrote as a
+    waiver's reason stays as written. */
 export function forYou(reason: string | null): string {
-  return (reason ?? "")
-    .replace("the gate waits for the user, who may allow another round or waive it", "the gate waits for you: allow another round or waive it")
+  const said = reason ?? "";
+  const given = /^the user waived (.+?)'s gate: /.exec(said);
+  if (given !== null) return `you waived ${given[1]}'s approval: ${said.slice(given[0].length)}`;
+  const earlier = /^the user waived (.+?)'s gate for an earlier (plan|change), and /.exec(said);
+  if (earlier !== null) return `you waived ${earlier[1]}'s approval for an earlier ${earlier[2]}, and ${forYou(said.slice(earlier[0].length))}`;
+  return said
+    .replace("the gate waits for the user, who may allow another round or waive it", "the approval waits for you: allow another round or waive it")
     .replace(/ in (a round|rounds) the user allowed;/, " in $1 you allowed;")
     .replace(/^the user allowed /, "you allowed ");
 }

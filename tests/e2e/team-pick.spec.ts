@@ -113,9 +113,10 @@ test("the team under the pointer shows its flow beside the composer's list", asy
   const preview = page.getByTestId("team-preview");
   await expect(preview).toBeVisible();
   await expect(page.getByTestId("team-preview-name")).toHaveText("Ship with checks");
+  await expect(page.getByTestId("team-preview-says")).toHaveText("You talk to the lead. It hands over when everyone has approved.");
   await expect(page.getByTestId("team-preview-row")).toHaveText(
     rows(
-      ["Lead", "No agent · Opus"],
+      ["Lead", "This session · Opus"],
       ["Plan", "Lead"],
       ["Approves", "Researcherinfra/**"],
       ["Build", "Developer · Sonnet"],
@@ -131,7 +132,7 @@ test("the team under the pointer shows its flow beside the composer's list", asy
   const box = (await beside.boundingBox())!;
   expect(box.x).toBeGreaterThanOrEqual(menu.x + menu.width);
   expect(Math.abs(box.y + box.height - (menu.y + menu.height))).toBeLessThan(2);
-  await expect(option(page, "Ship with checks").getByText("Lead plans")).not.toBeInViewport();
+  await expect(option(page, "Ship with checks").getByText("Developer builds")).not.toBeInViewport();
 
   await option(page, "Quick fix").hover();
   await expect(page.getByTestId("team-preview-name")).toHaveText("Quick fix");
@@ -181,7 +182,7 @@ test("with no room beside the list, a team says its flow in one line", async ({ 
   await openMenu(page);
   await option(page, "Ship with checks").hover();
   await expect(page.getByTestId("agent-menu-beside")).toHaveCount(0);
-  await expect(option(page, "Ship with checks").getByText("Lead plans · Developer builds · 2 gates")).toBeVisible();
+  await expect(option(page, "Ship with checks").getByText("Developer builds, up to 2 agents approve")).toBeVisible();
 });
 
 test("the palette shows the team under the cursor beside the list", async ({ page }) => {
@@ -197,7 +198,7 @@ test("the palette shows the team under the cursor beside the list", async ({ pag
   await page.keyboard.press("End");
   await expect(page.getByTestId("palette-team-name")).toHaveText("Quick fix");
   await expect(page.getByTestId("palette-team-row")).toHaveText(
-    rows(["Lead", "No agent"], ["Plan", "Lead"], ["Build", "Developer"], ["Approves", "Reviewer"], ["Hand over", ""]),
+    rows(["Lead", "This session"], ["Plan", "Lead"], ["Build", "Developer"], ["Approves", "Reviewer"], ["Hand over", ""]),
   );
   const list = (await page.locator("#palette-list").boundingBox())!;
   const box = (await side.boundingBox())!;
@@ -218,7 +219,7 @@ test("a narrow palette keeps each team's line in place of its flow", async ({ pa
   await expect(page.getByTestId("palette-side")).toBeHidden();
   const ship = page.getByTestId("palette-row").filter({ hasText: "Ship with checks" });
   await expect(ship.getByTestId("palette-detail")).toBeVisible();
-  await expect(ship.getByTestId("palette-detail")).toHaveText("Lead plans · Developer builds · 2 gates");
+  await expect(ship.getByTestId("palette-detail")).toHaveText("Developer builds, up to 2 agents approve");
 });
 
 test("the team picked stays over the composer when a setting changes", async ({ page }) => {
@@ -245,10 +246,10 @@ test("where the stops do not fit, the line over the composer sums the team up", 
 
   await page.setViewportSize({ width: 460, height: 800 });
   const summary = page.getByTestId("team-track-summary");
-  await expect(summary).toHaveText("Software architect plans · Developer builds · 4 gates");
+  await expect(summary).toHaveText("Developer builds, up to 4 agents approve");
   await expect(page.getByTestId("team-track-stop").first()).toBeHidden();
   await expect(page.getByTestId("team-track-toggle")).toHaveAccessibleName(
-    "Gated release with a long name's flow: Software architect plans · Developer builds · 4 gates",
+    "Gated release with a long name's flow: Developer builds, up to 4 agents approve",
   );
 });
 
@@ -295,7 +296,7 @@ test("the palette's As entries keep their lines for a screen reader beside the f
   await page.locator("[data-testid='palette-row'][data-kind='as']").click();
   await expect(page.getByTestId("palette-side")).toBeVisible();
   const ship = page.getByTestId("palette-row").filter({ hasText: "Ship with checks" });
-  await expect(ship).toHaveAccessibleName(/Lead plans · Developer builds · 2 gates/);
+  await expect(ship).toHaveAccessibleName(/Developer builds, up to 2 agents approve/);
   await expect(ship.getByTestId("palette-detail")).not.toBeInViewport();
 });
 
@@ -307,6 +308,6 @@ test(`beside the composer's list at an ordinary width, a team shows whole or as 
   await option(page, "Long release").hover();
   const card = page.getByTestId("agent-menu-beside").locator("[data-card]");
   if ((await card.count()) > 0 && (await card.isVisible())) expect(await painted(card)).toBe(true);
-  else await expect(option(page, "Long release").getByText("Software architect plans · Developer builds · 8 gates")).toBeVisible();
+  else await expect(option(page, "Long release").getByText("Developer builds, up to 4 agents approve")).toBeVisible();
   expect(await painted(page.getByTestId("agent-menu"))).toBe(true);
 });
