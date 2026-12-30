@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { topWord, wordAt } from "./readingLine";
 import { NO_WORKFLOW, PROJECT, columnsAtRest, installFakeCore, openEarlier, startNew } from "./fake";
 
 // What the size of the conversations' text does to what is on screen: the
@@ -21,39 +22,6 @@ async function step(page: Page, key: string, to: string) {
 
 const drawn = (page: Page) =>
   page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
-
-/** The word at the start of the line at the top of the view. Every word of
-    the conversations here is there once. */
-const topWord = (page: Page) =>
-  thread(page).evaluate((node) => {
-    const top = node.getBoundingClientRect().top;
-    const range = document.createRange();
-    const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-    for (let text = texts.nextNode(); text !== null; text = texts.nextNode())
-      for (const word of (text as Text).data.matchAll(/w\d+x\d+/g)) {
-        range.setStart(text, word.index);
-        range.setEnd(text, word.index + word[0].length);
-        const box = range.getBoundingClientRect();
-        if (box.height > 0 && box.bottom > top + 3) return { word: word[0], at: box.top - top };
-      }
-    throw new Error("no word in view");
-  });
-
-/** How far below the top of the view a word's line stands, or null where
-    it is not drawn. */
-const wordAt = (page: Page, word: string) =>
-  thread(page).evaluate((node, word) => {
-    const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-    for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
-      const at = (text as Text).data.search(new RegExp(`${word}\\b`));
-      if (at < 0) continue;
-      const range = document.createRange();
-      range.setStart(text, at);
-      range.setEnd(text, at + 1);
-      return range.getBoundingClientRect().top - node.getBoundingClientRect().top;
-    }
-    return null;
-  }, word);
 
 const PAST = "past-sized";
 
@@ -175,6 +143,37 @@ for (const turns of [12, 200]) {
       await expect.poll(() => view.evaluate(node => node.scrollTop)).toBeLessThan(start - 4);
     });
   }
+
+  test(`the line read stays through window and pane width changes, ${turns} turns`, async ({ page }) => {
+    await openTurns(page, turns, 450);
+    const resize = async (width: number) => {
+      await page.setViewportSize({ width, height: 900 });
+      await columnsAtRest(page);
+    };
+    for (const width of [900, 1440]) {
+      await resize(width);
+      await reaches(page);
+    }
+    await scrollUp(page, 1500);
+    const read = await topWord(page);
+    const holds = async (width: number) => {
+      await resize(width);
+      await expect.poll(async () => Math.abs(((await wordAt(page, read.word)) ?? Infinity) - read.at), `at ${width}px`).toBeLessThan(3);
+    };
+    // A single jump, then small steps and both side panes folding.
+    await holds(900);
+    await holds(1440);
+    const steps = [1420, 1400, 1380, 1360, 960, 900, 880, 640, 600];
+    for (const width of [...steps, 560, ...steps.reverse(), 1440]) await holds(width);
+
+    await page.getByTestId("file-tree").getByRole("treeitem", { name: /^lib\.rs,/ }).click();
+    await expect(page.getByTestId("viewer")).toBeInViewport();
+    await holds(1200);
+    await resize(900);
+    await expect(page.getByTestId("thread")).toBeHidden();
+    await holds(1200);
+    await holds(1440);
+  });
 
   test(`the same line returns after hiding the agent beside the editor, ${turns} turns`, async ({ page }) => {
     // At the editor's width the place being read lies beyond the entire
@@ -741,6 +740,11 @@ test("a fold opened at the foot stays where it is as the size changes", async ({
   await expect.poll(() => fromFoot(page)).toBeGreaterThan(500);
   await drawn(page);
   const read = await topWord(page);
+  for (const width of [900, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await columnsAtRest(page);
+    await expect.poll(async () => Math.abs(((await wordAt(page, read.word)) ?? Infinity) - read.at)).toBeLessThan(3);
+  }
   const foot = await fromFoot(page);
   await step(page, LARGER, "1.1");
   expect(await fromFoot(page)).toBeGreaterThan(foot - 50);

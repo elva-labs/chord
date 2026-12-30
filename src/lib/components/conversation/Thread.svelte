@@ -114,8 +114,6 @@
         size chosen for conversations and keeps the reader's place as that
         changes. Absent where the text has no such size. */
     inView?: boolean;
-    /** The editor shares the window, changing the width of the thread. */
-    editing?: boolean;
     /** What the messages that wait can do: be sent now, all of them, or
         each of the user's own be taken back. Absent where a thread offers
         neither. */
@@ -223,7 +221,6 @@
     onImage,
     room = 0,
     inView,
-    editing = false,
     waiting,
     marked = null,
     onGoBack = null,
@@ -433,10 +430,8 @@
       height it stands at as the viewer beside the thread changes the
       thread's width or the text changes size, until they scroll or
       anything else moves the thread. While there is one, it is the place
-      kept, and not the line at the top of the view.
-      `away` once the thread has gone out of view with it, where the viewer
-      took its place or another session came to the front. */
-  let holding: { node: HTMLElement; top: number; away: boolean } | null = null;
+      kept, and not the line at the top of the view. */
+  let holding: { node: HTMLElement; top: number } | null = null;
 
   /** Keeps `node` at the height it stands at while the thread's width
       changes, or at the one it is held at already; false when it is out of
@@ -453,7 +448,7 @@
     // Opening the viewer ends the wheel gesture before the browser
     // reflows the thread around the held name.
     scrolledBy = Number.NEGATIVE_INFINITY;
-    holding = { node, top: box.top - view.top, away: false };
+    holding = { node, top: box.top - view.top };
     return true;
   }
 
@@ -466,7 +461,6 @@
       holding = null;
       return false;
     }
-    held.away = false;
     scroller.scrollTop += held.node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - held.top;
     lastTop = scroller.scrollTop;
     pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 2;
@@ -502,20 +496,29 @@
   $effect(() => {
     if (col === null || scroller === null) return;
     const scrolled = scroller;
+    const column = col;
     let height = 0;
     let across = 0;
-    const observer = new ResizeObserver(() => {
+    const observer = new ResizeObserver((entries) => {
       if (!shown()) {
-        if (holding !== null) holding.away = true;
+        if (holding !== null) returning = true;
         return;
+      }
+      // The column keeps its width until we can read the line before
+      // it wraps. Its own resize reports the new layout before paint.
+      const width = entries.find((entry) => entry.target === scrolled)?.contentRect.width;
+      if (width !== undefined && width !== across) {
+        const first = across === 0;
+        across = width;
+        if (!first && !returning) remember();
+        column.style.width = `${width}px`;
+        if (!first) return;
       }
       const back = returning;
       returning = false;
-      const widthChanged = scrolled.clientWidth !== across;
-      across = scrolled.clientWidth;
       const previousHeight = height;
       height = scrolled.clientHeight;
-      if (holding !== null && (holding.away || widthChanged) && settle(holding)) {
+      if (back && holding !== null && settle(holding)) {
         if (windowed) requestAnimationFrame(look);
         return;
       }
@@ -1241,10 +1244,9 @@
   }
 
   /** The line that stood at the top of the view, by a character of it, and
-      how far below the top, when the text size last changed or the thread
-      last went out of view. */
+      how far below the top, before the text rewraps or leaves view. */
   let line: { text: Text; at: number; offset: number } | null = null;
-  /** The next layout has a line to put back. */
+  /** The next layout has a line or a held file name to put back. */
   let returning = false;
 
   /** How far below the top of the view a character's line stands, or null
@@ -1309,18 +1311,16 @@
     mark();
   }
 
-  // Measure before the pane disappears or trades widths with the editor.
-  // WebKit can clamp the narrower layout's offset to the wider one's foot.
+  function remember() {
+    heard();
+    returning = holding !== null || !following();
+    if (returning && holding === null) noteLine();
+  }
+
   $effect.pre(() => {
-    if (inView === undefined) return;
-    void editing;
+    if (inView !== false) return;
     untrack(() => {
-      if (!shown()) return;
-      heard();
-      if (!following() && holding === null) {
-        noteLine();
-        returning = true;
-      }
+      if (shown()) remember();
     });
   });
 

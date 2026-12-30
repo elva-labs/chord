@@ -593,6 +593,16 @@ for (const turns of [1, 100])
       };
       await name.click();
       await expect(path(page)).toHaveText("src/cache/mod.rs");
+      if (width > 1000) {
+        for (const next of [1200, 900, 1400]) {
+          await page.setViewportSize({ width: next, height: 800 });
+          if (next === 900) await expect(name).toBeHidden();
+          else {
+            await expect(name).toBeVisible();
+            await holds(`viewer open at ${next}px`);
+          }
+        }
+      }
       for (const to of ["1.1", "1.25", "1.5"]) {
         await resize(page, "=", to);
         if (width > 1000) await holds(`viewer open at ${to}`);

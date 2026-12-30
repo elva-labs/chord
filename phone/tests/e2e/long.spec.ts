@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { topWord, wordAt } from "../../../tests/e2e/readingLine";
 import type { IntegratedEventBody, IntegratedHistory } from "../../src/core";
 import { relaySnapshot, said } from "../conversations";
 import { NOW, STUDIO, machine, session } from "../lists";
@@ -102,6 +103,36 @@ async function drag(page: Page, dx: number, dy: number) {
 }
 
 for (const turns of [12, 200]) {
+  test(`turning the phone keeps the line being read, ${turns} turns`, async ({ page }) => {
+    await openTurns(page, turns);
+    const portrait = page.viewportSize()!;
+    const landscape = { width: portrait.height, height: portrait.width };
+    const view = thread(page);
+    const rotate = async (size: typeof portrait) => {
+      await page.setViewportSize(size);
+      await expect.poll(() => view.evaluate(el => el.clientWidth > el.clientHeight)).toBe(size === landscape);
+    };
+    for (const size of [landscape, portrait]) {
+      await rotate(size);
+      await foot(page);
+    }
+    const text = Array.from({ length: 600 }, (_, n) => `w${turns}x${n}`).join(" ");
+    await tellEvent(page, { type: "text", block: "long", parent: null, text, done: true });
+    await expect(view).toContainText(`w${turns}x599`);
+    await foot(page);
+    await finger(page, 180);
+    await view.evaluate(el => {
+      el.scrollTop -= 900;
+      el.dispatchEvent(new Event("scroll"));
+    });
+    await expect.poll(() => gap(page)).toBeGreaterThan(890);
+    const read = await topWord(page);
+    for (const size of [landscape, portrait]) {
+      await rotate(size);
+      await expect.poll(async () => Math.abs(((await wordAt(page, read.word)) ?? Infinity) - read.at)).toBeLessThan(3);
+    }
+  });
+
   test(`a touch scroll holds through a streaming reply, ${turns} turns`, async ({ page, browserName }) => {
     await openTurns(page, turns);
     await tellEvent(page, { type: "turnStarted", messages: [] });
