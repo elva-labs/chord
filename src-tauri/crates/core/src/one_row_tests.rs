@@ -842,3 +842,20 @@ fn an_unsettled_session_cannot_be_offered_for_a_move() {
         );
     }
 }
+
+#[test]
+fn the_agent_recorded_a_later_mode_than_the_window() {
+    for (old, last) in [
+        ("free", "plan"),
+        ("free", "asks"),
+        ("plan", "edits"),
+        ("asks", "free"),
+    ] {
+        let more = json!({"readsOnly": {"a": false}, "desktop": {"limits": {"a": {"mode": old}}}});
+        let (core, home, project) = core_with("later-mode", &["a"], more);
+        fs::write(home.join(".one/a"), "1").unwrap();
+        fs::write(project.join("a.mode"), last).unwrap();
+        resumed(&core).unwrap();
+        assert_eq!(fs::read_to_string(project.join("mode")).unwrap(), last);
+    }
+}

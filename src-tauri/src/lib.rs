@@ -417,6 +417,7 @@ async fn pty_spawn(
                 harness_agent.as_deref(),
                 &agent_settings.clone().unwrap_or_default(),
                 chord_core::api::StartHold {
+                    kept: None,
                     most: most_mode.clone(),
                     precaution: false,
                 },
@@ -542,7 +543,7 @@ async fn integrated_start(
             harness_agent.as_deref(),
             agent_settings.clone(),
             policy,
-chord_core::api::StartHold { most: most_mode.clone(), precaution: false },
+chord_core::api::StartHold { kept: None, most: most_mode.clone(), precaution: false },
 )?),
         Route::Remote { host, rest } => {
             let connection = remotes.connection(&host)?;

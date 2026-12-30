@@ -305,6 +305,9 @@ pub struct StartHold {
     /// The mode the session goes no further than where the start names
     /// none, and starts in where its agent recorded none.
     pub most: Option<String>,
+    /// The mode it starts in where the start names none and its agent
+    /// recorded none.
+    pub kept: Option<String>,
     /// It reads only because nothing says whether it does, not because the
     /// user or its agent chose it.
     pub precaution: bool,
@@ -3652,7 +3655,8 @@ impl Core {
             expanded.as_deref(),
             &environment.vars,
             project,
-        );
+        )
+        .or_else(|| run.hold.kept.clone());
         let joining = self.engage(&run, project, session.as_deref())?;
         self.review_register(&run)?;
         self.review_start_check(&run)?;
@@ -6111,9 +6115,15 @@ impl Core {
             mode: row.mode.as_deref(),
             reads_only: row.reads_only.filter(|_| !row.precaution),
         };
+        let mut kept_mode = None;
         let (conversation, limits) = match moved {
             None => {
-                let limits = crate::row_limits::staying(&data, &from);
+                let mut limits = crate::row_limits::staying(&data, &from);
+                // What the agent recorded is as new as the run, wherever
+                // that was. The window's record may be older.
+                if row.mode.is_none() {
+                    kept_mode = limits.mode.take();
+                }
                 (conversation, limits)
             }
             Some((current, kept)) => {
@@ -6175,6 +6185,7 @@ impl Core {
             limits.policy,
             StartHold {
                 most: limits.most,
+                kept: kept_mode,
                 // A member that reads only does so by its run.
                 precaution: row.precaution && !self.starts_reading_only(None, Some(token)),
             },
