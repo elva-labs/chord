@@ -154,6 +154,9 @@ pub enum Event<H: Hosts> {
     PollHostForTest(Duration),
     #[cfg(any(test, feature = "test-support"))]
     PollClientForTest(Duration),
+    /// No more input can arrive from the peer. Advance both deadline clocks.
+    #[cfg(any(test, feature = "test-support"))]
+    DrainForTest(Duration, mpsc::Sender<usize>),
     /// A forced stop discards session content and bounds the writer wait.
     Stop {
         deadline: Instant,
@@ -1051,6 +1054,13 @@ impl<H: Hosts> Running<H> {
                 Ok(Event::PollClientForTest(offset)) => {
                     let drained = Instant::now();
                     self.poll(drained + offset, drained);
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::DrainForTest(offset, reply)) => {
+                    let at = Instant::now() + offset;
+                    self.host_poll(at);
+                    self.poll(at, at);
+                    let _ = reply.send(self.sessions.len() + self.host.session_count());
                 }
                 #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::QuietForTest(interval, reply)) => {

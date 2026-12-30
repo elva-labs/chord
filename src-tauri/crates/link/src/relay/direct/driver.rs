@@ -485,7 +485,18 @@ impl Driver {
                     return Ok(None);
                 }
                 wake.wake_by_ref();
-                Some(paths.receive(Path::Link, message, now)?)
+                let result = paths.receive(Path::Link, message, now)?;
+                #[cfg(any(test, feature = "test-support"))]
+                if let Some(test) = &self.endpoint.testing {
+                    if result.delivered() {
+                        test.received.store(paths.session().next() - 1, SeqCst);
+                        // Stop the TLS worker with a partial record in the unpacker.
+                        if result.incoming.is_empty() && test.cut_at_part.swap(false, SeqCst) {
+                            self.endpoint.cancel();
+                        }
+                    }
+                }
+                Some(result)
             }
             Poll::Ready(_) => {
                 closed = true;

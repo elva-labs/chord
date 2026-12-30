@@ -3,7 +3,7 @@
 use super::*;
 use crate::relay::direct::addresses::{Address, Interface, Medium};
 use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::task::Wake;
 use tokio::net::TcpSocket;
 
@@ -24,6 +24,9 @@ pub struct State {
     pub probes: AtomicUsize,
     pub linked: AtomicBool,
     pub submissions: AtomicUsize,
+    pub confirmed: AtomicU64,
+    pub received: AtomicU64,
+    pub cut_at_part: AtomicBool,
     pub failures: AtomicUsize,
     pub hold_offer: AtomicBool,
     pub hold_ready: AtomicBool,
@@ -83,6 +86,7 @@ impl Driver {
                 *at -= advance;
             }
             test.linked.store(paths.direct(), SeqCst);
+            test.confirmed.store(paths.confirmed_through(), SeqCst);
             if paths.linked() && test.fail.swap(false, SeqCst) {
                 paths.failed(now)?;
             }

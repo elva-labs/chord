@@ -421,6 +421,11 @@ impl Paths {
         self.session.repair.retained.is_empty()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn confirmed_through(&self) -> u64 {
+        self.session.repair.confirmed
+    }
+
     fn changed(&mut self) {
         let r = &mut self.session.repair;
         r.attempts = 0;
