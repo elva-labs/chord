@@ -445,12 +445,20 @@ A row starts only on the conversation its session has now. Where the links
 between the session's conversations do not say which that is, the start
 waits while the core settles it. The core first looks for the briefing at
 the head of each conversation, which names the one before, and then compares
-when each last had a message. It reads only that session's conversations. If
-it has no answer within five seconds, or one that may be the latest cannot
-be read, the row stays at rest, says so and offers Try again. A session
-whose links are whole starts without this. A session resumed from a phone or
-another computer is checked the same way, and is refused while the row is on
-an earlier conversation.
+when each last had a message. It reads only that session's conversations,
+each from the harness and the login folder recorded for it. One the project
+no longer holds, such as an archived one, is left out. One whose harness is
+not there or cannot say counts as unread, not as gone. Where the core cannot
+say, the project's history can settle it. If neither has within five
+seconds, the row stays at rest, says so and offers Try again, and starts by
+itself once it is known. Where another row already has the session's
+conversation, the row stays at rest and says that instead, so a session never
+runs twice. A row whose links say that it is on the latest conversation
+starts without this.
+
+A session resumed from a phone or another computer is checked the same way,
+and starts on the conversation it has now. A machine with no window does not
+offer a session while the one that may be the latest cannot be read.
 
 A session on this machine that was running when the app quit or stopped
 unexpectedly starts again by itself as the app starts, as Resume would,
@@ -2853,9 +2861,12 @@ conversation marked as opened by hand is joined with the session's others
 when its last message came before the session's next conversation began,
 since nothing was said in it after it was opened.
 
-A run started elsewhere goes to the row that has the conversation the start
-names. Where it names none, or no row has it, it goes to the session's own
-row.
+A run started elsewhere goes to the row on the run's conversation, else to
+the row on the conversation the run was started from, which then moves to the
+new one, else to the session's own row. What another machine tells of its
+sessions finds its row the same way. Word that gives only the session's
+token, such as a read mark, goes to the row that runs, else to the session's
+own.
 
 Back replacements fold under the conversation that replaced them. Clean saved rows fold too; a run,
 cut turn, live handle or pty, draft, question, unread mark or later activity

@@ -261,8 +261,12 @@ fn a_conversation_is_read_in_the_folder_it_ran_in_though_its_account_has_left() 
     let mut left = login(&home, "one", "left");
     left["directory"] = json!(home.join("left"));
     named(&core, "b", &left);
-    let settled = core.settle_row("one", &project, "a", false).unwrap();
-    assert_eq!(settled.current, "b");
+    let settle = || core.settle_row("one", &project, "a", false);
+    assert_eq!(settle().unwrap().current, "b");
+    // With that folder away, as on a disk that is not mounted, no other
+    // folder says that the conversation is gone.
+    fs::rename(home.join("left"), home.join("away")).unwrap();
+    assert!(settle().is_err());
 }
 
 #[test]
