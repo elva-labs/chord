@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { NO_WORKFLOW, PROJECT, installFakeCore, startNew } from "./fake";
+import { NO_WORKFLOW, PROJECT, installFakeCore, openEarlier, startNew } from "./fake";
 
 // What the size of the conversations' text does to what is on screen: the
 // reader's place stays, and every answer of a card can still be reached.
@@ -83,6 +83,7 @@ async function openTurns(page: Page, turns: number) {
   );
   await page.goto("/");
   await agent(page, `f.transcript("${PAST}", ${JSON.stringify(items)});`);
+  await openEarlier(page);
   await page.getByTestId("past-session").click();
   await expect(page.getByTestId("agent-text").last()).toContainText(`w${turns}x0 `);
   await expect.poll(() => fromFoot(page)).toBeLessThan(2);
