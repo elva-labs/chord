@@ -12,6 +12,17 @@ const M1 = "11111111-1111-4111-8111-111111111111";
 const M2 = "22222222-2222-4222-8222-222222222222";
 const M3 = "33333333-3333-4333-8333-333333333333";
 
+it("a command that came to nothing can be put away from the thread, and one that ran can't", () => {
+  const conversation = new Conversation();
+  const told = { text: "npm test", exitCode: null, output: null, truncated: false, error: null };
+  for (const [command, state] of [["c1", "dropped"], ["c2", "done"], ["c3", "failed"]] as const) conversation.apply({ type: "command", command, state, ...told });
+  conversation.forget("c1");
+  expect(Object.keys(conversation.commands)).toEqual(["c1", "c2", "c3"]);
+  for (const id of ["c1", "c2", "c3"]) conversation.forget(id, true);
+  expect(Object.keys(conversation.commands)).toEqual(["c2"]);
+  expect(conversation.entries.map((entry) => entry.kind === "command" && entry.command)).toEqual(["c2"]);
+});
+
 it("retrying a dropped picture removes its old entry without removing a taken message", () => {
   const conversation = new Conversation();
   for (const [message, state] of [[M1, "taken"], [M2, "dropped"]] as const) {

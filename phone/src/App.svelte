@@ -19,6 +19,7 @@
   import PushedBar from "./pairing/PushedBar.svelte";
   import { offers } from "./platform";
   import { followAppearance } from "./appearance.svelte";
+  import { countSessions, followHints, hints, notificationsKnown } from "./hints.svelte";
 
   import { onMount, untrack } from "svelte";
   import CheckDigits from "./pages/CheckDigits.svelte";
@@ -39,6 +40,7 @@
   import { followGate, lock } from "./gate.svelte";
   import { endDemo, followPairing, pairing } from "./pairing.svelte";
   import { phone } from "./phone";
+  import { followCommands } from "./commands.svelte";
   import { clearOutboxes, followOutgoing, outgoing } from "./outbox.svelte";
   import { current, followHistory, route, startAtRoot, startup } from "./route.svelte";
   import { capturePlace, closeUnder, forgetPlace, lockPlace, placeRecord, placeShown, restorePlace, savePlace, screenUsed } from "./place.svelte";
@@ -99,6 +101,16 @@
     if (open && pairing.view.state === "paired") return followAppearance(phone());
   });
 
+  $effect(() => {
+    if (open && pairing.view.state === "paired") return untrack(() => followHints(phone()));
+  });
+  $effect(() => {
+    if (!sample) countSessions(following.list);
+  });
+  $effect(() => {
+    if (hints.known && accountCopy.data?.notifications?.choices.on) untrack(notificationsKnown);
+  });
+
   /** Which account Settings are read for, none while there is none to read. */
   const account = $derived(open && pairing.view.state === "paired" && following.list?.inAccount ? (pairing.view.account ?? 0) : null);
   $effect(() => {
@@ -114,7 +126,10 @@
   const follows = $derived(following.list?.inAccount === true);
   $effect(() => {
     if (open && paired.state === "paired" && follows) {
-      return untrack(() => followOutgoing(phone(), () => following.list));
+      return untrack(() => {
+        const stops = [followOutgoing(phone(), () => following.list), followCommands(phone(), () => following.list)];
+        return () => { for (const stop of stops) stop(); };
+      });
     }
   });
   let wasLocked = false;

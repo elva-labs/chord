@@ -1,5 +1,6 @@
 import { dismissedOutages, reviewerOutages } from "$lib/reviewers.svelte";
 import { pluginMark } from "$lib/pluginStarts.svelte";
+import { resetHints, wasShown } from "$lib/hints.svelte";
 import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 import { Conversation, type Part } from "$lib/conversation.svelte";
 import { describeMadeUp } from "../madeUpHarness";
@@ -166,6 +167,7 @@ async function install(options: FakeIntegratedOptions = {}) {
   fake = fakeIntegrated(options);
   (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
     integratedStart: async (start: Parameters<FakeIntegrated["start"]>[0]) => fake.start(start),
+    integratedTrustStatus: async () => { throw new Error("no such method: integrated_trust_status"); },
     integratedTrust: async (trusted: Parameters<FakeIntegrated["trust"]>[0]) => fake.trust(trusted),
     signIn: (options: Parameters<FakeIntegrated["signIn"]>[0]) => fake.signIn(options),
     signInCancel: async (id: string) => fake.signInCancel(id),
@@ -2610,6 +2612,19 @@ describe("an integrated session behind its row", () => {
     expect(fake.calls).toEqual([]);
   });
 
+  it("ends the start without offering trust when the folder does not answer", async () => {
+    fake.untrusted.add(PROJECT);
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    const why = `${PROJECT} did not answer in time. Check the drive and try again.`;
+    core.integratedTrustStatus = async () => { throw why; };
+    const session = create(PROJECT, null, "codex", null, null, null, null, undefined, "integrated");
+    await launch(session.key);
+    expect(session).toMatchObject({ status: "failed", error: why });
+    expect(linkFor(session.key)).toMatchObject({ busy: false, untrusted: false });
+    await trust(session.key);
+    expect(fake.calls).toEqual([]);
+  });
+
   it("confirms the folder shown by the core and retries in the original working folder", async () => {
     fake.untrusted.add(PROJECT);
     const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
@@ -4274,6 +4289,19 @@ describe("a session reopened the other way", () => {
     takeLeftUnsent(key, again.key);
     expect(linkFor(again.key).draft).toBe("Not sent yet");
     expect(leftUnsent(key)).toBe(false);
+  });
+
+  it("brings the team that waits with the words", async () => {
+    const { key } = await started();
+    linkFor(key).draft = "Have this reviewed";
+    linkFor(key).teamWaiting = "Solo with a review";
+    const stopped = byKey(key)!;
+    expect(await stopSession(key)).toBe(true);
+    expect(linkFor(key).teamWaiting).toBeNull();
+    const again = startLike(stopped, 0, true);
+    takeLeftUnsent(key, again.key);
+    expect(linkFor(again.key).draft).toBe("Have this reviewed");
+    expect(linkFor(again.key).teamWaiting).toBe("Solo with a review");
   });
 
   it("keeps a message that comes in while the stop is on its way, and takes none itself", async () => {
@@ -6634,7 +6662,9 @@ describe("a team's lead", () => {
 
   it("begins its team's run on its first start", async () => {
     const { session } = await started();
+    resetHints();
     lead(session.key, "Quick fix");
+    expect(wasShown("team"), "the hint about teams is over").toBe(true);
     await settled();
     expect(byKey(session.key)!.team).toBe("Quick fix");
     expect(starts().at(-1)).toMatchObject({ team: "Quick fix", token: session.token });

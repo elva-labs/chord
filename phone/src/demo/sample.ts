@@ -6,6 +6,13 @@ export const backgrounds = {
 };
 export const machine = "sample";
 export const firstReply = "This is a prepared reply. Your message stayed on this phone, and no agent read it. With your own computer paired, the agent in this session answers here.";
+/** What the agent leaves to the user, and what comes of it. */
+export const publish = {
+  command: "npm run publish", block: "about",
+  output: ["Building 24 pages\n", "Sending 3 changed files\n", "The site is online.\n"],
+  reply: "The site is online, and I opened both links there. They work.",
+  stopped: "You stopped it, so the site is online as it was, with the broken links.",
+};
 export const nextReply = "Another prepared reply. Nothing was sent.";
 
 export function outcome(token: string, choice: PermissionChoice, answer?: string) {
@@ -127,7 +134,7 @@ export function sample() {
       text("result", "Search now finds recipes by ingredient:\n\n- `tomato` finds 12 recipes\n- `tomato basil` finds the 4 that use both\n\nThe tests pass."),
     ]),
     session("links", "Fix the broken links", 1500, "Find the broken links on the site and fix them.", 1500, [
-      ...tool("links", "about.html", true), text("about", "Two links were broken, both on the About page. They work again."),
+      ...tool("links", "about.html", true), text(publish.block, `Two links were broken, both on the About page. They work again.\n\nPutting the site online is yours to do: \`! ${publish.command}\``),
     ]),
   ];
 }

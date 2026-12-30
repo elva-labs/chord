@@ -113,8 +113,9 @@ import { browser } from "$lib/browser.svelte";
 import { paletteCommands, pickPluginCommand, type PluginCommand } from "$lib/pluginPalette.svelte";
 import { agentByKey, allAgents, loadInstalled, agents } from "$lib/agents.svelte";
 import { loadProjectTeams, teams, teamsFor, teamSummary } from "$lib/teams.svelte";
-import { agentPickedIn, pickAgentIn } from "$lib/sessionAgents.svelte";
-import { kindFor } from "$lib/sessionKind.svelte";
+import { agentPickedIn, pickAgentIn, projectsPickedIn } from "$lib/sessionAgents.svelte";
+import { canIntegrate, kindFor, onKindSwitched, type SessionKind } from "$lib/sessionKind.svelte";
+import { pickWay, wayPickedIn, wayToStart } from "$lib/pickedWays.svelte";
 import { switches } from "$lib/switches.svelte";
 import { lead, workAs } from "$lib/integrated.svelte";
 
@@ -140,24 +141,28 @@ import { lead, workAs } from "$lib/integrated.svelte";
  * one of the app's is left out.
  *
  * A new session asks for the project when it is not known, then offers
- * one line: the session it would start, on the agent it used last and the
- * account the project runs under, which Enter starts. Change, under it,
- * asks the rest in steps in the same field: the account when accounts are
- * named, then how it runs: under one of the workflows, the project's own
- * first, or as one agent with no workflow. The workflows are offered where
+ * one line: the session it would start, on the agent it used last, the way
+ * it runs, in Chord or in a terminal, and the account the project runs
+ * under, which Enter starts. Change, under it, asks the rest in steps in the
+ * same field: the account when accounts are named, then how it runs: under
+ * one of the workflows, the project's own first, or as one agent with no
+ * workflow, in either of the two ways it can run. The way the line names is
+ * where the cursor starts, and its row says why it is the one in use. A way
+ * picked there is the project's from then on. The workflows are offered where
  * the project follows one, by its own choice or by the default for new
  * sessions, and only while agents and teams are off; while they are on, a
  * project that follows a workflow starts under it from the line of
  * defaults, and Change offers the agents to run alone. Codex alone then
  * asks which of the account's Codex profiles it runs under, where the
- * account has any. Last, while agents are switched on, a session that runs
- * in Chord asks which agent it works as, or which team it leads, and
- * starts as the agent last picked for a new session in the project. Each
- * answer becomes a chip, and a step with nothing to choose is not asked.
- * The session starts on the last answer.
+ * account has any. Each answer becomes a chip, and a step with nothing to
+ * choose is not asked. The session starts on the last answer.
  *
- * As, under the defaults' line, asks only that last question, and Enter on
- * one of its answers starts the session on the rest of the defaults.
+ * As, under the defaults' line, asks which agent the session works as, or
+ * which team it leads, while agents are switched on, and Enter on one of its
+ * answers starts the session on the rest of the defaults. A session in Chord
+ * starts as the agent last picked in the project, which the line names.
+ * Agents and teams do not run in a terminal, so one picked where the line
+ * starts a terminal starts in Chord that once, and nothing of it is kept.
  *
  * A new chat is a new session in the chats folder: the defaults' line
  * reads as the chat it starts, with no project to ask or show, and Change
@@ -189,13 +194,18 @@ export type CommandId =
 export type Step =
   | { kind: "project"; path: string }
   | { kind: "account"; account: string | null }
-  | { kind: "agent"; agent: HarnessId }
+  /** The harness, and the way it runs. */
+  | { kind: "agent"; agent: HarnessId; way: SessionKind }
   | { kind: "workflow"; workflow: string }
   | { kind: "profile"; profile: string | null }
   /** The agent the session works as, or the team it leads, or neither. */
   | { kind: "as"; agent: string | null; team: string | null };
 
 export type StepKind = Step["kind"];
+
+/** What is asked a step at a time. Who a session works as is asked by As
+    alone. */
+type AskedKind = Exclude<StepKind, "as">;
 
 export type PaletteItem =
   | { kind: "target"; id: string; label: string; group: null; target: Target; token: string }
@@ -277,6 +287,9 @@ export type PaletteItem =
       icon?: "agent" | "team";
       /** The agent reads only. */
       lock?: boolean;
+      /** It starts in Chord where the project's sessions start in a
+          terminal, and only this one does. */
+      once?: boolean;
     }
   | {
       kind: "action";
@@ -952,16 +965,19 @@ function shadows(label: string, taken: Set<string>): boolean {
 
 /** The question a new session asks next given the answers so far, or null
     when it has all it needs. How it runs is asked as "agent", and answered
-    by an agent or a workflow; it is asked when there is more than one
-    agent, or a workflow the project follows, to pick between. The
-    profile is asked of Codex alone, where the account has profiles. Which
-    agent it works as is asked last, of a session that asks one. */
-export function nextStep(steps: Step[]): StepKind | null {
+    by an agent with the way it runs, or a workflow; it is asked when there is
+    more than one agent, an agent that runs both ways, or a workflow the
+    project follows, to pick between. The profile is asked of Codex alone,
+    where the account has profiles. */
+export function nextStep(steps: Step[]): AskedKind | null {
   const has = (kind: StepKind) => steps.some((step) => step.kind === kind);
   if (!has("project")) return "project";
   if (hasAccounts() && !has("account")) return "account";
   const project = projectOfSteps(steps);
-  const how = installedAt(project).length > 1 || (project !== null && workflowOf(project) !== null);
+  const how =
+    installedAt(project).length > 1 ||
+    installedAt(project).some(canIntegrate) ||
+    (project !== null && workflowOf(project) !== null);
   if (how && !has("agent") && !has("workflow")) return "agent";
   if (
     project !== null &&
@@ -971,20 +987,47 @@ export function nextStep(steps: Step[]): StepKind | null {
     profilesOf(project, accountOfSteps(steps, project), harnessOfSteps(steps, project)).length > 0
   )
     return "profile";
-  if (project !== null && !has("as") && asksAs(steps, project)) return "as";
   return null;
 }
 
-/** Whether a new session on the answers so far is asked which agent it
-    works as: agents are switched on, it follows no workflow, and it runs
-    in Chord, which a terminal does not. */
-function asksAs(steps: Step[], project: string): boolean {
+/** Whether a new session on the answers so far can work as an agent or lead
+    a team: agents are switched on, it follows no workflow, and its harness
+    can run in Chord. */
+function canBeAs(steps: Step[], project: string): boolean {
   return (
     switches.agents &&
     !steps.some((step) => step.kind === "workflow") &&
-    kindFor(harnessOfSteps(steps, project)) === "integrated"
+    canIntegrate(harnessOfSteps(steps, project))
   );
 }
+
+/** Whether it runs in Chord besides, so it has an agent or none. */
+function hasAs(steps: Step[], project: string): boolean {
+  return canBeAs(steps, project) && wayOfSteps(steps, project) === "integrated";
+}
+
+/** The way a session on the answers so far runs: the one picked with its
+    harness, the setting of the orchestrator's under a workflow, else the
+    one its harness starts in there. */
+function wayOfSteps(steps: Step[], project: string): SessionKind {
+  const workflow = steps.find((step) => step.kind === "workflow");
+  if (workflow !== undefined) {
+    const named = workflowNamed(workflow.workflow);
+    return named === null || named === undefined ? "terminal" : kindFor(named.orchestrator.agent);
+  }
+  const step = steps.find((candidate) => candidate.kind === "agent");
+  return step?.way ?? wayToStart(project, harnessOfSteps(steps, project));
+}
+
+/** How the app says each way. */
+const WAY: Record<SessionKind, string> = { integrated: "in Chord", terminal: "in a terminal" };
+
+// A project whose sessions a switched setting puts in a terminal has no
+// agent on its line, so none is kept for it.
+onKindSwitched((id, kind) => {
+  if (kind !== "terminal") return;
+  for (const project of projectsPickedIn()) if (defaultAgent(project) === id) pickAgentIn(project, null);
+});
 
 /** The agent a new session in a project starts as: the one last picked
     there, while it is still one of the project's, else none. */
@@ -1008,8 +1051,8 @@ function accountOfSteps(steps: Step[], project: string): string | null {
 }
 
 /** The questions still to ask, the next first. */
-export function stepsLeft(steps: Step[]): StepKind[] {
-  const left: StepKind[] = [];
+export function stepsLeft(steps: Step[]): AskedKind[] {
+  const left: AskedKind[] = [];
   const taken = [...steps];
   for (let kind = nextStep(taken); kind !== null; kind = nextStep(taken)) {
     left.push(kind);
@@ -1020,9 +1063,7 @@ export function stepsLeft(steps: Step[]): StepKind[] {
           ? { kind, account: null }
           : kind === "profile"
             ? { kind, profile: null }
-            : kind === "as"
-              ? { kind, agent: null, team: null }
-              : { kind: "agent", agent: HARNESSES[0] ?? "" },
+            : { kind: "agent", agent: HARNESSES[0] ?? "", way: "terminal" },
     );
   }
   return left;
@@ -1034,8 +1075,8 @@ export function projectOfSteps(steps: Step[]): string | null {
   return step === undefined ? null : step.path;
 }
 
-/** An answer as its chip spells it. An agent is named by its title in the
-    project. */
+/** An answer as its chip spells it: a harness with the way it runs, and an
+    agent by its title in the project. */
 export function chipOf(step: Step, project: string | null = projectOfSteps(palette.steps)): string {
   switch (step.kind) {
     case "project":
@@ -1043,7 +1084,7 @@ export function chipOf(step: Step, project: string | null = projectOfSteps(palet
     case "account":
       return accountLabel(step.account);
     case "agent":
-      return harnessLabel(step.agent);
+      return `${harnessLabel(step.agent)} · ${WAY[step.way]}`;
     case "workflow":
       return step.workflow;
     case "profile":
@@ -1073,6 +1114,9 @@ export const WORKFLOWS = "Workflows";
 export const ALONE = "No workflow";
 
 export const AS_WHICH = "As which agent";
+/** What the panel says of an agent or a team that a project whose sessions
+    start in a terminal is offered. */
+export const ONCE = "Starts in Chord, this time only. Agents and teams do not run in a terminal.";
 export const AGENTS = "Agents";
 export const TEAMS = "Teams";
 export const LEADING = "Leading which team";
@@ -1085,7 +1129,57 @@ function offered(project: string) {
   return workflowOf(project) === null ? [] : workflows.list;
 }
 
-/** What the last question offers, as titled lists drawn in order: the
+/** What running a harness each way gives, beside its name. In Chord that is
+    what the harness and the settings let a session have. */
+function gives(id: HarnessId, way: SessionKind): string {
+  if (way === "terminal") return `${WAY.terminal}, its own interface`;
+  const has = [
+    ...(switches.agents ? ["agents", "teams"] : []),
+    ...(capsOf(id).goals !== null ? ["goals"] : []),
+  ];
+  if (has.length === 0) return WAY.integrated;
+  return `${WAY.integrated}, with ${has.length === 1 ? has[0] : `${has.slice(0, -1).join(", ")} and ${has.at(-1)}`}`;
+}
+
+/** Why the way a harness runs in a project is the one in use there: it was
+    picked, or it is the setting's. */
+function whyInUse(project: string, id: HarnessId): string {
+  if (wayPickedIn(project, id) !== null) return "last picked";
+  if (installedAt(project).length > 1 && sessions.preferred[project] === id) return "last picked";
+  return canIntegrate(id) ? "your setting" : "default";
+}
+
+/** The rows of the harnesses to run alone: for each the ways it can run,
+    next to each other, a terminal first, so none changes place with use. The
+    one in use says why it is. */
+function wayChoices(project: string, group: string): PaletteItem[] {
+  const own = workflowOf(project) === null;
+  const used = defaultAgent(project);
+  return installedAt(project).flatMap((agent) =>
+    (canIntegrate(agent) ? (["terminal", "integrated"] as const) : (["terminal"] as const)).map(
+      (way): PaletteItem => ({
+        kind: "choice",
+        id: wayId(agent, way),
+        label: harnessLabel(agent),
+        group,
+        step: { kind: "agent", agent, way },
+        detail: gives(agent, way),
+        end:
+          agent !== used || way !== wayToStart(project, agent)
+            ? ""
+            : own
+              ? whyInUse(project, agent)
+              : sessions.preferred[project] === agent
+                ? "last picked"
+                : "",
+      }),
+    ),
+  );
+}
+
+const wayId = (agent: HarnessId, way: SessionKind) => `agent:${agent}:${way}`;
+
+/** What is asked of how a session runs, as titled lists drawn in order: the
     workflows, the project's own first, then the agents to run alone. The
     project's own says whether the project chose it or follows the default
     for new sessions. */
@@ -1114,15 +1208,7 @@ function runSections(
     },
     {
       title: ALONE,
-      items: installedAt(project).map((agent): PaletteItem => ({
-        kind: "choice",
-        id: `agent:${agent}`,
-        label: harnessLabel(agent),
-        group: ALONE,
-        step: { kind: "agent", agent },
-        detail: "",
-        end: sessions.preferred[project] === agent ? "last used" : "",
-      })),
+      items: wayChoices(project, ALONE),
     },
   ];
   return sections.filter((section) => section.items.length > 0);
@@ -1219,7 +1305,8 @@ function profileChoices(project: string, agent: HarnessId, account: string | nul
     the teams it can lead, each under its heading. The agent it starts as
     unless another is picked says so. */
 function asChoices(project: string, agentsGroup: string, teamsGroup: string): PaletteItem[] {
-  const remembered = rememberedAgent(project);
+  const remembered = startsAs(project);
+  const once = !startsInChord(project);
   return [
     {
       kind: "choice",
@@ -1241,6 +1328,7 @@ function asChoices(project: string, agentsGroup: string, teamsGroup: string): Pa
         end: agent.key === remembered ? "last picked" : "",
         icon: "agent",
         lock: agent.readsOnly,
+        once,
       }),
     ),
     ...teamsFor(project).map(
@@ -1253,43 +1341,56 @@ function asChoices(project: string, agentsGroup: string, teamsGroup: string): Pa
         detail: teamSummary(team),
         end: "",
         icon: "team",
+        once,
       }),
     ),
   ];
 }
 
-/** The entry the agent question starts on: the agent last picked in the
-    project, else none. */
+/** Whether the line of a project starts a session that runs in Chord. */
+function startsInChord(project: string): boolean {
+  return wayOfSteps(defaultsFor(project), project) === "integrated";
+}
+
+/** The agent the line of a project starts a session as, which it names: a
+    session in a terminal has none. */
+function startsAs(project: string): string | null {
+  return startsInChord(project) ? rememberedAgent(project) : null;
+}
+
+/** The entry the agent question starts on: the agent the line names, else
+    none. */
 function asStart(project: string): string {
-  const remembered = rememberedAgent(project);
+  const remembered = startsAs(project);
   return remembered === null ? "as:" : `as:agent:${remembered}`;
 }
 
 /** The answers a new session in a project starts on when none is changed:
     the project, then for each question it would ask, the account a new
     session there starts under, the workflow it follows, else the harness it
-    used last, for Codex the profile it starts under, and the agent last
-    picked for a new session there. */
+    used last with the way it runs there, for Codex the profile it starts
+    under, and for a session in Chord the agent last picked there. */
 export function defaultsFor(path: string): Step[] {
   const steps: Step[] = [{ kind: "project", path }];
   for (let kind = nextStep(steps); kind !== null && kind !== "project"; kind = nextStep(steps)) {
     if (kind === "account") steps.push({ kind, account: accountToStart(path) });
     else if (kind === "profile") steps.push({ kind, profile: profileToStart(path, accountOfSteps(steps, path), harnessOfSteps(steps, path)) });
-    else if (kind === "as") steps.push({ kind, agent: rememberedAgent(path), team: null });
     else {
       const own = workflowOf(path);
-      steps.push(own === null ? { kind: "agent", agent: defaultAgent(path) } : { kind: "workflow", workflow: own.name });
+      const agent = defaultAgent(path);
+      steps.push(own === null ? { kind: "agent", agent, way: wayToStart(path, agent) } : { kind: "workflow", workflow: own.name });
     }
   }
+  if (hasAs(steps, path)) steps.push({ kind: "as", agent: rememberedAgent(path), team: null });
   return steps;
 }
 
-/** The line a new session's defaults read as: how it runs, the agent even
-    where it is not a question, the profile where it runs under one, the
-    agent it works as or the team it leads where it has one, then the
-    account where accounts are named. */
+/** The line a new session's defaults read as: the account where accounts
+    are named, the harness or the workflow, whether it runs in Chord or in a
+    terminal, the profile where it runs under one, the agent it works as where
+    it has one, then the login. */
 function readyLine(path: string, steps: Step[]): string {
-  const how = steps.find((step) => step.kind === "agent" || step.kind === "workflow");
+  const workflow = steps.find((step) => step.kind === "workflow");
   const account = steps.find((step) => step.kind === "account");
   const profile = steps.find((step) => step.kind === "profile" && step.profile !== null);
   const as = steps.find((step) => step.kind === "as" && (step.agent !== null || step.team !== null));
@@ -1297,7 +1398,8 @@ function readyLine(path: string, steps: Step[]): string {
   const chosen = accountOfSteps(steps, path);
   return [
     ...(hasAccounts() ? [`${chosen ?? "Default"} account`] : []),
-    how === undefined ? harnessLabel(defaultAgent(path)) : chipOf(how),
+    workflow === undefined ? harnessLabel(agent) : chipOf(workflow),
+    WAY[wayOfSteps(steps, path)],
     ...(profile === undefined ? [] : [chipOf(profile)]),
     ...(as === undefined ? [] : [chipOf(as, path)]),
     ...(hasAccounts() ? [`${loginLabel({ project: path, agent, account: chosen })} login`] : account === undefined ? [] : [chipOf(account)]),
@@ -1316,8 +1418,8 @@ function chatDetail(path: string, steps: Step[]): string {
 
 /** The defaults' line, Change under it where there is a choice besides
     the agent, and As, which names the agent, while agents are switched on.
-    As is off for a session that asks no agent: one in a terminal, or one
-    under a workflow. A chat's line is what it runs on, with the model
+    As is off for a session that can have none: one under a workflow, or on a
+    harness that runs only in a terminal. A chat's line is what it runs on, with the model
     beside it. */
 function readyItems(path: string): PaletteItem[] {
   const steps = defaultsFor(path);
@@ -1335,11 +1437,10 @@ function readyItems(path: string): PaletteItem[] {
   if (!switches.agents) return items;
   const as = steps.find((step) => step.kind === "as");
   const remembered = as !== undefined && as.agent !== null;
+  const off = !canBeAs(steps, path);
   const why = steps.some((step) => step.kind === "workflow")
     ? "under a workflow"
-    : kindFor(harnessOfSteps(steps, path)) === "terminal"
-      ? "in a terminal"
-      : "";
+    : `${harnessLabel(harnessOfSteps(steps, path))} runs only in a terminal`;
   return [
     ...items,
     {
@@ -1348,24 +1449,22 @@ function readyItems(path: string): PaletteItem[] {
       label: "As",
       group: null,
       detail: as === undefined ? NO_AGENT : chipOf(as, path),
-      end: as === undefined ? why : remembered ? "last picked" : "",
-      off: as === undefined,
+      end: off ? why : remembered ? "last picked" : "",
+      off,
     },
   ];
 }
 
-export const WHICH_HARNESS = "Which harness";
+export const HOW = "How it runs";
 
-/** Whether the defaults' line of the project the palette asks about
-    starts a session that is asked which agent it works as. */
-export function defaultsAskAs(): boolean {
-  const project = projectOfSteps(palette.steps);
-  return project !== null && defaultsFor(project).some((step) => step.kind === "as");
+/** The words an entry is found by: a harness by the way it runs as well. */
+function wordsOf(item: PaletteItem): string {
+  return item.kind === "choice" && item.step.kind === "agent" ? `${item.label} ${WAY[item.step.way]}` : item.label;
 }
 
-/** Everything Change would ask about a project's new session, narrowed by
-    what is typed: how it runs, then the account, then the Codex profile,
-    then the agent it works as and the team it leads, each under its
+/** Everything Change and As would ask about a project's new session,
+    narrowed by what is typed: how it runs, then the account, then the Codex
+    profile, then the agent it works as and the team it leads, each under its
     heading, and in each the names the text begins first. */
 function readySearch(project: string, query: string): PaletteItem[] {
   const left = stepsLeft([{ kind: "project", path: project }]);
@@ -1374,25 +1473,28 @@ function readySearch(project: string, query: string): PaletteItem[] {
   const alone = how.length === 1 && how[0].title === ALONE;
   const groups = [
     ...how.map((section) =>
-      section.items.map((item): PaletteItem => (alone && item.kind === "choice" ? { ...item, group: WHICH_HARNESS } : item)),
+      section.items.map((item): PaletteItem => (alone && item.kind === "choice" ? { ...item, group: HOW } : item)),
     ),
     left.includes("account") ? accountChoices(project) : [],
     defaults.some((step) => step.kind === "profile")
       ? profileChoices(project, harnessOfSteps(defaults, project), accountOfSteps(defaults, project))
       : [],
-    ...(defaults.some((step) => step.kind === "as")
+    ...(canBeAs(defaults, project)
       ? (() => {
           const found = asChoices(project, AS_WHICH, LEADING);
           return [found.filter((item) => item.group === AS_WHICH), found.filter((item) => item.group === LEADING)];
         })()
       : []),
   ];
-  const typed = query.trim().toLowerCase();
-  const begins = (item: PaletteItem) => item.label.toLowerCase().startsWith(typed);
   return groups.flatMap((items) => {
-    const found = items.filter((item) => matches(item.label, query));
-    return [...found.filter(begins), ...found.filter((item) => !begins(item))];
+    const found = items.filter((item) => matches(wordsOf(item), query));
+    return [...found.filter((item) => begins(item, query)), ...found.filter((item) => !begins(item, query))];
   });
+}
+
+/** Whether what is typed is the start of an entry's name. */
+function begins(item: PaletteItem, query: string): boolean {
+  return item.label.toLowerCase().startsWith(query.trim().toLowerCase());
 }
 
 /** What the question being asked offers, narrowed by what is typed. On a
@@ -1418,10 +1520,8 @@ export function stepItems(
           ? runSections(project).flatMap((section) => section.items)
           : asking === "profile" && project !== null
             ? profileChoices(project, harnessOfSteps(steps, project), accountOfSteps(steps, project))
-            : asking === "as" && project !== null
-              ? asChoices(project, AGENTS, TEAMS)
-              : [];
-  return all.filter((item) => matches(item.label, query));
+            : [];
+  return all.filter((item) => matches(wordsOf(item), query));
 }
 
 /** What the palette lists now, in the order it draws them. */
@@ -1455,26 +1555,54 @@ export function pickable(item: PaletteItem): boolean {
   return true;
 }
 
-/** The entry the cursor starts on when the list is not narrowed: in a new
-    session, the account the project runs under, the harness it used last, or the agent
-    last picked there. Null leaves it to the first entry that does
-    something. */
-export function startingId(): string | null {
-  if (palette.query.trim() !== "") return null;
+/** Where the cursor starts among the harnesses typing leaves, where those
+    lead the list: the harness in use there while any row of it is left,
+    unless what is typed begins another's name and not its own, else the one
+    whose name it begins, else the first. Of that harness, the way it runs in
+    the project where that is left, else its other way. So typing a way
+    keeps the harness, and typing a harness's name keeps the way. */
+function typedWayId(project: string, items: PaletteItem[]): string | null {
+  const agentOf = (item: PaletteItem | undefined) =>
+    item?.kind === "choice" && item.step.kind === "agent" ? item.step.agent : null;
+  if (agentOf(items[0]) === null) return null;
+  const rows = items.filter((item) => agentOf(item) !== null);
+  const used = rows.filter((item) => agentOf(item) === defaultAgent(project));
+  const named = rows.find((item) => begins(item, palette.query));
+  const from = used.length > 0 && (named === undefined || begins(used[0], palette.query)) ? used[0] : (named ?? rows[0]);
+  const agent = agentOf(from)!;
+  return (rows.find((item) => item.id === wayId(agent, wayToStart(project, agent))) ?? from).id;
+}
+
+/** The entry the cursor starts on: in a new session, the account the
+    project runs under, the harness and the way it starts there, or the agent
+    last picked there. A list narrowed by typing starts on its first entry,
+    or on the way in use where that leads it. Null leaves it to the first
+    entry that does something. */
+export function startingId(items: PaletteItem[] = paletteItems()): string | null {
   if (palette.mode !== "new") return null;
   const project = projectOfSteps(palette.steps);
+  if (palette.query.trim() !== "") return project === null ? null : typedWayId(project, items);
   if (palette.ready) return palette.as && project !== null ? asStart(project) : null;
   if (project === null) return null;
   const asking = nextStep(palette.steps);
   if (asking === "account") return `account:${accountToStart(project) ?? ""}`;
   if (asking === "agent") {
     const own = workflowOf(project);
-    return own === null ? `agent:${defaultAgent(project)}` : `workflow:${own.name}`;
+    const agent = defaultAgent(project);
+    return own === null ? wayId(agent, wayToStart(project, agent)) : `workflow:${own.name}`;
   }
   if (asking === "profile")
     return `profile:${profileToStart(project, accountOfSteps(palette.steps, project), harnessOfSteps(palette.steps, project)) ?? ""}`;
-  if (asking === "as") return asStart(project);
   return null;
+}
+
+/** Whether Enter on an entry of a new session's list starts the session,
+    rather than leading to a question. */
+export function startsNow(item: PaletteItem): boolean {
+  if (item.kind === "ready") return true;
+  if (item.kind !== "choice") return false;
+  if (palette.ready) return true;
+  return item.step.kind !== "project" && nextStep([...palette.steps, item.step]) === null;
 }
 
 /** Whether a new session can still start in a folder: a project still
@@ -1487,11 +1615,15 @@ function startable(path: string): boolean {
     the agent picked alone. The project's default account stands in for a
     question that was not asked, and a session not asked how to run runs as
     a plain new one does. A Codex session not asked its profile runs under
-    the one it would start under. A session in Chord works as the agent
-    picked, or leads the team, while agents are switched on. An account, a
-    profile or an agent the user picked is the project's default from then
-    on, the account where the project names none of its own; a team leaves
-    the agent as it was. A project that has closed meanwhile gets none. */
+    the one it would start under. It runs the way picked with its harness, in
+    Chord where it works as an agent or leads a team, which it can while
+    agents are switched on. An account, a way to run, a profile or an agent
+    the user picked is the project's default from then on, the account where
+    the project names none of its own; a team leaves the agent as it was. The
+    agent goes when the user picks a way to run and the line before or the
+    way picked is a terminal, since such a line names none. An agent picked
+    from a terminal's line is kept for nothing but this session. A project
+    that has closed meanwhile gets none. */
 function startOn(steps: Step[], picked: (step: Step) => boolean) {
   const path = projectOfSteps(steps);
   if (path === null || !startable(path)) return;
@@ -1499,15 +1631,20 @@ function startOn(steps: Step[], picked: (step: Step) => boolean) {
   const profile = steps.find((step) => step.kind === "profile");
   if (profile !== undefined && picked(profile)) pickProfile(path, profile.profile, harnessOfSteps(steps, path));
   const as = steps.find((step) => step.kind === "as");
-  if (as !== undefined && as.team === null && picked(as)) pickAgentIn(path, as.agent);
   const agent = steps.find((step) => step.kind === "agent");
+  const inChord = startsInChord(path);
+  if (as !== undefined && as.team === null && picked(as) && inChord) pickAgentIn(path, as.agent);
+  if (agent !== undefined && picked(agent)) {
+    if (!inChord || agent.way === "terminal") pickAgentIn(path, null);
+    pickWay(path, agent.agent, agent.way);
+  }
   const workflow = steps.find((step) => step.kind === "workflow");
   const live = startSession(
     path,
     agent?.agent,
     account === undefined ? undefined : account.account,
     workflow === undefined ? undefined : (workflowNamed(workflow.workflow) ?? undefined),
-    undefined,
+    agent?.way,
     profile === undefined ? profileToStart(path, accountOfSteps(steps, path), harnessOfSteps(steps, path)) : profile.profile,
   );
   // An account picked for another machine is kept as the project's pick
@@ -1519,7 +1656,7 @@ function startOn(steps: Step[], picked: (step: Step) => boolean) {
       pickAccount(path, account.account);
     }
   }
-  if (live === null || as === undefined || live.kind !== "integrated" || !asksAs(steps, path)) return;
+  if (live === null || as === undefined || live.kind !== "integrated" || !hasAs(steps, path)) return;
   if (as.team !== null) {
     lead(live.key, as.team);
     return;
@@ -1588,11 +1725,24 @@ function answer(steps: Step[]): Outcome {
   return goOn(steps);
 }
 
+/** The answers with the agent the project's line names, where the session
+    they start runs in Chord. */
+function withLinesAgent(steps: Step[]): Step[] {
+  const path = projectOfSteps(steps);
+  const others = steps.filter((step) => step.kind !== "as");
+  return path !== null && hasAs(others, path) ? [...others, { kind: "as", agent: startsAs(path), team: null }] : others;
+}
+
 /** Moves on from an answer: to the next question, or to the session. */
 function goOn(steps: Step[]): Outcome {
   const ready = steps.length === 1 && steps[0].kind === "project";
   if (!ready && nextStep(steps) === null)
-    return onceProfilesHeard(steps, () => goOn(steps)) ?? { type: "close", then: () => startOn(steps, () => true) };
+    return (
+      onceProfilesHeard(steps, () => goOn(steps)) ?? {
+        type: "close",
+        then: () => startOn(withLinesAgent(steps), (step) => step.kind !== "as"),
+      }
+    );
   palette.mode = "new";
   palette.steps = steps;
   palette.ready = ready;
@@ -1782,15 +1932,16 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
         item.step.kind === "account" || item.step.kind === "profile" || item.step.kind === "as"
           ? step.kind === item.step.kind
           : step.kind === "agent" || step.kind === "workflow";
-      // Another harness asks the agent afresh: a terminal works as none,
-      // and one in Chord as the agent last picked.
       let steps = defaultsFor(path)
         .filter((step) => !(item.step.kind === "account" && step.kind === "profile"))
         .map((step) => (kin(step) ? item.step : step));
-      if (item.step.kind === "agent" || item.step.kind === "workflow") {
-        steps = steps.filter((step) => step.kind !== "as");
-        if (asksAs(steps, path)) steps.push({ kind: "as", agent: rememberedAgent(path), team: null });
-      }
+      if (item.step.kind === "agent" || item.step.kind === "workflow") steps = withLinesAgent(steps);
+      // Agents and teams run in Chord alone, whatever way the line starts.
+      if (item.once)
+        steps = [
+          ...steps.map((step) => (step.kind === "agent" ? { ...step, way: "integrated" as const } : step)),
+          item.step,
+        ];
       return (
         onceProfilesHeard(steps, () => pickItem(item, alone)) ?? {
           type: "close",

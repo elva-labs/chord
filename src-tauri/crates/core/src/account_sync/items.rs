@@ -45,6 +45,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use super::body::Body;
+use super::hints;
 use super::kinds::{Kind, Shape, MAIN};
 use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::EpochKeys;
@@ -164,6 +165,7 @@ pub fn owns(kind: &Kind, field: &str) -> bool {
         Shape::Hooks => field == "everywhere",
         Shape::Accounts => field == "list",
         Shape::Plugins => true,
+        Shape::Hints => hints::owns(field),
         Shape::Theme => matches!(field, "name" | "label" | "light" | "dark" | "shape"),
         Shape::Style => matches!(field, "name" | "css"),
         Shape::Agent => field != "shipped",
@@ -235,6 +237,9 @@ pub fn items(kind: &Kind, here: &Here, ids: &Ids) -> Option<BTreeMap<String, Fie
                 .map(|plugin| (plugin.id.clone(), plugin_value(plugin)))
                 .collect();
             items.insert(MAIN.to_string(), item);
+        }
+        Shape::Hints => {
+            items.insert(MAIN.to_string(), hints::item(settings));
         }
         Shape::Theme => {
             for (name, theme) in &settings.themes {
@@ -485,7 +490,7 @@ pub fn lay_checked(
         Ok(Some(Lay::Settings(change)))
     };
     match kind.shape {
-        Shape::Fields(_) | Shape::Session => Ok(None),
+        Shape::Fields(_) | Shape::Hints | Shape::Session => Ok(None),
         Shape::Accounts => {
             let Some(list) = item.and_then(|item| item.get("list")) else {
                 return Ok(None);

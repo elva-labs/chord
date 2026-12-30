@@ -12,7 +12,28 @@ export type Choices = { on: boolean; text?: boolean; machines: string[]; project
 >;
 export type Project = { host: string; name: string; ids: string[] };
 export type Preferences = { unsupported?: boolean; choices: Choices; projects: Project[] };
-export type System = { problem?: "" | "older" | "unsupported" | "noFcm"; services: boolean; enabled: boolean; blocked: Channel[] };
+export type System = { problem?: "" | "older" | "unsupported" | "noFcm"; services: boolean; enabled: boolean; blocked: Channel[];
+  /** Whether the system has asked the user to allow notifications. Missing
+      where the app cannot tell. */
+  asked?: boolean | null };
+/** What the bridge says of the phone's own side, null where it says nothing. */
+export function noticeSystem(): System | null {
+  const told = window.ChordSystem?.noticeState?.();
+  return told === undefined ? null : JSON.parse(told);
+}
+
+/** Whether a notification of a turn done on `machine` can still be had by
+    turning notifications on: they are off, and the account service, this
+    phone and the computer can all do them. Notifications nobody was asked
+    about read as off in the system too, and are not blocked. */
+export function canNotify(choices: Preferences | null | undefined, machine: FollowedMachine | undefined): boolean {
+  if (!choices || choices.unsupported || choices.choices.on) return false;
+  if (machine !== undefined && outdated(machine)) return false;
+  const system = noticeSystem();
+  if (system === null || system.problem || !system.services || system.blocked.includes("finished")) return false;
+  return system.enabled || system.asked === false;
+}
+
 export type PresentedNotice = {
   id: string;
   row?: import("./presentations").Presentation;
@@ -55,7 +76,7 @@ export function notificationStore(source: Phone) {
     system: { services: true, enabled: true, blocked: [] },
   });
   function refresh() {
-    if (window.ChordSystem?.noticeState) state.system = JSON.parse(window.ChordSystem.noticeState());
+    state.system = noticeSystem() ?? state.system;
   }
   async function load(save?: Choices) {
     if (state.busy) return;

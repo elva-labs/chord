@@ -2,7 +2,8 @@
   import { core } from "$lib/core";
   import { runnable } from "$lib/bang";
   import { arrived, saidBlocks, settled } from "$lib/markdown";
-  import { mount, tick, unmount, untrack } from "svelte";
+  import { getContext, mount, tick, unmount, untrack } from "svelte";
+  import { linkOpened } from "$lib/linkOpened";
   import Copy from "./Copy.svelte";
   import Run from "./Run.svelte";
 
@@ -28,9 +29,13 @@
     flat?: boolean;
     /** Runs a command the text holds, without its `!`. */
     onrun?: (command: string) => void;
+    /** The commands that may be run, where not every one may: any other has
+        no Run. They can change with the text whole. */
+    runs?: ReadonlySet<string>;
   }
 
-  let { text, streaming = false, flat = false, onrun }: Props = $props();
+  let { text, streaming = false, flat = false, onrun, runs: only }: Props = $props();
+  const opened = getContext<((href: string) => void) | undefined>(linkOpened);
 
   // Drawn with its text from the first render, so the row it is in has its
   // full height when the thread measures it.
@@ -108,6 +113,7 @@
     blocks;
     const node = box;
     const run = streaming ? undefined : onrun;
+    const among = only;
     // After the text is drawn again, which can be a turn after this runs.
     void tick().then(() => {
       if (gone) return;
@@ -128,14 +134,14 @@
         );
       }
       for (const [held, mark] of runs)
-        if (run === undefined || !held.isConnected || node === null || !node.contains(held)) {
+        if (run === undefined || !held.isConnected || node === null || !node.contains(held) || among?.has(runnable(held.textContent ?? "") ?? "") === false) {
           void unmount(mark);
           runs.delete(held);
         }
       if (run === undefined) return;
       for (const held of node?.querySelectorAll<HTMLElement>("[data-run]") ?? []) {
         const command = runnable(held.textContent ?? "");
-        if (runs.has(held) || command === null || held.parentNode === null) continue;
+        if (runs.has(held) || command === null || among?.has(command) === false || held.parentNode === null) continue;
         runs.set(held, mount(Run, { target: held.parentNode as Element, anchor: held.nextSibling ?? undefined, props: { command, onrun: run } }));
       }
     });
@@ -158,7 +164,9 @@
     const button = target?.closest("button");
     if (button !== null && button !== undefined && anchor.contains(button)) return;
     const href = anchor.getAttribute("href") ?? "";
-    if (/^https?:\/\//i.test(href)) core().openUrl(href).catch(() => {});
+    if (!/^https?:\/\//i.test(href)) return;
+    core().openUrl(href).catch(() => {});
+    opened?.(href);
   }
 </script>
 

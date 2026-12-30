@@ -908,6 +908,28 @@ async fn account_appearance(
     .await
 }
 
+/// The one-time hints: which were shown on any device, and their switch.
+/// A change stands on the phone at once and goes to the account after.
+#[tauri::command]
+async fn account_hints(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+    account: u64,
+    change: Option<chord_link::account_hints::Change>,
+) -> Result<serde_json::Value, Failure> {
+    guarded_blocking(&phone, "account_hints", move || {
+        let changed = change.is_some();
+        let hints = app.state::<Pairing>().hints(account, change)?;
+        if changed {
+            tauri::async_runtime::spawn_blocking(move || {
+                app.state::<Pairing>().send_hints(account);
+            });
+        }
+        Ok(hints)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn phone_notifications(
     app: tauri::AppHandle,
@@ -1199,6 +1221,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         pair_retry,
         pair_reset,
         account_appearance,
+        account_hints,
         account_settings,
         account_settings_kept,
         phone_notifications,
@@ -1231,6 +1254,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         pair_retry,
         pair_reset,
         account_appearance,
+        account_hints,
         account_settings,
         account_settings_kept,
         phone_notifications,

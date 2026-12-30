@@ -382,6 +382,35 @@ impl Pairing {
         })
     }
 
+    /// The one-time hints as the account has them, once `change` is kept.
+    /// Null while the account's record has not been read. A change is sent
+    /// by [`send_hints`](Self::send_hints).
+    pub fn hints(
+        &self,
+        generation: u64,
+        change: Option<chord_link::account_hints::Change>,
+    ) -> Result<serde_json::Value, Failure> {
+        self.account_call(generation, |account| {
+            let reader = chord_link::account_records::Reader::new(account.client.clone());
+            if let Some(change) = change {
+                chord_link::account_hints::change(&reader, &change)
+                    .map_err(|_| Failure::new("The choice could not be kept on this phone."))?;
+            }
+            let hints = chord_link::account_hints::read(&reader)
+                .map_err(|_| Failure::new("The account's hints could not be read."))?;
+            Ok(serde_json::json!(hints))
+        })
+    }
+
+    /// Sends what [`hints`](Self::hints) kept. What does not reach the
+    /// account is tried again when the records are next read.
+    pub(crate) fn send_hints(&self, generation: u64) {
+        if let Ok(account) = self.account_of(generation) {
+            let reader = chord_link::account_records::Reader::new(account.client.clone());
+            let _ = chord_link::account_hints::send(&reader);
+        }
+    }
+
     pub fn notifications(
         &self,
         generation: u64,
@@ -1349,6 +1378,7 @@ fn kept_files(folder: &Path) -> Vec<PathBuf> {
     [
         folder.join("records.json"),
         folder.join(chord_link::account_inbox::FILE),
+        folder.join(chord_link::account_hints::FILE),
         map_path(folder),
         removals_path(folder),
     ]

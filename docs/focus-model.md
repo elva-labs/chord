@@ -231,13 +231,18 @@ screen, and <kbd>Backspace</kbd> takes it out to pick another. With no
 project on screen, or the orchestrator's folder or a chat there, the project
 is asked first, unless only one is open: the one on screen above the others, then by
 when they were last used. With the project known, one line reads `New
-session` with what it starts on, such as `Claude Code · Work`, and
-<kbd>Enter</kbd> starts it: the project's account and its workflow, else the
-harness last started in it. Under it, where there is anything to choose,
+session` with what it starts on and how it runs, such as `Claude Code · in
+Chord`, or with accounts `Work account · Claude Code · in a terminal · Work
+login`, and <kbd>Enter</kbd> starts it: the project's account and its
+workflow, else the harness last started in it, the way last picked for it
+there or else the way its [setting](reference/settings.md#sessions) says. Under it, where there is anything to choose,
 Change asks the rest a step at a time. Typing on the line lists everything
-Change would ask, narrowed by what is typed: the harnesses, with the
-workflows while agents and teams are off, then the accounts, each under its
-heading. <kbd>Enter</kbd> on one starts the
+Change would ask, narrowed by what is typed: the harnesses, each in the ways
+it runs, with the workflows while agents and teams are off, then the
+accounts, each under its heading. With a harness's name typed the cursor is
+on the way it would start, and with a way typed, such as `term`, on the
+harness in use; it leaves that harness only for one whose name begins with
+what is typed. <kbd>Enter</kbd> on one starts the
 session with that one answer changed, so `cod` and <kbd>Enter</kbd> start
 Codex under the account the line named. With nothing to choose, the line
 takes no text.
@@ -245,16 +250,20 @@ takes no text.
 While [agents](reference/settings.md#agents) are on, a session in Chord also
 works as an agent, or leads a team. Under Change a row, As, names the agent:
 `No agent`, or the one last picked in the project, marked `last picked`,
-which the line names too, before the account, as in `Claude Code · Reviewer ·
-Work`. <kbd>Enter</kbd> on As asks which, under `As which agent`: No agent
+which the line names too, as in `Claude Code · in Chord · Reviewer`.
+<kbd>Enter</kbd> on As asks which, under `As which agent`: No agent
 and each agent under Agents, with a lock on each that reads only, then each
 team under Teams with its members. The cursor starts on the agent the row
 named, and <kbd>Enter</kbd> starts the session as the one picked, on the
 harness and the account the line named; <kbd>Backspace</kbd> on an empty
 field goes back to the line. Typing on the line lists the agents too, under
-`As which agent`, and the teams under `Leading which team`. A session that
-runs in a terminal or follows a workflow works as none: the row is dimmed,
-says why, and the cursor passes over it, and typing finds no agent or team.
+`As which agent`, and the teams under `Leading which team`. Agents and teams
+do not run in a terminal. Where the line starts a terminal, As still offers
+them, and each says that it starts in Chord, this time only; the project's
+next session starts in a terminal again, as no agent. A session that follows
+a workflow, or whose harness runs only in a terminal, works as none: the row
+is dimmed, says why, and the cursor passes over it, and typing finds no agent
+or team.
 In a project that follows a workflow the line starts the workflow, so As is
 dimmed there with `under a workflow`; a harness picked through Change or
 typed on the line leaves the workflow, and that session is asked its agent
@@ -263,17 +272,30 @@ different project is on screen, the project on screen is the starter's, as
 [sessions](reference/sessions.md) describes, both here and for the command that starts
 a session in the project on screen. Change asks the account, when accounts are named in the
 [settings](reference/settings.md#accounts), with the project's own under the cursor;
-then how it runs, when there is a workflow or more than one harness to pick
-between: with agents and teams off, the workflows under one heading, offered once a workflow has been
+then how it runs, when there is a workflow, more than one harness or more than
+one way to pick between: with agents and teams off, the workflows under one heading, offered once a workflow has been
 turned on for new sessions or for a project, the project's own first and
 marked as the project's workflow or the default, each with the models it
 runs on, and under another the harnesses to run alone, with no workflow. With
 them on, only the harnesses to run alone, so in a project that follows a
 workflow, going through Change leaves the workflow, while an account typed
 on the line keeps it. The cursor starts on the project's workflow where one
-is offered, else on the harness last started in the project. Last, for a
-session in Chord while agents are on, comes the agent it works as, as on the
-As row. A step with nothing to choose is not asked. Each
+is offered, else on the harness last started in the project.
+
+A harness that runs both ways has two rows there, in a terminal and then in
+Chord, always in that order, each with what it gives. The cursor starts on
+the way in use, so <kbd>Enter</kbd> straight away keeps it, whether the list
+is opened by key or by mouse, after the account or by stepping back to it.
+Its row says why it is the one, `your setting` or `last picked`, and goes on
+saying so once the cursor moves. A pointer at rest where the list comes up
+moves no cursor, and the second click of a double click picks nothing. Until
+the cursor is moved it follows the way in use, as when the setting is switched
+while the list is open. Typing narrows the rows as it does on the line. A way
+picked is kept for that harness in the project, until the harness's setting is
+switched. Change does not ask the agent: a session it starts in Chord works as
+the agent the line named.
+
+A step with nothing to choose is not asked. Each
 answer stays in the field as a chip, and <kbd>Backspace</kbd> on an empty
 field takes the last one back, one step to a press however long the key is
 held; with none taken it goes back to the line of defaults, and from that

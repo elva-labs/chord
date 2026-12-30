@@ -2,7 +2,7 @@
   import InfoTip from "$lib/components/InfoTip.svelte";
   import { setContext, tick, untrack } from "svelte";
   import { windowFrames, appFrames } from "$lib/mcpApp";
-  import { waitsForTurn, waitsLine, type Command, type Conversation, type Entry, type Message } from "$lib/conversation.svelte";
+  import { waitsForTurn, waitsLine, type Command, type CommandLine, type Conversation, type Entry, type Message } from "$lib/conversation.svelte";
   import { placeResults, type TimedResult, clock, commandEnd, drawnPart, lineCount, liveRun, notRead, nowDoing, QUIET_MS, replyMarkdown, speaker, startedIds, timeBreaks, tokens, toHear, turnFailure, exactTime, dayName } from "$lib/thread";
   import { ahead, agentAt, ownImages, reportsShown, spoken, wakeShown, withoutPluginLead } from "$lib/instructions";
   import { sentParts, unsent } from "$lib/mention";
@@ -159,7 +159,13 @@
     /** Runs a command the agent wrote for the user to run, from the mark
         beside it in the agent's reply. Absent where a thread offers no
         mark. */
-    onRun?: (command: string) => void;
+    onRun?: (command: string, block: string) => void;
+    /** The commands in a block of text that have the mark, where not every
+        one has. */
+    offered?: (block: string) => ReadonlySet<string>;
+    /** What to say under a command in place of the thread's own line; null
+        leaves that. */
+    says?: (command: Command) => CommandLine | null;
     /** What the agent of that title sets the session to, its model, effort
         and reading only, for the fold a message it went out as shows.
         Empty where it sets none or is not known. */
@@ -213,6 +219,8 @@
     onSignIn = null,
     commands,
     onRun,
+    offered,
+    says,
     agentSettings,
     goalLines = [],
     reviews,
@@ -734,6 +742,11 @@
       const inside = all.filter((item) => row.contains(item));
       if (inside.length > 0) return down ? inside[0] : inside[inside.length - 1];
     }
+  }
+
+  /** Whether the end of the thread is what is on screen. */
+  export function endShows(): boolean {
+    return scroller !== null && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 2;
   }
 
   export function toFoot() {
@@ -1607,7 +1620,7 @@
               <Copy label="Copy as Markdown" text={() => replyMarkdown(entry.parts)} host="message" place="end" testid="copy-reply" />
             {/if}
           </header>
-          <Parts row={entry.key} results={placed.within.get(entry.key)} parts={entry.parts} {root} onrun={onRun} review={reviewOf.has(entry.turn)} over={!live} />
+          <Parts row={entry.key} results={placed.within.get(entry.key)} parts={entry.parts} {root} onrun={onRun} {offered} review={reviewOf.has(entry.turn)} over={!live} />
           {#if lastOfTurn.has(entry.key)}{@render chatCards?.(entry.turn)}{/if}
           {#if Started !== null}<Started ids={startedIds(entry.parts)} />{/if}
           {#if goalChecks.has(entry.key)}{@render goalChecksLine(goalChecks.get(entry.key)!)}{/if}
@@ -2186,7 +2199,15 @@
     {:else if command.gap}
       <p class="state" data-find-skip>Some of the output did not reach the window; all of it shows once the command ends.</p>
     {/if}
-    {#if command.state === "running"}
+    {const own = $derived(says?.(command) ?? null)}
+    {#if own !== null}
+      <p class="state" data-testid="command-state" role="status">
+        {#if own.dot}<i class="dot"></i>{/if}<span class={{ bad: own.bad }}>{own.text}</span>{#if own.acts?.length}<span class="acts"
+            >{#each own.acts as act (act.testid)}<button class="link" tabindex="-1" data-thread-item onclick={act.run} aria-label={act.name} data-testid={act.testid}>{act.label}</button>{/each}</span
+          >{/if}
+        {#if own.more}<br />{own.more}{/if}
+      </p>
+    {:else if command.state === "running"}
       <p class="state" data-testid="command-state">
         <i class="dot"></i>Running{#if commands !== undefined}<span class="acts"
             ><button

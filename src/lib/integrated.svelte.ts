@@ -1,3 +1,5 @@
+import { conversationBegan } from "$lib/firstConversations";
+import { hintSettled } from "$lib/hints.svelte";
 import { sessionDir, savedLogin } from "$lib/logins.svelte";
 import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 import { heldHere } from "$lib/movedAway.svelte";
@@ -198,7 +200,7 @@ import {
 } from "$lib/sessions.svelte";
 import { orchestratorPrompt, startsOnly } from "$lib/workflowInstructions";
 import { workflowNamed } from "$lib/workflows.svelte";
-import { trustPlace, type TrustPlace } from "$lib/trust";
+import { trustPlace, trustStatus, type TrustPlace } from "$lib/trust";
 import { launchWithTrust, LiveRun } from "$lib/delegatedStart";
 import type { AgentSetting, AgentValues, HarnessId } from "$lib/core";
 import { onAgentsSwitched, switches } from "$lib/switches.svelte";
@@ -273,7 +275,12 @@ export class Link {
   set draft(text: string) {
     this.#draft = text;
     if (!text) this.mixedDraft = false;
+    if (text.trim() === "") this.teamWaiting = null;
   }
+  /** The team the session takes up as the message being written is sent,
+      by its name. It belongs to the message: with the field empty there is
+      none. */
+  teamWaiting = $state<string | null>(null);
   /** The images going with it. */
   images = $state<IntegratedImage[]>([]);
   /** The paths of the files mentioned in it, as picked from the menu. */
@@ -1521,12 +1528,15 @@ async function startFailed(key: string, link: Link, error: unknown) {
     link.busy = true;
     const folder = session.startIn ?? session.project;
     try {
-      link.trustPlace = trustPlace(folder, await core().integratedTrustStatus(trustOptions(session)));
-    } catch {
-      // Hosts without a status command record the working folder.
-      link.trustPlace = trustPlace(folder);
+      link.trustPlace = trustPlace(folder, await trustStatus(trustOptions(session)));
+    } catch (error) {
+      link.trustPlace = undefined;
+      if (links.get(key) === link && byKey(key) !== null && link.handle === null)
+        failed(key, message(error));
+      return;
+    } finally {
+      link.busy = false;
     }
-    link.busy = false;
     if (links.get(key) !== link || byKey(key) === null || link.handle !== null) return;
     link.untrusted = true;
     failed(key, "The folder is not trusted yet.");
@@ -1636,6 +1646,7 @@ export function follow(key: string, name: string | null) {
 export function lead(key: string, name: string | null) {
   const session = byKey(key);
   if (session === null || !unspoken(session) || session.team === name) return;
+  if (name !== null) hintSettled("team");
   const link = linkFor(key);
   link.startedOn ??= session.agent;
   if (session.workflow !== null) {
@@ -1705,6 +1716,7 @@ export async function leadFromHere(key: string, name: string | null, held: numbe
   const link = links.get(key);
   if (link === undefined || !teamTakesNow(key)) return false;
   const left = session.team;
+  if (name !== null) hintSettled("team");
   if (name !== null && agentOfRow(key, session.id) !== null) {
     // Dropped without a word to the run, which is stopped next.
     pickAgent(key, session.id, null);
@@ -2092,7 +2104,7 @@ export async function trust(key: string): Promise<void> {
   const session = byKey(key);
   if (session === null || session.kind !== "integrated") return;
   const link = linkFor(key);
-  if (link.busy) return;
+  if (link.busy || !link.untrusted) return;
   link.busy = true;
   try {
     await core().integratedTrust({ ...trustOptions(session), expected: link.trustPlace?.target });
@@ -2671,14 +2683,14 @@ export function userWriting(key: string): boolean {
 }
 
 /** What a composer holds that was not sent. */
-type Unsent = Pick<Link, "draft" | "images" | "mentions" | "files" | "mixedDraft">;
+type Unsent = Pick<Link, "draft" | "images" | "mentions" | "files" | "mixedDraft" | "teamWaiting">;
 
 function takeDraft(key: string): Unsent {
   const link = links.get(key);
-  if (link === undefined) return { draft: "", images: [], mentions: [], files: [], mixedDraft: false };
-  const { draft, images, mentions, files, mixedDraft } = link;
+  if (link === undefined) return { draft: "", images: [], mentions: [], files: [], mixedDraft: false, teamWaiting: null };
+  const { draft, images, mentions, files, mixedDraft, teamWaiting } = link;
   Object.assign(link, { draft: "", images: [], mentions: [], files: [] });
-  return { draft, images, mentions, files, mixedDraft };
+  return { draft, images, mentions, files, mixedDraft, teamWaiting };
 }
 
 /** Adds `drafts` to what the row's composer holds, still not sent. */
@@ -2689,6 +2701,8 @@ function putDraft(key: string, drafts: Unsent[]) {
   const files = [...link.files, ...all.flatMap((one) => one.files)];
   link.draft = [link.draft, ...all.map((one) => one.draft)].filter((words) => words.trim() !== "").join("\n\n");
   link.mixedDraft ||= all.some((one) => one.mixedDraft);
+  // A row that leads a team already sends the words to that one.
+  if (link.draft !== "" && byKey(key)?.team === null) link.teamWaiting ??= all.findLast((one) => one.teamWaiting !== null)?.teamWaiting ?? null;
   link.images = [...link.images, ...all.flatMap((one) => one.images)];
   link.mentions = [...new Set([...link.mentions, ...all.flatMap((one) => one.mentions)])];
   link.files = files.filter((file, at) => files.findIndex((other) => other.path === file.path) === at);
@@ -2791,6 +2805,7 @@ export function send(
   // It went on on another machine: no message of anyone's runs a turn here.
   if (heldHere(session) !== null) return null;
   if (words.trim() === "" && images.length === 0) return null;
+  if (unspoken(session)) conversationBegan();
   spokeTo(session.token);
   if (from === null) usedOnScreen(session.token);
   // A message the harness runs as a command goes alone, as typed: nothing

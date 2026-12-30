@@ -15,14 +15,14 @@
    * catches up once the screen is back.
    */
   import { onDestroy, setContext, tick, untrack } from "svelte";
-  import { innerWidth } from "svelte/reactivity/window";
+  import { innerHeight, innerWidth } from "svelte/reactivity/window";
   import { HISTORY_IMAGE_POLICY, type HistoryImagePolicy } from "$lib/historyImages";
   import { SETTLE } from "$lib/components/AskChoices.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import RequestCard from "$lib/components/conversation/RequestCard.svelte";
   import { messageSender } from "$lib/messageSender";
   import Thread from "$lib/components/conversation/Thread.svelte";
-  import type { Message } from "$lib/conversation.svelte";
+  import type { Command, CommandLine, Message } from "$lib/conversation.svelte";
   import type { RequestAnswers } from "$lib/requestAsk";
   import { Steps, currentSteps, shownSteps } from "$lib/steps.svelte";
   import SessionMenu from "../components/SessionMenu.svelte";
@@ -40,10 +40,13 @@
   import AnswerCard from "../components/AnswerCard.svelte";
   import ApprovalCard from "../components/ApprovalCard.svelte";
   import ApprovalsSheet from "../components/ApprovalsSheet.svelte";
+  import RunSheet from "../components/RunSheet.svelte";
   import StepsBox from "../components/StepsBox.svelte";
   import { CANT_TELL, COMPUTER_GONE, EXPIRED, MAY_ARRIVE, NO_IMAGE, SESSION_GONE, SESSION_MOVED, UNREADABLE, outboxOf, outgoing, type Standing, type Unsent } from "../outbox.svelte";
   import type { Unused } from "../answers.svelte";
   import { approvalsOf } from "../approvals.svelte";
+  import { refusal, type Ask } from "../commandRuns";
+  import { commandsOf } from "../commands.svelte";
   import { lineOf, waitWords } from "../teamRun";
   import { screen } from "../screen.svelte";
   import { MADE_ROOM } from "../attachments.svelte";
@@ -68,6 +71,8 @@
   });
 
   import { followPresence } from "../presence.svelte";
+  import HintRow from "../components/HintRow.svelte";
+  import { firstSeen, hintMayCome } from "../hints.svelte";
   import {message,type Destination} from "../notifications.svelte";
   let { machine, token, notice, unsent, first }: { first?: { id: string; text: string }; notice?:Destination; machine: string; token: string; unsent?: string } = $props();
 
@@ -288,6 +293,168 @@
   /** What is written to this session and not sent, kept apart from the
       screen so a lock or a way back to the list loses none of it. */
   const outbox = $derived(outboxOf(machine, token));
+
+  const writing = $derived(!!outbox.text || outbox.attachments.images.length > 0);
+  $effect(() => { page.writing = writing; });
+
+  const commands = $derived(commandsOf(machine, token));
+  /** The computer takes the commands offered here from a phone; while it is
+      out of reach, whether it did. */
+  const takes = $derived(!terminal && !expired && (followed ? where?.phoneCommands === true && talk?.takesCommands !== false : commands.offers !== null));
+
+  // The offers are read once the conversation is, and again as anything
+  // moves that may have changed them.
+  $effect(() => {
+    if (!(takes && reachable && talk?.followed)) untrack(() => commands.stale());
+  });
+  $effect(() => {
+    if (!followed || !talk?.caughtUp) return;
+    if (!takes) { untrack(() => commands.none()); return; }
+    if (!reachable) return;
+    void talk.offersMoved;
+    void talk.run;
+    void talk.instance;
+    void commands.again;
+    untrack(() => void commands.read(phone()));
+  });
+
+  // Each command started here has a row until the thread has its own.
+  $effect(() => {
+    if (!conversation || !talk) return;
+    for (const run of commands.runs) {
+      const row = conversation.commands[run.id];
+      if (row !== undefined && row.state !== "sending") {
+        const { state } = row;
+        untrack(() => commands.heard(phone(), run.id, state));
+      } else if (row === undefined && !(run.phase === "taken" && talk.ending.has(run.id))) {
+        untrack(() => {
+          conversation.running(run.id, run.command);
+          conversation.commands[run.id].at = run.at;
+        });
+        if (run.phase === "taken" && reachable) untrack(() => void commands.ask(phone(), run.id));
+      }
+    }
+    for (const { id, state } of Object.values(conversation.commands))
+      if ((commands.away(id) && (state === "sending" || state === "dropped" || state === "failed")) || (state === "sending" && !commands.run(id))) untrack(() => conversation.forget(id, true));
+  });
+
+  /** For how many minutes the command that runs has printed nothing, as far
+      as this phone has heard. */
+  let quiet = $state(0);
+  const running = $derived(conversation?.commandRunning ?? null);
+  $effect(() => {
+    quiet = 0;
+    if (running === null || !reachable) return;
+    void running.output.length;
+    const at = Date.now();
+    const timer = setInterval(() => { quiet = Math.floor((Date.now() - at) / 60_000); }, 5000);
+    return () => clearInterval(timer);
+  });
+
+  function lookAt(ask: Ask | null) {
+    if (ask === null) return;
+    restTaps("page");
+    page.command = ask;
+  }
+
+  function runCommand(ask: Ask) {
+    restTaps("page");
+    page.command = null;
+    void commands.start(phone(), ask, talk?.run === null);
+  }
+
+  /** One taken back is over, whatever was asked about it meanwhile. */
+  async function takeBack(id: string) {
+    const from = commands;
+    if (await talk?.endCommand(id, false)) from.drop(id);
+  }
+
+  /** The same command as on the sheet, where it runs in this session or
+      waits to. */
+  const already = $derived.by(() => {
+    const words = page.command?.command;
+    if (words === undefined) return null;
+    if (running?.text === words) return "running";
+    const waits = Object.values(conversation?.commands ?? {}).some(({ id, text, state }) => {
+      const run = commands.run(id);
+      return text === words && (state === "queued" || (state === "sending" && run?.phase === "taken" && run.waited));
+    });
+    return waits ? "waiting" : null;
+  });
+
+  /** What a command's row says that the thread does not know. */
+  function says(command: Command): CommandLine | null {
+    const { id, state, text } = command;
+    const run = commands.run(id);
+    if (run?.phase === "refused" || run?.phase === "unknown") {
+      const why = run.phase === "unknown" ? { text: `${place} can’t tell whether it ran.`, again: true } : refusal(run, place);
+      const anew = why.again && takes ? commands.anew(run) : null;
+      return {
+        text: why.text, bad: run.phase === "refused",
+        acts: [
+          ...(anew ? [{ label: "Run again", name: `Run ${text} again`, testid: "run-again", run: () => lookAt(anew) }] : []),
+          { label: "Remove", name: `Remove ${text}`, testid: "remove-command", run: () => commands.remove(id) },
+        ],
+      };
+    }
+    const gone = relay === "connected" ? `${place} went away` : "this phone went offline";
+    const asks = removed ? undefined : `Asks ${place} when it is back`;
+    // The computer has it, and the thread not yet, or it came to nothing
+    // and the computer is asked why.
+    if (run?.phase === "taken" && (state === "sending" || state === "dropped")) {
+      if (away) return state === "sending" ? { text: `${place} got this`, more: asks } : { text: "Not run", more: asks };
+      return { text: state === "dropped" || commands.asks(id) ? `Asking ${place}…` : `${place} got this` };
+    }
+    if (state === "sending") {
+      if (!run) return null;
+      if (run.phase === "lost" || away) return { text: "Not known if it started", more: reachable ? `Asking ${place}…` : `Asks ${place} when it is back` };
+      return { text: run.starts ? "Starting the session" : "Sending" };
+    }
+    if (!takes) return null;
+    const ending = talk?.ending.has(id) === true;
+    if (state === "running") {
+      if (away) return { text: `Was running when ${gone}` };
+      if (ending) return { text: "Stopping", dot: true };
+      return {
+        text: quiet > 0 && running?.id === id ? `Running, nothing new for ${quiet} min` : "Running", dot: true,
+        ...(quiet > 0 && running?.id === id ? { more: `If it waits for somebody, that is on ${place}.` } : {}),
+        acts: talk?.run && reachable ? [{ label: "Stop", name: `Stop ${text}`, testid: "stop-command", run: () => void talk?.endCommand(id, true) }] : [],
+      };
+    }
+    if (state === "queued") {
+      if (away) return { text: `Was waiting when ${gone}` };
+      if (ending) return { text: "Taking back" };
+      return {
+        text: "Waiting for the agent to finish what it is doing",
+        acts: !reachable ? [] : [{ label: "Take back", name: `Take back ${text}`, testid: "take-back-command", run: () => void takeBack(id) }],
+      };
+    }
+    return null;
+  }
+
+  /** A tap near a mark is the nearest mark's, unless it is on something
+      that takes taps itself. */
+  function nearest(event: MouseEvent) {
+    if (!takes || (event.target as HTMLElement).closest("button, a, summary, input, textarea") || !getSelection()?.isCollapsed) return;
+    let best: HTMLElement | null = null;
+    let far = 24;
+    for (const mark of card?.querySelectorAll<HTMLElement>("button.run") ?? []) {
+      const { left, right, top, bottom } = mark.getBoundingClientRect();
+      const off = Math.hypot(event.clientX - (left + right) / 2, event.clientY - (top + bottom) / 2);
+      if (off <= far) { far = off; best = mark; }
+    }
+    best?.click();
+  }
+
+  /** The sheet left the keyboard's place to the mark it was opened from. */
+  let looked: Ask | null = null;
+  $effect(() => { if (page.command) looked = page.command; });
+  function toMark() {
+    const block = looked && card?.querySelector(`[data-find="${CSS.escape(looked.block)}"]`);
+    const mark = [...(block?.querySelectorAll<HTMLElement>("button.run") ?? [])].find((button) => button.getAttribute("aria-label") === `Run ${looked?.command}`);
+    (mark ?? card)?.focus({ preventScroll: true });
+  }
+  ownSheet(page, "command", () => takes || commands.offers !== null && !terminal && !expired ? true : followed ? false : null);
 
   $effect(() => { page.writing = !!outbox.text || outbox.attachments.images.length > 0; });
 
@@ -526,6 +693,17 @@
   // It stays until the user leaves the conversation or writes again.
   onDestroy(() => { if (conversation !== null) outbox.answers.seen(); });
 
+  /** A phone on its side has no room to spare over the composer. */
+  const low = $derived((innerHeight.current ?? 0) <= 500);
+  /** The row the last message sent brought, by its number, 0 for none. */
+  let hinted = $state(0);
+  let messages = 0;
+  function messageSent() {
+    hinted = !low && hintMayCome(where) ? ++messages : 0;
+  }
+  // A session started here opens with its first message just sent.
+  untrack(() => { if (first && firstSeen(first.id)) messageSent(); });
+
   let chosen = $state<string | null>(null);
   const target = $derived(notice?.request && !focused ? notice.request : null);
   const asked = $derived(target ? toAnswer.find(ask => ask.request === target) ?? null : toAnswer.find((ask) => ask.request === chosen) ?? toAnswer.find((ask) => !onlyOnTheMachine(conversation!, ask)) ?? toAnswer[0] ?? null);
@@ -601,7 +779,7 @@
   let before: { request: string; covered: boolean } | null = null;
   $effect.pre(() => {
     const request = asked?.request ?? null;
-    const covered = menu || media || page.run !== null || !!page.picture || (!!page.viewer && !docked);
+    const covered = menu || media || page.run !== null || page.command !== null || !!page.picture || (!!page.viewer && !docked);
     if (before && before.request !== request && !before.covered) restTaps("answer");
     before = request === null ? null : { request, covered };
   });
@@ -612,7 +790,7 @@
     // The page can retain an old row while the host is reconnecting.
     const live = following.list?.sessions.find(row => row.machine === machine && row.token === token);
     if (!live?.held) return "front";
-    const current = talk.caughtUp && !menu && !media && page.run === null && !page.picture && (!page.viewer || docked || plain);
+    const current = talk.caughtUp && !menu && !media && page.run === null && page.command === null && !page.picture && (!page.viewer || docked || plain);
     return {
       finished: current && !conversation.working && !live.running && !asked,
       request: current && !onlyThere ? asked?.request ?? null : null,
@@ -620,6 +798,9 @@
       waits: live.waits,
     };
   }, () => talk?.run ?? null));
+
+  /** Something lies over the composer. */
+  const covering = $derived(menu || media || !!page.sheet || !!page.picture || !!page.viewer || !!page.run || !!page.command);
 
   let settled = $state(false);
   $effect(() => {
@@ -720,7 +901,9 @@
     <div class="card plain"><p class="line" data-testid="conversation-away">Opens when {place} is back.</p></div>
   {:else if conversation !== null}
     {const unread = $derived(conversation.entries.length === 0 && conversation.below.length === 0)}
-    <div class={["card", { unread: unread && (talk.phase === "failed" || away) }]} data-card bind:this={card} tabindex="-1" data-testid="conversation-card" data-phase={talk.phase}>
+    <!-- The marks take the keyboard; this only widens them for a thumb. -->
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class={["card", { unread: unread && (talk.phase === "failed" || away) }]} data-card onclick={nearest} bind:this={card} tabindex="-1" data-testid="conversation-card" data-phase={talk.phase}>
       {#if lost && !(removed && unread && talk.phase === "reading")}<div class="gone"><p data-testid="conversation-gone">{lost}</p>{@render toSessions()}</div>{/if}
       {#if talk.phase === "failed"}
         <div class="status">
@@ -749,6 +932,9 @@
           onPutBack={(message) => talk?.putBack(message)}
           {failures}
           {waiting}
+          onRun={takes ? (command, block) => lookAt(commands.look(block, command)) : undefined}
+          offered={(block) => commands.offered(block)}
+          {says}
         />
       {/if}
       {#if shown?.row && !reachable && !talk.presentations.some(row => row.id === shown?.id) && !talk.media?.some(row => row.id === shown?.id)}
@@ -795,6 +981,13 @@
       {:else if asked !== null}
         {#if !docked}{@render question(false)}{/if}
       {:else if answered.length === 0 && !plain}
+        <div role="status">
+          {#key hinted}
+            {#if hinted > 0 && !low && !waitRow}
+              <HintRow {writing} inView={visibility === "visible" && !covering} onLeft={toCard} />
+            {/if}
+          {/key}
+        </div>
         {#if waitRow && !typing}
           <button class="wait-row" aria-haspopup="dialog" data-testid="approval-waits" onclick={() => (page.run = [waitsForYou.length === 1 ? `gate:${waitsForYou[0].id}` : "run"])}>
             <i class="hole"></i><span><b>{waitRow.who}</b><em>{waitRow.rest}</em></span><Icon name="chev" size={14} />
@@ -857,6 +1050,7 @@
       onStop={() => void talk?.stop()}
       onSend={(said, attached, request) => {
         void talk?.send(said, attached, undefined, outbox.mixedDraft ? undefined : request);
+        messageSent();
         if (inside) sent();
       }}
       onConfigure={(change) => void talk?.configure(change)}
@@ -918,6 +1112,15 @@
     live={reachable && run !== undefined && talk?.followed === true}
     away={away ? (relay === "connected" ? `${place} is away.` : "This phone is offline.") : null}
     lastSeen={where?.lastSeen} openSession={(to) => void openSession(to)} />
+{/if}
+{#if page.command}
+  <RunSheet ask={page.command} store={commands} {place} {agent} live={takes && reachable && talk?.followed === true}
+    away={relay !== "connected" ? "This phone is offline. Run it when it is connected."
+      : where?.state === "asleep" ? `${place} is asleep. Run it when ${place} is awake.`
+      : away ? `${place} is away. Run it when it is back.` : `Connecting to ${place}…`}
+    holds={conversation?.readsOnly ? "reads" : conversation?.settings?.mode === "plan" ? "plan" : null}
+    {already}
+    onClose={() => { restTaps("page"); page.command = null; }} onLook={lookAt} onRun={runCommand} onGone={toMark} />
 {/if}
 {#if menu && session}<SessionMenu onMedia={supported && talk ? () => page.media = true : undefined} session={{ ...session, run: talk?.run, instance: talk?.instance, running: conversation?.turn != null }} top onClose={() => (page.menu = false)} onUnread={leave} />{/if}
 
@@ -1123,6 +1326,14 @@
     background: var(--card-bg);
     box-shadow: var(--card-cast), inset 0 2px 0 var(--accent);
   }
+
+  /* Drawn to be seen as something to press without a pointer over it,
+     inside the line's own height. */
+  .card :global(button.run) { width: 22px; height: 22px; margin: -4px 1px -3px 5px; border-radius: 50%; color: var(--accent); background: var(--accent-soft); }
+  /* In a block it may use the block's own padding before it wraps. */
+  .card :global(.md pre button.run) { margin-right: -9px; }
+  .card :global(button.run svg) { width: 14px; height: 14px; }
+  .card :global(.md .code:has(button.run) > pre) { padding-right: 12px; }
 
   .card:focus {
     outline: none;
