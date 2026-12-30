@@ -4030,12 +4030,16 @@ test.describe("copying from the conversation", () => {
     // The wrapped box ends no further right than a paragraph does, in a
     // wide pane; the block that keeps its lines takes the pane's width.
     await page.setViewportSize({ width: 2400, height: 900 });
-    const paragraph = (await page.locator("[data-testid='markdown'] p").first().boundingBox())!;
-    await expect
-      .poll(async () => (await blocks.nth(0).boundingBox())!.x + (await blocks.nth(0).boundingBox())!.width)
-      .toBeLessThanOrEqual(paragraph.x + paragraph.width + 1);
-    await expect.poll(async () => (await blocks.nth(1).boundingBox())!.width).toBeGreaterThan((await blocks.nth(0).boundingBox())!.width);
+    await columnsAtRest(page);
+    const wide = await blocks.evaluateAll(([prose, code]) => {
+      const paragraph = prose.closest("[data-testid='markdown']")!.querySelector("p")!.getBoundingClientRect();
+      const wrapped = prose.getBoundingClientRect();
+      return { paragraph: paragraph.right, right: wrapped.right, width: wrapped.width, code: code.getBoundingClientRect().width };
+    });
+    expect(wide.right).toBeLessThanOrEqual(wide.paragraph + 1);
+    expect(wide.code).toBeGreaterThan(wide.width);
     await page.setViewportSize({ width: 1440, height: 900 });
+    await columnsAtRest(page);
     // A list item's continuation lines start under its words.
     const item = blocks.nth(0).locator(".line", { hasText: "- first" });
     expect((await item.boundingBox())!.height).toBeGreaterThan(40);
