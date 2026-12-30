@@ -498,7 +498,7 @@
     const scrolled = scroller;
     const column = col;
     let height = 0;
-    let across = 0;
+    let across: number | null = null;
     const observer = new ResizeObserver((entries) => {
       if (!shown()) {
         if (holding !== null) returning = true;
@@ -508,7 +508,7 @@
       // it wraps. Its own resize reports the new layout before paint.
       const width = entries.find((entry) => entry.target === scrolled)?.contentRect.width;
       if (width !== undefined && width !== across) {
-        const first = across === 0;
+        const first = across === null;
         const reflowed = entries.some((entry) => entry.target === column);
         across = width;
         // A change of font can have moved the rows at the old width
@@ -524,7 +524,8 @@
       const back = returning;
       returning = false;
       const previousHeight = height;
-      height = scrolled.clientHeight;
+      height = viewHeight = scrolled.clientHeight;
+      clamped = 0;
       if (back && holding !== null && settle(holding)) {
         if (windowed) requestAnimationFrame(look);
         return;
@@ -690,6 +691,9 @@
     const top = scroller.scrollTop;
     if (top === lastTop) return;
     const down = top > lastTop;
+    // A view that grows past the foot is scrolled back by the browser,
+    // before the text wraps to its new width.
+    if (!down && scroller.clientHeight > viewHeight && endShows()) clamped += lastTop - top;
     lastTop = top;
     if (!dragging && performance.now() - scrolledBy > 1000) return;
     scrolledBy = performance.now();
@@ -1200,20 +1204,20 @@
   /** Takes what stands at the top of the view now as the line read: the
       first row reaching into the view, the innermost block of it that
       does, and where the view is scrolled to. Answers the rows drawn. */
-  function mark(): HTMLElement[] {
+  function mark(below = 0): HTMLElement[] {
     const nodes = rowNodes();
     if (scroller === null) return nodes;
     const view = scroller.getBoundingClientRect();
     anchor = null;
     for (const node of nodes) {
       const drawnAt = node.getBoundingClientRect();
-      if (drawnAt.bottom > view.top) {
-        const block = blockAt(node, view.top);
+      if (drawnAt.bottom > view.top + below) {
+        const block = blockAt(node, view.top + below);
         anchor = {
           key: node.dataset.row!,
-          offset: drawnAt.top - view.top,
+          offset: drawnAt.top - view.top - below,
           block,
-          blockOffset: block.getBoundingClientRect().top - view.top,
+          blockOffset: block.getBoundingClientRect().top - view.top - below,
         };
         break;
       }
@@ -1253,6 +1257,10 @@
   /** The line that stood at the top of the view, by a character of it, and
       how far below the top, before the text rewraps or leaves view. */
   let line: { text: Text; at: number; offset: number } | null = null;
+  /** The view's height at its last layout, and how far the browser has
+      scrolled it back since as it grew. */
+  let viewHeight = Infinity;
+  let clamped = 0;
   /** The next layout has a line or a held file name to put back. */
   let returning = false;
 
@@ -1270,15 +1278,15 @@
   /** Takes in the line at the top of the view. The character noted last
       stays while it stands where it did, so stepping the size up and down
       again ends at the line it began at. */
-  function noteLine() {
+  function noteLine(below = 0) {
     if (scroller === null) return;
-    mark();
+    mark(below);
     const now = line === null ? null : lineOffset(line.text, line.at);
-    if (line !== null && now !== null && Math.abs(now - line.offset) < 1) return;
+    if (line !== null && now !== null && Math.abs(now - below - line.offset) < 1) return;
     line = null;
     const row = anchor === null ? null : box?.querySelector<HTMLElement>(`:scope > [data-row="${CSS.escape(anchor.key)}"]`);
     if (!row) return;
-    const top = scroller.getBoundingClientRect().top + 2;
+    const top = scroller.getBoundingClientRect().top + 2 + below;
     const range = document.createRange();
     const reaches = (text: Text, end: number) => {
       range.setStart(text, 0);
@@ -1298,7 +1306,7 @@
         else low = middle + 1;
       }
       const offset = lineOffset(text, low);
-      if (offset !== null) line = { text, at: low, offset };
+      if (offset !== null) line = { text, at: low, offset: offset - below };
       return;
     }
   }
@@ -1321,7 +1329,9 @@
   function remember() {
     heard();
     returning = holding !== null || !following();
-    if (returning && holding === null) noteLine();
+    if (!returning) footTop = scroller!.scrollTop;
+    else if (holding === null) noteLine(clamped);
+    clamped = 0;
   }
 
   $effect.pre(() => {
@@ -2492,7 +2502,7 @@
     position: relative;
     flex: 1;
     min-height: 0;
-    overflow-y: auto;
+    overflow: hidden auto;
     padding: calc(var(--thread-gap) + var(--room, 0px))
       max(14px, min(var(--conv-gutter), var(--conv-wide))) var(--thread-gap);
   }
