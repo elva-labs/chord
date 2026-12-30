@@ -859,3 +859,137 @@ fn the_agent_recorded_a_later_mode_than_the_window() {
         assert_eq!(fs::read_to_string(project.join("mode")).unwrap(), last);
     }
 }
+
+#[test]
+fn a_phone_choice_outlasts_the_run_even_without_a_transcript_mode() {
+    use crate::integrated::{self, Event};
+    for (old, chosen) in [("free", "plan"), ("plan", "free")] {
+        let more = json!({"readsOnly": {"a": false}, "desktop": {"limits": {"a": {"mode": old}}}});
+        let (core, home, project) = core_with("phone-choice", &["a"], more);
+        fs::write(home.join(".one/a"), "1").unwrap();
+        let run = core.sessions_held_resume("row").unwrap();
+        integrated::tell(
+            &core.integrated,
+            &run.id,
+            Event::Configured {
+                model: None,
+                mode: Some(chosen.into()),
+                effort: None,
+                efforts: vec![],
+            },
+        );
+        integrated::stop_for_takeover(&core.integrated, &run.id).unwrap();
+        resumed(&core).unwrap();
+        assert_eq!(fs::read_to_string(project.join("mode")).unwrap(), chosen);
+    }
+}
+
+#[test]
+fn a_server_keeps_the_selected_policy_without_a_desktop_record() {
+    use crate::conversation_policy::{Policy, Selection};
+    use crate::integrated::{self, Event};
+    let (core, home, project) = core_with("remote-policy", &["a"], json!({"readsOnly":{"a":true}}));
+    fs::create_dir(home.join(".judged")).unwrap();
+    fs::write(home.join(".judged/a"), "1").unwrap();
+    named(&core, "a", &login(&home, "judged", ".judged"));
+    let run = core.sessions_held_resume("row").unwrap();
+    let policy = Selection {
+        selected: Some(Policy::Auto),
+        parent_standing: None,
+    }
+    .resolve(None, true);
+    integrated::tell(
+        &core.integrated,
+        &run.id,
+        Event::ConversationPolicy { policy },
+    );
+    integrated::stop_for_takeover(&core.integrated, &run.id).unwrap();
+    resumed(&core).unwrap();
+    let policy: Value = serde_json::from_slice(&fs::read(project.join("policy")).unwrap()).unwrap();
+    assert_eq!(policy["selected"], "auto");
+}
+
+#[test]
+fn the_policy_a_desktop_starts_on_a_server_is_kept_on_ready() {
+    use crate::integrated::{self, Event};
+    let (core, home, project) = core_with("desktop-policy", &["a"], json!({}));
+    fs::create_dir(home.join(".judged")).unwrap();
+    fs::write(home.join(".judged/a"), "1").unwrap();
+    named(&core, "a", &login(&home, "judged", ".judged"));
+    let params = json!({"agent":"judged", "project":project, "session":"a", "token":"row", "policy":{"selected":"plan"}});
+    let output = |_: &str| -> crate::events::Output { Box::new(|_: &[u8]| true) };
+    let run = crate::protocol::dispatch(&core, "integrated_start", params, output).unwrap();
+    let id = run["id"].as_str().unwrap();
+    integrated::tell(
+        &core.integrated,
+        id,
+        Event::Ready {
+            session_id: "a".into(),
+            model: None,
+            mode: None,
+            effort: None,
+            version: None,
+            models: vec![],
+            modes: vec![],
+            efforts: vec![],
+            commands: vec![],
+            default_model: None,
+        },
+    );
+    integrated::stop_for_takeover(&core.integrated, id).unwrap();
+    resumed(&core).unwrap();
+    let policy: Value = serde_json::from_slice(&fs::read(project.join("policy")).unwrap()).unwrap();
+    assert_eq!(policy["selected"], "plan");
+}
+
+#[test]
+fn a_window_change_of_unknown_age_cannot_widen_a_run_choice() {
+    use crate::integrated::{self, Event};
+    let (core, home, project) = core_with("unsure-mode", &["a"], json!({}));
+    fs::write(home.join(".one/a"), "1").unwrap();
+    let run = core.sessions_held_resume("row").unwrap();
+    integrated::tell(
+        &core.integrated,
+        &run.id,
+        Event::Configured {
+            model: None,
+            mode: Some("plan".into()),
+            effort: None,
+            efforts: vec![],
+        },
+    );
+    integrated::stop_for_takeover(&core.integrated, &run.id).unwrap();
+    core.session_store_update(
+        &Change::Desktop {
+            snapshot: json!({"limits":{"a":{"mode":"free"}}}),
+        },
+        None,
+    )
+    .unwrap();
+    resumed(&core).unwrap();
+    assert_eq!(fs::read_to_string(project.join("mode")).unwrap(), "plan");
+}
+
+#[test]
+fn a_later_ceiling_of_unknown_age_still_limits_the_run() {
+    let (core, home, project) = core_with("later-ceiling", &["a"], json!({}));
+    fs::write(home.join(".one/a"), "1").unwrap();
+    core.session_store_update(
+        &Change::RunMode {
+            id: "a".into(),
+            harness: "one".into(),
+            mode: Some("free".into()),
+        },
+        None,
+    )
+    .unwrap();
+    core.session_store_update(
+        &Change::Desktop {
+            snapshot: json!({"limits":{"a":{"most":"asks"}}}),
+        },
+        None,
+    )
+    .unwrap();
+    resumed(&core).unwrap();
+    assert_eq!(fs::read_to_string(project.join("mode")).unwrap(), "asks");
+}

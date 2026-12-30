@@ -3774,6 +3774,9 @@ impl Core {
             adapter.describe().caps.commands,
             briefing,
             origin,
+            self.session_store
+                .clone()
+                .map(|store| crate::row_limits::RunModes::new(store, adapter.describe(), &launch)),
             Box::new(move |started| {
                 if let (Some(host), Some(token)) = (&notifications, &named) {
                     host.start(
@@ -6121,7 +6124,7 @@ impl Core {
                 let mut limits = crate::row_limits::staying(&data, &from);
                 // What the agent recorded is as new as the run, wherever
                 // that was. The window's record may be older.
-                if row.mode.is_none() {
+                if row.mode.is_none() && !data.run_modes.contains_key(&conversation) {
                     kept_mode = limits.mode.take();
                 }
                 (conversation, limits)

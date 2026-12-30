@@ -4,16 +4,96 @@
 //! The window moves its rows by the same rule.
 use crate::adapter::Description;
 use crate::conversation_policy::{Policy, Selection, MODES};
-use crate::session_store::SessionData;
+use crate::integrated::Event;
+use crate::session_store::{Change, SessionData, SessionStore};
+use std::sync::Arc;
+
+/// Follows one run's settings in the same order as its clients. The
+/// conversation the harness names at ready owns all subsequent choices.
+pub(crate) struct RunModes {
+    store: Arc<SessionStore>,
+    harness: Description,
+    session: Option<String>,
+    selected: Option<Policy>,
+    saved: Option<String>,
+}
+
+impl RunModes {
+    pub fn new(
+        store: Arc<SessionStore>,
+        harness: &Description,
+        launch: &crate::integrated::Launch,
+    ) -> Self {
+        Self {
+            store,
+            harness: harness.clone(),
+            session: launch
+                .session
+                .filter(|_| launch.fork.is_none())
+                .map(str::to_owned),
+            selected: launch.policy.and_then(|policy| policy.selected),
+            saved: None,
+        }
+    }
+
+    pub fn observe(&mut self, event: &Event) {
+        let native = match event {
+            Event::Ready {
+                session_id, mode, ..
+            } => {
+                if self.session.as_ref() != Some(session_id) {
+                    self.session = Some(session_id.clone());
+                    self.saved = None;
+                }
+                mode.as_ref()
+            }
+            Event::Configured { mode, .. } => mode.as_ref(),
+            Event::ConversationPolicy { policy } => {
+                self.selected = policy.selection.selected;
+                None
+            }
+            _ => return,
+        };
+        let Some(id) = self.session.as_ref().filter(|id| !id.is_empty()) else {
+            return;
+        };
+        let mode = if self.harness.conversation_policies.is_some() {
+            self.selected.and_then(|policy| {
+                serde_json::to_value(policy)
+                    .ok()?
+                    .as_str()
+                    .map(str::to_owned)
+            })
+        } else {
+            native.filter(|mode| self.harness.starts_in(mode)).cloned()
+        };
+        let Some(mode) = mode.filter(|mode| self.saved.as_ref() != Some(mode)) else {
+            return;
+        };
+        let change = Change::RunMode {
+            id: id.clone(),
+            harness: self.harness.id.to_string(),
+            mode: Some(mode.clone()),
+        };
+        match self.store.update(&change, None) {
+            Ok(_) => self.saved = Some(mode),
+            Err(error) => eprintln!("Could not keep the conversation's mode: {error}"),
+        }
+    }
+}
 
 /// Where a mode that asks before anything changes stands.
 const ASKS: u8 = 1;
 
 /// The mode a conversation is kept to go no further than, where the one it
 /// ran in is not known.
-fn most(data: &SessionData, id: &str) -> Option<String> {
+fn most<'a>(data: &'a SessionData, id: &str) -> Option<&'a str> {
     let most = &data.extra.get("desktop")?["limits"][id]["most"];
-    most.as_str().map(str::to_owned)
+    let most = most.as_str()?;
+    if data.run_modes.get(id).and_then(|run| run.most.as_deref()) == Some(most) {
+        return None;
+    }
+    Some(most)
 }
 
 /// `mode` where it goes no further than `most`, else `most`, or the widest
@@ -33,17 +113,44 @@ pub(crate) fn within(harness: &Description, mode: Option<String>, most: &str) ->
     fitted(harness, at).map(|(mode, _)| mode).or(mode)
 }
 
-/// What a conversation is kept with, by the window's record of it and by
-/// what the core keeps of its own runs.
-fn kept<'a>(data: &'a SessionData, id: &str) -> (Option<bool>, Option<&'a str>) {
-    let limits = data.extra.get("desktop").map(|it| &it["limits"][id]);
-    let window = limits.and_then(|it| it["readsOnly"].as_bool());
-    let core = data.reads_only.get(id).copied();
-    let reads = match (window, core) {
+fn reads(data: &SessionData, id: &str) -> Option<bool> {
+    let window = data
+        .extra
+        .get("desktop")
+        .and_then(|it| it["limits"][id]["readsOnly"].as_bool());
+    match (window, data.reads_only.get(id).copied()) {
         (Some(one), Some(other)) => Some(one || other),
         (one, other) => one.or(other),
+    }
+}
+
+/// A window record already present when the run confirmed its choice
+/// cannot supersede it. A different record could be newer or a delayed
+/// snapshot, so both limits apply.
+fn choice<'a>(
+    data: &'a SessionData,
+    id: &str,
+    harness: Option<&Description>,
+    row: Option<&'a str>,
+) -> Option<&'a str> {
+    let window = data
+        .extra
+        .get("desktop")
+        .and_then(|it| it["limits"][id]["mode"].as_str());
+    let Some(run) = data
+        .run_modes
+        .get(id)
+        .filter(|run| harness.is_some_and(|h| h.id == run.harness))
+    else {
+        return row.or(window);
     };
-    (reads, limits.and_then(|it| it["mode"].as_str()))
+    [row, window]
+        .into_iter()
+        .flatten()
+        .filter(|mode| Some(*mode) != run.window.as_deref())
+        .chain([run.mode.as_str()])
+        .chain(most(data, id))
+        .min_by_key(|mode| harness.and_then(|h| standing(h, mode)).unwrap_or(u8::MAX))
 }
 
 fn policy(id: &str) -> Option<Policy> {
@@ -120,11 +227,11 @@ fn start_in(onto: Option<&Description>, mode: Option<String>) -> Limits {
 
 /// A row still on its conversation may know a newer choice than the store.
 pub(crate) fn staying(data: &SessionData, row: &From) -> Limits {
-    let (reads, mode) = kept(data, row.id);
+    let mode = choice(data, row.id, row.harness, row.mode);
     Limits {
-        reads_only: row.reads_only.or(reads.filter(|on| *on)),
-        most: most(data, row.id),
-        ..start_in(row.harness, row.mode.or(mode).map(str::to_owned))
+        reads_only: row.reads_only.or(reads(data, row.id).filter(|on| *on)),
+        most: most(data, row.id).map(str::to_owned),
+        ..start_in(row.harness, mode.map(str::to_owned))
     }
 }
 
@@ -136,9 +243,10 @@ pub(crate) fn moved(
     to: &str,
     onto: Option<&Description>,
 ) -> Limits {
-    let (was_reading, was_in) = kept(data, from.id);
-    let (own, own_mode) = kept(data, to);
-    let before = from.reads_only.or(was_reading);
+    let was_in = choice(data, from.id, from.harness, from.mode);
+    let own_mode = choice(data, to, onto, None);
+    let own = reads(data, to);
+    let before = from.reads_only.or(reads(data, from.id));
     let mut limited = before == Some(true) || own == Some(true);
     if !limited && own.is_none() {
         // Nothing says it of this one: what else the session had does, but
@@ -149,10 +257,10 @@ pub(crate) fn moved(
             .unwrap_or_default();
         limited = crate::one_row::of_session(data, from.id)
             .into_iter()
-            .any(|id| id != from.id && !passed.contains(id) && kept(data, id).0 == Some(true));
+            .any(|id| id != from.id && !passed.contains(id) && reads(data, id) == Some(true));
     }
     let (was_most, own_most) = (most(data, from.id), most(data, to));
-    let mode = from.mode.or(was_in).or(was_most.as_deref());
+    let mode = was_in.or(was_most);
     let at = mode.and_then(|mode| standing(from.harness?, mode));
     let own_at = own_mode.and_then(|mode| standing(onto?, mode));
     let mut next = own_mode.map(str::to_owned);
@@ -176,7 +284,7 @@ pub(crate) fn moved(
             same.or_else(|| fitted(onto, at).map(|(mode, _)| mode))
         });
         match (row, own_most) {
-            (row, Some(own)) => within(onto, row, &own),
+            (row, Some(own)) => within(onto, row, own),
             (row, None) => row,
         }
     });

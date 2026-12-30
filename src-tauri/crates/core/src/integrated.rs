@@ -5442,7 +5442,7 @@ pub fn start(
     on_end: Box<dyn FnOnce(&str) + Send>,
 ) -> Result<Started, String> {
     start_for_account(
-        sink, sessions, protocol, launch, None, false, None, None, on_start, on_end,
+        sink, sessions, protocol, launch, None, false, None, None, None, on_start, on_end,
     )
 }
 
@@ -5456,6 +5456,7 @@ pub(crate) fn start_for_account(
     slash_commands: bool,
     briefing: Option<crate::briefings::Briefing>,
     origin: Option<(Arc<crate::session_store::SessionStore>, String)>,
+    modes: Option<crate::row_limits::RunModes>,
     on_start: Box<dyn FnOnce(&Started) + Send>,
     on_end: Box<dyn FnOnce(&str) + Send>,
 ) -> Result<Started, String> {
@@ -5569,7 +5570,7 @@ pub(crate) fn start_for_account(
 
     std::thread::spawn({
         let id = id.clone();
-        move || send_out(&id, &sink, &outbox)
+        move || send_out(&id, &sink, &outbox, modes)
     });
     std::thread::spawn(move || write_lines(stdin, queued));
     let tail = Arc::new(Mutex::new(String::new()));
@@ -5710,7 +5711,12 @@ fn watch_handovers(live: &Arc<Live>) {
 }
 
 /// Hands what a session puts out to the sink, in order, until its last.
-fn send_out(id: &str, sink: &Arc<dyn Sink>, outbox: &Outbox) {
+fn send_out(
+    id: &str,
+    sink: &Arc<dyn Sink>,
+    outbox: &Outbox,
+    mut modes: Option<crate::row_limits::RunModes>,
+) {
     let mut seq = 0;
     let mut stopped = false;
     let mut retained = None;
@@ -5740,6 +5746,9 @@ fn send_out(id: &str, sink: &Arc<dyn Sink>, outbox: &Outbox) {
                 seq += 1;
                 if matches!(event, Event::Ended { .. }) {
                     needs_user = retained.take();
+                }
+                if let Some(modes) = &mut modes {
+                    modes.observe(&event);
                 }
                 let payload = Payload {
                     settles,
@@ -9638,7 +9647,7 @@ pub(crate) mod tests {
             std::thread::spawn({
                 let sink: Arc<dyn Sink> = sink.unwrap_or_else(|| recorder.clone());
                 let outbox = Arc::clone(&outbox);
-                move || send_out("int-bench", &sink, &outbox)
+                move || send_out("int-bench", &sink, &outbox, None)
             });
             std::thread::spawn(move || {
                 for (line, went, _) in queued {
@@ -11869,7 +11878,7 @@ pub(crate) mod tests {
         std::thread::spawn({
             let sink: Arc<dyn Sink> = gate.clone();
             let outbox = Arc::clone(&outbox);
-            move || send_out("int-1", &sink, &outbox)
+            move || send_out("int-1", &sink, &outbox, None)
         });
         let started = std::time::Instant::now();
         for n in 0..OUTBOX_FULL * 2 {
@@ -11930,7 +11939,7 @@ pub(crate) mod tests {
         std::thread::spawn({
             let sink: Arc<dyn Sink> = gate.clone();
             let outbox = Arc::clone(&outbox);
-            move || send_out("int-1", &sink, &outbox)
+            move || send_out("int-1", &sink, &outbox, None)
         });
         for _ in 0..=OUTBOX_FULL {
             outbox.put(Out::Event(Event::Compacting));
