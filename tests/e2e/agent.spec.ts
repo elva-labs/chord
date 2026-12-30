@@ -218,6 +218,19 @@ async function installFakeCore(page: Page, options: FakeOptions = {}) {
           caps: null,
           fromLoginShell: true,
         }),
+        setupChecks: async () => ({
+          checks: harnesses.map((harness) => ({
+            id: harness.id,
+            name: harness.product,
+            binary: harness.binary,
+            agent: true,
+            path: harness.id === "codex" ? fake.codex : harness.id === "claude-code" ? fake.binary : null,
+            version: null,
+            signedIn: null,
+            install: { command: `install ${harness.binary}`, link: `https://example.com/${harness.binary}` },
+          })),
+          fromLoginShell: true,
+        }),
         pickProject: async () => fake.picked,
         projectInfo: async (path: string) => ({
           path,
