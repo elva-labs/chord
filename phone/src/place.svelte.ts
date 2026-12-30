@@ -2,6 +2,7 @@ import { untrack } from "svelte";
 import { current, push, route, type Route } from "./route.svelte";
 import type { Presentation } from "./presentations";
 import type { IntegratedImage } from "./core";
+import type { Ask } from "./commandRuns";
 import type { Spot } from "$lib/spot";
 
 export class Zoom {
@@ -21,7 +22,7 @@ type Control = typeof controls[number];
 /** What each sheet and menu is when it is closed. */
 const closed = {
   menu: false, clone: undefined, steps: false, rowMenu: undefined, machines: false, rename: undefined,
-  confirming: false, choice: null, places: false, trusting: undefined, sheet: null, run: null,
+  confirming: false, choice: null, places: false, trusting: undefined, sheet: null, run: null, command: null,
 } as const;
 export type Sheet = keyof typeof closed;
 const sheets = Object.keys(closed) as Sheet[];
@@ -47,6 +48,9 @@ export class Place {
   /** What the sheet of the team's run shows, from its first view to the
       one on top: the run, the plan, an approval or waiving one, by its id. */
   run = $state.raw<string[] | null>(null);
+  /** The offered command the user looks at before it runs. Its words are
+      kept in memory only. */
+  command = $state.raw<Ask | null>(null);
   pending = $state<string | null>(null);
   search = $state("");
   writing = $state(false);

@@ -1,7 +1,7 @@
 import type { IntegratedEventBody as Event, IntegratedImage, PermissionChoice } from "../core";
 import type { Job } from "../projects.svelte";
-import type { ConversationItem, ConversationMethod, Phone, SessionsList } from "../phone";
-import { backgrounds, end, finish, firstReply, machine, nextReply, outcome, sample, session as fresh, text, tool } from "./sample";
+import type { ConversationItem, ConversationMethod, Phone, PhoneCommandState, SessionsList } from "../phone";
+import { backgrounds, end, finish, firstReply, machine, nextReply, outcome, publish as offered, sample, session as fresh, text, tool } from "./sample";
 import { approvedReply, approves, LEAD, readAgain, REVIEWER, roundTold, sampleTeam, waivedReply, waiverTold } from "./team";
 
 const noop = () => {};
@@ -15,6 +15,7 @@ export function demoPhone(): Phone & { dispose(): void } {
   const listeners = new Set<(item: ConversationItem) => void>();
   const pending = new Map<string, { timer: ReturnType<typeof setTimeout>; deliver: () => void; land: () => void }>();
   const sent = new Set<string>();
+  const commands = new Map<string, { timer: ReturnType<typeof setTimeout>; ends: (stopped: boolean) => void } | null>();
   let followed: string | null = null;
   let items: ConversationItem[] = [];
   let closed = false;
@@ -121,7 +122,7 @@ export function demoPhone(): Phone & { dispose(): void } {
     return {
       inAccount: true, relay: { state: "connected" },
       machines: [{ phoneMakeProjects: true, phoneOpenFolders: true, projectJobs: [...jobs.values()].filter(j => j.state !== "started").map(j => ({ ...j })),
-        phonePresentations: true, phoneApprovals: true, phoneStart: true, device: machine, name: "Sample computer", platform: "macos", state: "online",
+        phonePresentations: true, phoneApprovals: true, phoneCommands: true, phoneStart: true, device: machine, name: "Sample computer", platform: "macos", state: "online",
         lastSeen: Math.floor(Date.now() / 1000), follows: "held" }],
       sessions: sessions.map(({ row }) => ({ ...row, ...team.row(row.token) })),
     };
@@ -204,14 +205,54 @@ export function demoPhone(): Phone & { dispose(): void } {
       };
       pending.set(token, { timer: setTimeout(deliver, delay), deliver, land });
     }
+    /** Runs the command the agent offered, a line at a time. The agent goes
+        on once it has ended, however it did. */
+    function command(id: string) {
+      let output = "";
+      const at = (state: "running" | "done" | "stopped"): Extract<Event, { type: "command" }> =>
+        ({ type: "command", command: id, state, text: offered.command, exitCode: state === "done" ? 0 : null, output: state === "running" ? null : output, truncated: false, error: null });
+      function ends(stopped: boolean) {
+        clearTimeout(commands.get(id)?.timer);
+        commands.set(id, null);
+        snapshot.commands = snapshot.commands?.filter(({ command }) => command !== id);
+        pending.get(token)?.deliver();
+        emit(at(stopped ? "stopped" : "done"));
+        emit({ type: "turnStarted", messages: [] });
+        reply(stopped ? offered.stopped : offered.reply, 1400);
+      }
+      const print = ([line, ...rest]: string[]) => {
+        commands.set(id, { ends, timer: setTimeout(() => {
+          if (line === undefined) return ends(false);
+          output += line;
+          emit({ type: "commandOutput", command: id, delta: line });
+          print(rest);
+        }, 900) });
+      };
+      snapshot.commands = [...snapshot.commands ?? [], at("running")];
+      emit(at("running"));
+      print(offered.output);
+    }
+    function told(id: string): PhoneCommandState {
+      return commands.has(id) ? { state: commands.get(id) ? "running" : "ended", reason: null } : { state: "notRun", reason: null };
+    }
     switch (method) {
       case "phone_command_offers":
-      case "phone_command_run":
+        return {
+          conversation: token, run: snapshot.run, folder: "~/dev/" + row.project,
+          offers: token === "links" ? [{ offer: "publish", block: offered.block, index: 0, command: offered.command }] : [],
+        };
+      case "phone_command_run": {
+        const id = String(params.id);
+        if (!commands.has(id)) command(id);
+        return told(id);
+      }
       case "phone_command_state":
+        return told(String(params.id));
       case "integrated_stop_command":
-        throw new Error("The demo has no computer to run commands on.");
+        commands.get(String(params.command))?.ends(true);
+        return null;
       case "integrated_snapshot":
-        return structuredClone({ ...snapshot, phoneComposer: true, phoneHarness: { modes: [], compact: false } });
+        return structuredClone({ ...snapshot, phoneCommands: true, phoneComposer: true, phoneHarness: { modes: [], compact: false } });
       case "integrated_history":
         return { ...history, presentations, items: history.items.slice() };
       case "phone_approvals":
@@ -322,6 +363,7 @@ export function demoPhone(): Phone & { dispose(): void } {
       closed = true;
       timers.forEach(timer => clearInterval(timer));
       pending.forEach(({ timer }) => clearTimeout(timer));
+      commands.forEach(run => clearTimeout(run?.timer));
       pending.clear();
       listeners.clear();
       lists.clear();
