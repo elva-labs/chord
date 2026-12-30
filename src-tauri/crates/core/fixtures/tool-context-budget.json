@@ -20,19 +20,19 @@
     "tools": 43566
   },
   "terminal": {
-    "instructions": 2745,
-    "tools": 37467
+    "instructions": 2871,
+    "tools": 37470
   },
   "terminal, orchestrator": {
-    "instructions": 3550,
-    "tools": 37467
+    "instructions": 3676,
+    "tools": 37470
   },
   "terminal, woken": {
-    "instructions": 3007,
-    "tools": 37902
+    "instructions": 2984,
+    "tools": 37515
   },
   "terminal, woken, orchestrator": {
-    "instructions": 3812,
-    "tools": 37902
+    "instructions": 3789,
+    "tools": 37515
   }
 }
