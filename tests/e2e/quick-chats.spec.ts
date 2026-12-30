@@ -355,5 +355,8 @@ test("a quick chat opens a finished child from its own Done line", async ({ page
   await expect(page.getByTestId("quick-chat-child")).toHaveText(/Check labels/);
   await page.getByTestId("quick-chat-child").click();
   await expect(page.getByTestId("quick-chats-window")).toBeHidden();
+  // It stands behind Earlier, so its project carries the mark.
+  await expect(page.locator(`[data-row="project:${PROJECT}"]`)).toHaveClass(/\bmarked\b/);
+  await page.getByTestId("earlier-fold").click();
   await expect(page.getByTestId("chat-tag")).toBeVisible();
 });
