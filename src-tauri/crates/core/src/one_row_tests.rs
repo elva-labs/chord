@@ -1080,3 +1080,38 @@ fn a_live_terminal_releases_the_native_mode_and_leaves_a_selected_policy() {
         );
     }
 }
+
+#[test]
+fn choosing_plan_again_before_confirmation_limits_the_next_phone_start() {
+    for field in ["mode", "most"] {
+        let (core, home, project) = core_with("choose-again", &["a"], json!({}));
+        fs::write(home.join(".one/a"), "1").unwrap();
+        let save = |limits| {
+            core.session_store_update(
+                &Change::Desktop {
+                    snapshot: json!({"limits": {"a": limits}}),
+                },
+                None,
+            )
+            .unwrap();
+        };
+        save(json!({field: "plan"}));
+        core.session_store_update(
+            &Change::RunMode {
+                id: "a".into(),
+                harness: "one".into(),
+                mode: Some("free".into()),
+            },
+            None,
+        )
+        .unwrap();
+        save(json!({"mode": "free"}));
+        save(json!({field: "plan"}));
+        resumed(&core).unwrap();
+        assert_eq!(
+            fs::read_to_string(project.join("mode")).unwrap(),
+            "plan",
+            "{field}"
+        );
+    }
+}

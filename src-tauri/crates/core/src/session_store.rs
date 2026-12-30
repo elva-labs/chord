@@ -727,6 +727,17 @@ impl SessionData {
                 if self.extra.get("desktop") == Some(&next) {
                     return false;
                 }
+                // A record the window has changed since is no longer the one
+                // the run replaced, though it may come to say the same again.
+                for (id, run) in &mut self.run_modes {
+                    let limits = &next["limits"][id];
+                    if run.window.is_some() && limits["mode"].as_str() != run.window.as_deref() {
+                        run.window = None;
+                    }
+                    if run.most.is_some() && limits["most"].as_str() != run.most.as_deref() {
+                        run.most = None;
+                    }
+                }
                 self.extra.insert("desktop".into(), next);
                 true
             }
