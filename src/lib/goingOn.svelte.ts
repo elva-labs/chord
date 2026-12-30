@@ -498,15 +498,15 @@ export interface Lost {
   notes: boolean;
 }
 
-/** The conversation each row's latest run began, was not signed in to and
-    answered nothing in, by row key. It holds for that row alone: the same
+/** The conversations each row's runs began, were not signed in to and
+    answered nothing in, by row key. They hold for that row alone: the same
     conversation opened from the past sessions is asked after as any is. */
-const unanswered = new Map<string, string>();
+const unanswered = new Map<string, Set<string>>();
 
 /** The row's run gave the conversation it began this id, and ended at the
     sign-in with nothing answered in it. */
 export function neverAnswered(key: string, id: string) {
-  unanswered.set(key, id);
+  unanswered.set(key, (unanswered.get(key) ?? new Set()).add(id));
 }
 
 /** What each row's latest start found missing, by row key, until read. */
@@ -550,7 +550,8 @@ export interface TakingUp {
  * The id of a conversation whose only run was never answered, as
  * `neverAnswered` told, is taken as missing though the core cannot tell or
  * could not be asked, as an older one on another machine. It lost nothing,
- * and nothing is said of it.
+ * and nothing is said of it. The same goes for each such one before it, as
+ * every run of a session that failed to sign in leaves one under its token.
  */
 export async function takeUp(session: Session, how: TakingUp = {}): Promise<string | null> {
   const from = session.resumedFrom;
@@ -563,7 +564,7 @@ export async function takeUp(session: Session, how: TakingUp = {}): Promise<stri
     if (earlier !== undefined) goOnFromElsewhere(session, earlier.from, earlier.briefing);
     return null;
   }
-  const never = unanswered.get(session.key) === from && how.running !== true;
+  const never = unanswered.get(session.key)?.has(from) === true && how.running !== true;
   if (!always && whole.delete(session.key) && !never) {
     logUsage(session, "resume", { from, whole: true, asked: true });
     return from;
@@ -689,8 +690,9 @@ export function wentOnAtFigure(session: Session, from: string, judged: GoingOn) 
 /** Takes up the newest stored conversation of the chain `missing` ends,
     or goes on fresh, from the notes `judged` holds, where none is. With
     `never` the conversation was never answered, and is passed over without
-    a word. Under an account the window does not know, the core cannot say
-    an earlier one is missing, and it is resumed whole. */
+    a word, as is each earlier one the row's runs left so. Under an account
+    the window does not know, the core cannot say an earlier one is missing,
+    and it is resumed whole. */
 async function takeUpStored(
   session: Session,
   missing: string,
@@ -699,8 +701,15 @@ async function takeUpStored(
   never = false,
 ) {
   const chain = lineageOf(missing, session.project);
+  const before = chain.slice(0, -1).reverse();
+  const empty = unanswered.get(session.key);
   const dead = [missing];
-  for (const id of chain.slice(0, -1).reverse()) {
+  let tell = !never;
+  for (const id of before) {
+    if (empty?.has(id)) {
+      dead.push(id);
+      continue;
+    }
     let earlier: GoingOn | null;
     try {
       earlier = await judge(session, id, always);
@@ -710,6 +719,7 @@ async function takeUpStored(
     if (earlier !== null && earlier.missing === true) {
       if (known(session.account)) {
         dead.push(id);
+        tell = true;
         continue;
       }
       earlier = null;
@@ -717,7 +727,7 @@ async function takeUpStored(
     for (const gone of dead) skipped.add(gone);
     saveSkipped();
     movedOn(missing, id, session.key);
-    if (!never || dead.length > 1) lost[session.key] = { id: missing, to: id, earlier: true, notes: false };
+    if (tell) lost[session.key] = { id: missing, to: id, earlier: true, notes: false };
     // One that could not be judged is resumed whole.
     if (earlier === null) {
       logUsage(session, "resume", { from: id, whole: true, lost: missing, ...(always ? { afterLimit: true } : {}) });
@@ -726,7 +736,7 @@ async function takeUpStored(
     return took(session, id, earlier, always, { lost: missing });
   }
   const notes = judged.briefing !== null;
-  const earlier = chain.length > 1;
+  const earlier = before.some((id) => !empty?.has(id));
   logUsage(session, "resume", { from: missing, whole: false, lost: missing, ...(always ? { afterLimit: true } : {}) });
   if (!notes && !earlier) return null;
   if (!never || earlier) lost[session.key] = { id: missing, to: null, earlier, notes };
