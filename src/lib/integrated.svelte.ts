@@ -2506,13 +2506,14 @@ export async function readAgain(key: string, handle: string, line: string | null
 
 /**
  * Has a row follow the run another client started its session again on,
- * laid anew from it. The run the row leaves is stopped once the new one
+ * laid anew from it. `conversation` is the one that run has where the row
+ * is on another. The run the row leaves is stopped once the new one
  * is taken up, so the session never runs twice; where the new run was
  * gone, the row keeps the run and the thread it had.
  */
-export async function followElsewhere(key: string, handle: string): Promise<Reattached> {
+export async function followElsewhere(key: string, handle: string, conversation?: string): Promise<Reattached> {
   const had = linkFor(key).handle;
-  const how = await layAgain(key, handle, null, true, { following: true });
+  const how = await layAgain(key, handle, null, true, { following: true, ...(conversation === undefined ? {} : { conversation }) });
   if (how === "up" && had !== null && had !== handle) letGo(had);
   return how;
 }

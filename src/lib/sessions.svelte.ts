@@ -102,6 +102,8 @@ import {
   spoke,
   broughtForward,
   hiddenConversations,
+  asksWhole,
+  orderOf,
   settleOrder,
   standingApart,
   unsettled,
@@ -1597,16 +1599,28 @@ export function conversationOfToken(token: string): string | null {
 }
 
 /** The row whose tools name it by this token: the live one, where a row
-    that has stopped holds it as well. Null for a token no row has. */
+    that has stopped holds it as well, else the session's own before one
+    opened by hand. Null for a token no row has. */
 export function byToken(token: string | null): Session | null {
   if (token === null) return null;
   let found: Session | null = null;
   for (const session of sessions.all) {
     if (session.token !== token) continue;
     if (isLive(session)) return session;
-    found ??= session;
+    if (found === null || (isDetached(found) && !isDetached(session))) found = session;
   }
   return found;
+}
+
+/** The row word of a session is for where only its token is said. Other
+    devices are told one row of each session, and this is the same one: the
+    one that runs, else the session's own, else the latest. */
+export function rowOfToken(token: string, fits: (row: Session) => boolean): Session | undefined {
+  const rows = sessions.all.filter((row) => row.token === token && fits(row));
+  if (rows.length < 2) return rows[0];
+  const rank = (row: Session) => (isLive(row) ? 2 : 0) + (isDetached(row) ? 0 : 1);
+  return rows.reduce((best, row) =>
+    rank(row) - rank(best) > 0 || (rank(row) === rank(best) && (lastActive(row) ?? 0) > (lastActive(best) ?? 0)) ? row : best);
 }
 
 /** The running row whose tools name it by this token. Null for a token no
@@ -3450,16 +3464,33 @@ export function wake(key: string) {
 
 /** Why each row is left at rest until it is woken again: nothing said which
     conversation its session has now, or another row has that one. */
-const undecided = new SvelteMap<string, string>();
+const undecided = new SvelteMap<string, "unknown" | "another row">();
+
+const UNDECIDED = {
+  unknown: "Chord could not tell which conversation this session was last in, so it was not started.",
+  "another row": "This session went on in another row, so this one was not started.",
+};
 
 /** Whether a row stays at rest until the user starts it. */
 export function restsUndecided(key: string): boolean {
   return undecided.has(key) && byKey(key)?.status === "dormant";
 }
 
-/** Whether a start has to wait for `onCurrent`. */
+/** The rows left at rest as nothing said which conversation their session
+    has now, where that is known by now: they are to start. */
+export function decidedSince(): string[] {
+  return [...undecided].flatMap(([key, why]) => {
+    const row = byKey(key);
+    if (why !== "unknown" || row?.status !== "dormant" || row.id === null) return [];
+    return orderOf(row.project, row.id, isDetached(row)) === null ? [] : [key];
+  });
+}
+
+/** Whether a start has to wait for `onCurrent`. One the user asked to resume
+    whole starts on the conversation they named. */
 export function startUnsettled(session: Session): boolean {
-  return session.resumedFrom !== null && session.resumedFrom === session.id && unsettled(session.project, session.id, isDetached(session));
+  return session.resumedFrom !== null && session.resumedFrom === session.id && !asksWhole(session.key) &&
+    unsettled(session.project, session.id, isDetached(session));
 }
 
 /** Puts a row about to start on the conversation its session has now, so
@@ -3476,15 +3507,16 @@ export async function onCurrent(key: string): Promise<boolean> {
   if (settled?.current === id) return true;
   const to = settled?.current ?? null;
   if (to === null || sessions.all.some((row) => row.id === to)) {
-    undecided.set(key, to === null
-      ? "Chord could not tell which conversation this session was last in, so it was not started."
-      : "This session went on in another row, so this one was not started.");
+    undecided.set(key, to === null ? "unknown" : "another row");
+    // It was given a token of its own for the start where a live row has
+    // the session's.
+    if (!sessions.quarantined.includes(id)) session.token = keptToken(id) ?? session.token;
     session.status = "dormant";
     changed(session);
     return false;
   }
   const known = settled!.conversations[to] ?? sessions.history[project]?.find((entry) => entry.id === to);
-  movedForward(session, { id: to, agent: known?.agent ?? session.agent, account: known === undefined ? session.account : known.account });
+  movedForward(session, { id: to, agent: known?.agent ?? recordedHarness(to, project) ?? session.agent, account: known === undefined ? session.account : known.account });
   broughtForward(key, id, to);
   return true;
 }
@@ -4718,7 +4750,7 @@ export function statusMessage(session: Session): string {
     return `Stopped from ${session.stoppedFrom}.`;
   switch (session.status) {
     case "dormant":
-      return undecided.get(session.key) ?? (unprompted(session)
+      return undecided.has(session.key) ? UNDECIDED[undecided.get(session.key)!] : (unprompted(session)
         ? "It was never prompted, so it has no conversation to resume: a new one starts when selected."
         : "Starts when selected.");
     case "starting":

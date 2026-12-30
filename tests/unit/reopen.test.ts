@@ -1496,7 +1496,9 @@ describe("a record from before the app ended without warning", () => {
         expect(row).toMatchObject({ status: "dormant", id: "a" });
         expect(statusMessage(row)).toContain("could not tell which conversation");
         settling.answer = () => Promise.reject(new Error("the conversation b could not be read"));
-        expect(await start(wokenRow().key)).toBe(false);
+        const again = start(wokenRow().key);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await again).toBe(false);
         expect(row.status).toBe("dormant");
         expect(spawned).toEqual([]);
         settling.answer = async () => ({ current: "a", conversations: { a: stored(2), b: stored(1) } });
@@ -1505,6 +1507,91 @@ describe("a record from before the app ended without warning", () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it("starts by itself once the history says which conversation it has", async () => {
+      vi.useFakeTimers();
+      try {
+        await store(["a", "b"], {});
+        onRecord([entry("a", { ran: true, active: 5000 })], null);
+        stop = reopen();
+        const row = wokenRow();
+        const starting = start(row.key);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await starting).toBe(false);
+        expect(statusMessage(row)).toContain("could not tell which conversation");
+        history({ a: 5, b: 6 });
+        flushSync();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(row.status).toBe("starting");
+        expect(statusMessage(row)).not.toContain("could not tell");
+        expect(await start(row.key)).toBe(true);
+        expect(spawned.map((one) => one.session)).toEqual(["b"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("waits for the history where the core refuses the question at once", async () => {
+      await store(["a", "b"], {});
+      onRecord([entry("a", { ran: true, active: 5000 })], null);
+      stop = reopen();
+      const row = wokenRow();
+      const starting = start(row.key);
+      await vi.waitFor(() => expect(settling.asked).toHaveLength(1));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(row.status).toBe("starting");
+      history({ a: 5, b: 6 });
+      flushSync();
+      expect(await starting).toBe(true);
+      expect(spawned.map((one) => one.session)).toEqual(["b"]);
+    });
+
+    it("starts the later one the history lists where the core did not read it", async () => {
+      await store(["a", "b"], {});
+      onRecord([entry("a", { ran: true })], null);
+      settling.answer = async () => {
+        history({ a: 1, b: 2 });
+        return { current: "a", conversations: { a: stored(1) } };
+      };
+      stop = reopen();
+      expect(await start(wokenRow().key)).toBe(true);
+      expect(spawned.map((one) => one.session)).toEqual(["b"]);
+    });
+
+    it("starts at once where the later conversation was archived", async () => {
+      await store(["a", "b"], {});
+      sessions.mine[A] = ["a"];
+      takeStoredContinuations(null, {
+        ...(await import("$lib/sessionStore")).emptySessionStore(),
+        mine: { [A]: ["a"] },
+        tokens: { a: { token: "one", project: A }, b: { token: "one", project: A } },
+        continuations: {},
+      });
+      onRecord([entry("a", { ran: true })], null);
+      stop = reopen();
+      expect(await start(wokenRow().key)).toBe(true);
+      expect(settling.asked).toEqual([]);
+      expect(spawned.map((one) => one.session)).toEqual(["a"]);
+    });
+
+    it("starts one of two rows whose links are whole, and leaves the other its token", async () => {
+      await store(["a", "b"], { b: after("a") });
+      onRecord([entry("a", { ran: true }), entry("b", { ran: true })], null);
+      settling.answer = async () => ({ current: "b", conversations: { a: stored(1), b: stored(2) } });
+      stop = reopen();
+      const [older, newer] = forProject(A);
+      expect([older.id, newer.id]).toEqual(["a", "b"]);
+      wake(newer.key);
+      expect(await start(newer.key)).toBe(true);
+      wake(older.key);
+      expect(await start(older.key)).toBe(false);
+      expect(spawned.map((one) => one.session)).toEqual(["b"]);
+      expect(statusMessage(older)).toContain("went on in another row");
+      expect(older.token).toBe("one");
+      flushSync();
+      await Promise.resolve();
+      expect(older.status).toBe("dormant");
     });
 
     it("stays at rest where another row has the conversation the session is on", async () => {

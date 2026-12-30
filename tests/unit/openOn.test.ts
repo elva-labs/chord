@@ -13,6 +13,7 @@ import { followReadMarks } from "$lib/sessionsHeld.svelte";
 import type { SessionsHeldChanges } from "$lib/core";
 
 let heldChanged: (changes: SessionsHeldChanges) => void;
+let heardRead: (event: { token: string; turn?: number | null; host?: string }) => void;
 
 const fake = {
   calls: [] as string[],
@@ -35,7 +36,10 @@ vi.mock("$lib/core", async (actual) => ({
     },
     relayMachines: async () => ({ relay: { state: "connected" }, machines: [machine()] }),
     setWindowTitle: async () => {},
-    onSessionsHeldRead: async () => () => {},
+    onSessionsHeldRead: async (listener: typeof heardRead) => {
+      heardRead = listener;
+      return () => {};
+    },
     onSessionsHeldUnread: async () => () => {},
     onSessionsHeld: async (listener: typeof heldChanged) => {
       heldChanged = listener;
@@ -536,6 +540,58 @@ describe("opening a session on its machine", () => {
     expect(row?.id).toBe("conv-relay");
     expect(handleOf(before.key)).toBe(run);
     expect(sessions.all).toHaveLength(1);
+  });
+
+  describe("with a row opened by hand before the session's own", () => {
+    const two = () => {
+      const row = (id: string, byHand: boolean) => {
+        const made = reopened(THERE, id, "claude-code", null, null, null, "integrated", null, true, "t-relay");
+        made.status = "exited";
+        made.detached = byHand;
+        return made;
+      };
+      return { hand: row("conv-hand", true), own: row("conv-own", false) };
+    };
+
+    it("opens the session's own row, brought on to the conversation it has", async () => {
+      const { hand, own } = two();
+      const run = running();
+      expect((await openOnMachine(one()))?.key).toBe(own.key);
+      expect(handleOf(own.key)).toBe(run);
+      expect(own.id).toBe("conv-relay");
+      expect(hand).toMatchObject({ id: "conv-hand", status: "exited" });
+      expect(sessions.all).toHaveLength(2);
+    });
+
+    it("has the row a run was started from follow it, and leaves the other", async () => {
+      const stop = await followReadMarks();
+      const { hand, own } = two();
+      const run = running();
+      heldChanged({ host: STUDIO, rows: [held({ run, briefingFrom: "conv-hand", detached: true })], gone: [] });
+      await vi.waitFor(() => expect(handleOf(hand.key)).toBe(run));
+      expect(hand.id).toBe("conv-relay");
+      expect(own).toMatchObject({ id: "conv-own", status: "exited" });
+      stop();
+    });
+
+    it("has the session's own row follow a run that went on from it", async () => {
+      const stop = await followReadMarks();
+      const { hand, own } = two();
+      const run = running();
+      heldChanged({ host: STUDIO, rows: [held({ run, briefingFrom: "conv-own" })], gone: [] });
+      await vi.waitFor(() => expect(handleOf(own.key)).toBe(run));
+      expect(hand).toMatchObject({ id: "conv-hand", status: "exited" });
+      stop();
+    });
+
+    it("marks read the session's own where only its token is said", async () => {
+      const stop = await followReadMarks();
+      const { hand, own } = two();
+      hand.unread = own.unread = true;
+      heardRead({ token: "t-relay", host: STUDIO });
+      expect([hand.unread, own.unread]).toEqual([true, false]);
+      stop();
+    });
   });
 
   it.each(["dormant", "exited", "failed"] as const)("takes up a held terminal on its %s row by project and token", async (status) => {

@@ -113,6 +113,26 @@ for (const link of ["wrong", "missing"] as const)
       await expect(rows).toContainText("Checkout third");
     });
 
+test("of two saved rows of one session, only the one on its latest conversation starts", async ({ page }) => {
+  const now = Math.floor(Date.now() / 1000);
+  await installFakeCore(page, { open: [PROJECT], settings: { integrated: [] }, transcripts: ["first", "second"].map((id, at) =>
+    ({ id, title: `Checkout ${id}`, modified: now - 100 + at, size: 100 })) });
+  await page.addInitScript(({ project, file, now }) => {
+    const ids = ["first", "second"];
+    localStorage.setItem(file, JSON.stringify({ version: 1, revision: 1, mine: { [project]: ids },
+      names: Object.fromEntries(ids.map((id) => [id, `Checkout ${id}`])), ownNames: [], placeholderNames: [],
+      tokens: Object.fromEntries(ids.map((id) => [id, { token: "checkout", project }])),
+      continuations: { second: { from: "first", back: null, took: "first" } } }));
+    localStorage.setItem("chord.open", JSON.stringify({ version: "1.0.0-test", run: "run-before", waiting: true, active: "first",
+      open: ids.map((id, at) => ({ project, id, token: "checkout", agent: "claude-code", startIn: null, model: null, account: null, kind: "terminal", ran: true, active: (now - 100 + at) * 1000 })) }));
+  }, { project: PROJECT, file: SESSION_STORE_FILE, now });
+  await page.goto("/");
+  await expect(page.getByTestId("agent-status")).toContainText("went on in another row");
+  const spawned = () => page.evaluate(() => ((window as unknown as { __spawns?: { session?: string }[] }).__spawns ?? []).map(({ session }) => session));
+  await expect.poll(spawned).toEqual(["second"]);
+  await expect(page.getByTestId("agent-status")).toContainText("went on in another row");
+});
+
 test("a session whose latest conversation cannot be told is not started until it can", async ({ page }) => {
   await installFakeCore(page, { open: [PROJECT], transcripts: [] });
   await page.clock.install();

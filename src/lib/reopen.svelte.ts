@@ -28,6 +28,7 @@ import {
   checkWaitingStore,
   activeSession,
   byKey,
+  decidedSince,
   forProject,
   isDetached,
   keptGoesOn,
@@ -1041,6 +1042,12 @@ export function reopen(
         return entry === undefined ? [] : [{ key, from: row.id, entry }];
       });
       if (stale.length > 0) queueMicrotask(() => stale.forEach(moveOn));
+    });
+    // One left at rest as nothing said which conversation its session has
+    // now starts once that is known.
+    $effect(() => {
+      const decided = decidedSince();
+      if (decided.length > 0) queueMicrotask(() => { if (!stopped) decided.forEach(wake); });
     });
     $effect(() => {
       const woken = [...queued].filter((key) => byKey(key)?.status !== "dormant");

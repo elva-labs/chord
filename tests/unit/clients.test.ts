@@ -33,13 +33,13 @@ vi.mock("$lib/core", () => ({
 
 vi.mock("$lib/integrated.svelte", () => ({
   handleOf: (key: string) => handles[key] ?? null,
-  reattach: async (key: string, handle: string) => {
-    calls.push(`reattach ${key} ${handle}`);
+  reattach: async (key: string, handle: string, _spoken: boolean, attachment: { conversation?: string }) => {
+    calls.push(`reattach ${key} ${handle}${attachment.conversation === undefined ? "" : ` on ${attachment.conversation}`}`);
     handles[key] = handle;
     return "up";
   },
-  followElsewhere: async (key: string, handle: string) => {
-    calls.push(`follow ${key} ${handle}`);
+  followElsewhere: async (key: string, handle: string, conversation?: string) => {
+    calls.push(`follow ${key} ${handle}${conversation === undefined ? "" : ` on ${conversation}`}`);
     handles[key] = handle;
     return "up";
   },
@@ -213,7 +213,28 @@ describe("another computer's starts", () => {
       adopt(started({ sessionId: null }));
       expect(calls).toEqual(["reattach own chord://box#int-4"]);
       adopt(started({ id: "chord://box#int-6", sessionId: "conv-9" }));
-      expect(calls.at(-1)).toBe("follow own chord://box#int-6");
+      expect(calls.at(-1)).toBe("follow own chord://box#int-6 on conv-9");
+    });
+
+    it("that went on afresh go to the row they were started from, and bring it on", () => {
+      two();
+      expect(adopt(started({ sessionId: "conv-9" }, { id: "conv-0" }))).toBe("adopted");
+      expect(calls).toEqual(["reattach hand chord://box#int-4 on conv-9"]);
+    });
+
+    it("that went on afresh make no second row where only the one opened by hand is open", () => {
+      two();
+      rows.splice(1, 1);
+      expect(adopt(started({ sessionId: "conv-9" }, { id: "conv-0" }))).toBe("adopted");
+      expect(calls).toEqual(["reattach hand chord://box#int-4 on conv-9"]);
+      expect(rows).toHaveLength(1);
+    });
+
+    it("in a terminal make no second row", () => {
+      two();
+      const run = { id: "chord://box#pty-3", kind: "pty" as const, sessionId: "conv-9" };
+      expect(adopt({ ...started({}, { kind: "terminal", id: "conv-0" }), ...run } as never)).toBeNull();
+      expect(rows).toHaveLength(2);
     });
 
     it("stay with the row that has the run", () => {

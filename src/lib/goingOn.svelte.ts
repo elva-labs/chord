@@ -227,14 +227,16 @@ function linkOn(host: string | null, id: string): SessionContinuation | undefine
     session's own row. */
 export type Marks = ReadonlyMap<string, "open" | "closed" | null>;
 
-/** The conversations of the token `id` has, joined as `oneRow` says. */
-function joinedFor(host: string | null, id: string, marks?: Marks): Joined | undefined {
+/** The conversations of the token `id` has, joined as `oneRow` says, or
+    only those of them `only` takes. */
+function joinedFor(host: string | null, id: string, marks?: Marks, only?: (id: string) => boolean): Joined | undefined {
   const rows = rowsByHost.get(host);
   const key = rows?.groupOf.get(id);
   if (rows === undefined || key === undefined) return undefined;
-  const ids = rows.groups.get(key)!;
+  const all = rows.groups.get(key)!;
+  const ids = only === undefined ? all : all.filter(only);
   const stored = (one: string) => rows.detached[one] !== undefined && rows.detached[one] === rows.tokens[one]?.token ? "closed" : null;
-  const differs = marks !== undefined && ids.some((one) => marks.has(one) && marks.get(one) !== stored(one));
+  const differs = ids.length !== all.length || marks !== undefined && ids.some((one) => marks.has(one) && marks.get(one) !== stored(one));
   const cached = joinedByHost.get(host);
   const kept = !differs && cached?.epoch === graphEpoch.value ? cached.rows.get(key) : undefined;
   if (kept !== undefined) return kept;
@@ -1035,7 +1037,8 @@ export function wentOnFromConversation(project: string, id: string): boolean {
 
 /** Which conversation the row at `id` has now, `to` where that is another.
     Null where the links leave several with nothing after them and when each
-    last had a turn is not known: nothing then says which it is. `byHand` is
+    last had a turn is not known: nothing then says which it is. One the
+    project no longer holds, as an archived one, is left out. `byHand` is
     whether the row was opened by hand as a session of its own. */
 export function orderOf(project: string, id: string, byHand: boolean): { to: string | null } | null {
   load();
@@ -1043,7 +1046,7 @@ export function orderOf(project: string, id: string, byHand: boolean): { to: str
   const host = hostOf(project);
   const rows = rowsByHost.get(host);
   if (rows?.groupOf.get(id)?.startsWith(`${project}\n`) !== true) return { to: null };
-  const { from, own, byHand: apart } = joinedFor(host, id, new Map([[id, byHand ? "open" : null]]))!;
+  const { from, own, byHand: apart } = joinedFor(host, id, new Map([[id, byHand ? "open" : null]]), (one) => one === id || rows.place.has(one))!;
   const { heads, timed } = byHand ? apart : own;
   const end = heads.at(-1);
   // Alone in its line, or one that stands apart from it.
@@ -1082,42 +1085,66 @@ export function currentOf(project: string, id: string, active: number | null, by
   return turn !== undefined && active !== null && turn * 1000 >= active ? to : null;
 }
 
-/** Whether nothing says yet which conversation the row at `id` has now, or
-    it is another, where its session's links do not say it whole. */
+/** Whether a row at `id` is not to start as it is: nothing says yet which
+    conversation it has now, or it is another. */
 export function unsettled(project: string, id: string, byHand: boolean): boolean {
   const order = orderOf(project, id, byHand);
-  if (order === null) return true;
-  if (order.to === null) return false;
-  const joined = joinedFor(hostOf(project), id, new Map([[id, byHand ? "open" : null]]))!;
-  return (byHand ? joined.byHand : joined.own).heads.length > 1;
+  return order === null || order.to !== null;
 }
 
-/** How long a start waits for the core to say which conversation its
-    session has now. */
+/** How long a start waits to be told which conversation its session has
+    now. */
 const SETTLE_MS = 5_000;
 
+/** `orderOf` once it is known, or null where it is not within `ms`. */
+function orderWithin(project: string, id: string, byHand: boolean, ms: number): Promise<{ to: string | null } | null> {
+  const known = orderOf(project, id, byHand);
+  if (known !== null || ms <= 0) return Promise.resolve(known);
+  return new Promise((resolve) => {
+    const finish = (order: { to: string | null } | null) => {
+      clearTimeout(timer);
+      queueMicrotask(stop);
+      resolve(order);
+    };
+    const timer = setTimeout(() => finish(null), ms);
+    const stop = $effect.root(() => {
+      $effect(() => {
+        const order = orderOf(project, id, byHand);
+        if (order !== null) finish(order);
+      });
+    });
+  });
+}
+
 /** Asks the core which conversation the row at `id` has now. It reads only
-    that session's conversations. Null where it cannot say in time. */
+    that session's conversations. Where it cannot say, as on a machine with
+    an older core, the project's history may, also when that is read
+    meanwhile. Null where neither does in time. */
 export async function settleOrder(agent: HarnessId, project: string, id: string, byHand: boolean): Promise<SettledRow | null> {
+  const until = Date.now() + SETTLE_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const settled = await Promise.race([
-      core().settleRow(agent, project, id, byHand),
-      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), SETTLE_MS); }),
-    ]);
-    if (settled === null) return null;
-    const known = Object.entries(settled.conversations);
-    takeTimes(project,
-      Object.fromEntries(known.map(([one, { last }]) => [one, last])),
-      Object.fromEntries(known.flatMap(([one, { began }]) => (began === null ? [] : [[one, began]]))));
-    return settled;
-  } catch {
-    // A machine with an older core cannot say: its project's history may.
-    const order = orderOf(project, id, byHand);
+  const asking = async () => core().settleRow(agent, project, id, byHand);
+  const settled = await Promise.race([
+    asking().catch(() => null),
+    new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), SETTLE_MS); }),
+  ]);
+  clearTimeout(timer);
+  if (settled === null) {
+    const order = await orderWithin(project, id, byHand, until - Date.now());
     return order === null ? null : { current: order.to ?? id, conversations: {} };
-  } finally {
-    clearTimeout(timer);
   }
+  const { current, conversations } = settled;
+  const known = Object.entries(conversations);
+  takeTimes(project,
+    Object.fromEntries(known.map(([one, { last }]) => [one, last])),
+    Object.fromEntries(known.flatMap(([one, { began }]) => (began === null ? [] : [[one, began]]))));
+  // One the core did not read, and the history lists with a later turn, is
+  // the one the session is on.
+  const order = orderOf(project, id, byHand);
+  const listed = order === null ? current : order.to ?? id;
+  if (conversations[listed] === undefined && (modified.get(listed) ?? 0) > (conversations[current]?.last ?? Infinity))
+    return { current: listed, conversations };
+  return settled;
 }
 
 /** A row left on `from` as the window went comes back on `to`, which its
@@ -1215,6 +1242,12 @@ export function wholeLineageOf(id: string, project?: string): string[] {
     if(earlier!==undefined)stack.push({id:earlier,after:false});
   }
   return chain;
+}
+
+/** Whether the user asked for the row's next start to resume the
+    conversation it names whole. */
+export function asksWhole(key: string): boolean {
+  return whole.has(key);
 }
 
 /** The row's run no longer counts as one that went on. */

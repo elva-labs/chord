@@ -19,9 +19,10 @@ import { onScreen } from "$lib/workspace.svelte";
 import { changedWait } from "$lib/presence.svelte";
 import { sharedStarter } from "$lib/senders.svelte";
 import { hostOf } from "$lib/remotePath";
+import { holderOf } from "$lib/rowHolding";
 import { elsewhere, rowOf } from "$lib/elsewhere.svelte";
 import { effortNow, followHeldRun, linkOf, modeNow, readsOnlyNext, runIdOf, waitsFor, waitsOn } from "$lib/integrated.svelte";
-import { byKey, byToken, closeHere, checkRestoredWaiting, knownActive, lastActive, markRead, markUnread, rowStarter, sessions, type Session } from "$lib/sessions.svelte";
+import { byKey, byToken, closeHere, checkRestoredWaiting, knownActive, lastActive, markRead, markUnread, rowOfToken, rowStarter, sessions, type Session } from "$lib/sessions.svelte";
 
 /** The tokens of sessions of projects on other machines marked read here
     because their machine said so, which are not sent back to it. */
@@ -103,16 +104,14 @@ export async function followReadMarks(): Promise<() => void> {
   try {
     stops.push(
       await core().onSessionsHeldRead(({ token, turn, host }) => {
-        const session = sessions.all.find(
-          (candidate) => candidate.token === token && hostOf(candidate.project) === (host ?? null),
-        );
+        const session = rowOfToken(token, (row) => hostOf(row.project) === (host ?? null));
         if (session === undefined) return;
         if (turn !== null && turn !== undefined && (lastTurnOf(session, host) ?? turn) > turn) return;
         readHere(session);
       }),
     );
     stops.push(await core().onSessionsHeldUnread(({ token, host }) => {
-      const session = sessions.all.find((candidate) => candidate.token === token && hostOf(candidate.project) === (host ?? null));
+      const session = rowOfToken(token, (row) => hostOf(row.project) === (host ?? null));
       if (session) markUnread(session.key);
     }));
     stops.push(await core().onSessionsHeld(heardFrom));
@@ -183,9 +182,7 @@ function heardFrom({ rows, gone, host }: SessionsHeldChanges) {
     const key = host === undefined ? null : theirKey(host, row.token);
     const was = key === null ? undefined : theirs.get(key);
     if (key !== null) theirs.set(key, { lastTurn: row.lastTurn, unread: row.unread });
-    const session = sessions.all.find(
-      (candidate) => candidate.token === row.token && hostOf(candidate.project) === (host ?? null),
-    );
+    const session = holderOf({ ...row, from: row.briefingFrom, byHand: row.detached });
     if (host && !row.terminal && row.run && hostOf(row.run) === host &&
         session?.kind === "integrated" && session.project === row.project && !linkOf(session.key)?.busy) {
       void followHeldRun(session, row.run, row.conversation);

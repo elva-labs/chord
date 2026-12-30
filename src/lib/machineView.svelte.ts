@@ -10,6 +10,7 @@ import { openingListed } from "$lib/putAway.svelte";
 import { isLive, sessions } from "$lib/sessions.svelte";
 import { elsewhere, showElsewhere } from "$lib/elsewhere.svelte";
 import { CHORD, hostOf, pathOn } from "$lib/remotePath";
+import { holderOf } from "$lib/rowHolding";
 import { movedAwayOf, movedMachineId } from "$lib/movedAway.svelte";
 import { apart, relay } from "$lib/relay.svelte";
 
@@ -132,7 +133,7 @@ export function openListed(item: Listed, move = false) {
   const { machine, row, path } = item;
   cancelOpening();
   if (!move) openingListed(item);
-  const live = sessions.all.find(session => session.project === path && session.token === row.token && isLive(session));
+  const live = holderOf({ ...row, project: path, from: row.briefingFrom, byHand: row.detached }, isLive);
   if (live && !move) {
     goTo(live.key);
     if (row.unread && machine.state === "online") void setRead(item, true);
