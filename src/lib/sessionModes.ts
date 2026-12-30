@@ -34,7 +34,9 @@
  */
 
 import type { SessionStoreData } from "$lib/coreTypes";
-import { modeGoesOn } from "$lib/modeFit";
+import { describedHere } from "$lib/harness.svelte";
+import { knownWithin, modeGoesOn } from "$lib/modeFit";
+import { harnessSeen } from "$lib/sessionModels";
 import { limitsChanged } from "$lib/limitsChange";
 import { windowStorage } from "$lib/windowStorage";
 
@@ -95,11 +97,12 @@ function store(modes: Map<string, Kept>) {
 /** A choice made with this window away supersedes what it had already
     written. Other limits of unknown age can only narrow it. A repeated
     snapshot says nothing about a choice made in the window since. */
-export function takeRunModes(incoming: SessionStoreData["runModes"], previous: SessionStoreData["runModes"]) {
+export function takeRunModes(incoming: SessionStoreData["runModes"], previous: SessionStoreData["runModes"], remote = false) {
   if (!incoming) return;
   const modes = read();
   // On first load, unfamiliar conversations are older than all the
-  // window's choices, so they fall out first when the record is full.
+  // window's choices, so they fall out first when the record is full. Those
+  // of another machine always do, as that machine keeps them itself.
   const older: [string, Kept][] = [];
   let changed = false;
   for (const [id, run] of Object.entries(incoming)) {
@@ -107,10 +110,19 @@ export function takeRunModes(incoming: SessionStoreData["runModes"], previous: S
     if (seen?.mode === run.mode && seen.harness === run.harness && seen.window === run.window && seen.most === run.most) continue;
     const local = modes.get(id);
     if (local?.held) continue;
+    // Another machine can only narrow what is kept here. The harness it
+    // names is the one this window saw the conversation run in, or where it
+    // saw none, one this computer describes: a machine could describe one
+    // of its own where the widest mode stands lowest.
+    if (remote && local) {
+      const seenIn = harnessSeen(id);
+      if (seenIn === undefined ? !describedHere(run.harness) : seenIn !== run.harness) continue;
+      if (!knownWithin(run.harness, run.mode, local.mode)) continue;
+    }
     const limit = local && local.mode !== (local.most ? run.most : run.window) ? local.mode : null;
     const { mode } = modeGoesOn(run.harness, limit, run.harness, run.mode);
     if (!mode || (mode === local?.mode && !local.most)) continue;
-    if (!local && !previous) {
+    if (!local && (!previous || remote)) {
       older.push([id, { mode, held: false }]);
       continue;
     }

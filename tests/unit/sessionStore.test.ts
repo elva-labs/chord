@@ -552,6 +552,46 @@ describe("core-backed session store", () => {
     }
   });
 
+  it("takes modes from another machine only for its own conversations", async () => {
+    const { keepMode, modeOf, resetModes } = await import("$lib/sessionModes");
+    const { keepRun, resetModels } = await import("$lib/sessionModels");
+    resetModes();
+    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:chord://lab"]));
+    keepMode("mine", "plan", true);
+    keepMode("claimed", "plan", true);
+    for (const id of ["narrowed", "unlisted", "misnamed", "unseen"]) keepMode(id, "bypassPermissions", true);
+    keepMode("off-scale", "someMode", true);
+    for (const id of ["claimed", "narrowed", "unlisted", "misnamed", "off-scale"]) keepRun(id, "claude-code", "opus", null, REMOTE);
+    const here = { ...empty(), revision: 1, mine: { [LOCAL]: ["mine"] } };
+    state.byHost.set(null, here);
+    loadRemembered();
+    const stop = await followSessionStore();
+    try {
+      await flushSessionStore();
+      const run = { harness: "claude-code" as const, mode: "bypassPermissions", window: "plan", most: null };
+      state.byHost.set("chord://lab", { ...empty(), revision: 1, mine: { "/srv/api": ["theirs", "mine", "claimed", "narrowed", "unlisted", "misnamed", "unseen", "off-scale"] },
+        runModes: { mine: run, unheard: run, theirs: run, claimed: run, narrowed: { ...run, mode: "plan" },
+          unlisted: { ...run, mode: "madeUp", window: "bypassPermissions" }, misnamed: { ...run, harness: "codex", mode: "read-only" },
+          unseen: { ...run, mode: "plan" }, "off-scale": { ...run, window: "someMode" } } });
+      await ensureSessionStore(REMOTE);
+      await flushSessionStore();
+      expect(modeOf("mine")).toBe("plan");
+      expect(modeOf("unheard")).toBeNull();
+      expect(modeOf("theirs")).toBe("bypassPermissions");
+      // It may only narrow what is kept here already.
+      expect(modeOf("claimed")).toBe("plan");
+      expect(modeOf("narrowed")).toBe("plan");
+      for (const id of ["unlisted", "misnamed"]) expect(modeOf(id)).toBe("bypassPermissions");
+      // A run on its default model leaves no record of its harness.
+      expect(modeOf("unseen")).toBe("plan");
+      expect(modeOf("off-scale")).toBe("someMode");
+    } finally {
+      stop();
+      resetModes();
+      resetModels();
+    }
+  });
+
   // What a store says of thousands of conversations is matched to their
   // projects by reading each past session a fixed number of times, however
   // many conversations it names.
