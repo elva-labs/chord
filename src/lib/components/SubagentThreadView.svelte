@@ -13,7 +13,7 @@
   import { core } from "$lib/core";
   import { harnessLabel } from "$lib/harness.svelte";
   import { linkOf } from "$lib/integrated.svelte";
-  import { layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
+  import { agentVisible, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import { shownName, type Session } from "$lib/sessions.svelte";
   import { subagentsOf } from "$lib/subagents";
   import { closeSubagentThread, threadReader, type OpenThread } from "$lib/subagentThread.svelte";
@@ -132,6 +132,7 @@
     root={session.cwd ?? session.project}
     {intro}
     agent={harnessLabel(session.agent)}
+    inView={agentVisible()}
     sender={() => ({ id: null, name: parent, key: null, asked: true })}
   />
   <div class="foot">

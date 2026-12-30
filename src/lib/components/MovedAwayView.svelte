@@ -7,6 +7,7 @@
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
   import MoveLine from "$lib/components/MoveLine.svelte";
   import Thread from "$lib/components/conversation/Thread.svelte";
+  import { agentVisible } from "$lib/layout.svelte";
   import InfoTip from "$lib/components/InfoTip.svelte";
   import { Conversation } from "$lib/conversation.svelte";
   import type { MovedAway } from "$lib/core";
@@ -87,7 +88,7 @@
 </script>
 
 <div class="moved" data-testid="moved-away">
-  <Thread copy {conversation} root={remote && conversation === latest ? remote.cwd ?? remote.project : session.cwd ?? session.project} {intro} agent={harnessName(session.agent)} />
+  <Thread copy {conversation} root={remote && conversation === latest ? remote.cwd ?? remote.project : session.cwd ?? session.project} {intro} agent={harnessName(session.agent)} inView={agentVisible()} />
   <div class="foot">
     {#if moved.deleted}
       <div class="strip">

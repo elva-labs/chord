@@ -104,7 +104,7 @@
   import Thread from "./Thread.svelte";
   import Plain from "./Plain.svelte";
   import { tick, untrack, type Snippet } from "svelte";
-  import { agentHeld, enterReview, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
+  import { agentHeld, agentVisible, enterReview, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import { switches } from "$lib/switches.svelte";
   import { chats, isChat, isChatsFolder, lookAgain } from "$lib/chats.svelte";
   import { shareCaller } from "$lib/stepCaller";
@@ -800,6 +800,7 @@
         {chatCards}
         bind:this={thread}
         room={finding ? 28 : 0}
+        inView={active && (floating || agentVisible())}
         {conversation}
         stalled={offLine !== null}
         root={folder}
@@ -1009,6 +1010,12 @@
     flex-direction: column;
     min-height: 0;
     padding: 0 max(14px, min(var(--conv-gutter), var(--conv-wide))) 14px;
+  }
+
+  /* The thread is never shorter than its own room above and below, which
+     would else be drawn over what stands under it. */
+  .conv > :global(.frame) {
+    min-height: 44px;
   }
 
   /* Only the card on the dock gives way where the conversation is short. */

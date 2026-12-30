@@ -122,6 +122,83 @@ for (const turns of [12, 30, 200])
     }
   });
 
+test("the line read stays where it is after one large scroll", async ({ page }) => {
+  await openTurns(page, 200);
+  await thread(page).hover();
+  // One event goes past every row drawn, on to where a reply's line is at
+  // the top, and nothing scrolls after it.
+  await expect
+    .poll(async () => {
+      const from = await fromFoot(page);
+      await page.mouse.wheel(0, -1500);
+      await expect.poll(() => fromFoot(page)).toBeGreaterThan(from + 1000);
+      await drawn(page);
+      return (await topWord(page)).at;
+    })
+    .toBeLessThanOrEqual(3);
+  const read = await topWord(page);
+  for (const [key, to] of [
+    [LARGER, "1.1"],
+    [LARGER, "1.25"],
+    [LARGER, "1.5"],
+    [SMALLER, "1.25"],
+  ]) {
+    await step(page, key, to);
+    await expect.poll(async () => Math.abs(((await wordAt(page, read.word)) ?? Infinity) - read.at), `at ${to}`).toBeLessThan(3);
+  }
+});
+
+test("a scroll reads no text", async ({ page }) => {
+  await openTurns(page, 12);
+  await thread(page).hover();
+  await page.evaluate(() => {
+    const counted = window as unknown as { ranges: number };
+    counted.ranges = 0;
+    const range = document.createRange.bind(document);
+    document.createRange = () => {
+      counted.ranges += 1;
+      return range();
+    };
+  });
+  for (let n = 0; n < 5; n++) {
+    const from = await fromFoot(page);
+    await page.mouse.wheel(0, -200);
+    await expect.poll(() => fromFoot(page)).toBeGreaterThan(from + 150);
+    await drawn(page);
+  }
+  const ranges = () => page.evaluate(() => (window as unknown as { ranges: number }).ranges);
+  expect(await ranges()).toBe(0);
+  await step(page, LARGER, "1.1");
+  expect(await ranges()).toBeGreaterThan(0);
+});
+
+for (const turns of [12, 200])
+  for (const how of ["click", "key"])
+    test(`a thread that follows its foot goes on after a ${how} and a change of size, ${turns} turns`, async ({ page }) => {
+      await openTurns(page, turns);
+      await agent(
+        page,
+        `f.startTurn("int-1");
+         let n = 0;
+         window.streaming = setInterval(() => {
+           n += 1;
+           f.emit("int-1", { type: "text", block: "live", parent: null, text: "live" + n + " [link](https://example.com)\\n\\n", done: false });
+         }, 15);`,
+      );
+      await expect(thread(page)).toContainText("live20 ");
+      if (how === "click") await thread(page).click({ position: { x: 5, y: 200 } });
+      else {
+        // Onto the last link in view, which moves nothing.
+        await thread(page).focus();
+        await page.keyboard.press("ArrowUp");
+      }
+      await page.keyboard.press(LARGER);
+      await expect.poll(() => scale(page)).toBe("1.1");
+      await expect(thread(page)).toContainText("live120 ");
+      await page.evaluate(() => clearInterval((window as unknown as { streaming: number }).streaming));
+      await expect.poll(() => fromFoot(page)).toBeLessThan(2);
+    });
+
 for (const turns of [12, 200])
   test(`a thread at its foot stays there as the size changes, ${turns} turns`, async ({ page }) => {
     await openTurns(page, turns);
@@ -150,6 +227,54 @@ for (const turns of [12, 200])
     await page.getByTestId("session-row").filter({ hasText: "Question 1" }).first().click();
     await expect(thread(page)).toContainText(read.word);
     await expect.poll(async () => Math.abs(((await wordAt(page, read.word)) ?? Infinity) - read.at)).toBeLessThan(3);
+  });
+
+for (const turns of [12, 200])
+  test(`a conversation behind the editor keeps its place through a change of size, ${turns} turns`, async ({ page }) => {
+    // The editor takes the whole of a narrow window.
+    await page.setViewportSize({ width: 760, height: 900 });
+    await openTurns(page, turns);
+    await scrollUp(page, 1500);
+    const read = await topWord(page);
+    await page.getByTestId("mode-editor").click();
+    await expect(page.getByTestId("thread")).toHaveCount(1);
+    await expect(page.getByTestId("thread")).toBeHidden();
+    // Another window of the app chose the size.
+    await page.evaluate(() => {
+      localStorage.setItem("chord.textSize", "125");
+      window.dispatchEvent(new StorageEvent("storage", { key: "chord.textSize" }));
+    });
+    await expect.poll(() => scale(page)).toBe("1.25");
+    await page.getByTestId("mode-agent").click();
+    await expect(thread(page)).toContainText(read.word);
+    await expect.poll(async () => Math.abs(((await wordAt(page, read.word)) ?? Infinity) - read.at)).toBeLessThan(3);
+  });
+
+for (const look of ["modern", "terminal"])
+  test(`the numbers of a list keep clear of the line beside the reply, ${look}`, async ({ page }) => {
+    await page.setViewportSize({ width: 700, height: 640 });
+    await installFakeCore(page, { open: [PROJECT], settings: { ...NO_WORKFLOW, integrated: ["claude-code"], look } });
+    await page.goto("/");
+    await page.getByTestId("start-agent").click();
+    await startNew(page);
+    await expect(page.getByTestId("composer-input")).toBeEnabled();
+    const list = Array.from({ length: 11 }, (_, n) => `${n + 1}. Point ${n + 1}`).join("\n");
+    await agent(page, `f.turn("int-1", ${JSON.stringify(list)});`);
+    const item = page.getByTestId("agent-text").locator("li").nth(9);
+    for (const to of ["1.1", "1.25", "1.5", "1.75", "2"]) {
+      await step(page, LARGER, to);
+      const room = await item.evaluate((li) => {
+        const line = li.closest("[data-testid='agent-run']")!;
+        const number = document.createElement("span");
+        number.style.cssText = "position:absolute;white-space:pre";
+        number.textContent = "10. ";
+        li.append(number);
+        const width = number.getBoundingClientRect().width;
+        number.remove();
+        return li.getBoundingClientRect().left - line.getBoundingClientRect().left - width;
+      });
+      expect(room, `at ${to}`).toBeGreaterThan(2);
+    }
   });
 
 const COMMAND =

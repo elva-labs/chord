@@ -108,6 +108,10 @@
     /** Room kept at the top for what stands over it, such as the find
         bar, in pixels. */
     room?: number;
+    /** Whether the thread is on screen, where it draws its text at the
+        size chosen for conversations and keeps the reader's place as that
+        changes. Absent where the text has no such size. */
+    inView?: boolean;
     /** What the messages that wait can do: be sent now, all of them, or
         each of the user's own be taken back. Absent where a thread offers
         neither. */
@@ -207,6 +211,7 @@
     opener,
     onImage,
     room = 0,
+    inView,
     waiting,
     marked = null,
     onGoBack = null,
@@ -409,9 +414,9 @@
   /** When the user last pressed or clicked in the thread: the thread
       growing then is a fold they opened, not something new to follow. */
   let touched = Number.NEGATIVE_INFINITY;
-  /** A fold the user opened at the foot grew the thread, which has not gone
-      on to its foot since. */
-  let foldGrew = false;
+  /** The user opened a fold at the foot, and the thread has not gone on to
+      its foot since. */
+  let foldOpened = false;
 
   // Marks new content as come while the user is scrolled up.
   $effect(() => {
@@ -444,14 +449,14 @@
       if (!shown()) return;
       if (resized) {
         resized = false;
-        if (!pinned || (windowed && !atFoot())) putBack();
+        if (!following()) putBack();
       }
       reflowed();
       heard();
       // Which rows to draw is worked out again a frame on: drawing them
       // now would change the size this has just been told of.
       if (windowed) requestAnimationFrame(look);
-      if (!pinned || (windowed && !atFoot())) {
+      if (!following()) {
         // The place is kept, and what stands at the top of the view then is
         // the line read from here on: the block kept can have moved wholly
         // above the view, and a change that comes before the thread looks
@@ -460,7 +465,6 @@
           keep();
           mark();
         }
-        noteLine();
         return;
       }
       // A fold the user opened in the thread grows it; the space shrinking
@@ -468,7 +472,6 @@
       const grew = seen.some((entry) => entry.target === inner);
       const shrank = seen.some((entry) => entry.target === scrolled);
       if (shrank || (grew && performance.now() - touched > 400)) toEnd(scrolled);
-      else if (grew) foldGrew = true;
     });
     observer.observe(col);
     observer.observe(scroller);
@@ -532,7 +535,7 @@
     node.scrollTop = node.scrollHeight;
     ownTop = node.scrollTop;
     footTop = node.scrollTop;
-    foldGrew = false;
+    foldOpened = false;
     // The thread has the view now: a scroll that comes after this is the
     // user's only once they scroll again.
     scrolledBy = Number.NEGATIVE_INFINITY;
@@ -571,6 +574,11 @@
     if (!pinned || scroller === null) return false;
     if (anchor === null || scroller.scrollTop === footTop) return true;
     return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < Math.max(800, 2 * scroller.clientHeight);
+  }
+
+  /** Whether the thread goes on to its foot as it grows. */
+  function following(): boolean {
+    return pinned && (!windowed || atFoot());
   }
 
   /** When the user last scrolled the thread themselves: the wheel, a
@@ -634,6 +642,7 @@
       return;
     }
     pinned = false;
+    foldOpened = false;
   }
 
   /** What the arrows walk in the thread: its folds, steps and links, and
@@ -1163,8 +1172,9 @@
     lookedTop += scroller.scrollTop - was;
   }
 
-  /** The first line that reaches into the view, by a character of it, and
-      how far below the top of the view that stands. */
+  /** The line that stood at the top of the view, by a character of it, and
+      how far below the top, when the text size last changed or the thread
+      last went out of view. */
   let line: { text: Text; at: number; offset: number } | null = null;
   /** The text size changed while the thread was out of view. */
   let resized = false;
@@ -1185,12 +1195,10 @@
       again ends at the line it began at. */
   function noteLine() {
     if (scroller === null) return;
-    if (line !== null) {
-      const now = lineOffset(line.text, line.at);
-      if (now !== null && Math.abs(now - line.offset) < 1) return;
-    }
+    mark();
+    const now = line === null ? null : lineOffset(line.text, line.at);
+    if (line !== null && now !== null && Math.abs(now - line.offset) < 1) return;
     line = null;
-    if (!windowed) mark();
     const row = anchor === null ? null : box?.querySelector<HTMLElement>(`:scope > [data-row="${CSS.escape(anchor.key)}"]`);
     if (!row) return;
     const top = scroller.getBoundingClientRect().top + 2;
@@ -1218,8 +1226,7 @@
     }
   }
 
-  /** Puts the line noted back where it stood, after a change that moved
-      the text and was no scroll of the user's, or where it is gone, what
+  /** Puts the line noted back where it stood, or where it is gone, what
       `keep` holds. */
   function putBack() {
     if (scroller === null) return;
@@ -1230,43 +1237,65 @@
     } else {
       scroller.scrollTop += now - line.offset;
       ownTop = scroller.scrollTop;
-      // A scroll lands on whole pixels in some engines. That is no new place,
-      // so many steps add up to none; the thread's own end is.
-      const there = lineOffset(line.text, line.at) ?? line.offset;
-      if (Math.abs(there - line.offset) >= 1) line.offset = there;
     }
     mark();
   }
 
+  // Out of layout nothing can be measured, so the line read is noted right
+  // before the thread leaves the screen.
+  $effect.pre(() => {
+    if (inView !== false) return;
+    untrack(() => {
+      if (!shown()) return;
+      heard();
+      if (!following()) noteLine();
+    });
+  });
+
   // A change of the conversations' text size leaves the reader where they
   // were: at the foot, at the very top, or at the line they read.
-  $effect(() =>
-    aroundTextSize(() => {
-      const view = scroller;
-      if (view === null || !shown()) {
+  const sized = $derived(inView !== undefined);
+  $effect(() => {
+    const view = scroller;
+    if (!sized || view === null) return;
+    // Whether what is pressed is a fold that stands closed.
+    const pressed = (e: MouseEvent) => {
+      const fold = (e.target as Element).closest("summary, [aria-expanded]:not([aria-haspopup])");
+      if (fold === null) return;
+      const open = fold.matches("summary")
+        ? (fold.parentElement as HTMLDetailsElement).open
+        : fold.getAttribute("aria-expanded") === "true";
+      foldOpened = pinned && !open;
+    };
+    view.addEventListener("click", pressed, true);
+    const stop = aroundTextSize(() => {
+      if (!shown()) {
         resized = true;
         return () => {};
       }
       heard();
       const away = view.scrollHeight - view.scrollTop - view.clientHeight >= 32;
-      if (pinned && !(foldGrew && away) && (!windowed || atFoot())) {
-        // What was pressed before is no fold opened: the thread follows
-        // its foot as the text and the field under it take their size.
+      if (following() && !(foldOpened && away)) {
+        // What was pressed before opened no fold: the thread follows its
+        // foot as the text and the field under it take their size.
         touched = Number.NEGATIVE_INFINITY;
         return () => toEnd(view);
       }
-      if (foldGrew) pinned = false;
+      if (foldOpened) pinned = false;
       if (view.scrollTop <= 0)
         return () => {
           view.scrollTop = 0;
           ownTop = 0;
           mark();
         };
-      if (windowed) mark();
       noteLine();
       return putBack;
-    }),
-  );
+    });
+    return () => {
+      view.removeEventListener("click", pressed, true);
+      stop();
+    };
+  });
 
   // Once the rows drawn or the entries change: the foot while the thread
   // follows, what the reader looked at otherwise; then the rows for where
@@ -1625,7 +1654,6 @@
   onscroll={() => {
     onscroll();
     look();
-    if (!pinned) noteLine();
     if (autoEarlier && scroller !== null && scroller.scrollTop < 200 && !conversation.earlierMoreLoading && conversation.earlierMore) void showEarlier();
   }}
   onpointerdown={(e) => {
@@ -2360,12 +2388,10 @@
 {/snippet}
 
 <style>
-  /* Never shorter than the thread's own room above and below, which would
-     else be drawn over what stands under it. */
   .frame {
     position: relative;
     flex: 1;
-    min-height: 44px;
+    min-height: 0;
     display: flex;
     flex-direction: column;
   }
