@@ -19,6 +19,8 @@ use crate::reports::{kept_name, prompted, Report, Reported, Unheard};
 #[derive(Serialize)]
 struct Follow {
     channel: Channel<serde_json::Value>,
+    #[cfg(target_os = "android")]
+    direct: bool,
 }
 
 #[derive(Serialize)]
@@ -77,8 +79,31 @@ pub(crate) fn follow(
             }
         }
     });
+    #[cfg(target_os = "android")]
+    let direct = crate::background_android::APP.get();
     let channel = Channel::new(move |body| {
         if let InvokeResponseBody::Json(json) = body {
+            #[cfg(target_os = "android")]
+            if let Some(handle) = direct {
+                use chord_link::relay_client::Event;
+                #[derive(serde::Deserialize)]
+                #[serde(tag = "kind", rename_all = "camelCase")]
+                enum DirectReport {
+                    Viewing { device: String },
+                    LocalNetwork,
+                    LocalGrant,
+                }
+                if let Ok(local) = serde_json::from_str::<DirectReport>(&json) {
+                    handle
+                        .state::<crate::sessions::Sessions>()
+                        .direct(match local {
+                            DirectReport::Viewing { device } => Event::Viewing(device.parse().ok()),
+                            DirectReport::LocalNetwork => Event::LocalNetwork,
+                            DirectReport::LocalGrant => Event::LocalGrant,
+                        });
+                    return Ok(());
+                }
+            }
             match serde_json::from_str::<Reported>(&json) {
                 Ok(reported) => {
                     let report = reported.into();
@@ -91,7 +116,14 @@ pub(crate) fn follow(
         Ok(())
     });
     system
-        .run_mobile_plugin::<()>("follow", Follow { channel })
+        .run_mobile_plugin::<()>(
+            "follow",
+            Follow {
+                channel,
+                #[cfg(target_os = "android")]
+                direct: chord_link::relay::direct::driver::ENABLED,
+            },
+        )
         .map_err(|error| PlatformError::Refused(error.to_string()))
 }
 

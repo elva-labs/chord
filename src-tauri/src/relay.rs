@@ -154,6 +154,8 @@ impl Relay {
             client
         });
         if kept_this {
+            #[cfg(target_os = "macos")]
+            client.enable_direct();
             let path = chord_core::home::dir(&home).join("remote/held-lists.json");
             self.lists.start(
                 self.served.core.clone(),

@@ -28,7 +28,7 @@ fn local() -> TcpSocket {
 }
 
 fn host(endpoint: &mut Endpoint, phone: Ipv4Addr) -> Listening {
-    endpoint.select = |_, ip| Some(Box::new(move || Some((local(), ip))));
+    endpoint.select = |_, _, ip| Some(Box::new(move || Some((local(), ip))));
     endpoint
         .listen(
             ENDS,
@@ -283,7 +283,6 @@ async fn the_right_proof_must_be_current_unspent_and_on_time() {
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn the_mac_socket_is_scoped_to_loopback_and_a_specific_address() {
-    use std::os::fd::AsRawFd;
     // SAFETY: the name is a NUL-terminated static string.
     let index = unsafe { libc::if_nametoindex(c"lo0".as_ptr()) };
     let binding = Binding {
@@ -293,6 +292,28 @@ async fn the_mac_socket_is_scoped_to_loopback_and_a_specific_address() {
             prefix: 24,
         },
     };
+    check_scope(binding);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires CHORD_TEST_LAN_ROUTE on a private LAN"]
+async fn the_mac_listener_is_scoped_to_the_physical_route() {
+    use crate::relay::direct::addresses::{listener, Changes};
+    let peer = std::env::var("CHORD_TEST_LAN_ROUTE")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let changes = Changes::watch().unwrap();
+    let binding = listener(peer).unwrap();
+    assert!(binding.address.ip.is_private());
+    check_scope(binding);
+    assert!(changes.unchanged());
+}
+
+#[cfg(target_os = "macos")]
+fn check_scope(binding: Binding) {
+    use std::os::fd::AsRawFd;
     let listener = bound(binding, bind_interface).unwrap().listen(1).unwrap();
     let mut actual = 0u32;
     let mut size = std::mem::size_of::<u32>() as libc::socklen_t;
@@ -307,8 +328,8 @@ async fn the_mac_socket_is_scoped_to_loopback_and_a_specific_address() {
         )
     };
     assert_eq!(result, 0);
-    assert_eq!(actual, index);
-    assert!(listener.local_addr().unwrap().ip() == LOCAL);
+    assert_eq!(actual, binding.interface);
+    assert_eq!(listener.local_addr().unwrap().ip(), binding.address.ip);
 }
 
 #[tokio::test(start_paused = true)]

@@ -31,6 +31,12 @@ import app.tauri.plugin.Plugin
 @InvokeArg
 class FollowArgs {
   lateinit var channel: Channel
+  var direct = false
+}
+
+@InvokeArg
+class LocalArgs {
+  lateinit var device: String
 }
 
 @InvokeArg
@@ -121,9 +127,31 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
     }
   }
 
+  @Volatile private var direct = false
+  private var lastLocal: LocalNetwork? = null
+  private var lastDefault: Network? = null
+
+  /** A change of default already reaches the runner through sendNetwork. */
+  @Synchronized private fun localChanged(network: Network?) {
+    if (!direct) return
+    val current = network?.let { localNetwork(connectivity) }
+    if (current != lastLocal && (network == lastDefault || current == null)) {
+      send(JSObject().put("kind", "localNetwork"))
+    }
+    lastLocal = current
+    lastDefault = network
+  }
+
   private val networks = object : ConnectivityManager.NetworkCallback() {
-    override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = sendNetwork(network)
-    override fun onLost(network: Network) = sendNetwork()
+    override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+      localChanged(network)
+      sendNetwork(network)
+    }
+    override fun onLinkPropertiesChanged(network: Network, properties: android.net.LinkProperties) = localChanged(network)
+    override fun onLost(network: Network) {
+      localChanged(null)
+      sendNetwork()
+    }
   }
 
   private val focus = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
@@ -142,16 +170,20 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
 
   private fun attach(activity: MainActivity) {
     shown = activity
+    activity.directEnabled = direct
+    activity.viewing = { device -> send(JSObject().put("kind", "viewing").put("device", device)) }
+    activity.localGrant = { send(JSObject().put("kind", "localGrant")) }
     activity.window.decorView.viewTreeObserver.addOnWindowFocusChangeListener(focus)
     activity.shield(shield)
   }
 
   override fun onResume(activity: AppCompatActivity) {
-    send(JSObject().put("kind", "foreground").put("foreground", true))
     if (activity is MainActivity && activity !== shown) {
       attach(activity)
+      if (direct) activity.viewing?.invoke("")
       cover(activity)
     }
+    send(JSObject().put("kind", "foreground").put("foreground", true))
     reportSecured()
     if (shown?.covered == true) {
       val settle = Intent(SETTLE).setPackage(app.packageName).putExtra(COVER, covers)
@@ -214,6 +246,23 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
   }
 
   @Command
+  fun localNetwork(invoke: Invoke) {
+    val activity = shown
+    if (!direct || activity == null || lockedSince || !activity.inFront()) return invoke.reject("Not in front")
+    val permission = activity.localState()
+    if (permission != LocalPermission.ALLOWED && permission != LocalPermission.FIRST) return invoke.reject("Denied")
+    val local = localNetwork(connectivity) ?: return invoke.reject("No local network")
+    invoke.resolve(local.report(permission == LocalPermission.ALLOWED))
+  }
+
+  @Command
+  fun requestLocal(invoke: Invoke) {
+    val device = invoke.parseArgs(LocalArgs::class.java).device
+    if (direct && !lockedSince && localNetwork(connectivity) != null) shown?.askLocal(device)
+    invoke.resolve()
+  }
+
+  @Command
   fun noBackupFolder(invoke: Invoke) {
     invoke.resolve(JSObject().put("path", app.noBackupFilesDir.absolutePath))
   }
@@ -262,7 +311,11 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
 
   @Command
   fun follow(invoke: Invoke) {
-    channel = invoke.parseArgs(FollowArgs::class.java).channel
+    val args = invoke.parseArgs(FollowArgs::class.java)
+    channel = args.channel
+    direct = args.direct
+    shown?.directEnabled = direct
+    localChanged(connectivity.activeNetwork)
     secured = keyguard.isDeviceSecure
     invoke.resolve()
   }

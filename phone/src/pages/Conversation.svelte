@@ -55,6 +55,8 @@
   import { beforeLock, ownSheet, placeOf } from "../place.svelte";
   import { restTaps } from "../rest";
   import { back, current, home, push, sheetClosed } from "../route.svelte";
+  import { directView } from "../direct.svelte";
+  import { demo } from "../demo/demo.svelte";
   import { delayedNotice } from "../recovery.svelte";
   import { awayOf, display, following, machineName } from "../sessions.svelte";
   import { onlyOnTheMachine, shownTalk, talkFor, type Talk } from "../talk.svelte";
@@ -801,6 +803,13 @@
 
   /** Something lies over the composer. */
   const covering = $derived(menu || media || !!page.sheet || !!page.picture || !!page.viewer || !!page.run || !!page.command);
+
+  const direct = directView();
+  $effect.pre(() => {
+    if (demo()) return;
+    direct(machine, !!talk?.followed && talk.requestsLoaded, typing || covering || toAnswer.length > 0);
+  });
+  onDestroy(() => direct("", false, false));
 
   let settled = $state(false);
   $effect(() => {

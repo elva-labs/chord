@@ -13,6 +13,7 @@ for (const mode of ['light', 'dark', 'dusk'] as const) {
     await page.emulateMedia({ colorScheme: mode === 'light' ? 'light' : 'dark' });
     await installFakePhone(page, {
       sessions: mockupList(),
+      directDenied: !onIphone(page),
       insets: { top: 24, bottom: 24, left: 0, right: 0 },
       appearance: { look: { look, palette: mode === 'dusk' ? 'indigo' : 'teal', ...(mode === 'dusk' ? { backgrounds: { indigo: { dots: [{ hue: 282, chroma: .85 }, { hue: 352, chroma: .8 }], harmony: 'free', strength: .6, grain: .3 } }, cards: { indigo: .2 } } : {}) }, themes: [] },
       accountSettings: { name: 'Sample Person', login: 'sample', picture: null, devices: [
@@ -56,6 +57,14 @@ for (const mode of ['light', 'dark', 'dusk'] as const) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
     const shots = process.env.CHORD_PHONE_SHOTS;
     if (shots) { await page.evaluate(() => document.fonts.ready); await page.screenshot({ path: `${shots}/${look}-settings-${mode}.png`, scale: 'css' }); }
+    const direct = page.getByTestId('settings-direct');
+    if (!onIphone(page)) {
+      await expect(direct).toBeVisible();
+      const bounds = (await direct.boundingBox())!;
+      expect(bounds.y + bounds.height).toBeLessThanOrEqual((await page.getByTestId('settings-hints').boundingBox())!.y + 1);
+      await direct.click();
+    }
+    await expect(direct).toHaveCount(0);
     await page.getByTestId('rename-phone').click();
     await page.getByTestId('phone-name').fill('Travel phone');
     await page.getByRole('button', { name: 'Save', exact: true }).click();

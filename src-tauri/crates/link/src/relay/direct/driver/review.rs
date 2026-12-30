@@ -511,6 +511,27 @@ fn only_a_current_selected_foreground_session_can_ask() {
 }
 
 #[test]
+fn granting_permission_replaces_the_spent_offer_once_after_the_listener_limit() {
+    let mut end = End::new(greeted().0);
+    let id = end.paths.id();
+    let now = Instant::now();
+    end.driver.select(id, now);
+    end.step();
+    let first = end.driver.endpoint.ask.as_ref().unwrap().id;
+    end.driver.failed(now);
+    end.driver.granted(now);
+    end.driver.change(Change::Foreground, now);
+    assert!(end.driver.request.unwrap() >= now + super::super::ASK_INTERVAL);
+    assert!(end.driver.endpoint.ask.is_none());
+    end.net.advance.store(11, SeqCst);
+    end.step();
+    assert_ne!(end.driver.endpoint.ask.as_ref().unwrap().id, first);
+    end.driver.change(Change::Foreground, now);
+    end.step();
+    assert_eq!(end.net.asks.load(SeqCst), 2);
+}
+
+#[test]
 fn a_long_lived_link_resets_backoff_and_a_new_selection_leaves_in_order() {
     let (mut phone, _mac) = linked();
     let now = Instant::now();

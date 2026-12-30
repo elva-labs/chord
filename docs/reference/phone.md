@@ -172,6 +172,23 @@ yet encrypted, and deletes it when you sign out. That its own hint was shown
 stays on the phone, also after you sign out, so the hint does not come back.
 That holds the hint's name and nothing of the account.
 
+### Direct connection
+
+When you open a Mac's conversation on your Android phone, the phone can
+connect directly to the Mac over the same local network. On guest Wi-Fi
+that keeps devices apart, the conversation stays on the relay.
+
+Android 17 and later can ask to use the local network while the
+conversation is open. [When Android asks](../direct-connections.md#permission)
+describes the timing. Declining or dismissing the question keeps the
+conversation on the relay.
+
+**Settings** shows **Direct connection** under **This phone** only after
+Chord has asked and Android does not allow access. Tap **Off in Android**
+to ask again when Android allows it. Otherwise the tap opens Chord's app
+settings in Android. The row disappears when access is allowed and returns
+if access is taken back. Earlier Android versions and iPhone have no row.
+
 ## Signing out on the phone
 
 One confirmation explains that the phone's key is removed and another
@@ -334,6 +351,15 @@ service can read those encrypted contents. They still receive the network
 addresses and routing information needed to deliver them. The agent and its
 provider receive messages on the machine under that agent's own terms.
 
+To set up a [direct connection](#direct-connection), the phone and
+Mac exchange private IPv4 addresses and the Mac's temporary port inside
+the encrypted session. The phone can make one TCP connection per offer.
+Other devices on the network can see the temporary open port and may
+observe addresses, timing and traffic volume. A device with the same
+address on a different network can receive the start of a TLS handshake.
+The phone checks the Mac's key before sending the secret. Session frames
+remain end-to-end encrypted.
+
 For a [message left in the account](#messages-left-in-the-account) the
 service sees:
 
@@ -419,6 +445,10 @@ off. Removing the datatransport libraries outright would leave ML Kit's
 references to them unresolved.
 
 ## Connection recovery
+
+A lost direct connection sends unconfirmed frames back over the relay
+in order. The phone checks the session there. A brief pause during the
+switch shows no notice. The same delay applies when that check fails.
 
 The sessions list and open conversation allow 12 seconds for each computer
 to reconnect. The phone keeps the last live rows and their colours during
@@ -543,6 +573,10 @@ number for a known peer. A `session-ended local-gap` means this receiver
 ran out of time or space for out-of-order frames. A `session-ended peer-gap`
 means the other end reported a gap. Either can happen when a frame is
 delayed. Neither establishes where a frame went missing.
+
+`direct-ready` records a link accepted for the session, `direct-joined`
+the switch to sending over it and `direct-ended` its end. These entries
+contain no addresses or device names. The conversation shows no indicator.
 
 The client records `upload-stalled` after three seconds without
 upload progress and `upload-replay` when a new connection

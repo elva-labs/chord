@@ -5,6 +5,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Whether the phone is online and on a metered network. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- The scanner asks for the camera; a phone without one pairs by the
          typed code, so the camera is not required to install the app. -->
     <uses-feature

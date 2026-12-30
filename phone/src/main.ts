@@ -7,6 +7,8 @@ import { mount } from "svelte";
 import App from "./App.svelte";
 import { followKeys, stampPlatform } from "./platform";
 
+// A replacement document can start on the list without closing the old conversation.
+window.ChordSystem?.directView?.("");
 stampPlatform();
 followKeys();
 mount(App, { target: document.getElementById("app")! });

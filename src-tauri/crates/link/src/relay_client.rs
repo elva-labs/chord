@@ -132,6 +132,7 @@ pub struct Heard {
 /// heard, by device.
 #[derive(Default)]
 struct Shared {
+    background: bool,
     direct_epochs: [Option<Arc<std::sync::atomic::AtomicU64>>; 2],
     /// A quit fences every subsequent write of account files.
     quitting: bool,
@@ -436,11 +437,32 @@ impl<H: Hosts> RelayClient<H> {
 
     /// Hands the runner `event`, as the device's hosting calls do.
     pub fn tell(&self, event: Event<H>) {
-        // A resume can race with a runner draining old socket notifications.
-        if event.link_change().is_some() {
-            for epoch in lock(&self.shared).direct_epochs.iter().flatten() {
-                epoch.fetch_add(1, std::sync::atomic::Ordering::Release);
+        // A real resume retires old callbacks before draining the queue.
+        // A repeated broker check leaves an active link alone.
+        if event.link_change().is_some()
+            || matches!(
+                event,
+                Event::Background | Event::Locked(true) | Event::Host(None)
+            )
+        {
+            let mut shared = lock(&self.shared);
+            let retire = match event {
+                Event::Background => {
+                    shared.background = true;
+                    None
+                }
+                Event::Check if !std::mem::take(&mut shared.background) => None,
+                Event::Check | Event::Locked(true) => Some(0..1),
+                Event::Host(None) => Some(1..2),
+                _ => Some(0..2),
+            };
+            if let Some(range) = retire {
+                for epoch in shared.direct_epochs[range].iter().flatten() {
+                    epoch.fetch_add(1, std::sync::atomic::Ordering::Release);
+                }
             }
+            let _ = self.events.send(event);
+            return;
         }
         let _ = self.events.send(event);
     }

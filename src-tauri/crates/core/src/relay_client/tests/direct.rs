@@ -108,7 +108,7 @@ fn background_finishes_in_order_and_return_probes_before_rejoining() {
     let (connection, events) = pair.world.open();
     pair.linked();
     pair.round(&connection, &events, 1);
-    pair.world.opening.tell(Event::BackgroundForTest);
+    pair.world.opening.tell(Event::Background);
     pair.empty();
     assert_eq!(pair.phone.failures.load(SeqCst), 0);
     for net in [&pair.phone, &pair.mac] {
@@ -307,6 +307,20 @@ fn the_dial_deadline_retires_a_worker_waiting_to_show_proof() {
 }
 
 #[test]
+fn a_device_list_read_does_not_hold_up_either_direction() {
+    let pair = Pair::new();
+    let (connection, events) = pair.world.open();
+    pair.linked();
+    let _hold = pair.world.account_gate.hold();
+    pair.world.hosting.look();
+    until("the read started", || pair.world.account_gate.entered());
+    pair.round(&connection, &events, 1);
+    pair.linked();
+    connection.close();
+    pair.empty();
+}
+
+#[test]
 fn a_link_cannot_outlive_authority_during_a_blocked_read() {
     let pair = Pair::new();
     let (connection, events) = pair.world.open();
@@ -343,6 +357,39 @@ fn link_traffic_does_not_spend_relay_turns() {
     for client in [&pair.world.hosting, &pair.world.opening] {
         client.pace_for_test(80);
     }
+    connection.close();
+    pair.empty();
+}
+
+#[test]
+fn renewal_can_wait_for_a_token_while_a_link_moves_lines() {
+    let pair = Pair::new();
+    let (connection, events) = pair.world.open();
+    pair.linked();
+    let gate = &pair.world.opening_account.token_gate;
+    let hold = gate.hold();
+    pair.world.opening.tell(Event::RenewForTest);
+    until("the token read", || gate.entered());
+    pair.round(&connection, &events, 1);
+    pair.linked();
+    drop(hold);
+    pair.round(&connection, &events, 2);
+    connection.close();
+    pair.empty();
+}
+
+#[test]
+fn locking_retires_the_link_and_unlocking_selects_the_same_session() {
+    let pair = Pair::new();
+    let (connection, events) = pair.world.open();
+    pair.linked();
+    pair.world.opening.tell(Event::Locked(true));
+    pair.empty();
+    pair.round(&connection, &events, 1);
+    pair.advance();
+    pair.world.opening.tell(Event::Locked(false));
+    pair.linked();
+    pair.round(&connection, &events, 2);
     connection.close();
     pair.empty();
 }

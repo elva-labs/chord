@@ -598,6 +598,28 @@ mod through_the_broker {
     }
 
     #[test]
+    fn a_new_answer_while_credentials_are_queued_requires_fresh_preparation() {
+        let world = world();
+        let lookup = crate::relay_client::lookup::Lookup::default();
+        let api = ClientAccount::new(world.bench.client.clone());
+        let device = world.bench.device;
+        let prepare = || {
+            lookup
+                .prepare(&api, api_id(1), device, Carrier::PlainTcp, 2, None)
+                .unwrap()
+        };
+        let first = prepare();
+        lookup.read(device, Instant::now, &api, None, || 0).unwrap();
+        let mut carrier = 0;
+        assert!(lookup.finish(first, &mut carrier).unwrap().is_none());
+        assert_eq!(carrier, 0);
+
+        let next = prepare();
+        lookup.refused();
+        assert!(lookup.finish(next, &mut carrier).is_err());
+    }
+
+    #[test]
     fn late_presence_cannot_make_a_renewed_desktop_go_offline() {
         use crate::account_crypto::relay::{sign_here, Here};
         use crate::account_crypto::wire::{here_flags, NO_SESSION};

@@ -578,6 +578,9 @@ interface ChordSystem {
   noticeState?():string;
   retryNotices?(): void;
   allowNotices?():void;
+  directView?(view: string): void;
+  directDenied?(): boolean;
+  allowDirect?(): void;
   noticeSettings?(channel:string):void;
   pendingNotice?():string|null;
   consumedNotice?(id:string):void;

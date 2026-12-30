@@ -1,0 +1,274 @@
+//! A platform supplies one kind of socket. A fresh driver owns each identity.
+use super::*;
+#[cfg(any(test, target_os = "macos", target_os = "android"))]
+use crate::account_crypto::wire::Platform;
+#[cfg(any(test, target_os = "android"))]
+use crate::relay::direct::addresses::Address;
+use std::net::Ipv4Addr;
+
+/// The release switch for both greetings.
+pub const ENABLED: bool = true;
+
+#[derive(Clone)]
+pub struct Setup {
+    pub(crate) host: bool,
+    make: Arc<dyn Fn() -> Box<dyn Network> + Send + Sync>,
+}
+
+impl Setup {
+    pub(crate) fn install(
+        &self,
+        access: Access,
+        pending: Arc<AtomicBool>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Driver {
+        Driver::new(Endpoint::default(), (self.make)(), access, pending, wake)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn desktop() -> Self {
+        Self {
+            host: true,
+            make: Arc::new(|| Box::new(Mac)),
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn phone(
+        read: impl Fn() -> Option<Local> + Send + Sync + 'static,
+        prompt: impl Fn(Id) + Send + Sync + 'static,
+    ) -> Self {
+        let read = Arc::new(read);
+        let prompt = Arc::new(prompt);
+        Self {
+            host: false,
+            make: Arc::new(move || {
+                Box::new(Android {
+                    read: read.clone(),
+                    prompt: prompt.clone(),
+                    asked: None,
+                })
+            }),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct Mac;
+
+#[cfg(target_os = "macos")]
+impl Network for Mac {
+    fn accepts(&self, peer: Option<Platform>) -> bool {
+        peer == Some(Platform::Android)
+    }
+
+    fn listen(&self, endpoint: &mut Endpoint, ends: SessionEnds, ask: Record) -> Option<Listening> {
+        use crate::relay::direct::{addresses, transport};
+        endpoint.select = |endpoint, _, phone| {
+            let changes = addresses::Changes::watch()?;
+            let binding = addresses::listener(phone)?;
+            let valid = Arc::new(move || {
+                changes.unchanged() && addresses::listener(phone) == Some(binding)
+            });
+            endpoint.valid = Some(valid.clone());
+            Some(Box::new(move || {
+                let socket = transport::bound(binding, transport::bind_interface)?;
+                valid().then_some((socket, phone))
+            }))
+        };
+        endpoint.listen(ends, &[], ask)
+    }
+}
+
+/// A snapshot of the default physical network. Its handle is never sent
+/// to the peer or the page.
+#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct Local {
+    pub handle: u64,
+    pub index: u32,
+    pub ip: Ipv4Addr,
+    pub prefix: u8,
+    pub others: Vec<Ipv4Addr>,
+    pub allowed: bool,
+}
+
+#[cfg(any(test, target_os = "android"))]
+impl Local {
+    fn interfaces<T>(
+        &self,
+        use_it: impl FnOnce(&[crate::relay::direct::addresses::Interface<'_>]) -> Option<T>,
+    ) -> Option<T> {
+        use crate::relay::direct::addresses::{Interface, Medium};
+        if self.handle == 0 {
+            return None;
+        }
+        let current = Interface {
+            index: self.index,
+            medium: Medium::Wifi,
+            tunnel: false,
+            point_to_point: false,
+            addresses: &[Address {
+                ip: self.ip,
+                prefix: self.prefix,
+            }],
+        };
+        let others: Vec<_> = self
+            .others
+            .iter()
+            .map(|&ip| Address { ip, prefix: 32 })
+            .collect();
+        use_it(&[
+            current,
+            Interface {
+                index: 0,
+                addresses: &others,
+                ..current
+            },
+        ])
+    }
+}
+
+#[cfg(any(test, target_os = "android"))]
+struct Android {
+    read: Arc<dyn Fn() -> Option<Local> + Send + Sync>,
+    prompt: Arc<dyn Fn(Id) + Send + Sync>,
+    asked: Option<Local>,
+}
+
+#[cfg(any(test, target_os = "android"))]
+impl Network for Android {
+    fn accepts(&self, peer: Option<Platform>) -> bool {
+        peer == Some(Platform::Macos)
+    }
+
+    fn ask(&mut self, endpoint: &mut Endpoint, ends: SessionEnds) -> Option<Record> {
+        let local = (self.read)()?;
+        let ask = local.interfaces(|interfaces| endpoint.ask(ends, interfaces, local.index))?;
+        self.asked = Some(local);
+        Some(ask)
+    }
+
+    fn dial(&self, endpoint: &mut Endpoint, ends: SessionEnds, offer: Record) -> Option<Ready> {
+        use crate::relay::direct::addresses::accepts_offer;
+        let Record::Offer {
+            ask_id, address, ..
+        } = offer
+        else {
+            return None;
+        };
+        let ask = endpoint.ask.as_ref()?;
+        if ask.id != ask_id || ask.ends != ends || tokio::time::Instant::now() >= ask.until {
+            return None;
+        }
+        let local = (self.read)()?;
+        if self.asked.as_ref()? != &local {
+            return None;
+        }
+        if !local.allowed {
+            local.interfaces(|interfaces| {
+                accepts_offer(interfaces, local.index, ask.binding, address).then_some(())
+            })?;
+            endpoint.lease.as_ref()?.left()?;
+            endpoint.ask = None;
+            (self.prompt)(ends.host);
+            return None;
+        }
+        let read = self.read.clone();
+        let asked = local.clone();
+        local.interfaces(|interfaces| {
+            endpoint.dial(ends, interfaces, local.index, offer, move |socket, _| {
+                if read()? != asked {
+                    return None;
+                }
+                bind(socket, asked.handle)
+            })
+        })
+    }
+}
+
+#[cfg(target_os = "android")]
+fn bind(socket: &tokio::net::TcpSocket, handle: u64) -> Option<()> {
+    use std::os::fd::AsRawFd;
+    #[link(name = "android")]
+    extern "C" {
+        fn android_setsocknetwork(network: u64, fd: libc::c_int) -> libc::c_int;
+    }
+    // SAFETY: the live, unconnected socket belongs to the calling worker.
+    (unsafe { android_setsocknetwork(handle, socket.as_raw_fd()) } == 0).then_some(())
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+fn bind(_: &tokio::net::TcpSocket, _: u64) -> Option<()> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use zeroize::Zeroizing;
+
+    #[test]
+    fn only_a_current_local_offer_can_request_permission() {
+        let local = Local {
+            handle: 12,
+            index: 4,
+            ip: Ipv4Addr::new(192, 168, 4, 8),
+            prefix: 24,
+            others: vec![Ipv4Addr::new(192, 168, 4, 10)],
+            allowed: false,
+        };
+        let prompts = Arc::new(AtomicUsize::new(0));
+        let id = Id::from([1; 16]);
+        let ends = SessionEnds {
+            account: id,
+            client: id,
+            host: id,
+            session: id,
+        };
+        let mut phone = Android {
+            read: Arc::new(move || Some(local.clone())),
+            prompt: {
+                let prompts = prompts.clone();
+                Arc::new(move |_| {
+                    prompts.fetch_add(1, Ordering::Relaxed);
+                })
+            },
+            asked: None,
+        };
+        assert!(!phone.accepts(Some(Platform::Ios)));
+        let mut endpoint = Endpoint::default();
+        endpoint.lease = Some(Lease {
+            generation: 0,
+            peer: id,
+            access: Access {
+                local: Arc::new(crate::account_store::Access::new(id, id, Arc::new(|| {}))),
+                epoch: Default::default(),
+                remaining: Arc::new(|| Some(Duration::from_secs(30))),
+            },
+        });
+        let Record::Ask { ask_id, .. } = phone.ask(&mut endpoint, ends).unwrap() else {
+            panic!()
+        };
+        for (ip, stale, expected) in [
+            (0, false, 0),
+            (8, false, 0),
+            (10, false, 0),
+            (255, false, 0),
+            (9, true, 0),
+            (9, false, 1),
+            (9, false, 1),
+        ] {
+            let offer = Record::Offer {
+                ask_id: if stale { [0; 16] } else { ask_id },
+                link_id: [1; 16],
+                secret: Box::new(Zeroizing::new([2; 32])),
+                public_key: [3; 32],
+                seconds: 15,
+                address: std::net::SocketAddrV4::new(Ipv4Addr::new(192, 168, 4, ip), 4000),
+            };
+            assert!(phone.dial(&mut endpoint, ends, offer).is_none());
+            assert_eq!(prompts.load(Ordering::Relaxed), expected);
+        }
+    }
+}
