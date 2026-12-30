@@ -327,6 +327,26 @@ describe("review mode", () => {
     expect(agentVisible()).toBe(false);
   });
 
+  it("only lets a visible viewer take the agent's place", () => {
+    applyLayout(1200);
+    enterReview();
+    toggleRightPane();
+    applyLayout(NEEDS_AGENT_WHILE_REVIEWING - 1);
+    expect(changesVisible()).toBe(false);
+    expect(agentVisible()).toBe(true);
+    expect(rightmost()).toBe("agent");
+
+    toggleRightPane();
+    expect(changesVisible()).toBe(true);
+    expect(agentVisible()).toBe(false);
+    expect(layout.focus).toBe("changes");
+    const asked = layout.focusRequest;
+    toggleRightPane();
+    expect(agentVisible()).toBe(true);
+    expect(layout.focus).toBe("agent");
+    expect(layout.focusRequest).toBe(asked + 1);
+  });
+
   it("leaves the agent pane's own width alone while it is hidden", () => {
     applyLayout(1600);
     const changes = layout.changes;

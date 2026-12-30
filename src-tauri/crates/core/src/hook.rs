@@ -28,9 +28,9 @@
 
 #[cfg(test)]
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard};
 
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -333,16 +333,44 @@ pub(crate) fn read_settings(path: &Path) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-/// The file as it is, to change one entry of and write back. A file that
-/// is not there is empty; a file that is there and cannot be read as an
-/// object is left alone, since writing it back would keep only our entry
-/// and lose everything the agent kept in it.
-pub(crate) fn read_for_writing(path: &Path) -> Result<Map<String, Value>, String> {
-    settings_object(path, &read_text(path)?)
+/// Project writers take turns only with writers of the same file. Resolve
+/// the path before entering the table, which never covers filesystem work.
+static WRITING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+static AVAILABLE: Condvar = Condvar::new();
+
+pub(crate) struct FileWrite(PathBuf);
+
+impl FileWrite {
+    pub(crate) fn new(path: &Path) -> Self {
+        let path = canonical(path);
+        let mut writing = WRITING.lock().unwrap();
+        while writing.contains(&path) {
+            writing = AVAILABLE.wait(writing).unwrap();
+        }
+        writing.insert(path.clone());
+        Self(path)
+    }
+}
+
+impl Drop for FileWrite {
+    fn drop(&mut self) {
+        WRITING.lock().unwrap().remove(&self.0);
+        AVAILABLE.notify_all();
+    }
+}
+
+/// Keep the guard through the install or removal so a rename cannot
+/// replace the file between this read and the write.
+pub(crate) fn read_for_writing(path: &Path) -> Result<(FileWrite, Map<String, Value>), String> {
+    let guard = FileWrite::new(path);
+    Ok((guard, settings_object(path, &read_text(path)?)?))
 }
 
 pub(crate) fn read_text(path: &Path) -> Result<String, String> {
-    match std::fs::read_to_string(path) {
+    let text = std::fs::read_to_string(path);
+    #[cfg(test)]
+    crate::trust::tests::before_lookup(path);
+    match text {
         Ok(text) => Ok(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(error) => Err(format!("could not read {}: {error}", path.display())),
@@ -1099,20 +1127,48 @@ fn remove_hooks(
     Ok(())
 }
 
+/// Account edits share the state lock. Project edits read independently
+/// and take only the file's guard for the checked replacement.
+pub(crate) enum SettingsScope {
+    Account,
+    Project,
+}
+
 /// Each attempt applies the change to the agent's latest state.
 pub(crate) fn update_settings(
     path: &Path,
-    mut change: impl FnMut(&mut Map<String, Value>) -> Result<bool, String>,
+    change: impl FnMut(&mut Map<String, Value>) -> Result<bool, String>,
 ) -> Result<(), String> {
-    edit_checked_text(path, &mut || Ok(()), |text| {
-        #[cfg(test)]
-        tests::STATE_CHANGES.with(|changes| changes.set(changes.get() + 1));
-        let mut settings = settings_object(path, text)?;
-        if !change(&mut settings)? {
-            return Ok(None);
+    SettingsScope::Account.update(path, change)
+}
+
+impl SettingsScope {
+    pub(crate) fn update(
+        &self,
+        path: &Path,
+        mut change: impl FnMut(&mut Map<String, Value>) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        let edit = |text: &str, ()| {
+            #[cfg(test)]
+            tests::STATE_CHANGES.with(|changes| changes.set(changes.get() + 1));
+            let mut settings = settings_object(path, text)?;
+            if !change(&mut settings)? {
+                return Ok(None);
+            }
+            settings_text(&settings).map(Some)
+        };
+        match self {
+            Self::Account => edit_prepared_text(path, || Ok((None, ())), edit),
+            Self::Project => edit_text(
+                path,
+                || {
+                    let text = read_text(path)?;
+                    Ok((FileWrite::new(path), text, ()))
+                },
+                edit,
+            ),
         }
-        settings_text(&settings).map(Some)
-    })
+    }
 }
 
 /// How old a file of a write's own, beside the file it writes, must be to
@@ -1286,10 +1342,11 @@ pub(crate) fn edit_checked_text(
 pub(crate) fn edit_prepared_text<T>(
     path: &Path,
     mut prepare: impl FnMut() -> Result<(Option<String>, T), String>,
-    mut change: impl FnMut(&str, T) -> Result<Option<String>, String>,
+    change: impl FnMut(&str, T) -> Result<Option<String>, String>,
 ) -> Result<(), String> {
-    for _ in 0..2 {
-        let (_state, text, prepared) = loop {
+    edit_text(
+        path,
+        || loop {
             let (guard, (preview, prepared)) = checked_state(&mut prepare)?;
             #[cfg(test)]
             if let Some(update) = tests::WRITE_BEFORE_LOCKED_READ.take() {
@@ -1297,9 +1354,22 @@ pub(crate) fn edit_prepared_text<T>(
             }
             let text = read_text(path)?;
             if preview.is_none_or(|before| before == text) {
-                break (guard, text, prepared);
+                return Ok((guard, text, prepared));
             }
-        };
+        },
+        change,
+    )
+}
+
+/// Keep the writer's guard through the final comparison and replacement.
+/// A change since the read gets one fresh attempt.
+fn edit_text<G, T>(
+    path: &Path,
+    mut read: impl FnMut() -> Result<(G, String, T), String>,
+    mut change: impl FnMut(&str, T) -> Result<Option<String>, String>,
+) -> Result<(), String> {
+    for _ in 0..2 {
+        let (_guard, text, prepared) = read()?;
         let Some(changed) = change(&text, prepared)? else {
             return Ok(());
         };

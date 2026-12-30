@@ -603,7 +603,7 @@ pub(crate) fn add_claude_hooks(
     let asks = daemon_path(home).is_file();
     if !leave.contains(&CLAUDE_LOCAL) {
         let path = settings_path(folder);
-        let mut settings = read_for_writing(&path)?;
+        let (_guard, mut settings) = read_for_writing(&path)?;
         let mut changed = add_entry(
             &mut settings,
             "PostToolUse",
@@ -745,7 +745,7 @@ pub(crate) fn remove_claude_hooks(
 ) -> Result<(), String> {
     let path = settings_path(folder);
     if path.exists() && !leave.contains(&CLAUDE_LOCAL) {
-        let mut settings = read_for_writing(&path)?;
+        let (_guard, mut settings) = read_for_writing(&path)?;
         for event in ["PostToolUse", FAILED_TURN_EVENT]
             .iter()
             .chain(CLAUDE_SESSION_EVENTS)

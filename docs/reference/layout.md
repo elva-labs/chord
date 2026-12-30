@@ -404,10 +404,15 @@ hidden until asked for.
 
 ## Hiding is free, resizing is not
 
-Below 986px of content, reviewing hides the agent rather than squeezing it;
-on macOS, where the folded column is wider, below 1022 in the modern look and
-1010 in the terminal look.
-The pane keeps its width while hidden, so no pty resize is sent and the
+Below 986px of content, the viewer takes the agent's place while it is
+visible. On macOS the folded column is wider, so the threshold is 1022 in
+the modern look and 1010 in the terminal look. Hiding the changes pane
+brings the agent back. The viewer hands the keyboard back to the
+[file name in the answer](sessions.md#files-an-answer-names) that opened
+it, when still in view, or to the agent pane. Showing the changes pane
+again brings back the tree and viewer.
+
+The agent pane keeps its width while hidden, so no pty resize is sent and the
 terminal comes back as it was, with nothing redrawn or rewrapped. The agent
 pane is hidden rather than unmounted for the same reason; unmounting would
 destroy the terminal.
@@ -607,9 +612,8 @@ Down steps into what was found.
 Where the scope is the changed files and there are none, the pane says "No
 uncommitted changes."
 
-Scope, view and reload sit in the menu at the field's end. One key switches
-the scope and one walks the views, and each stands beside the item it goes
-to next. <kbd>Cmd</kbd><kbd>F</kbd> puts the keyboard in the field
+Scope and reload sit in the menu at the field's end. One key switches the
+scope, and it stands beside the item it goes to next. <kbd>Cmd</kbd><kbd>F</kbd> puts the keyboard in the field
 in files mode when the changes pane has focus, and
 <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>F</kbd> in lines mode from anywhere,
 opening the pane if it was closed.
@@ -696,7 +700,9 @@ the parent and the first child, and <kbd>Enter</kbd> opens the file under
 the cursor. The cursor is drawn separately from the open file, so you can
 walk the tree without changing what the viewer shows. Escape, the Esc
 button, or a click on the empty part of the tree closes the viewer and
-clears the selection together; the keyboard stays in the tree.
+clears the selection together; the keyboard stays in the tree. For a file
+opened from its name in an answer it
+[goes back to that name](sessions.md#files-an-answer-names).
 
 ## Under the tree
 
@@ -756,6 +762,19 @@ keeps the keyboard on the tree.
 A file opens as its diff or as it is, with a line or a range a tool pointed
 at highlighted and the tool's note above.
 
+The switch in the viewer's bar says which is on screen: Diff, Whole file
+and, for a Markdown, HTML, Mermaid or SVG file or a picture, Rendered. One
+the file does not have is dimmed, and its title says why: a file without
+uncommitted changes has no diff, a deleted one no whole file, and a picture is only
+ever itself. <kbd>Tab</kbd> reaches the switch, the arrows move along it, and
+the view shortcut walks the views a file has, round and round. The view you
+pick holds from file to file while the viewer is open, over a file that does
+not have it too. The viewer opens on the diff again the next time, after it
+was closed or the changes pane hidden. A search hit, or a place an agent's tool
+points at, opens in the view it needs without changing the one you picked.
+When the bar is narrow the folder in the file's path is cut first, and the
+file's name stays whole.
+
 A file the agent's show or diff tool names is read from the checkout it is
 in. When that is another session's worktree of the project, one git lists
 for it, the changes pane follows that worktree, a line over the tree naming
@@ -776,11 +795,10 @@ fetches nothing from the network, and a Markdown document fetches an image
 from the web only when the user clicks Load on it (see
 [the agent's tools](../hooks.md#the-agents-tools)). The rendered view follows the file on disk.
 A Markdown document opens on it when it has no diff, and a rendered view
-chosen on one Markdown file carries to the next. For HTML, Mermaid and SVG
+chosen on one Markdown file carries to the next while the viewer is open. For HTML, Mermaid and SVG
 the rendered view lasts only for the file it was chosen on: any other file
 opens on its source, and so does the same file when it is opened again. The
-view shortcut walks the views a file has, round and round, and the command
-palette has Preview file and Show source for the file open in the viewer.
+command palette has Preview file and Show source for the file open in the viewer.
 Editor mode has its own tabs, and the commands are not offered there. An image or a
 PDF git calls binary is shown as the picture it is, read where it is and
 read again when it changes there, whether or not git would notice; any

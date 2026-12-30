@@ -72,6 +72,7 @@ fn a_path_is_renamed_only_where_the_old_folder_is_a_whole_segment() {
 #[cfg(unix)]
 fn renames(home: &Path) -> Renames {
     Renames {
+        settings: hook::SettingsScope::Account,
         commands: Vec::new(),
         daemons: Daemons::of(home, &home.join(".chord/bin/chord-remote")),
     }
@@ -334,6 +335,82 @@ fn a_project_keeps_the_files_git_tracks() {
         "`{}`: names the earlier tool server, daemon or folder, and git tracks it",
         project.join(".mcp.json").display()
     )));
+}
+
+#[test]
+fn a_stalled_project_rename_allows_another_settings_write() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    for file in [".claude/settings.local.json", ".codex/hooks.json"] {
+        let home = Scratch::new("rename-stalled");
+        let folder = home.join("project");
+        let path = folder.join(file);
+        let state = home.join(".claude.json");
+        write(
+            &path,
+            r#"{"permissions":{"allow":["mcp__agent-workbench__show"]}}"#,
+        );
+        let (waiting, release) = crate::trust::tests::pause(&path);
+        let (done, completion) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let rename = scope.spawn(|| project_files_now(&home, &folder));
+            waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+            scope.spawn(|| {
+                done.send(hook::update_settings(&state, |settings| {
+                    settings.insert("saved".into(), Value::Bool(true));
+                    Ok(true)
+                }))
+                .unwrap();
+            });
+            let result = completion.recv_timeout(Duration::from_secs(30));
+            release.send(()).unwrap();
+            rename.join().unwrap();
+            result
+                .expect("the settings write waited for the project read")
+                .unwrap();
+        });
+        assert_eq!(hook::read_settings(&state)["saved"], true);
+        assert!(read(&path).contains("mcp__chord__show"));
+    }
+}
+
+#[test]
+fn a_late_rename_keeps_the_agents_edit_and_chords_hooks() {
+    let home = Scratch::new("rename-late");
+    let folder = home.join("project");
+    let path = folder.join(".codex/hooks.json");
+    let note = home.join(".chord").join(NOTE);
+    write(&note, "Earlier changes\n");
+    write(
+        &path,
+        r#"{"permissions":{"allow":["mcp__agent-workbench__show"]}}"#,
+    );
+    let (waiting, release) = crate::trust::tests::pause(&path);
+    crate::trust::tests::EXPIRE_ON_START.set(true);
+    project(&crate::adapter::Registry::default(), &home, &folder);
+    waiting
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .unwrap();
+
+    write(
+        &path,
+        r#"{"permissions":{"deny":["mcp__agent-workbench__start"]},"agent":true}"#,
+    );
+    crate::codex_install::add_codex_hooks(&home, &folder, &[]).unwrap();
+    release.send(()).unwrap();
+    crate::trust::tests::wait_for_exit(&folder);
+
+    let settings = hook::read_settings(&path);
+    assert_eq!(settings["agent"], true);
+    assert_eq!(
+        settings["permissions"],
+        serde_json::json!({"deny":["mcp__chord__start"]})
+    );
+    assert_eq!(settings["hooks"]["Stop"][0], hook::session_entry(&home));
+    let note = read(&note);
+    assert!(note.starts_with("Earlier changes"));
+    assert!(note.contains(&path.display().to_string()));
 }
 
 /// What [`project`] does on opening, without its memory of the folders it
