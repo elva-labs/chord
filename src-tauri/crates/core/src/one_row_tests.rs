@@ -820,3 +820,25 @@ fn the_row_remains_when_the_login_folder_of_both_conversations_is_away() {
     assert!(rows[0].waits_for.is_some());
     assert!(resumed(&core).is_err());
 }
+
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    not(target_env = "musl")
+))]
+#[test]
+fn an_unsettled_session_cannot_be_offered_for_a_move() {
+    let (core, home, project) = core_with("hold-unreadable", &["a", "b"], json!({}));
+    fs::write(home.join(".one/a"), "1").unwrap();
+    named(&core, "b", &login(&home, "gone", ".gone"));
+    let request =
+        serde_json::from_value(json!({"token":"row","claim":"move","target":"away"})).unwrap();
+    for window in [false, true] {
+        if window {
+            core.sessions_held_here(vec![held(&project, "a")]);
+        }
+        assert_eq!(
+            core.session_hold(&request).unwrap_err(),
+            crate::sessions_held::UNREADABLE
+        );
+    }
+}

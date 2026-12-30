@@ -454,8 +454,8 @@ seconds, the row stays at rest and starts by itself once it is known.
 **Try again** repeats the check. **Resume this conversation** starts on
 the conversation the row shows, just this once. It keeps the narrowest
 limits of that conversation and the others that could be the latest.
-Where another row already
-has the session's conversation, the row stays at rest and says that instead,
+Where another row already has the session's conversation, the row stays
+at rest and says that instead,
 so a session never runs twice. A row whose links say it is on the latest
 conversation starts without this check.
 
@@ -487,8 +487,8 @@ with no window starts a session reading only where nothing says whether it
 does. That is a precaution of that start alone: it is not kept, and later
 starts do not go by it unless reading only is turned on during the run. A
 machine with no window lists the session with a reason while a conversation
-that may be the latest cannot be read. It refuses to start the session
-until it can tell which conversation to resume.
+that may be the latest cannot be read. Chord refuses to start the session
+or move it to another machine until it can tell which conversation to resume.
 
 A session on this machine that was running when the app quit or stopped
 unexpectedly starts again by itself as the app starts, as Resume would,
