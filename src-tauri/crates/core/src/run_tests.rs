@@ -4656,7 +4656,7 @@ fn a_waiver_is_refused_while_the_change_cannot_be_read() {
     let refused = waived(home.path(), 1, "Checked it myself.").unwrap_err();
     assert!(
         refused.starts_with(&format!(
-            "The change in {} cannot be read, so the gate is not waived",
+            "The change in {} cannot be read, so the approval is not waived",
             dir.path().display()
         )),
         "{refused}"
