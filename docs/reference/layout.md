@@ -18,6 +18,16 @@ project and no session in it on screen, it reads `No session open in` and the
 project's name, over New session, which asks for one in the palette as every
 new session does.
 
+Where no harness is found on the machine and no session is open, the pane is
+headed `Chord needs a coding agent`. Under the heading it says which programs
+Chord looked for on the login shell's PATH, or that the shell could not be
+read, and lists each harness with the command that installs it and its install
+guide. Check again reads the login shell and looks once more. The list stays
+as it is while it looks, and once a harness is found the pane is as above, with
+the keyboard on its button. With a session open, one sentence at the foot of
+the pane says what was not found, with the same Check again, so nothing covers
+the conversation.
+
 **Reviewing** is the changes pane grown into a file viewer, with the sessions
 pane folded. Inside the pane the tree keeps the left column and the
 content takes the rest. You enter it by opening a file or with

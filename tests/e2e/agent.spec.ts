@@ -1920,7 +1920,7 @@ test.describe("when things are missing", () => {
   test("explains a missing binary and starts nothing", async ({ page }) => {
     await open(page, { open: [ONE], binary: null });
     await expect(page.getByTestId("agent-status")).toContainText(
-      "None of claude, codex or agy was found on your PATH",
+      "Chord looked for claude, codex and agy on the PATH that your login shell sets up, and found none.",
     );
     expect(await spawnCount(page)).toBe(0);
   });

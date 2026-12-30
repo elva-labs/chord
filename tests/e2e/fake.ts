@@ -1546,14 +1546,15 @@ export async function installFakeCore(
         },
         detect: async (agent: string) => ({
           id: agent,
-          path: agents.includes(agent) || ((window as unknown as { __manifests?: { id?: string; running?: boolean; pending?: boolean }[] }).__manifests ?? []).some(row => row.id === agent && row.running && row.pending != null) ? `/usr/local/bin/${agent}` : null,
+          path: (agents.includes(agent) && !(window as unknown as { __noAgents?: boolean }).__noAgents) || ((window as unknown as { __manifests?: { id?: string; running?: boolean; pending?: boolean }[] }).__manifests ?? []).some(row => row.id === agent && row.running && row.pending != null) ? `/usr/local/bin/${agent}` : null,
           caps: { resumable: true, titles: true, acp: false, integrated: integrable.includes(agent) },
           fromLoginShell: true,
         }),
         // What the machine holds: what a test put in `__setup`, or Claude
         // Code, Codex and git found and Antigravity CLI not. Each read is counted
         // in `__setupReads` and whether it was fresh kept in `__setupFresh`;
-        // `__setupFails` makes the read fail. Another machine, asked for by
+        // `__setupFails` makes the read fail, and `__noAgents` takes every
+        // agent off the machine for as long as it is set. Another machine, asked for by
         // a project there, holds the agents the test has.
         setupChecks: async (fresh?: boolean, project?: string) => {
           const w = window as unknown as {
@@ -1561,6 +1562,7 @@ export async function installFakeCore(
             __setupReads?: number;
             __setupFresh?: boolean[];
             __setupFails?: boolean;
+            __noAgents?: boolean;
           };
           w.__setupReads = (w.__setupReads ?? 0) + 1;
           (w.__setupFresh ??= []).push(fresh ?? false);
@@ -1570,7 +1572,7 @@ export async function installFakeCore(
             name,
             binary,
             agent,
-            path: project !== undefined && agent && !agents.includes(id) ? null : `/usr/local/bin/${binary}`,
+            path: agent && (w.__noAgents || ((project !== undefined || agents.length === 0) && !agents.includes(id))) ? null : `/usr/local/bin/${binary}`,
             version,
             signedIn: agent ? true : null,
             install: { command: `install ${binary}`, link: `https://example.com/${binary}` },
