@@ -277,6 +277,41 @@ test("the sample's approval can be waived with a reason, and Leave works over th
   await expect(id("approval-waits")).toBeVisible();
 });
 
+test("the sample's offered command runs from its sheet, prints and the agent goes on", async ({ page }) => {
+  await installFakePhone(page, { insets });
+  await page.goto("/");
+  const id = (name: string) => page.getByTestId(name);
+  await expect(id("try-demo")).toBeVisible();
+  const calls = await record(page);
+  await id("try-demo").click();
+  await row(page, "links").click();
+  await id("run-command").click();
+  await expect(id("command-sheet")).toContainText("Run this on Sample computer?");
+  await expect(id("command-whole")).toHaveText("npm run publish");
+  await expect(id("command-folder")).toHaveText("~/dev/website");
+  await strip(page);
+  await expect(id("command-accept")).toBeEnabled();
+  await id("command-accept").click();
+  await expect(id("command-sheet")).toHaveCount(0);
+  await expect(id("stop-command")).toBeVisible();
+  // Opened again as it runs, it shows what was printed once.
+  await id("back").click();
+  await row(page, "links").click();
+  await expect(page.getByText(/The site is online, and I opened both links/)).toBeVisible();
+  await expect(id("command")).toHaveCount(1);
+  await expect(id("command-output")).toHaveText(/^\s*Building 24 pages\s+Sending 3 changed files\s+The site is online\.\s*$/);
+  await expect(id("run-command")).toBeVisible();
+  const folder = process.env.CHORD_PHONE_SHOTS;
+  if (folder) await page.screenshot({ scale: "css", path: `${folder}/${test.info().project.name}-demo-command.png` });
+  expect(await calls.jsonValue()).toEqual([]);
+  await id("leave-demo").click();
+  await expect(id("welcome")).toBeVisible();
+  await id("try-demo").click();
+  await row(page, "links").click();
+  await expect(id("run-command")).toBeVisible();
+  await expect(id("command")).toHaveCount(0);
+});
+
 test("a paired phone has no demo entry", async ({ page }) => {
   await installFakePhone(page, { sessions: { inAccount: true, relay: { state: "connected" }, machines: [], sessions: [] } });
   await page.goto("/");
