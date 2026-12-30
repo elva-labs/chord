@@ -39,12 +39,17 @@ pub(super) struct Lease {
 }
 
 impl Lease {
-    fn left(&self) -> Option<Duration> {
-        if self.access.epoch.load(std::sync::atomic::Ordering::Acquire) != self.generation {
-            return None;
-        }
-        self.access.local.submit(Some(self.peer), || ())?;
-        (self.access.remaining)()
+    pub(super) fn left(&self) -> Option<Duration> {
+        self.admit(std::convert::identity)
+    }
+
+    pub(super) fn admit<T>(&self, handoff: impl FnOnce(Duration) -> T) -> Option<T> {
+        self.access.local.submit(Some(self.peer), || {
+            if self.access.epoch.load(std::sync::atomic::Ordering::Acquire) != self.generation {
+                return None;
+            }
+            Some(handoff((self.access.remaining)()?))
+        })?
     }
 
     // The runner may be blocked on the account when the lease expires.
@@ -176,12 +181,7 @@ impl Driver {
                 Poll::Pending => return,
                 Poll::Ready(true) => {
                     if let Some(message) = live.tail.pop_front() {
-                        if self
-                            .access
-                            .local
-                            .submit(Some(lease.peer), || live.submit(message, cx))
-                            == Some(true)
-                        {
+                        if lease.admit(|_| live.submit(message, cx)) == Some(true) {
                             return;
                         }
                     }
@@ -207,6 +207,9 @@ impl Driver {
     }
 
     pub fn select(&mut self, id: Id, now: Instant) {
+        if self.live.is_none() && self.current.is_some_and(|s| s.session != id) {
+            self.cancel();
+        }
         self.selected = Some(id);
         if self.foreground {
             self.request = Some(self.retry.unwrap_or(now));
@@ -357,27 +360,12 @@ impl Driver {
         paths: &mut Paths,
         sent: &mut Sent,
         outbox: &mut VecDeque<(T, Vec<u8>)>,
-        mut submitted: impl FnMut(u64, Instant),
+        submitted: impl FnMut(u64, Instant),
     ) -> Result<Option<Received>, Stop> {
         let now = Instant::now();
         let ends = *paths.session().keys().ends();
         #[cfg(any(test, feature = "test-support"))]
-        if let Some(test) = &self.endpoint.testing {
-            let advance = Duration::from_secs(test.advance.swap(0, SeqCst) as u64);
-            for at in [&mut self.until, &mut self.request, &mut self.retry]
-                .into_iter()
-                .flatten()
-            {
-                *at -= advance;
-            }
-            if let Some(at) = &mut self.endpoint.next_ask {
-                *at -= advance;
-            }
-            test.linked.store(paths.direct(), SeqCst);
-            if paths.linked() && test.fail.swap(false, SeqCst) {
-                paths.failed(now)?;
-            }
-        }
+        self.test_turn(paths, now)?;
         if self.access.epoch.load(std::sync::atomic::Ordering::Acquire) != self.generation {
             self.cancel();
             paths.take_record();
@@ -465,6 +453,17 @@ impl Driver {
                 tail: VecDeque::new(),
             });
         }
+        self.transfer(paths, submitted)
+    }
+
+    fn transfer(
+        &mut self,
+        paths: &mut Paths,
+        mut submitted: impl FnMut(u64, Instant),
+    ) -> Result<Option<Received>, Stop> {
+        let now = Instant::now();
+        let wake = self.wake.clone();
+        let cx = &mut Context::from_waker(&wake);
         let Some(live) = &mut self.live else {
             return Ok(None);
         };
@@ -526,7 +525,7 @@ impl Driver {
         if received.is_some() && paths.deadline(now).is_none_or(|due| now >= due) {
             return Ok(received);
         }
-        if !self.foreground || self.selected.is_some_and(|id| id != ends.session) {
+        if !self.foreground || self.selected.is_some_and(|id| id != paths.id()) {
             paths.leave(now)?;
         }
         if !paths.linked() {
@@ -538,12 +537,7 @@ impl Driver {
             return Ok(received);
         }
         if let Some(message) = paths.take_link(now)? {
-            let accepted = self.access.local.submit(Some(paths.peer()), || {
-                if self.access.epoch.load(std::sync::atomic::Ordering::Acquire) != self.generation
-                    || (self.access.remaining)().is_none()
-                {
-                    return false;
-                }
+            let accepted = self.endpoint.lease.as_ref().unwrap().admit(|_| {
                 if let Message::Frame(bytes) = &message {
                     if let Ok((h, _)) = FrameHeader::parse(bytes) {
                         submitted(h.counter, now);
@@ -551,6 +545,9 @@ impl Driver {
                 }
                 #[cfg(any(test, feature = "test-support"))]
                 if let Some(test) = &self.endpoint.testing {
+                    if message == Message::Finish {
+                        test.finishes.fetch_add(1, SeqCst);
+                    }
                     test.submissions.fetch_add(1, SeqCst);
                 }
                 live.submit(message, cx)

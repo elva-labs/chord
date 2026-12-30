@@ -1442,3 +1442,22 @@ fn both_runner_owners_preserve_ordinary_frames_deadlines_and_relay_units() {
         }
     }
 }
+
+#[test]
+fn a_runner_waits_for_the_marker_before_expiring_an_answer() {
+    let mut run = Run::new(1167);
+    let now = run.now;
+    let host = &mut run.host;
+    host.adopt(&mut VecDeque::<(Id, Vec<u8>)>::new(), &Sent::default());
+    send(host, 1, now);
+    let bytes = relay(host, now);
+    assert_eq!(deliver(&mut run.phone, Relay, &bytes, now), [1]);
+    let due = now + 10 * S;
+    send(host, 2, due);
+    assert!(host.waiting(due).is_none());
+    let ack = relay(&mut run.phone, now + ACK_DELAY);
+    deliver(host, Relay, &ack, due);
+    host.poll(due, due).unwrap();
+    let frame = relay(host, due);
+    assert_eq!(deliver(&mut run.phone, Relay, &frame, due), [2]);
+}

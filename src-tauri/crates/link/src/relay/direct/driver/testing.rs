@@ -19,12 +19,15 @@ pub struct State {
     pub offers: AtomicUsize,
     pub listens: AtomicUsize,
     pub dials: AtomicUsize,
+    pub permissions: AtomicUsize,
+    pub finishes: AtomicUsize,
+    pub probes: AtomicUsize,
     pub linked: AtomicBool,
     pub submissions: AtomicUsize,
     pub failures: AtomicUsize,
     pub hold_offer: AtomicBool,
     pub hold_ready: AtomicBool,
-    pub proved: AtomicBool,
+    pub proof_stop: std::sync::Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
     pub hold_dial: AtomicBool,
     pub dialled: AtomicBool,
     pub fail: AtomicBool,
@@ -46,9 +49,16 @@ impl State {
         self.workers.fetch_add(1, SeqCst);
         Count(&self.workers)
     }
-    pub(in crate::relay::direct) fn sockets(&self) -> Count<'_> {
-        self.sockets.fetch_add(1, SeqCst);
-        Count(&self.sockets)
+    pub(in crate::relay::direct) fn sockets(&self) -> Sockets<'_> {
+        Sockets(&self.sockets)
+    }
+}
+
+pub(in crate::relay::direct) struct Sockets<'a>(&'a AtomicUsize);
+impl Drop for Sockets<'_> {
+    fn drop(&mut self) {
+        // The worker has dropped its runtime and still holds the sole socket permit.
+        self.0.store(0, SeqCst);
     }
 }
 
@@ -60,6 +70,31 @@ impl Wake for Signal {
 }
 
 impl Driver {
+    pub(super) fn test_turn(&mut self, paths: &mut Paths, now: Instant) -> Result<(), Stop> {
+        if let Some(test) = &self.endpoint.testing {
+            let advance = Duration::from_secs(test.advance.swap(0, SeqCst) as u64);
+            for at in [&mut self.until, &mut self.request, &mut self.retry]
+                .into_iter()
+                .flatten()
+            {
+                *at -= advance;
+            }
+            if let Some(at) = &mut self.endpoint.next_ask {
+                *at -= advance;
+            }
+            test.linked.store(paths.direct(), SeqCst);
+            if paths.linked() && test.fail.swap(false, SeqCst) {
+                paths.failed(now)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn probe(&self) {
+        if let Some(test) = &self.endpoint.testing {
+            test.probes.fetch_add(1, SeqCst);
+        }
+    }
     pub(crate) fn testing(
         network: TestNetwork,
         access: Access,
@@ -129,8 +164,55 @@ impl Network for TestNetwork {
         offer
     }
     fn dial(&self, endpoint: &mut Endpoint, ends: SessionEnds, offer: Record) -> Option<Ready> {
-        let ready = endpoint.dial(ends, &interfaces(), 1, offer, |_, _| Some(()))?;
+        let test = self.clone();
+        let ready = endpoint.dial(ends, &interfaces(), 1, offer, move |_, _| {
+            test.permissions.fetch_add(1, SeqCst);
+            Some(())
+        })?;
         self.dials.fetch_add(1, SeqCst);
         Some(ready)
     }
+}
+
+#[test]
+fn a_new_trigger_waits_for_backoff_and_a_network_change_resets_it() {
+    let now = Instant::now();
+    let id = Id::from([5; 16]);
+    let access = Access {
+        local: Arc::new(crate::account_store::Access::new(id, id, Arc::new(|| {}))),
+        epoch: Default::default(),
+        remaining: Arc::new(|| Some(Duration::from_secs(600))),
+    };
+    let mut driver = Driver::testing(TestNetwork::default(), access, || {});
+    driver.select(id, now);
+    for seconds in [10, 20, 40, 80, 160, 320, 600, 600] {
+        driver.request = None;
+        driver.failed(now);
+        assert!(driver.deadline().is_none());
+        driver.change(Change::Foreground, now);
+        assert_eq!(driver.deadline(), Some(now + Duration::from_secs(seconds)));
+    }
+    driver.change(Change::Network, now);
+    assert_eq!(driver.deadline(), Some(now));
+    driver.failed(now);
+    driver.change(Change::Foreground, now);
+    assert_eq!(driver.deadline(), Some(now + Duration::from_secs(10)));
+}
+
+#[test]
+fn resume_retires_authority_before_the_runner_handles_the_event() {
+    let id = Id::from([4; 16]);
+    let access = Access {
+        local: Arc::new(crate::account_store::Access::new(id, id, Arc::new(|| {}))),
+        epoch: Default::default(),
+        remaining: Arc::new(|| Some(Duration::from_secs(1))),
+    };
+    let lease = Lease {
+        generation: 0,
+        access,
+        peer: id,
+    };
+    assert!(lease.left().is_some());
+    lease.access.epoch.fetch_add(1, SeqCst);
+    assert!(lease.left().is_none());
 }

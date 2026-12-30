@@ -950,10 +950,7 @@ impl Host {
                     out.extend(self.replace_client(from, session, watch));
                 }
             }
-            out.push(Out::Lines {
-                session: session,
-                lines,
-            });
+            out.push(Out::Lines { session, lines });
         }
         if received.fresh {
             for (id, sibling) in &mut self.sessions {

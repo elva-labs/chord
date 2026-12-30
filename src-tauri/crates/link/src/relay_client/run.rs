@@ -1231,6 +1231,10 @@ impl<H: Hosts> Running<H> {
                     .get_mut(&id)
                     .is_some_and(|h| ProbeReason::Foreground.needs_ping(h.probed.as_mut(), now))
             {
+                #[cfg(any(test, feature = "test-support"))]
+                if let Some(driver) = &self.direct {
+                    driver.probe();
+                }
                 self.probe_session(id, true, now);
             }
         }
@@ -2028,9 +2032,7 @@ impl<H: Hosts> Running<H> {
     /// Publishes what the pace lets go at `now`, the client's frames and
     /// the hosting's in turn. Both queues wait for a live connection.
     fn path_waiting(&self, now: Instant) -> Option<(Id, usize)> {
-        if self.direct.is_none() {
-            return None;
-        }
+        self.direct.as_ref()?;
         self.sessions
             .iter()
             .find_map(|(&id, held)| Some((id, held.session.waiting(now)?)))

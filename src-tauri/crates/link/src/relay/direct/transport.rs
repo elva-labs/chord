@@ -74,6 +74,11 @@ pub(super) async fn dial(attempt: &Attempt, socket: TcpSocket, offer: Record) ->
     else {
         return None;
     };
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(test) = &attempt.testing {
+        test.sockets
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
     let local = socket.local_addr().ok()?;
     let connector = tls::phone(&public_key)?;
     attempt.current()?;
@@ -129,7 +134,11 @@ impl Counts {
         if *cancelled || self.spent || Instant::now() >= until.min(attempt.until) {
             return None;
         }
-        self.spent = true;
+        if let Some(lease) = &attempt.lease {
+            lease.admit(|_| self.spent = true)?;
+        } else {
+            self.spent = true;
+        }
         Some(true)
     }
 }
@@ -142,7 +151,9 @@ pub(super) struct Report {
 impl Drop for Report {
     fn drop(&mut self) {
         if let Some(send) = self.send.take() {
-            let _ = send.send(std::mem::take(&mut self.counts));
+            if let Err(counts) = send.send(std::mem::take(&mut self.counts)) {
+                eprintln!("chord-relay: direct offer {counts:?}");
+            }
         }
     }
 }
@@ -173,6 +184,11 @@ pub(super) async fn listen(
     offer: oneshot::Sender<Record>,
     mut report: Report,
 ) -> Option<Stream> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(test) = &attempt.testing {
+        test.sockets
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
     let SocketAddr::V4(address) = listener.address()? else {
         return None;
     };
@@ -210,7 +226,8 @@ pub(super) async fn listen(
     #[cfg(any(test, feature = "test-support"))]
     if let Some(test) = &attempt.testing {
         use std::sync::atomic::Ordering::SeqCst;
-        test.proved.store(true, SeqCst);
+        test.sockets.fetch_sub(1, SeqCst);
+        *test.proof_stop.lock().unwrap() = Some(attempt.cancel.clone());
         while test.hold_ready.load(SeqCst) {
             test.wake.notified().await;
         }
@@ -249,6 +266,10 @@ async fn accept(
             result = async { listener.as_mut()?.next().await },
                 if listener.is_some() && peers.len() < PARALLEL => {
                 let (stream, peer) = result?;
+                #[cfg(any(test, feature = "test-support"))]
+                if let Some(test) = &attempt.testing {
+                    test.sockets.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+                }
                 let until = attempt.until.min(Instant::now() + PROVE);
                 counts.accepted += 1;
                 if counts.accepted == CONNECTIONS {

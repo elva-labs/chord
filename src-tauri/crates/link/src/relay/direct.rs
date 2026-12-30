@@ -40,6 +40,7 @@ struct Ask {
 }
 
 struct Attempt {
+    lease: Option<driver::Lease>,
     #[cfg(any(test, feature = "test-support"))]
     testing: Option<driver::TestNetwork>,
     ask_id: [u8; 16],
@@ -49,6 +50,9 @@ struct Attempt {
 
 impl Attempt {
     fn current(&self) -> Option<()> {
+        if let Some(lease) = &self.lease {
+            lease.left()?;
+        }
         (!*self.cancel.borrow() && Instant::now() < self.until).then_some(())
     }
 }
@@ -280,6 +284,7 @@ impl Endpoint {
         self.cancel();
         let (cancel, stop) = watch::channel(false);
         let attempt = Attempt {
+            lease: self.lease.clone(),
             #[cfg(any(test, feature = "test-support"))]
             testing: self.testing.clone(),
             ask_id,
