@@ -6,6 +6,12 @@ use Path::{Link as Direct, Relay};
 const MS: Duration = Duration::from_millis(1);
 const S: Duration = Duration::from_secs(1);
 
+impl Paths {
+    fn take_relay(&mut self, now: Instant) -> Result<Option<Vec<u8>>, Stop> {
+        Sent::default().take_relay(self, now)
+    }
+}
+
 struct Run {
     host: Paths,
     phone: Paths,
@@ -861,7 +867,6 @@ fn pending_receipts_can_save_a_link_and_session_but_sending_checks_now() {
 
 #[test]
 fn either_connection_renews_during_one_replay() {
-    use crate::relay::resend::Sent;
     for host in [true, false] {
         for local in [true, false] {
             let mut r = Run::new(1167);
@@ -988,7 +993,6 @@ fn join_releases_even_aged_reservations_and_preserves_the_other_session() {
 
 #[test]
 fn ordinary_renewal_matches_the_three_second_store_on_both_schedulers() {
-    use crate::relay::resend::Sent;
     fn compare<T: Copy + From<Id> + Into<Option<Id>>>(host: bool, local: bool) {
         let start = Instant::now();
         let (mut mac, mut phone) = ordinary(start);
@@ -1085,7 +1089,8 @@ fn normal_end_flushes_the_last_line_and_both_copies_close_once() {
         assert_eq!(r.host.deadline(due), Some(due));
         let done = Stop::Finished { interrupted: false };
         assert_eq!(r.host.poll(due, due), Err(done));
-        let (relay, Some(Message::Frame(direct))) = r.host.take_close().unwrap() else {
+        let (relay, Some(Message::Frame(direct))) = r.host.take_close().unwrap().last().unwrap()
+        else {
             panic!("both writers need the close")
         };
         assert_eq!(relay, direct);
@@ -1128,7 +1133,7 @@ fn one_second_includes_a_blocked_tail_and_timeout_still_sends_the_close() {
         Err(Stop::Finished { interrupted: true })
     );
     assert!(r.host.waiting.is_empty());
-    let (frame, link) = r.host.take_close().unwrap();
+    let (frame, link) = r.host.take_close().unwrap().last().unwrap();
     assert!(link.is_none());
     let (header, _) = FrameHeader::parse(&frame).unwrap();
     assert_eq!((header.kind, header.counter), (FrameKind::Close, 3));
@@ -1155,7 +1160,7 @@ fn a_lost_receipt_reports_interruption_even_when_both_closes_arrive() {
         r.phone.poll(now + S, now + S),
         Err(Stop::Finished { interrupted: true })
     );
-    let (relay, direct) = r.phone.take_close().unwrap();
+    let (relay, direct) = r.phone.take_close().unwrap().last().unwrap();
     assert!(direct == Some(Message::Frame(relay.clone())));
     let received = r.host.receive(Direct, direct.unwrap(), now + S).unwrap();
     assert_eq!(received.end, Some(End::Closed(CloseReason::Done)));
@@ -1183,7 +1188,7 @@ fn a_direction_that_sent_finish_only_closes_over_the_relay() {
         r.host.poll(due, due),
         Err(Stop::Finished { interrupted: false })
     );
-    let (frame, link) = r.host.take_close().unwrap();
+    let (frame, link) = r.host.take_close().unwrap().last().unwrap();
     assert!(link.is_none());
     assert_eq!(
         r.phone
@@ -1248,4 +1253,142 @@ fn closing_drains_pending_receipts_and_never_extends_silence() {
             assert!(r.host.take_close().is_none());
         }
     }
+}
+
+#[test]
+fn the_final_receipt_precedes_the_close_on_both_paths() {
+    for delay in [Duration::ZERO, ACK_DELAY] {
+        let mut r = Run::new(1167);
+        let now = r.join();
+        send(&mut r.host, 1, now);
+        let line = link(&mut r.host, now);
+        r.host.close(now).unwrap();
+        assert_eq!(deliver(&mut r.phone, Direct, &line, now), [1]);
+
+        // The receipt can still be on its timer or waiting for the writer.
+        let at = now + delay;
+        r.phone.poll(at, at).unwrap();
+        r.phone.close(at).unwrap();
+        assert_eq!(
+            r.phone.poll(at, at),
+            Err(Stop::Finished { interrupted: false })
+        );
+        let mut frames = r.phone.take_close().unwrap();
+        let (receipt, copy) = frames.next().unwrap();
+        assert!(copy == Some(Message::Frame(receipt.clone())));
+        deliver(&mut r.host, Direct, &receipt, at);
+        assert!(r.host.drained());
+        let (close, copy) = frames.next().unwrap();
+        assert!(copy == Some(Message::Frame(close.clone())));
+        assert!(frames.next().is_none());
+
+        // The old relay connection loses the close after publication.
+        let mut sent = Sent::default();
+        let peer = r.phone.peer();
+        sent.sent(at, peer, &receipt);
+        sent.sent(at, peer, &close);
+        let mut outbox = VecDeque::<(Id, Vec<u8>)>::new();
+        sent.renew(&mut outbox, [], None, at);
+        assert_eq!(outbox, [(peer, receipt), (peer, close)]);
+        let (_, replay) = outbox.pop_front().unwrap();
+        assert!(deliver(&mut r.host, Relay, &replay, at).is_empty());
+        let (_, frame) = outbox.pop_front().unwrap();
+        let received = r.host.receive(Relay, Message::Frame(frame), at).unwrap();
+        let done = End::Closed(CloseReason::Done);
+        assert_eq!(received.end, Some(done));
+        assert_eq!(r.host.stopped(), Some(Stop::Session(done)));
+    }
+}
+
+#[test]
+fn a_peer_close_behind_a_gap_delivers_the_line_and_reports_our_interruption() {
+    let mut r = Run::new(1167);
+    let now = r.join();
+    send(&mut r.phone, 1, now);
+    r.phone.close(now).unwrap();
+    send(&mut r.host, 1, now);
+    let line = link(&mut r.host, now);
+    r.host.close(now).unwrap();
+    assert_eq!(
+        r.host.poll(now + S, now + S),
+        Err(Stop::Finished { interrupted: true })
+    );
+    let (close, _) = r.host.take_close().unwrap().last().unwrap();
+    assert!(deliver(&mut r.phone, Relay, &close, now + S).is_empty());
+    assert!(r.phone.stopped().is_none());
+    let last = r
+        .phone
+        .receive(Direct, Message::Frame(line), now + S)
+        .unwrap();
+    assert_eq!(last.incoming, [Incoming::Line("1".into())]);
+    assert_eq!(
+        r.phone.stopped(),
+        Some(Stop::Finished { interrupted: true })
+    );
+    assert!(r.phone.take_close().is_none());
+}
+
+#[test]
+fn pre_join_retries_keep_one_original_and_shared_copies_spend_the_budget() {
+    use crate::relay::resend::RESEND_WINDOW;
+    let mut r = Run::new(1167);
+    let now = r.now;
+    let mut sent = Sent::default();
+    send(&mut r.host, 1, now);
+    let original = sent.take_relay(&mut r.host, now).unwrap().unwrap();
+    let request = r.phone.control(REQUEST, 2);
+    let at = now + GAP_DELAY;
+    deliver(&mut r.host, Relay, &request, at);
+    assert_eq!(sent.take_relay(&mut r.host, at).unwrap().unwrap(), original);
+    let mut queue = VecDeque::<(Id, Vec<u8>)>::new();
+    sent.renew(&mut queue, [&mut r.host], None, at);
+    let (peer, frame) = queue.pop_front().unwrap();
+    assert_eq!(frame, original);
+    r.host.session.repair.units = 776;
+    assert!(r.host.has_budget());
+    r.host.charge_copy(&frame);
+    sent.sent(at, peer, &frame);
+    assert!(!r.host.has_budget());
+    assert_eq!(r.host.limit(), Some(now + LIMIT));
+    assert!(sent.again(now + RESEND_WINDOW, None).is_empty());
+}
+
+#[test]
+fn close_checks_the_session_day_before_flushing_the_batch() {
+    let mut r = Run::new(1167);
+    let due = r.now - ACK_DELAY + crate::relay::session::SESSION_LIFETIME;
+    r.host.join(due - MS).unwrap();
+    assert!(r.host.send(&Outgoing::Event("1".into()), due - MS).unwrap());
+    assert!(r.host.send(&Outgoing::Event("2".into()), due - MS).unwrap());
+    assert_eq!(
+        r.host.close(due),
+        Err(Stop::Session(End::Close(CloseReason::Expired)))
+    );
+    assert!(r.host.take_close().is_none());
+}
+
+#[test]
+fn the_relay_receipt_waiting_after_finish_also_precedes_close() {
+    let mut r = Run::new(1167);
+    let now = r.join();
+    r.host.leave(now).unwrap();
+    finish(&mut r.host, &mut r.phone, now);
+    finish(&mut r.phone, &mut r.host, now);
+    send(&mut r.host, 1, now);
+    let line = relay(&mut r.host, now);
+    assert_eq!(deliver(&mut r.phone, Relay, &line, now), [1]);
+    let at = now + ACK_DELAY;
+    r.phone.close(at).unwrap();
+    assert_eq!(
+        r.phone.poll(at, at),
+        Err(Stop::Finished { interrupted: false })
+    );
+    let mut frames = r.phone.take_close().unwrap();
+    let (receipt, link) = frames.next().unwrap();
+    assert!(link.is_none());
+    deliver(&mut r.host, Relay, &receipt, at);
+    assert!(r.host.confirmed());
+    let (close, link) = frames.next().unwrap();
+    assert!(link.is_none());
+    assert_eq!(FrameHeader::parse(&close).unwrap().0.kind, FrameKind::Close);
 }

@@ -78,16 +78,15 @@ impl Sent {
         let joined = paths.join(now)?;
         if first && joined {
             let id = paths.id();
-            let peer = paths.peer();
-            let owned = |to: Option<Id>, h: &FrameHeader| {
-                to == Some(peer) && h.session == id && h.counter != 0
-            };
+            let owned = |h: &FrameHeader| h.session == id && h.counter != 0;
             self.retain(|k| {
-                k.session != id
-                    || !FrameHeader::parse(&k.frame)
-                        .is_ok_and(|(header, _)| owned(Some(k.to), &header))
+                k.session != id || !FrameHeader::parse(&k.frame).is_ok_and(|(h, _)| owned(&h))
             });
+            let before = outbox.len();
             self.discard(outbox, owned);
+            if outbox.len() < before {
+                paths.renew(None);
+            }
         }
         Ok(joined)
     }
@@ -95,13 +94,7 @@ impl Sent {
     /// Take a paced slot for a negotiated session. Only publications before
     /// the first join enter the shared store.
     pub fn take_relay(&mut self, paths: &mut Paths, now: Instant) -> Result<Option<Vec<u8>>, Stop> {
-        let frame = paths.take_relay(now)?;
-        if !paths.had_link() {
-            if let Some(frame) = &frame {
-                self.sent(now, paths.peer(), frame);
-            }
-        }
-        Ok(frame)
+        paths.submit_relay(now, self)
     }
 
     /// A replacement connection here (None) or at one peer. Each session
@@ -127,24 +120,28 @@ impl Sent {
         outbox: &mut VecDeque<(T, Vec<u8>)>,
         session: Id,
     ) {
-        self.discard(outbox, |_, header| header.session == session);
+        self.discard(outbox, |header| header.session == session);
     }
 
     fn discard<T: Copy + Into<Option<Id>>>(
         &mut self,
         outbox: &mut VecDeque<(T, Vec<u8>)>,
-        remove: impl Fn(Option<Id>, &FrameHeader) -> bool,
+        remove: impl Fn(&FrameHeader) -> bool,
     ) {
         outbox.retain(|(to, frame)| {
-            let to = (*to).into();
-            if FrameHeader::parse(frame).is_ok_and(|(header, _)| remove(to, &header)) {
-                if let Some(peer) = to {
+            if FrameHeader::parse(frame).is_ok_and(|(header, _)| remove(&header)) {
+                if let Some(peer) = (*to).into() {
                     self.discard_queued(peer, frame);
                 }
                 return false;
             }
             true
         });
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_reservations(&self) -> bool {
+        !self.queued.keys.is_empty() || self.queued.bytes != 0
     }
 
     /// Reserve room for a requested frame, unless already queued or full.

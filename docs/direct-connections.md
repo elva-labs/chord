@@ -292,8 +292,11 @@ connection and loses its link at the same moment, so the two replays meet.
 
 Once both ready messages arrive, the session uses only its own replay,
 even while one direction waits for the cut. Its data and controls leave the
-3-second store and the shared queue, releasing their reservations. Later
-ones stay out of both. Other sessions and handshakes keep today's replay.
+3-second store and the shared queue, releasing their reservations. When
+this removes queued copies, the session starts its own replay at the oldest
+unconfirmed frame. The session keeps its data and controls out of the
+shared store until it ends. Other sessions and handshakes keep today's
+replay.
 
 On renewal at either end, a sender on the relay starts again at the oldest
 unconfirmed frame, replacing any replay or requested copy still waiting.
@@ -370,10 +373,18 @@ records and flushes the batch. It allows 1 second in all for the waiting
 frames to leave and for everything submitted to be confirmed. It still
 handles incoming frames during this wait.
 
-It seals one close and sends the same bytes through the relay and on the
-link while that direction is open. Nothing follows a finish on the link.
-When the wait runs out, the close still goes and the sender reports an
-interruption. A close cannot skip a missing number at the receiver.
+It sends any waiting receipt before the close. It seals one close and sends
+the same bytes through the relay and on the link while that direction is
+open. Nothing follows a finish on the link. The relay carries the final
+receipt and close through its ordinary queue and keeps them in the
+3-second store for renewal. When the wait runs out, the close still goes
+and the sender reports an interruption. A close cannot skip a missing
+number at the receiver.
+
+When both ends close, one may receive the other's close while it still has
+frames waiting or unconfirmed. It reports an interruption and sends no
+close of its own. An end that was not closing treats the outcome of each
+unanswered command as unknown, as it does today.
 
 **Forced end.** Removal, signing out, hosting turned off, a change of identity
 and silence discard queued session content without waiting. At a disconnect

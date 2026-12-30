@@ -9,6 +9,7 @@ use crate::account_crypto::wire::{CloseReason, FrameHeader, FrameKind, Id, FRAME
 use crate::relay::direct::Message;
 use crate::relay::pace::BEHIND_FRAMES;
 use crate::relay::records::Outgoing;
+use crate::relay::resend::Sent;
 use crate::relay::session::{End, Received, Session};
 
 const CUT: Duration = Duration::from_secs(1);
@@ -29,7 +30,7 @@ pub enum Path {
 pub enum Stop {
     Silent,
     Session(End),
-    /// Take the sealed close once, even on interruption.
+    /// A peer close can interrupt this end before it sends its own close.
     Finished {
         interrupted: bool,
     },
@@ -65,6 +66,10 @@ impl Link {
             .min()
     }
 
+    fn open(&self) -> bool {
+        !matches!(self.phase, Phase::Finishing | Phase::Finished)
+    }
+
     fn sending(&self) -> bool {
         matches!(self.phase, Phase::Direct | Phase::Leaving(Path::Link))
     }
@@ -94,7 +99,7 @@ pub struct Paths {
     ping: u64,
     uncertain: Option<Instant>,
     closing: Option<Instant>,
-    close: Option<(Vec<u8>, Option<Message>)>,
+    close: Option<(Vec<Vec<u8>>, bool)>,
     stopped: Option<Stop>,
 }
 
@@ -239,10 +244,20 @@ impl Paths {
         self.waiting.is_empty() && self.confirmed()
     }
 
-    /// The relay and link writers receive the same sealed close. It goes
-    /// behind any write in progress and never enters the replay store.
-    pub fn take_close(&mut self) -> Option<(Vec<u8>, Option<Message>)> {
-        self.close.take()
+    /// Queue the pending receipt before the close on each open path. The
+    /// relay close goes through the ordinary outbox and three-second store.
+    /// A peer close that interrupted our drain leaves nothing to send.
+    pub fn take_close(&mut self) -> Option<impl Iterator<Item = (Vec<u8>, Option<Message>)>> {
+        let (frames, link) = self.close.take()?;
+        Some(frames.into_iter().map(move |frame| {
+            let copy = link.then(|| Message::Frame(frame.clone()));
+            (frame, copy)
+        }))
+    }
+
+    /// After delivering any final records, use this outcome for Received::end.
+    pub fn stopped(&self) -> Option<Stop> {
+        self.stopped
     }
 
     fn control(&mut self, kind: u8, number: u64) -> Vec<u8> {
@@ -272,13 +287,18 @@ impl Paths {
         if let Some(until) = self.closing {
             let interrupted = !self.drained();
             if !interrupted || drained >= until {
-                let frame = self.session.close(CloseReason::Done);
-                let link = self
-                    .link
-                    .as_ref()
-                    .filter(|l| !matches!(l.phase, Phase::Finishing | Phase::Finished))
-                    .map(|_| Message::Frame(frame.clone()));
-                self.close = Some((frame, link));
+                let link = self.link.as_ref().is_some_and(Link::open);
+                let mut frames = Vec::new();
+                let through = self.session.next() - 1;
+                if through > 0
+                    && (self.session.repair.reply.is_some()
+                        || self.reply.is_some()
+                        || self.link.as_ref().is_some_and(|l| l.reply.is_some()))
+                {
+                    frames.push(self.control(ACK, through));
+                }
+                frames.push(self.session.close(CloseReason::Done));
+                self.close = Some((frames, link));
                 return Err(self.stop(Stop::Finished { interrupted }));
             }
         }
@@ -290,10 +310,7 @@ impl Paths {
             self.reply = None;
             if let Some(link) = &mut self.link {
                 link.reply = None;
-                if link.sending()
-                    || (kind == REQUEST
-                        && !matches!(link.phase, Phase::Finishing | Phase::Finished))
-                {
+                if link.sending() || (kind == REQUEST && link.open()) {
                     link.reply = Some(frame.clone());
                 }
             }
@@ -488,7 +505,13 @@ impl Paths {
             }
         }
         if let Some(end) = received.end {
-            self.stop(Stop::Session(end));
+            let stop = if matches!(end, End::Closed(_)) && self.closing.is_some() && !self.drained()
+            {
+                Stop::Finished { interrupted: true }
+            } else {
+                Stop::Session(end)
+            };
+            self.stop(stop);
         }
         Ok(received)
     }
@@ -530,7 +553,7 @@ impl Paths {
         let r = &self.session.repair;
         let reply = match path {
             Path::Relay => {
-                if self.host() && !r.has_budget() {
+                if !self.has_budget() {
                     return None;
                 }
                 self.reply.as_ref()
@@ -570,13 +593,23 @@ impl Paths {
         (r.retained.len() < frames && r.bytes + size <= bytes).then_some(Next::Data(size))
     }
 
+    /// After polling, check room for a pre-join renewal copy in the shared outbox.
+    pub fn has_budget(&self) -> bool {
+        !self.host() || self.session.has_budget()
+    }
+
+    /// Charge a shared copy at handoff. Its original is already retained.
+    pub fn charge_copy(&mut self, frame: &[u8]) {
+        self.session.repair.charge(frame);
+    }
+
     /// Only relay work enters the shared pacer.
     pub fn relay_waiting(&mut self, now: Instant) -> Result<Option<usize>, Stop> {
         self.poll(now, now)?;
         Ok(self.next_frame(Path::Relay, now).map(Next::size))
     }
 
-    fn take_frame(&mut self, path: Path, now: Instant) -> Option<Vec<u8>> {
+    fn take_frame(&mut self, path: Path, now: Instant) -> Option<(Vec<u8>, Next)> {
         let next = self.next_frame(path, now)?;
         let r = &mut self.session.repair;
         let frame = match next {
@@ -616,14 +649,24 @@ impl Paths {
         if path == Path::Relay {
             self.session.repair.charge(&frame);
         }
-        Some(frame)
+        Some((frame, next))
     }
 
     /// Call only with a writer slot in hand. A failed or partial write
     /// still counts as a submission.
-    pub(in crate::relay) fn take_relay(&mut self, now: Instant) -> Result<Option<Vec<u8>>, Stop> {
+    pub(in crate::relay) fn submit_relay(
+        &mut self,
+        now: Instant,
+        sent: &mut Sent,
+    ) -> Result<Option<Vec<u8>>, Stop> {
         self.poll(now, now)?;
-        Ok(self.take_frame(Path::Relay, now))
+        let Some((frame, next)) = self.take_frame(Path::Relay, now) else {
+            return Ok(None);
+        };
+        if !self.had_link && !matches!(next, Next::Retry(_)) {
+            sent.sent(now, self.peer(), &frame);
+        }
+        Ok(Some(frame))
     }
 
     pub fn take_link(&mut self, now: Instant) -> Result<Option<Message>, Stop> {
@@ -631,7 +674,7 @@ impl Paths {
         let Some(link) = &mut self.link else {
             return Ok(None);
         };
-        if link.writing.is_some() || matches!(link.phase, Phase::Finishing | Phase::Finished) {
+        if link.writing.is_some() || !link.open() {
             return Ok(None);
         }
         let message =
@@ -644,7 +687,7 @@ impl Paths {
                 Message::Finish
             } else if let Some(n) = link.pong.take() {
                 Message::Pong(n)
-            } else if let Some(frame) = self.take_frame(Path::Link, now) {
+            } else if let Some((frame, _)) = self.take_frame(Path::Link, now) {
                 Message::Frame(frame)
             } else {
                 let link = self.link.as_mut().unwrap();
@@ -681,5 +724,7 @@ impl Next {
 
 #[cfg(test)]
 mod model;
+#[cfg(test)]
+mod review;
 #[cfg(test)]
 mod tests;
