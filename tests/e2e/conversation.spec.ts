@@ -4089,7 +4089,11 @@ test.describe("copying from the conversation", () => {
     // Enough below to scroll, so the thread is not simply at its foot.
     await agent(page, `f.turn("${H}", Array.from({ length: 40 }, (_, at) => "Line " + at).join("\\n\\n"));`);
     const thread = page.getByTestId("thread");
-    await thread.evaluate((node) => (node.scrollTop = 0));
+    await expect(thread.getByText("Line 39", { exact: true })).toBeInViewport();
+    await expect.poll(() => fromFoot(page)).toBeLessThan(2);
+    await thread.hover();
+    await page.mouse.wheel(0, -5000);
+    await expect.poll(() => thread.evaluate((node) => node.scrollTop)).toBe(0);
     const input = page.getByTestId("composer-input");
     await input.focus();
     const where = () =>

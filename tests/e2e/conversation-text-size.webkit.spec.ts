@@ -192,6 +192,144 @@ for (const turns of [12, 200]) {
   });
 }
 
+async function reply(page: Page, text = "One.\n\nTwo.\n\nMore words below.") {
+  await agent(page, `f.turn("int-1", ${JSON.stringify(text)});`);
+  await expect(thread(page).getByTestId("agent-text").last()).toBeVisible();
+  await drawn(page);
+}
+
+const reaches = (page: Page) => expect.poll(() => fromFoot(page)).toBeLessThan(2);
+
+test("a sideways wheel over code or a table keeps following", async ({ page }) => {
+  await openTurns(page, 1, 450);
+  await reply(page, "```rust\n" + "wide code ".repeat(60) + "\n```\n\n| a | b |\n|---|---|\n| " + "cell".repeat(80) + " | b |");
+  for (const selector of ["pre", "table"]) {
+    const wide = thread(page).locator(selector).last();
+    await wide.hover({ position: { x: 100, y: 10 } });
+    await page.mouse.wheel(40, -1);
+    await expect.poll(() => wide.evaluate(node => node.scrollLeft)).toBeGreaterThan(0);
+    await reply(page);
+    await reaches(page);
+  }
+});
+
+test("zoom and sideways gestures leave the thread following through vertical drift", async ({ page }) => {
+  await openTurns(page, 12);
+  for (const gesture of [{ ctrlKey: true }, { deltaX: 40 }]) {
+    await thread(page).evaluate((node, gesture) => {
+      node.dispatchEvent(new WheelEvent("wheel", { ...gesture, deltaY: -3 }));
+      node.scrollTop -= 3;
+    }, gesture);
+    await reply(page);
+    await reaches(page);
+  }
+});
+
+test("an upward input holds the view briefly and follows again when nothing moves", async ({ page }) => {
+  await openTurns(page, 12);
+  const start = await thread(page).evaluate(node => node.scrollTop);
+  await agent(page, `
+    const view = document.querySelector('[data-testid="thread"]');
+    const wheel = new WheelEvent("wheel", { deltaY: -10, cancelable: true });
+    wheel.preventDefault();
+    view.dispatchEvent(wheel);
+    f.turn("int-1", "A reply before any movement.");
+    requestAnimationFrame(() => requestAnimationFrame(() => { view.dataset.top = String(view.scrollTop); }));
+  `);
+  await expect(thread(page)).toHaveAttribute("data-top", String(start));
+  await expect(thread(page).getByText("A reply before any movement.")).toBeInViewport();
+  await reaches(page);
+});
+
+test("a downward wheel at a clamped foot follows without moving", async ({ page }) => {
+  await openTurns(page, 12);
+  const view = thread(page);
+  await view.evaluate(node => { node.style.paddingBottom = "400px"; node.scrollTop = node.scrollHeight; });
+  await view.hover();
+  await page.mouse.wheel(0, -200);
+  await expect.poll(() => fromFoot(page)).toBeGreaterThan(150);
+  await view.evaluate(node => { node.style.paddingBottom = ""; });
+  await reaches(page);
+  await view.dispatchEvent("wheel", { deltaY: 100 });
+  await reply(page);
+  await reaches(page);
+});
+
+test("a downward scroll follows within 32 px, even if a reply beats the scroll event", async ({ page }) => {
+  await openTurns(page, 12);
+  const view = thread(page);
+  await view.hover();
+  await page.mouse.wheel(0, -200);
+  await expect.poll(() => fromFoot(page)).toBe(200);
+  await page.mouse.wheel(0, 160);
+  await expect.poll(() => fromFoot(page)).toBe(40);
+  await page.mouse.wheel(0, 35);
+  await reaches(page);
+  await page.mouse.wheel(0, -200);
+  await expect.poll(() => fromFoot(page)).toBe(200);
+  await view.evaluate(node => {
+    const wheel = new WheelEvent("wheel", { deltaY: 168, cancelable: true });
+    wheel.preventDefault();
+    node.dispatchEvent(wheel);
+    node.scrollTop += 168;
+    const more = document.createElement("div");
+    more.style.height = "300px";
+    node.querySelector(".col")!.appendChild(more);
+  });
+  await reaches(page);
+  await reply(page);
+  await reaches(page);
+});
+
+test("letting go of a stationary scrollbar catches up with replies", async ({ page }) => {
+  await openTurns(page, 200);
+  const view = thread(page);
+  const top = await view.evaluate(node => {
+    const edge = node.getBoundingClientRect();
+    node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: edge.right - 4, clientY: edge.bottom - 20 }));
+    return node.scrollTop;
+  });
+  await reply(page);
+  expect(await view.evaluate(node => node.scrollTop)).toBe(top);
+  expect(await fromFoot(page)).toBeGreaterThan(50);
+  await view.dispatchEvent("pointerup");
+  await reaches(page);
+});
+
+test("the last line stays over a growing composer after a fold opens", async ({ page }) => {
+  await openTurns(page, 200);
+  await reply(page, "<details><summary>Fold</summary>\n\n</details>\n\nLast line.");
+  await reaches(page);
+  await thread(page).locator("summary").last().click();
+  await expect(thread(page).locator("details[open]")).toHaveCount(1);
+  await reaches(page);
+  await page.getByTestId("composer-input").last().focus();
+  for (let n = 0; n < 8; n++) await page.keyboard.press("Shift+Enter");
+  await expect(thread(page).getByText("Last line.")).toBeInViewport();
+  await reaches(page);
+});
+
+test("Latest wins over the tail of a wheel gesture, and a fresh scroll still holds", async ({ page }) => {
+  await openTurns(page, 12);
+  const view = thread(page);
+  await view.hover();
+  // The wheel events belong to one gesture even on a busy machine.
+  await page.evaluate(() => { const now = performance.now(); performance.now = () => now; });
+  await page.mouse.wheel(0, -600);
+  await expect.poll(() => fromFoot(page)).toBeGreaterThan(590);
+  await reply(page);
+  await page.getByTestId("jump-latest").evaluate(node => (node as HTMLElement).click());
+  for (const delta of [-6, -5, -4, -3, -2, -1]) await page.mouse.wheel(0, delta);
+  await drawn(page);
+  await reaches(page);
+  await reply(page, "After the wheel stops.");
+  await reaches(page);
+  await page.mouse.wheel(0, -80);
+  await expect.poll(() => fromFoot(page)).toBeGreaterThan(70);
+  await reply(page, "After a fresh scroll.");
+  await expect(page.getByTestId("jump-latest")).toBeVisible();
+});
+
 for (const turns of [12, 30, 200])
   test(`the line read stays where it is as the size changes, ${turns} turns`, async ({ page }) => {
     await openTurns(page, turns);

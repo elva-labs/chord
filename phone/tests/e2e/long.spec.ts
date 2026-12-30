@@ -73,80 +73,153 @@ async function openTurns(page: Page, turns: number) {
   await expect(page.getByText(`Answer ${turns - 1}.`)).toBeInViewport();
 }
 
+const thread = (page: Page) => page.getByTestId("thread");
+const gap = (page: Page) => thread(page).evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+const foot = (page: Page) => expect.poll(() => gap(page)).toBeLessThan(2);
+
+// WebKit has no driver for a swipe. Send Touch objects there and supply
+// the scroll separately, as for a fling that outlasts the finger.
+async function finger(page: Page, dy: number) {
+  const view = thread(page);
+  for (const [type, y] of [["touchstart", 300], ["touchmove", 300 + dy]] as const)
+    await view.dispatchEvent(type, { touches: [{ identifier: 0, clientX: 180, clientY: y }] });
+  await view.dispatchEvent("touchend", { touches: [] });
+}
+
+async function drag(page: Page, dx: number, dy: number) {
+  const target = dx ? thread(page).locator("pre").last() : thread(page);
+  const box = (await target.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  const cdp = await page.context().newCDPSession(page);
+  for (const step of [0, 0.3, 0.6, 1]) {
+    const point = { x: x + step * dx, y: y + step * dy };
+    await cdp.send("Input.dispatchTouchEvent", { type: step ? "touchMove" : "touchStart", touchPoints: [point] });
+  }
+  // Release without flinging, so the position we measure is the drag's.
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+  await cdp.detach();
+}
+
 for (const turns of [12, 200]) {
-  test(`a touch scroll holds when text arrives before the movement, ${turns} turns`, async ({ page }) => {
+  test(`a touch scroll holds through a streaming reply, ${turns} turns`, async ({ page, browserName }) => {
     await openTurns(page, turns);
     await tellEvent(page, { type: "turnStarted", messages: [] });
-    const thread = page.getByTestId("thread");
+    const view = thread(page);
     const write = (text: string) => tellEvent(page, { type: "text", block: "live", parent: null, text, done: false });
     await write("Beginning.\n\n");
-    await expect(thread.getByText("Beginning.")).toBeInViewport();
-    await expect.poll(() => thread.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
-    // The browser delivers the touch, lays out more of the reply, then
-    // moves the view and tells the page about that scroll.
-    await thread.evaluate(el => el.dispatchEvent(new Event("touchmove", { bubbles: true })));
-    await write("Between touch and scroll.\n\n");
-    await expect(thread).toContainText("Between touch and scroll.");
-    const top = await thread.evaluate(el => {
-      el.scrollTop -= 300;
+    await expect(view.getByText("Beginning.")).toBeInViewport();
+    await foot(page);
+    const start = await view.evaluate((el, webkit) => {
+      el.addEventListener("touchmove", () => {
+        const tell = (window as unknown as { __TELL_EVENT__: (e: IntegratedEventBody) => void }).__TELL_EVENT__;
+        tell({ type: "text", block: "live", parent: null, text: "Between touch and scroll.\n\n", done: false });
+        if (webkit) requestAnimationFrame(() => requestAnimationFrame(() => { el.scrollTop -= 180; }));
+      }, { once: true });
       return el.scrollTop;
-    });
+    }, browserName === "webkit");
+    if (browserName === "chromium") await drag(page, 0, 180);
+    else await finger(page, 180);
+    await expect(view).toContainText("Between touch and scroll.");
+    await expect.poll(() => view.evaluate(el => el.scrollTop)).toBeLessThanOrEqual(start - 150);
+    const top = await view.evaluate(el => el.scrollTop);
     await write("More words below.\n\n");
     await expect(page.getByTestId("jump-latest")).toBeVisible();
-    await expect.poll(() => thread.evaluate(el => el.scrollTop)).toBeCloseTo(top, 0);
+    await expect.poll(() => view.evaluate(el => el.scrollTop)).toBeCloseTo(top, 0);
     await page.getByTestId("jump-latest").tap();
-    await expect(thread.getByText("More words below.")).toBeInViewport();
+    await expect(view.getByText("More words below.")).toBeInViewport();
   });
 }
+
+test("a sideways drag, a pinch and a trembling press keep following", async ({ page, browserName }) => {
+  await openTurns(page, 12);
+  const write = (block: string, text: string) => tellEvent(page, { type: "text", block, parent: null, text, done: true });
+  await write("code", "```rust\n" + "wide code ".repeat(30) + "\n```");
+  const code = thread(page).locator("pre").last();
+  await expect(code).toBeInViewport();
+  await foot(page);
+  if (browserName === "chromium") {
+    await drag(page, -90, 3);
+    await expect.poll(() => code.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+  } else {
+    await code.dispatchEvent("touchstart", { touches: [{ identifier: 0, clientX: 180, clientY: 300 }] });
+    await code.dispatchEvent("touchmove", { touches: [{ identifier: 0, clientX: 90, clientY: 303 }] });
+    await code.dispatchEvent("touchend", { touches: [] });
+  }
+  // A little vertical drift during either gesture is not a scroll up.
+  await thread(page).evaluate(el => { el.scrollTop -= 3; });
+  await write("after-code", "After the code.");
+  await foot(page);
+  const points = (gap: number) => [300 - gap, 300 + gap].map((clientY, identifier) => ({ identifier, clientX: 180, clientY }));
+  await thread(page).dispatchEvent("touchstart", { touches: points(20) });
+  await thread(page).dispatchEvent("touchmove", { touches: points(5) });
+  await thread(page).dispatchEvent("touchend", { touches: [] });
+  await thread(page).evaluate(el => { el.scrollTop -= 3; });
+  await write("after-pinch", "After the pinch.");
+  await foot(page);
+  await finger(page, 1);
+  await write("more", "More words below.");
+  await expect(thread(page).getByText("More words below.")).toBeInViewport();
+  await foot(page);
+});
+
+test("the last line stays over the keyboard after a small fold opens", async ({ page }) => {
+  await openTurns(page, 12);
+  await tellEvent(page, { type: "text", block: "fold", parent: null, text: "<details><summary>Fold</summary>\n\none line\n\n</details>\n\nThe last line.", done: true });
+  await foot(page);
+  await thread(page).locator("summary").last().tap();
+  await expect(thread(page).getByText("one line", { exact: true })).toBeVisible();
+  const before = (await thread(page).boundingBox())!.height;
+  await moveInsets(page, { top: 24, right: 0, bottom: 24, left: 0, keyboard: 340 });
+  await expect.poll(async () => (await thread(page).boundingBox())!.height).toBeLessThan(before - 250);
+  await expect(thread(page).getByText("The last line.")).toBeInViewport();
+  await foot(page);
+});
 
 for (const turns of [8, TURNS]) {
   test(`composer resizing keeps the foot with ${turns} turns`, async ({ page }) => {
     await openTurns(page, turns);
     const field = page.getByTestId("composer-field");
-    const foot = async () => {
-      await expect.poll(() => page.getByTestId("thread").evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
-    };
-    await foot();
+    await foot(page);
     await tellEvent(page, { type: "turnStarted", messages: [] });
+    await finger(page, 100);
     await page.getByTestId("thread").evaluate(el => {
-      el.dispatchEvent(new Event("scroll"));
-      el.dispatchEvent(new Event("touchmove", { bubbles: true }));
       el.scrollTop -= 300;
       el.dispatchEvent(new Event("scroll"));
     });
     await tellEvent(page, { type: "text", block: "momentum", parent: null, text: "Writing during the fling", done: false });
     await expect(page.getByTestId("jump-latest")).toBeVisible();
     // The finger leaves, and momentum reaches the foot 1.8 s later.
+    await finger(page, -100);
     await page.getByTestId("thread").evaluate(el => {
       const now = performance.now.bind(performance);
       let later = 0;
       performance.now = () => now() + later;
-      el.dispatchEvent(new Event("touchmove", { bubbles: true }));
       for (const left of [200, 100, 0]) {
         later += 600;
         el.scrollTop = el.scrollHeight - el.clientHeight - left;
         el.dispatchEvent(new Event("scroll"));
       }
     });
-    await foot();
+    await foot(page);
     await field.fill(Array(7).fill("draft line").join("\n"));
     await expect.poll(async () => {
       const composer = await page.getByTestId("composer").boundingBox();
       return page.locator(".col").evaluate(el => el.getBoundingClientRect().bottom).then(bottom => bottom - composer!.y);
     }).toBeLessThanOrEqual(0);
-    await foot();
+    await foot(page);
     for (const keyboard of [320, 360, 0]) {
       await moveInsets(page, { top: 24, right: 0, bottom: 24, left: 0, keyboard });
       await tellEvent(page, { type: "text", block: "live-resize", parent: null, text: "More words while composing.\n".repeat(10), done: false });
-      await foot();
+      await foot(page);
     }
     await page.setViewportSize({ width: 412, height: 650 });
-    await foot();
+    await foot(page);
     await page.setViewportSize({ width: 412, height: 915 });
-    await foot();
+    await foot(page);
     await field.evaluate(el => { el.style.fontSize = "17.25px"; });
     await field.fill(Array(20).fill("draft line").join("\n"));
-    await foot();
+    await foot(page);
     await expect.poll(() => field.evaluate(el => {
       const lines = el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight);
       return Math.abs(lines - Math.round(lines));
@@ -165,17 +238,16 @@ for (const turns of [8, TURNS]) {
     expect(10 * middle.line - middle.top).toBeGreaterThanOrEqual(0);
     expect(11 * middle.line - middle.top).toBeLessThan(await field.evaluate(el => el.clientHeight));
     await field.fill("");
-    await foot();
+    await foot(page);
     await tellEvent(page, { type: "questionAsked", request: "resize-question", call: null, parent: null, questions: [{ question: "Continue?", header: "Next", multiple: false, secret: false, other: true, options: [{ label: "Yes", description: "Continue working" }] }] });
     await expect(page.getByTestId("conversation-ask")).toBeVisible();
-    await foot();
+    await foot(page);
     await tellEvent(page, { type: "answered", request: "resize-question", choice: "allow", answers: null, message: null });
     await expect(field).toBeVisible();
-    await foot();
+    await foot(page);
     const thread = page.getByTestId("thread");
+    await finger(page, 100);
     await thread.evaluate(el => {
-      el.dispatchEvent(new Event("scroll"));
-      el.dispatchEvent(new Event("touchmove", { bubbles: true }));
       el.scrollTop -= 250;
       el.dispatchEvent(new Event("scroll"));
     });

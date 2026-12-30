@@ -483,7 +483,7 @@
       // view, so new content is followed here rather than by its size.
       else if (windowed || foldOpened)
         void tick().then(() => {
-          if (pinned && scroller !== null) toEnd(scroller);
+          if (scroller !== null) toEnd(scroller);
         });
       announce();
     });
@@ -496,6 +496,8 @@
   $effect(() => {
     if (col === null || scroller === null) return;
     const scrolled = scroller;
+    let height = 0;
+    let across = 0;
     const observer = new ResizeObserver(() => {
       if (!shown()) {
         if (holding !== null) holding.away = true;
@@ -503,11 +505,17 @@
       }
       const back = returning;
       returning = false;
-      if (holding !== null && (holding.away || scrolled.clientWidth !== across) && settle(holding)) {
-        across = scrolled.clientWidth;
+      const widthChanged = scrolled.clientWidth !== across;
+      across = scrolled.clientWidth;
+      const shrank = scrolled.clientHeight < height;
+      height = scrolled.clientHeight;
+      if (holding !== null && (holding.away || widthChanged) && settle(holding)) {
         if (windowed) requestAnimationFrame(look);
         return;
       }
+      // Opening a fold holds its heading still. Losing room under the
+      // thread must still leave the last line above the composer.
+      if (shrank) foldOpened = false;
       if (back && !following()) putBack();
       heard();
       // Which rows to draw is worked out again a frame on: drawing them
@@ -537,10 +545,7 @@
     const now = conversation.sentHere;
     untrack(() => {
       if (now > lastSent && scroller !== null) {
-        scrolledBy = Number.NEGATIVE_INFINITY;
-        holding = null;
-        pinned = true;
-        behind = false;
+        follow();
         void tick().then(() => {
           if (scroller !== null) toEnd(scroller);
         });
@@ -567,7 +572,7 @@
       if (!pinned || scroller === null) return;
       void tick().then(() =>
         requestAnimationFrame(() => {
-          if (pinned && scroller !== null) toEnd(scroller);
+          if (scroller !== null) toEnd(scroller);
         }),
       );
     });
@@ -580,16 +585,15 @@
   let footTop = Number.NEGATIVE_INFINITY;
 
   function toEnd(node: HTMLDivElement) {
-    if (!shown()) return;
-    heard();
-    if (!pinned || dragging) return;
+    if (!pinned || !shown()) return;
+    if (pending || dragging) {
+      deferred = true;
+      return;
+    }
     node.scrollTop = node.scrollHeight;
     lastTop = footTop = node.scrollTop;
     foldOpened = false;
   }
-
-  /** The width the thread was last seen at. */
-  let across = 0;
 
   /** Whether the thread is laid out. A session not in front is not, so
       the conversations behind it cost nothing when the window is laid
@@ -614,58 +618,91 @@
   let scrolledBy = Number.NEGATIVE_INFINITY;
   /** The scroll bar is held down, for as long as it is. */
   let dragging = false;
-  let finger: number | undefined;
+  let finger: Touch | undefined;
   const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 
-  /** Where the foot was when the user last scrolled: a scroll can be heard
-      only after more has come, and the foot the user scrolled to is then
-      short of the foot there is now. */
-  let footThen = Number.POSITIVE_INFINITY;
+  /** A follow between the input and the browser's movement can cancel
+      the movement. Hold writes for a few frames and check where the
+      view landed before catching up. */
+  let pending = 0;
+  let deferred = false;
+  let footThen = Infinity;
 
-  /** A wheel or key can arrive a frame before its movement. Writing
-      scrollTop in between can cancel the browser's scroll altogether. */
-  function userScrolls(up = false, target?: EventTarget | null) {
-    if (scroller === null) return;
-    // A scroll inside a step's own output can leave the thread still.
-    if (up) {
-      for (let node = target; node instanceof Element && node !== scroller; node = node.parentElement)
-        if (node.scrollTop > 0) return;
-    }
-    holding = null;
-    returning = false;
-    scrolledBy = performance.now();
-    const foot = scroller.scrollHeight - scroller.clientHeight;
-    footThen = up ? Number.POSITIVE_INFINITY : foot;
-    if (up && foot > 0) pinned = false;
-    foldOpened = false;
+  function resume() {
+    heard();
+    if (!deferred || scroller === null) return;
+    deferred = false;
+    toEnd(scroller);
   }
 
-  /** Takes in a movement even before the browser delivers its scroll
-      event. Only a downward movement to the foot resumes following. */
+  function pause() {
+    cancelAnimationFrame(pending);
+    let frames = 3;
+    function frame() {
+      if (--frames) pending = requestAnimationFrame(frame);
+      else {
+        pending = 0;
+        resume();
+      }
+    }
+    pending = requestAnimationFrame(frame);
+  }
+
+  function follow() {
+    cancelAnimationFrame(pending);
+    pending = 0;
+    deferred = false;
+    scrolledBy = Number.NEGATIVE_INFINITY;
+    holding = null;
+    pinned = true;
+    behind = false;
+  }
+
+  // A wheel keeps sending smaller deltas as it spins down through a
+  // press on Latest. A stronger, reversed or separate gesture is new.
+  const WHEEL_GAP = 250;
+  let wheelDelta = 0;
+  let spinningUntil = 0;
+  function wheel(e: WheelEvent) {
+    if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    if (e.deltaY < 0 && e.deltaY >= wheelDelta && performance.now() < spinningUntil) {
+      spinningUntil = performance.now() + WHEEL_GAP;
+      deferred = true;
+      pause();
+    } else userScrolls(e.deltaY);
+    wheelDelta = e.deltaY;
+  }
+
+  function userScrolls(delta = 0) {
+    if (scroller === null) return;
+    spinningUntil = 0;
+    wheelDelta = 0;
+    scrolledBy = performance.now();
+    footThen = delta > 0 ? scroller.scrollHeight - scroller.clientHeight : Infinity;
+    if (delta > 0 && endShows()) follow();
+    else if (delta < 0 && pinned) pause();
+  }
+
+  /** Take in a movement even before its scroll event. On the way down
+      the foot the reader reached can already have moved on. */
   function heard() {
     if (scroller === null || !shown()) return;
     const top = scroller.scrollTop;
-    // The browser can move the view to keep the reader's place as the
-    // rows reflow. A held file name takes precedence in the resize observer.
-    if (across !== scroller.clientWidth) {
-      if (holding === null) across = scroller.clientWidth;
-      lastTop = top;
-    }
     if (top === lastTop) return;
     const down = top > lastTop;
     lastTop = top;
     if (!dragging && performance.now() - scrolledBy > 1000) return;
     scrolledBy = performance.now();
+    holding = null;
     const foot = scroller.scrollHeight - scroller.clientHeight;
-    if (!down && top < foot) pinned = false;
-    else if (down && Math.min(foot, footThen) - top < 1) {
-      // Momentum ends at the foot. A layout change can clamp the view up
-      // again as soon as the composer or keyboard shrinks.
-      scrolledBy = Number.NEGATIVE_INFINITY;
-      pinned = true;
-      behind = false;
-      if (foot - top >= 1) toEnd(scroller);
+    if (!down && top < foot) {
+      pinned = false;
+      if (deferred) behind = true;
+    } else if (down && Math.min(foot - top, Math.abs(footThen - top)) <= 32) {
+      follow();
+      toEnd(scroller);
     }
+    footThen = Infinity;
   }
 
   /** What the arrows walk in the thread: its folds, steps and links, and
@@ -729,7 +766,7 @@
     if (!walk || all.length === 0 || e.metaKey || e.ctrlKey || e.altKey) {
       if (SCROLL_KEYS.has(e.key)) {
         const up = e.key === "PageUp" || e.key === "Home" || e.key === "ArrowUp" || (e.key === " " && e.shiftKey);
-        userScrolls(up, e.target);
+        userScrolls(up ? -1 : 1);
       }
       return;
     }
@@ -799,11 +836,9 @@
 
   export function toFoot() {
     if (scroller === null) return;
-    holding = null;
+    if (wheelDelta < 0 && performance.now() - scrolledBy < 1000) spinningUntil = performance.now() + WHEEL_GAP;
+    follow();
     moves += 1;
-    scrolledBy = Number.NEGATIVE_INFINITY;
-    pinned = true;
-    behind = false;
     scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
   }
 
@@ -1691,9 +1726,9 @@
       userScrolls();
       dragging = true;
       const up = () => {
-        heard();
         dragging = false;
-        if (pinned && scroller !== null) toEnd(scroller);
+        scrolledBy = performance.now();
+        resume();
         window.removeEventListener("pointerup", up);
         window.removeEventListener("pointercancel", up);
       };
@@ -1708,12 +1743,14 @@
   }}
   onkeydown={onThreadKey}
   onclickcapture={pressed}
-  onwheel={(e) => { if (!e.ctrlKey) userScrolls(e.deltaY < 0, e.target); }}
-  ontouchstart={(e) => { finger = e.touches?.[0]?.clientY; }}
+  onwheel={wheel}
+  ontouchstart={(e) => { finger = e.touches.length === 1 ? e.touches[0] : undefined; }}
   ontouchmove={(e) => {
-    const y = e.touches?.[0]?.clientY;
-    userScrolls(y !== undefined && finger !== undefined && y > finger, e.target);
-    finger = y;
+    if (finger === undefined || e.touches.length !== 1) return;
+    const next = e.touches[0];
+    const dy = finger.clientY - next.clientY;
+    if (Math.abs(dy) > Math.abs(finger.clientX - next.clientX)) userScrolls(dy);
+    finger = next;
   }}
   role="log"
   aria-live={windowed ? "off" : undefined}
