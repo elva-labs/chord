@@ -958,7 +958,7 @@ pub(crate) fn add_codex_hooks(home: &Path, folder: &Path, leave: &[&str]) -> Res
     let asks = daemon_path(home).is_file();
     if !leave.contains(&CODEX_HOOKS) {
         let codex = codex_hooks_path(folder);
-        let mut hooks = read_for_writing(&codex)?;
+        let (_guard, mut hooks) = read_for_writing(&codex)?;
         let mut changed = false;
         for event in CODEX_SESSION_EVENTS {
             changed |= add_entry(&mut hooks, event, session_entry(home))?;
@@ -1243,7 +1243,7 @@ pub(crate) fn unpoint_codex(folder: &Path) -> Result<(), String> {
 pub(crate) fn remove_codex_hooks(home: &Path, folder: &Path, leave: &[&str]) -> Result<(), String> {
     let codex = codex_hooks_path(folder);
     if codex.exists() && !leave.contains(&CODEX_HOOKS) {
-        let mut hooks = read_for_writing(&codex)?;
+        let (_guard, mut hooks) = read_for_writing(&codex)?;
         for event in CODEX_SESSION_EVENTS {
             remove_entries(&mut hooks, event, home);
         }

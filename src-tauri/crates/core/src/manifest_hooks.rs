@@ -60,7 +60,7 @@ impl Installer for ManifestHooks {
             return Ok(());
         }
         let path = self.settings(folder);
-        let mut settings = read_for_writing(&path)?;
+        let (_guard, mut settings) = read_for_writing(&path)?;
         let mut changed = false;
         for event in self.events() {
             changed |= add_entry(&mut settings, event, session_entry(ctx.home))?;
@@ -120,7 +120,7 @@ impl Installer for ManifestHooks {
         if !path.exists() || leave.contains(&self.hooks.file.as_str()) {
             return Ok(());
         }
-        let mut settings = read_for_writing(&path)?;
+        let (_guard, mut settings) = read_for_writing(&path)?;
         for event in self.events() {
             remove_entries(&mut settings, event, home);
         }

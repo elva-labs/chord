@@ -205,7 +205,7 @@ pub fn run(
             &mut changes,
         );
     }
-    let renames = Renames::of(home);
+    let renames = Renames::of(home, hook::SettingsScope::Account);
     let mut projects = vec![new_orchestrator];
     let mut seen: Vec<PathBuf> = Vec::new();
     for installer in installers(registry) {
@@ -229,7 +229,7 @@ pub fn run(
     }
     projects.sort();
     projects.dedup();
-    for folder in projects.iter().filter(|folder| folder.is_dir()) {
+    for folder in &projects {
         project_files(registry, home, folder, &mut changes);
     }
     own_files(home, &new, &mut changes);
@@ -267,7 +267,12 @@ pub fn project(registry: &crate::adapter::Registry, home: &Path, folder: &Path) 
         }
     }
     let mut changes = Changes::default();
-    project_files(registry, home, folder, &mut changes);
+    if !project_files(registry, home, folder, &mut changes) {
+        CHECKED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(folder);
+    }
     let _ = write_note(&note, home, &changes);
 }
 
@@ -830,13 +835,15 @@ impl Daemons {
 /// What a file of the app's has renamed: the hooks' commands, by their old
 /// forms, and the daemon's.
 pub struct Renames {
+    settings: hook::SettingsScope,
     commands: Vec<(String, String)>,
     daemons: Daemons,
 }
 
 impl Renames {
-    fn of(home: &Path) -> Renames {
+    fn of(home: &Path, settings: hook::SettingsScope) -> Renames {
         Renames {
+            settings,
             commands: hook_commands(home),
             daemons: Daemons::of(home, &hook::daemon_path(home)),
         }
@@ -1028,7 +1035,7 @@ fn rename_in_json(path: &Path, renames: &Renames, changes: &mut Changes) {
         return;
     }
     let mut did = false;
-    let result = hook::update_settings(path, |settings| {
+    let result = renames.settings.update(path, |settings| {
         let mut value = Value::Object(std::mem::take(settings));
         did = rename_value(&mut value, renames);
         if let Value::Object(map) = value {
@@ -1162,17 +1169,54 @@ pub(crate) fn edit_named(
     }
 }
 
-/// A project's own files that carry the old names, each harness's as its
-/// installer names them, in the order the harnesses are offered. A file
-/// git tracks is named in the note and left as it is. What fails is noted
-/// and not tried again until the project is opened again.
+/// Bound the caller's wait for the whole project, including discovery
+/// and git's index. A late worker adds its own lines to the note. Only
+/// a project that could not start needs another attempt on open.
 fn project_files(
     registry: &crate::adapter::Registry,
     home: &Path,
     folder: &Path,
     changes: &mut Changes,
+) -> bool {
+    let registry = registry.clone();
+    let home = home.to_owned();
+    let (send, receive) = std::sync::mpsc::sync_channel(0);
+    let deadline = crate::trust::Lookup::new().start(folder, move |folder| {
+        let mut here = Changes::default();
+        if folder.is_dir() {
+            rename_project(&registry, &home, folder, &mut here);
+        }
+        if let Err(late) = send.send(here) {
+            let note = crate::home::dir(&home).join(NOTE);
+            let _ = write_note(&note, &home, &late.0);
+        }
+    });
+    let deadline = match deadline {
+        Ok(deadline) => deadline,
+        Err(error) => {
+            changes.failed.push(entry(folder, &error));
+            return false;
+        }
+    };
+    if let Ok(mut here) =
+        receive.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+    {
+        changes.done.append(&mut here.done);
+        changes.failed.append(&mut here.failed);
+    }
+    true
+}
+
+/// A project's own files that carry the old names, each harness's as its
+/// installer names them, in the order the harnesses are offered. A file
+/// git tracks is named in the note and left as it is. What fails is noted
+/// and not tried again until the project is opened again.
+fn rename_project(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    folder: &Path,
+    here: &mut Changes,
 ) {
-    let mut here = Changes::default();
     let mut offered: Vec<&str> = Vec::new();
     let named: Vec<(&dyn Installer, &str, Edit)> = installers(registry)
         .flat_map(|installer| {
@@ -1186,13 +1230,13 @@ fn project_files(
                 return false;
             }
             offered.push(file);
-            read_named(&folder.join(file), &mut here).is_some()
+            read_named(&folder.join(file), here).is_some()
         })
         .collect();
     if !named.is_empty() {
         let files: Vec<&str> = named.iter().map(|(_, file, _)| *file).collect();
         let tracked = hook::tracked_of(folder, &files);
-        let renames = Renames::of(home);
+        let renames = Renames::of(home, hook::SettingsScope::Project);
         for (installer, file, edit) in named {
             let path = folder.join(file);
             if tracked.contains(&file) {
@@ -1201,12 +1245,10 @@ fn project_files(
                     "names the earlier tool server, daemon or folder, and git tracks it, so it is left for you to change",
                 );
             } else {
-                installer.rename_state(&path, edit, &renames, &mut here);
+                installer.rename_state(&path, edit, &renames, here);
             }
         }
     }
-    changes.done.append(&mut here.done);
-    changes.failed.append(&mut here.failed);
 }
 
 /// Paths into the old folder in the app's own JSON files say the new one.
@@ -1316,6 +1358,7 @@ fn now() -> String {
 /// Adds what a run changed and could not change to the note, under the
 /// time it ran, leaving out lines the note has already.
 fn write_note(note: &Path, home: &Path, changes: &Changes) -> Result<(), String> {
+    let _guard = hook::FileWrite::new(note);
     let mut text = match std::fs::read_to_string(note) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
