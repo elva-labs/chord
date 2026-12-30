@@ -2605,37 +2605,32 @@ impl Core {
                 }),
             }
         };
-        // After a clean exit or hangup the terminal's own record is the
-        // latest. A killed terminal leaves the integrated choice intact.
-        // A terminal never changes a policy selected in Chord.
-        let release = self
-            .session_store
-            .clone()
-            .zip(session_id.clone())
-            .filter(|_| {
-                registry
-                    .adapter_for(agent)
-                    .is_some_and(|adapter| adapter.describe().conversation_policies.is_none())
-            });
-        let harness = agent.to_string();
-        let pty_id = pty::spawn_with_exit(
+        let pty_id = pty::spawn(
             Arc::clone(&self.sink),
             Arc::clone(&self.sessions),
             command,
             size(cols, rows),
             output,
             files,
-            move |code| {
-                if let Some((store, id)) = release.filter(|_| matches!(code, Some(0 | 129))) {
-                    let change = crate::session_store::Change::RunMode {
-                        id,
-                        harness,
-                        mode: None,
-                    };
-                    let _ = store.update(&change, None);
-                }
-            },
         )?;
+        // From here the terminal's own record is the latest. A terminal
+        // never changes a policy selected in Chord.
+        let native = registry
+            .adapter_for(agent)
+            .is_some_and(|adapter| adapter.describe().conversation_policies.is_none());
+        if let Some((store, id)) = self
+            .session_store
+            .as_ref()
+            .zip(session_id.clone())
+            .filter(|_| native)
+        {
+            let change = crate::session_store::Change::RunMode {
+                id,
+                harness: agent.to_string(),
+                mode: None,
+            };
+            let _ = store.update(&change, None);
+        }
         if let Some(token) = token {
             self.sessions.bind_token(&pty_id, token.trim());
         }

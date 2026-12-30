@@ -184,10 +184,12 @@ impl adapter::Harness for Files {
     fn launch(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
         unreachable!()
     }
-    /// Keeps the mode it is given as [`InMode`] does, and runs a program that
-    /// ends at once: this one, listing what it takes.
-    fn resume(&self, ctx: &LaunchCtx, _: &str) -> Result<Surface, String> {
+    /// The live conversation stays up until stopped. The others end at once.
+    fn resume(&self, ctx: &LaunchCtx, id: &str) -> Result<Surface, String> {
         fs::write(ctx.project.join("mode"), ctx.mode.unwrap_or("")).unwrap();
+        if id == "live" {
+            return Ok(Surface::Pty(portable_pty::CommandBuilder::new("cat")));
+        }
         let mut command = portable_pty::CommandBuilder::new(std::env::current_exe().unwrap());
         command.arg("--help");
         Ok(Surface::Pty(command))
@@ -1055,5 +1057,26 @@ fn the_core_mode_also_limits_a_resume_on_a_later_conversation() {
         );
         assert_eq!(session.as_deref(), Some("b"));
         assert_eq!(started.as_deref(), Some("plan"), "record on {id}");
+    }
+}
+
+#[test]
+fn a_live_terminal_releases_the_native_mode_and_leaves_a_selected_policy() {
+    for (agent, mode, kept) in [("one", "free", false), ("judged", "plan", true)] {
+        let more = json!({"runModes": {"live": {"harness": agent, "mode": mode}}});
+        let (core, _home, project) = core_with("live-terminal", &["live"], more);
+        let params =
+            json!({"agent":agent, "project":project, "session":"live", "cols":80, "rows":24});
+        let output = |_: &str| -> crate::events::Output { Box::new(|_: &[u8]| true) };
+        let spawned = crate::protocol::dispatch(&core, "pty_spawn", params, output).unwrap();
+        let id = spawned["ptyId"].as_str().unwrap();
+        let during = core.session_store().unwrap().get();
+        core.pty_kill(id).unwrap();
+        core.sessions.wait_until_gone(id);
+        assert_eq!(
+            during.unwrap().data.run_modes.contains_key("live"),
+            kept,
+            "{agent}"
+        );
     }
 }

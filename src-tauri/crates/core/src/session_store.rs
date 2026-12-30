@@ -1088,7 +1088,7 @@ pub enum Change {
     RunMode {
         id: String,
         harness: String,
-        /// None once the agent's terminal has written its own record.
+        /// None when the agent's terminal takes over.
         mode: Option<String>,
     },
     /// Sets a row's ancestry and reversible replacements atomically. Legacy

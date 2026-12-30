@@ -205,19 +205,6 @@ pub fn spawn(
     make_output: impl FnOnce(&str) -> Output,
     held: impl Send + 'static,
 ) -> Result<String, String> {
-    spawn_with_exit(sink, sessions, command, size, make_output, held, |_| {})
-}
-
-/// Runs `exited` before the terminal is released for a new run.
-pub(crate) fn spawn_with_exit(
-    sink: Arc<dyn Sink>,
-    sessions: Arc<Sessions>,
-    command: CommandBuilder,
-    size: PtySize,
-    make_output: impl FnOnce(&str) -> Output,
-    held: impl Send + 'static,
-    exited: impl FnOnce(Option<i32>) + Send + 'static,
-) -> Result<String, String> {
     let pair = native_pty_system()
         .openpty(size)
         .map_err(|e| format!("could not open a pty: {e}"))?;
@@ -314,15 +301,6 @@ pub(crate) fn spawn_with_exit(
             // Bounded: a grandchild that kept the pty open would otherwise
             // hold the end back for as long as it lived.
             let _ = read_done.recv_timeout(std::time::Duration::from_secs(2));
-            let (code, clean) = match status {
-                Ok(status) => {
-                    let code = status.exit_code();
-                    (Some(code as i32), code == 0)
-                }
-                Err(_) => (None, false),
-            };
-
-            exited(code);
             let by = sessions
                 .inner
                 .lock()
@@ -330,6 +308,14 @@ pub(crate) fn spawn_with_exit(
                 .remove(&id)
                 .and_then(|session| session.stopped_by);
             sessions.gone.notify_all();
+
+            let (code, clean) = match status {
+                Ok(status) => {
+                    let code = status.exit_code();
+                    (Some(code as i32), code == 0)
+                }
+                Err(_) => (None, false),
+            };
 
             events::emit(
                 &sink,
