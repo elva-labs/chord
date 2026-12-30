@@ -2361,6 +2361,22 @@ ignore drops. Elsewhere, including the status bar, a drop goes to the
 active shell when the terminal panel has focus or to the active session
 otherwise.
 
+## What a new conversation says
+
+Before anything is said, a conversation's first line names the harness and
+the project, and says that the session has your own login and settings. A
+[chat](#a-chat-on-screen) and a session that follows a workflow say what they
+are instead. The line goes with the first message.
+
+On a machine that is new to Chord, the first five conversations have a second,
+quieter line under it: "Ask it to show you a file, open the app it builds
+beside you, or start another session." In a chat it reads "Ask it anything, or
+to start a session in one of your projects." It is text alone, with nothing to
+press. A conversation counts at its first message, so opening and closing one
+uses none of the five. A machine that already has sessions when Chord first
+counts never shows the line. A [hint](#hints) comes only after the five, so the
+two never show together.
+
 ## Hints
 
 Now and then a conversation shows one line about something Chord can do,

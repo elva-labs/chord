@@ -3,6 +3,7 @@
   import HintLine from "./HintLine.svelte";
   import { linkOpened } from "$lib/linkOpened";
   import { open as openInBrowser } from "$lib/browser.svelte";
+  import { amongFirstConversations } from "$lib/firstConversations";
   import { hintSettled } from "$lib/hints.svelte";
   import { browserMoment, LocalPage, teamKnown, teamMoment } from "$lib/sessionHints.svelte";
   import MoveLine from "$lib/components/MoveLine.svelte";
@@ -580,11 +581,21 @@
         ? isChat(session)
           ? `A chat with ${agent}, outside any project${session.workflow === null ? "." : `, following ${session.workflow.name}. It directs; ${stepsGist(session.workflow)}.`}`
         : session.workflow === null
-          ? `A new ${agent} session in ${projectLabel(session.project)}, with your login, settings, hooks and tools.`
+          ? `A new ${agent} session in ${projectLabel(session.project)}, with your own login and settings.`
           : `A new ${agent} session in ${projectLabel(session.project)}, following ${session.workflow.name}. It directs; ${stepsGist(session.workflow)}.`
         : conversation.earlier === "read"
           ? "No earlier messages were found for this session."
           : `This session was resumed. Its earlier messages ${notRead(conversation.earlierWhy)}`,
+  );
+
+  /** What somebody new to Chord can ask for here, under the first line of
+      a new conversation. */
+  let introMore = $derived(
+    session.status === "starting" || session.resumedFrom !== null || !amongFirstConversations()
+      ? null
+      : isChat(session)
+        ? "Ask it anything, or to start a session in one of your projects."
+        : "Ask it to show you a file, open the app it builds beside you, or start another session.",
   );
 
   /** Nothing has been said in it yet, so its workflow can still be
@@ -845,6 +856,7 @@
         stalled={offLine !== null}
         root={folder}
         {intro}
+        {introMore}
         agent={name}
         models={caps.turnModels}
         onPutBack={putBack}
