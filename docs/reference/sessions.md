@@ -470,24 +470,31 @@ keeps its policy or takes the nearest one that goes no further. Where a
 harness's own mode is unknown, a row in a mode that cannot edit or asks
 before anything changes keeps it. Any other mode sets an upper limit.
 The session takes the mode its harness recorded for that conversation
-where that goes no further, and the row's own otherwise. On another harness the mode is the nearest that goes
-no further, and a session that could not edit reads only where that harness
-has no such mode. This holds in a terminal as in Chord. That limit lasts
-until a run in Chord says the mode it is in, or a terminal run started under
-it shuts down by itself, after which the harness's own record decides. One
-that was killed leaves the limit, and so does one on a machine whose Chord
-does not know of it. A terminal does not use or clear a policy Chord
-keeps for a conversation. Codex does not report its terminal's last mode to
-Chord. After a normal shutdown, its configuration decides the next start.
+where that goes no further, and the row's own otherwise. On another
+harness the mode is the nearest that goes no further, and a session that
+could not edit reads only where that harness has no such mode. This holds
+in a terminal as in Chord.
 
 The computer running the session keeps the mode or selected policy for
-each conversation, even without a window. A choice made on the phone
-then carries over to the next start, including one in a reopened window.
-When a run confirms a choice, the computer remembers which desktop
-record it replaces. Where Chord cannot tell which choice came last, the
-narrower one applies. For older conversations with no choice saved by
-the core, Chord uses the mode the harness recorded before falling back
-to the window's saved mode.
+each conversation, even without a window. On the desktop's own machine,
+the core knows which window record a choice made on the phone replaced.
+A reopened window can then use the phone's choice. A remote server has
+no copy of the window's record. When Chord cannot tell which choice came
+last, the narrower one applies. For example, a window that kept Plan for
+a session on a server can reopen in Plan even after the phone allowed edits.
+
+When the phone resumes a session whose row names no mode, the core uses
+the mode the harness recorded, up to the limit the core kept. Where the
+harness recorded no mode, the core uses its own record. With neither,
+it falls back to the window's saved mode.
+
+As a terminal starts, the core lets go of its record of the harness's
+mode. The window keeps the limit the terminal started under until the
+terminal shuts down by itself. A terminal that was killed leaves that
+limit in place, as does a terminal on a machine whose Chord does not
+know of the limit. A terminal does not use or clear a policy Chord keeps
+for a conversation. Codex does not report its terminal's last mode to
+Chord. After a normal shutdown, its configuration decides the next start.
 
 A session resumed from a phone or another computer is checked the same way,
 and starts on the conversation it has now, with the same limits. A machine
