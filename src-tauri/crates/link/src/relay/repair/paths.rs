@@ -127,6 +127,52 @@ impl Paths {
         }
     }
 
+    /// Only originals waiting for their first writer move. Reservations stay
+    /// with the shared replay store until both ready messages arrive.
+    pub fn adopt<T: Copy + Into<Option<Id>>>(
+        &mut self,
+        outbox: &mut VecDeque<(T, Vec<u8>)>,
+        sent: &Sent,
+    ) {
+        outbox.retain_mut(|(to, frame)| {
+            if (*to).into() == Some(self.peer())
+                && FrameHeader::parse(frame).is_ok_and(|(header, _)| {
+                    header.session == self.id()
+                        && header.kind == FrameKind::Data
+                        && header.counter & CONTROL == 0
+                        && !sent.reserved(self.peer(), frame)
+                })
+            {
+                self.bytes += frame.len();
+                self.waiting.push_back(std::mem::take(frame));
+                return false;
+            }
+            true
+        });
+    }
+
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    pub fn take_record(&mut self) -> Option<crate::relay::direct::records::Record> {
+        self.session.direct.take()
+    }
+
+    pub fn send_record(
+        &mut self,
+        record: &crate::relay::direct::records::Record,
+        now: Instant,
+    ) -> Result<(), Stop> {
+        if let Some(bytes) = record.encode() {
+            if self.admit(now)? {
+                let frames = self.session.send_encoded(&bytes, false, now);
+                self.enqueue(frames)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Recover the session on stop for end details and a sealed close or cut.
     pub fn into_session(self) -> Session {
         self.session
@@ -136,7 +182,7 @@ impl Paths {
         self.session.keys().role() == Role::Host
     }
 
-    pub(in crate::relay) fn had_link(&self) -> bool {
+    pub fn had_link(&self) -> bool {
         self.had_link
     }
 
@@ -214,6 +260,15 @@ impl Paths {
 
     /// False means the session is closing and did not accept the record.
     pub fn send(&mut self, record: &Outgoing, now: Instant) -> Result<bool, Stop> {
+        if !self.admit(now)? {
+            return Ok(false);
+        }
+        let frames = self.session.send(record, now);
+        self.enqueue(frames)?;
+        Ok(true)
+    }
+
+    fn admit(&mut self, now: Instant) -> Result<bool, Stop> {
         self.poll(now, now)?;
         if self.closing.is_some() {
             return Ok(false);
@@ -223,8 +278,6 @@ impl Paths {
         if self.waiting.len() > BEHIND_FRAMES || self.bytes > WAITING_BYTES {
             return Err(self.stop(Stop::Session(End::Close(CloseReason::TooLarge))));
         }
-        let frames = self.session.send(record, now);
-        self.enqueue(frames)?;
         Ok(true)
     }
 
@@ -421,7 +474,7 @@ impl Paths {
         self.replay = self.session.repair.retained.front().map(|f| f.0);
     }
 
-    pub(in crate::relay) fn peer(&self) -> Id {
+    pub fn peer(&self) -> Id {
         let ends = self.session.keys().ends();
         if self.host() {
             ends.client
@@ -430,7 +483,7 @@ impl Paths {
         }
     }
 
-    pub(in crate::relay) fn id(&self) -> Id {
+    pub fn id(&self) -> Id {
         self.session.id()
     }
 
@@ -470,9 +523,25 @@ impl Paths {
         let Ok((header, body)) = FrameHeader::parse(&frame) else {
             return Ok(Received::default());
         };
+        self.frame(path, &header, body, now)
+    }
+
+    pub fn frame(
+        &mut self,
+        path: Path,
+        header: &FrameHeader,
+        body: &[u8],
+        now: Instant,
+    ) -> Result<Received, Stop> {
+        if let Some(stop) = self.stopped {
+            return Err(stop);
+        }
+        self.session
+            .expire(now)
+            .map_err(|end| self.stop(Stop::Session(end)))?;
         let seen = self.session.seen(header.counter);
         let before = self.session.repair.confirmed;
-        let mut received = self.session.receive_pending(&header, body, now);
+        let mut received = self.session.receive_pending(header, body, now);
         if received.opened {
             self.last_numbered = path;
         }
@@ -601,6 +670,11 @@ impl Paths {
     /// Charge a shared copy at handoff. Its original is already retained.
     pub fn charge_copy(&mut self, frame: &[u8]) {
         self.session.repair.charge(frame);
+    }
+
+    /// Size for the pacer without expiring input still ahead of the poll marker.
+    pub fn waiting(&self, now: Instant) -> Option<usize> {
+        self.next_frame(Path::Relay, now).map(Next::size)
     }
 
     /// Only relay work enters the shared pacer.

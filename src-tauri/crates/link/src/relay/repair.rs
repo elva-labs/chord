@@ -29,6 +29,7 @@ const CHECK_AFTER: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub(super) struct Repair {
+    direct: [bool; 2],
     client: Option<bool>,
     host: Option<bool>,
     sent: u64,
@@ -62,12 +63,19 @@ impl Repair {
             let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
                 return false;
             };
+            let params = &value[if client { "params" } else { "result" }];
+            self.direct[usize::from(client)] = can(params, "directPath")
+                && (!client || (params["watchHeld"] != true && params["update"] != true));
             if client {
                 value["method"] == "hello" && can(&value["params"], FRAME_REPAIR)
             } else {
                 value["result"]["protocol"].is_u64() && can(&value["result"], FRAME_REPAIR)
             }
         });
+    }
+
+    pub fn direct(&self) -> bool {
+        self.enabled() && self.direct == [true, true]
     }
 
     pub fn enabled(&self) -> bool {

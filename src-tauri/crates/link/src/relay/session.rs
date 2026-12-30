@@ -84,6 +84,7 @@ pub struct Session {
     batcher: Batcher,
     reorder: Reorder<(FrameKind, Zeroizing<Vec<u8>>)>,
     unpacker: Unpacker,
+    pub(super) direct: Option<super::direct::records::Record>,
     /// Whether a `data` frame from the other side has opened. A host sends
     /// nothing before, since its first frame could overtake the `accept`.
     heard: bool,
@@ -112,10 +113,19 @@ impl Session {
             batcher: Batcher::default(),
             reorder: Reorder::default(),
             unpacker: Unpacker::default(),
+            direct: None,
             heard: false,
             held_back: Vec::new(),
             held_back_bytes: 0,
         }
+    }
+
+    pub fn negotiated(&self) -> bool {
+        self.repair.direct()
+    }
+
+    pub fn last_number(&self) -> u64 {
+        self.sent
     }
 
     pub fn id(&self) -> Id {
@@ -150,12 +160,20 @@ impl Session {
         if let Outgoing::Message(line) = record {
             self.repair.greeting(self.keys.role() == Role::Client, line);
         }
-        let encoded = record.encode();
+        self.send_encoded(&record.encode(), record.streamed(), now)
+    }
+
+    pub(super) fn send_encoded(
+        &mut self,
+        encoded: &[u8],
+        streamed: bool,
+        now: Instant,
+    ) -> Result<Vec<Vec<u8>>, End> {
         if encoded.len() > MAX_RECORD_BYTES {
             return Err(End::Close(CloseReason::TooLarge));
         }
         self.expire(now)?;
-        let records = self.batcher.push_encoded(&encoded, record.streamed(), now);
+        let records = self.batcher.push_encoded(encoded, streamed, now);
         self.frames(records)
     }
 
@@ -306,7 +324,8 @@ impl Session {
                 break;
             }
             self.heard = true;
-            match self.unpacker.read(&plaintext) {
+            let direct = (draining && self.repair.direct()).then_some(&mut self.direct);
+            match self.unpacker.read_with(&plaintext, direct) {
                 Ok(incoming) => received.incoming.extend(incoming),
                 Err(reason) => {
                     received.end = Some(End::Close(reason));
