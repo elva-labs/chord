@@ -684,6 +684,12 @@
     else if (delta < 0 && pinned) pause();
   }
 
+  function leaveFoot() {
+    pinned = false;
+    foldOpened = false;
+    if (deferred) behind = true;
+  }
+
   /** Take in a movement even before its scroll event. On the way down
       the foot the reader reached can already have moved on. */
   function heard() {
@@ -704,9 +710,7 @@
       toEnd(scroller);
     } else if (top < foot && (!down || foldOpened)) {
       // Scrolling into an open fold also chooses a place to read.
-      pinned = false;
-      foldOpened = false;
-      if (deferred) behind = true;
+      leaveFoot();
     }
     footThen = Infinity;
   }
@@ -1748,6 +1752,13 @@
     // The second press of a double click is no new one: the thread may be
     // on its way to the width the first one gave it.
     if (e.detail < 2) holding = null;
+  }}
+  onkeydowncapture={(e) => {
+    // Plain Page Up on the thread itself scrolls when there is room
+    // above. A reply can arrive before the key bubbles, and the movement
+    // itself can come after the wait for a wheel ends.
+    if (e.key !== "PageUp" || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.target === e.currentTarget && e.currentTarget.scrollTop > 0) leaveFoot();
   }}
   onkeydown={onThreadKey}
   onclickcapture={pressed}

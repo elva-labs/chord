@@ -315,23 +315,41 @@ test("the last line stays over a growing composer after a fold opens", async ({ 
 });
 
 test("Page Up holds a reply until the key moves the view, then offers Latest", async ({ page }) => {
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 60_000));
   await openTurns(page, 12);
   const view = thread(page);
   await view.focus();
   const top = await view.evaluate(node => node.scrollTop);
-  // Deliver the movement after the reply has had a frame to lay out.
+  // On a slow page the key's movement can come after both the frames
+  // reserved for a wheel and the entire interval for its momentum.
   await agent(page, `
     const view = document.querySelector('[data-testid="thread"]');
     view.addEventListener("keydown", event => {
       event.preventDefault();
       f.turn("int-1", "A reply between the key and its movement.");
-      requestAnimationFrame(() => requestAnimationFrame(() => { view.scrollTop -= 300; }));
     }, { once: true });
   `);
   await page.keyboard.press("PageUp");
   await expect(view).toContainText("A reply between the key and its movement.");
+  await page.clock.runFor(1500);
+  expect(await view.evaluate(node => node.scrollTop)).toBe(top);
+  await view.evaluate(node => { node.scrollTop -= 300; });
+  await page.clock.resume();
   await expect.poll(() => view.evaluate(node => node.scrollTop)).toBeCloseTo(top - 300, 0);
   await expect(page.getByTestId("jump-latest")).toBeVisible();
+});
+
+test("Page Up with no room above keeps following", async ({ page }) => {
+  await openTurns(page, 1, 30);
+  const view = thread(page);
+  await view.focus();
+  await expect.poll(() => view.evaluate(node => node.scrollTop)).toBe(0);
+  await page.keyboard.press("PageUp");
+  await reply(page, "More words below. ".repeat(400));
+  await expect.poll(() => view.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+  await reaches(page);
+  await expect(page.getByTestId("jump-latest")).toBeHidden();
 });
 
 test("a view clamped upward to the foot keeps following", async ({ page }) => {
