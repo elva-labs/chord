@@ -2374,8 +2374,10 @@ beside you, or start another session." In a chat it reads "Ask it anything, or
 to start a session in one of your projects." It is text alone, with nothing to
 press. A conversation counts at its first message, so opening and closing one
 uses none of the five. A machine that already has sessions when Chord first
-counts never shows the line. A [hint](#hints) comes only after the five, so the
-two never show together.
+counts never shows the line, and neither does a session on an [added
+harness](../manifests.md), which has none of Chord's tools. A [hint](#hints)
+can come from the fifth conversation's first message on, when the line has
+gone, so the two never show together.
 
 ## Hints
 
@@ -2417,7 +2419,7 @@ dismissal; one that left sooner can come again. The machine keeps the names
 of the hints that are over beside the settings too, so one stays over when
 the settings could not be written. A device shows at most one a day. Whoever has led or set up a team never sees the first, and
 whoever has had a tab in Chord's browser never sees the second. Somebody new
-to Chord sees none in the first five conversations. A session in a terminal
+to Chord sees none before the first message of the fifth conversation. A session in a terminal
 shows none. The phone has [one of its own](phone.md#phone-notifications).
 [Settings](settings.md#notifications) turns them all off.
 

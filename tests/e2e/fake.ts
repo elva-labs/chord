@@ -1540,7 +1540,7 @@ export async function installFakeCore(
           const base = integrated().harnesses().map(harness => accountHomes && harness.id === "antigravity" ? { ...harness, dirVar: "HOME" } : harness);
           const rows = (window as unknown as { __manifests?: { id?: string; product?: string; binary?: string; running?: boolean; pending?: boolean; integrated?: boolean; heard?: boolean }[] }).__manifests ?? [];
           return [...base, ...rows.filter(row => row.pending != null && row.running && row.id).map(row => ({
-            ...base[0], id: row.id!, product: row.product ?? row.id!, name: row.product ?? row.id!, binary: row.binary ?? row.id!,
+            ...base[0], added: true, id: row.id!, product: row.product ?? row.id!, name: row.product ?? row.id!, binary: row.binary ?? row.id!,
             caps: { ...base[0].caps, integrated: row.integrated ?? false, heard: row.heard ?? false },
           }))];
         },

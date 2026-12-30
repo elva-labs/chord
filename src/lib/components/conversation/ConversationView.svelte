@@ -17,7 +17,7 @@
   import { stoppedApps } from "$lib/pageWatch.svelte";
   import { appSession, appVisible } from "$lib/mcpApp";
   import TrustScope from "../TrustScope.svelte";
-  import { capsOf, harnessProfile } from "$lib/harness.svelte";
+  import { capsOf, harnessAt, harnessDescriptor, harnessProfile } from "$lib/harness.svelte";
   import { dirFor } from "$lib/accounts.svelte";
   import { core } from "$lib/core";
   import { elsewhere } from "$lib/computers.svelte";
@@ -589,9 +589,13 @@
   );
 
   /** What somebody new to Chord can ask for here, under the first line of
-      a new conversation. */
+      a new conversation. An added harness has none of Chord's tools, so it
+      could do none of it. */
   let introMore = $derived(
-    session.status === "starting" || session.resumedFrom !== null || !amongFirstConversations()
+    session.status === "starting" ||
+      session.resumedFrom !== null ||
+      (harnessAt(session.project, session.agent) ?? harnessDescriptor(session.agent))?.added ||
+      !amongFirstConversations()
       ? null
       : isChat(session)
         ? "Ask it anything, or to start a session in one of your projects."

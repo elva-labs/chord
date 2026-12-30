@@ -63,6 +63,75 @@ test.describe("a new conversation", () => {
     await expect(shown(page, "thread-intro")).toHaveText("A new Claude Code session in demo, with your own login and settings.");
   });
 
+  test("counts a conversation at its first message only", async ({ page }) => {
+    await open(page);
+    await another(page);
+    await expect(shown(page, "thread-intro-more")).toHaveText(MORE);
+    expect(await counted(page)).toBe("0");
+    for (const [at, words] of ["Hello", "And again", "Once more"].entries()) {
+      await shown(page, "composer-input").fill(words);
+      await page.keyboard.press("Enter");
+      await expect(shown(page, "user-message")).toHaveCount(at + 1);
+      expect(await counted(page)).toBe("1");
+    }
+    await another(page);
+    await expect(shown(page, "thread-intro-more")).toHaveText(MORE);
+    expect(await counted(page)).toBe("1");
+  });
+
+  test("never shows it on a machine that already has sessions", async ({ page }) => {
+    await installFakeCore(page, {
+      open: [PROJECT],
+      keepWorkspace: true,
+      settings: { ...NO_WORKFLOW, integrated: ["claude-code"] },
+    });
+    await page.goto("/");
+    await expect.poll(() => counted(page)).toBe("0");
+    await another(page);
+    await shown(page, "composer-input").fill("Hello");
+    await page.keyboard.press("Enter");
+    await expect(shown(page, "user-message")).toHaveCount(1);
+    // As a machine whose sessions are older than the count.
+    await page.evaluate(() => localStorage.removeItem("chord.firstConversations"));
+    await page.reload();
+    await expect.poll(() => counted(page)).toBe("5");
+    await another(page);
+    await expect(shown(page, "thread-intro")).toHaveText("A new Claude Code session in demo, with your own login and settings.");
+  });
+
+  test("goes from an open one when another uses up the fifth", async ({ page }) => {
+    await open(page, 4);
+    await another(page);
+    const session = page.locator("section[data-pane='agent']");
+    await expect(session.getByTestId("thread-intro-more")).toHaveText(MORE);
+    await page.getByTestId("quick-chats-bubble").click();
+    const window = page.getByTestId("quick-chats-window");
+    await expect(window.getByTestId("thread-intro-more")).toHaveText(CHAT_MORE);
+    await window.getByTestId("composer-input").fill("Hello");
+    await page.keyboard.press("Enter");
+    await expect(window.getByTestId("user-message")).toHaveCount(1);
+    expect(await counted(page)).toBe("5");
+    await expect(session.getByTestId("thread-intro")).toHaveText("A new Claude Code session in demo, with your own login and settings.");
+  });
+
+  test("is not said by an added harness, which has none of Chord's tools", async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as unknown as { __manifests: unknown[] }).__manifests = [
+        { file: "grok.toml", id: "grok", product: "Grok Build", binary: "grok", on: true, running: true, pending: false, integrated: true },
+      ];
+    });
+    await installFakeCore(page, {
+      open: [PROJECT],
+      agents: ["grok"],
+      integrable: ["grok"],
+      settings: { ...NO_WORKFLOW, integrated: ["grok"] },
+    });
+    await page.goto("/");
+    await expect.poll(() => counted(page)).toBe("0");
+    await another(page);
+    await expect(shown(page, "thread-intro")).toHaveText("A new Grok Build session in demo, with your own login and settings.");
+  });
+
   test("tells what a chat is, and what to ask one for", async ({ page }) => {
     await open(page);
     const bubble = page.getByTestId("quick-chats-bubble");
