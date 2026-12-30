@@ -2113,7 +2113,7 @@ export async function installFakeCore(
           handler: Parameters<FakeIntegrated["subscribe"]>[0],
         ) => integrated().subscribe(handler),
         spawn: async (
-          spawnOptions: { delegated?: boolean; cwd?: string; agent?: string; project?: string; session?: string; token?: string; bringBack?: boolean },
+          spawnOptions: { delegated?: boolean; cwd?: string; agent?: string; project?: string; session?: string; token?: string; bringBack?: boolean; mode?: string; mostMode?: string },
           onOutput: (bytes: Uint8Array) => void,
         ) => {
           guardTerminal(spawnOptions.token);
@@ -2143,7 +2143,7 @@ export async function installFakeCore(
           (w.__outputs ??= {})[ptyId] = onOutput;
           w.__say ??= (id, text) =>
             w.__outputs?.[id]?.(new TextEncoder().encode(text));
-          return { ptyId, sessionId: minted ? null : sessionId };
+          return { ptyId, sessionId: minted ? null : sessionId, ...(spawnOptions.mode === undefined && spawnOptions.mostMode !== undefined ? { mostMode: spawnOptions.mostMode } : {}) };
         },
         ptyDetach: async (id: string) => {
           const w = window as unknown as { __outputs?: Record<string, unknown> };

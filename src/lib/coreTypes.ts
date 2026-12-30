@@ -552,6 +552,9 @@ export interface SpawnOptions {
       offer it under: the one the conversation last ran in where the window
       knows it. The agent's own settings decide when left out. */
   mode?: string;
+  /** Where `mode` names none, the mode it goes no further than, as for
+      `integratedStart`. */
+  mostMode?: string;
   /** Where the agent keeps its configuration and login, when the session
       runs under an account of the user's own. The agent's own directory
       when left out. */
@@ -621,6 +624,9 @@ export interface SpawnOptions {
 export interface Spawned {
   ptyId: string;
   sessionId: string | null;
+  /** The `mostMode` the terminal was held to as it started. Left out by a
+      core that does not know of it, and where the start gave none. */
+  mostMode?: string | null;
 }
 
 /** The briefing a core keeps with a conversation. A message id marks

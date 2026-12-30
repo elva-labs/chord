@@ -607,15 +607,33 @@ describe("a row at rest whose conversation went cold and large", () => {
     expect(start.options.mostMode).toBe("acceptEdits");
   });
 
-  it("a terminal run leaves how far a conversation goes as it is", () => {
+  it.each([[null], ["plan"]])("a terminal run not started under how far a conversation goes leaves it as it is (%s)", (under) => {
     onTestFinished(resetModes);
     keepMost("moved-to", "acceptEdits");
-    holdMode("moved-to");
+    holdMode("moved-to", under);
     resetModes();
     expect(mostOf("moved-to")).toBe("acceptEdits");
-    holdMode("moved-to");
+    holdMode("moved-to", under);
     terminalEnded("moved-to", true);
     expect(mostOf("moved-to")).toBe("acceptEdits");
+  });
+
+  it("a terminal run started under how far a conversation goes lets it go once it shuts down, and not when killed", () => {
+    onTestFinished(resetModes);
+    keepMost("moved-to", "acceptEdits");
+    holdMode("moved-to", "acceptEdits");
+    expect([modeOf("moved-to"), mostOf("moved-to")]).toEqual([null, "acceptEdits"]);
+    terminalEnded("moved-to", false);
+    resetModes();
+    expect([modeOf("moved-to"), mostOf("moved-to")]).toEqual([null, "acceptEdits"]);
+    holdMode("moved-to", "acceptEdits");
+    terminalEnded("moved-to", true);
+    expect([modeOf("moved-to"), mostOf("moved-to")]).toEqual([null, null]);
+    // The app's quit hangs up on the run.
+    keepMost("moved-to", "acceptEdits");
+    holdMode("moved-to", "acceptEdits");
+    resetModes();
+    expect(mostOf("moved-to")).toBeNull();
   });
 
   it("a reload takes the core's receipt over the window copy left before a phone send", async () => {

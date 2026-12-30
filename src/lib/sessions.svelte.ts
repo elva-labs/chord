@@ -79,7 +79,7 @@ import { canIntegrate, kindFor, type SessionKind } from "$lib/sessionKind.svelte
 import { loadPickedWays, wayToStart } from "$lib/pickedWays.svelte";
 import { hearsTurns } from "$lib/hook.svelte";
 import { keepRun, ranOn, pruneModels, recordedHarness, choseDefault } from "$lib/sessionModels";
-import { holdMode, modeOf, terminalEnded } from "$lib/sessionModes";
+import { holdMode, modeOf, mostOf, terminalEnded } from "$lib/sessionModes";
 import { chosenFor, modelOffered, modelToStart, narrowTo } from "$lib/lastChosen.svelte";
 import { carriedOver, nativeMode } from "$lib/modeFit";
 import { limitsGoOn } from "$lib/sessionLimits";
@@ -3929,6 +3929,9 @@ export async function launch(
     session.resumedFrom !== null
       ? nativeMode(session.agent, modeOf(session.resumedFrom))
       : (session.modeGiven ?? (session.id === null ? null : modeOf(session.id)) ?? carried?.mode ?? null);
+  // Where the mode of the conversation is not known, the core holds the start
+  // to the mode it goes no further than.
+  const most = mode !== null || session.resumedFrom === null ? null : mostOf(session.resumedFrom);
   session.carried = carried === null ? null : { ...carried, effort: null, mode: mode === carried.mode ? mode : null };
   session.modeNamed = mode;
   session.modeSeen = null;
@@ -3962,7 +3965,7 @@ export async function launch(
     // harness is started as it.
     const runsAs = switches.agents ? runsAsOn(key, session.id, session.agent) : null;
     startPrompts.set(key, prompt ?? null);
-    const { ptyId, sessionId } = await launchWithTrust(key,
+    const { ptyId, sessionId, mostMode } = await launchWithTrust(key,
       {
         ...(delegated.has(key) ? { delegated: true } : {}),
         ...(back ? { bringBack: true } : {}),
@@ -3975,6 +3978,7 @@ export async function launch(
         prompt,
         model: commandModel(session.agent, session.model) ?? undefined,
         mode: mode ?? undefined,
+        ...(most === null ? {} : { mostMode: most }),
         ...(effort === null ? {} : { effort }),
         ...(agentSettings === undefined ? {} : { agentSettings }),
         configDir: sessionDir(session),
@@ -3993,7 +3997,7 @@ export async function launch(
       }),
     );
     session.following = false;
-    if (started(key, ptyId, sessionId, effort)) return true;
+    if (started(key, ptyId, sessionId, effort, mostMode)) return true;
     // The row was closed while the process was coming up. Nothing owns it
     // now, so it must not be left running.
     core()
@@ -4040,6 +4044,7 @@ export function started(
   ptyId: string,
   sessionId: string | null,
   effort: string | null = null,
+  under: string | null = null,
 ): boolean {
   const session = byKey(key);
   if (session === null) return false;
@@ -4053,9 +4058,9 @@ export function started(
   if (sessionId !== null) {
     earlierIdChanged(key, session.id, sessionId);
     session.id = sessionId;
-    // A run in the mode kept for the conversation holds that record until
-    // it ends.
-    holdMode(sessionId);
+    // A run in the mode kept for the conversation, or held to it, holds that
+    // record until it ends.
+    holdMode(sessionId, under);
     // A terminal that was given no effort runs at its settings'.
     keepRanOn(session, sessionId, effort);
     keepToken(session);

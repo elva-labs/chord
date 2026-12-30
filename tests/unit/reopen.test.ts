@@ -3,7 +3,7 @@ import { takeStoredContinuations, takeListedTranscripts } from "$lib/goingOn.sve
 import { withLoginCore } from "../fakeLogins";
 import { flushSync } from "svelte";
 import type { HarnessId, SpawnOptions } from "$lib/core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { conductor, PUT_AWAY_AFTER, resetConductor, startedFor, unheard, watchStops } from "$lib/conductor.svelte";
 import { childrenOf } from "$lib/orchestrator.svelte";
 import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStarts.svelte";
@@ -85,6 +85,8 @@ const spawned: SpawnOptions[] = [];
     longer runs. */
 const takenUp = vi.hoisted(() => ({
   conflict: null as string | null,
+  /** Whether the core is one that does not know of `mostMode`. */
+  older: false,
   ids: [] as string[],
   killed: [] as string[],
   detached: [] as string[],
@@ -103,7 +105,10 @@ vi.mock("$lib/core", async (actual) => ({
     spawn: async (options: SpawnOptions) => {
       spawned.push(options);
       if (takenUp.conflict) throw new Error("session already running: " + takenUp.conflict);
-      return { ptyId: `pty-${spawned.length + 10}`, sessionId: options.session ?? null };
+      return {
+        ptyId: `pty-${spawned.length + 10}`, sessionId: options.session ?? null,
+        ...(takenUp.older || options.mostMode === undefined ? {} : { mostMode: options.mostMode }),
+      };
     },
     write: async (id: string, text: string) => { takenUp.written.push([id, text]); },
     ptyDetach: async (id: string) => { takenUp.detached.push(id); },
@@ -1528,6 +1533,30 @@ describe("a record from before the app ended without warning", () => {
       stop = reopen();
       expect(await start(wokenRow().key)).toBe(true);
       expect(spawned).toMatchObject([{ session: "c", mode: "plan" }]);
+    });
+
+    it.each([
+      ["shut down by itself", false, { clean: true, code: 0 }, null],
+      ["hung up on", false, { clean: false, code: 129 }, null],
+      ["killed", false, { clean: false, code: 137 }, "acceptEdits"],
+      ["shut down by itself, on an older core", true, { clean: true, code: 0 }, "acceptEdits"],
+    ])("holds a terminal it moved to the mode it ran in, then goes by how it ended: %s", async (_how, older, end, left) => {
+      const { keepMode, modeOf, mostOf, resetModes } = await import("$lib/sessionModes");
+      resetModes();
+      onTestFinished(() => { takenUp.older = false; resetModes(); });
+      takenUp.older = older;
+      keepMode("b", "acceptEdits", true);
+      await store(["a", "b", "c"], { b: after("a"), c: after("a") });
+      onRecord([entry("b", { ran: true })], null);
+      settling.answer = async () => ({ current: "c", conversations: { a: stored(1), b: stored(2), c: stored(3) } });
+      stop = reopen();
+      const row = wokenRow();
+      expect(await start(row.key)).toBe(true);
+      expect(spawned).toMatchObject([{ session: "c", mostMode: "acceptEdits" }]);
+      expect(spawned[0].mode).toBeUndefined();
+      expect([modeOf("c"), mostOf("c")]).toEqual([null, "acceptEdits"]);
+      expect(ended({ id: row.ptyId!, stopped: false, ...end })).toBe(true);
+      expect([modeOf("c"), mostOf("c")]).toEqual([null, left]);
     });
 
     it("stays at rest, and starts nothing, where the core does not answer in time or cannot say", async () => {

@@ -174,8 +174,13 @@ impl adapter::Harness for Files {
     fn launch(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
         unreachable!()
     }
-    fn resume(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
-        unreachable!()
+    /// Keeps the mode it is given as [`InMode`] does, and runs a program that
+    /// ends at once: this one, listing what it takes.
+    fn resume(&self, ctx: &LaunchCtx, _: &str) -> Result<Surface, String> {
+        fs::write(ctx.project.join("mode"), ctx.mode.unwrap_or("")).unwrap();
+        let mut command = portable_pty::CommandBuilder::new(std::env::current_exe().unwrap());
+        command.arg("--help");
+        Ok(Surface::Pty(command))
     }
     fn integrated(&self) -> Option<&dyn crate::integrated::Protocol> {
         Some(&InMode)
@@ -631,6 +636,38 @@ fn a_session_goes_no_further_than_its_row_where_only_the_transcript_names_a_mode
         let (session, _, started) = started_on(name, onto, said, more, ended);
         assert_eq!(session.as_deref(), Some("b"), "{name}");
         assert_eq!(started.as_deref(), Some(mode), "{name}");
+    }
+}
+
+#[test]
+fn a_terminal_goes_no_further_than_it_is_held_to() {
+    let (core, _home, project) = core_with("most-terminal", &["a"], json!({}));
+    // What the start names and is held to, the mode the conversation ended
+    // in, and the mode it starts in with what it says it was held to.
+    for (named, most, ended, mode, held) in [
+        (None, Some("edits"), Some("free"), "edits", Some("edits")),
+        (None, Some("edits"), Some("plan"), "plan", Some("edits")),
+        (None, Some("edits"), None, "edits", Some("edits")),
+        (Some("free"), Some("edits"), Some("plan"), "free", None),
+        // Held to nothing, or to no mode it knows, its agent decides.
+        (None, None, Some("free"), "", None),
+        (None, Some("unheard"), Some("free"), "", None),
+    ] {
+        let case = format!("{named:?} {most:?} {ended:?}");
+        let record = project.join("a.mode");
+        match ended {
+            Some(ended) => fs::write(&record, ended).unwrap(),
+            None => fs::remove_file(&record).unwrap(),
+        }
+        let params = json!({
+            "agent": "one", "project": project, "session": "a",
+            "mode": named, "mostMode": most, "cols": 80, "rows": 24,
+        });
+        let output = |_: &str| -> crate::events::Output { Box::new(|_: &[u8]| true) };
+        let spawned = crate::protocol::dispatch(&core, "pty_spawn", params, output).unwrap();
+        let started = fs::read_to_string(project.join("mode")).unwrap();
+        assert_eq!(started, mode, "{case}");
+        assert_eq!(spawned["mostMode"].as_str(), held, "{case}");
     }
 }
 

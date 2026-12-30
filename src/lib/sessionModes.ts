@@ -21,7 +21,10 @@
  *
  * A session whose row moved to a conversation the window knows no mode of
  * goes no further there than the mode the row ran in: that mode is kept for
- * the conversation, marked as such, until a run of it says its own.
+ * the conversation, marked as such, until a run of it says its own. A
+ * terminal run started under it holds it as it would a mode, and so lets it
+ * go once it has shut down by itself. A terminal run that was not, as on a
+ * machine whose Chord does not know of it, leaves it as it is.
  *
  * Each conversation's record is its own and is never taken for another's.
  * The newest few hundred are kept.
@@ -130,12 +133,13 @@ function put(modes: Map<string, Kept>, id: string, record: Kept) {
 }
 
 /** A terminal run of the conversation is up, in the mode kept for it where
-    there is one: that run holds the record until it ends. One that only says
-    how far the conversation goes is no mode it ran in, and stays. */
-export function holdMode(id: string) {
+    there is one: that run holds the record until it ends. A record that only
+    says how far the conversation goes is held by a run started under it,
+    which `under` names, and by no other. */
+export function holdMode(id: string, under: string | null = null) {
   const modes = read();
   const was = modes.get(id);
-  if (was === undefined || was.held || was.most) return;
+  if (was === undefined || was.held || (was.most && was.mode !== under)) return;
   was.held = true;
   write(modes);
 }

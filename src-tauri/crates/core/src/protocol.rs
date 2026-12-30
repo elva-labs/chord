@@ -142,6 +142,9 @@ struct SpawnParams {
     model: Option<String>,
     #[serde(default)]
     mode: Option<String>,
+    /// The mode it goes no further than where it names none.
+    #[serde(default)]
+    most_mode: Option<String>,
     #[serde(default)]
     effort: Option<String>,
     #[serde(default)]
@@ -1493,6 +1496,10 @@ fn run(
                 p.name.as_deref(),
                 p.harness_agent.as_deref(),
                 &p.agent_settings,
+                crate::api::StartHold {
+                    most: p.most_mode,
+                    precaution: false,
+                },
                 p.cols,
                 p.rows,
                 make_output,

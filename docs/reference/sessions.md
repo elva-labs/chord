@@ -466,7 +466,11 @@ keeps it. Any other mode is the most the session starts in: it takes the mode
 its harness recorded for that conversation where that goes no further, and
 the row's own otherwise. On another harness the mode is the nearest that goes
 no further, and a session that could not edit reads only where that harness
-has no such mode.
+has no such mode. This holds in a terminal as in Chord. That limit lasts
+until a run in Chord says the mode it is in, or a terminal run started under
+it shuts down by itself, after which the harness's own record decides. One
+that was killed leaves the limit, and so does one on a machine whose Chord
+does not know of it.
 
 A session resumed from a phone or another computer is checked the same way,
 and starts on the conversation it has now, with the same limits. A machine

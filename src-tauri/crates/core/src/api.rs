@@ -68,6 +68,10 @@ pub struct Spawned {
     /// None for an agent that mints its own: `session_identified` follows
     /// once the agent has written it down.
     pub session_id: Option<String>,
+    /// The mode the start was held to go no further than. None where it was
+    /// given none, or named a mode of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub most_mode: Option<String>,
 }
 
 /// What a terminal session is started with, before its process is: the
@@ -2396,7 +2400,9 @@ impl Core {
     /// given. `token` is what the window knows the session by, which the
     /// agent's tools are given so that every call they make names it.
     /// `mode` is the mode the conversation last ran in where the window
-    /// knows it, by the name its integrated sessions offer it under.
+    /// knows it, by the name its integrated sessions offer it under. Where
+    /// it names none, `hold` says the mode the terminal goes no further
+    /// than, as for [`Core::integrated_start`].
     /// `compact_at` is the context, in tokens, at which an agent that takes
     /// one compacts the conversation on its own, and `cache_ttl` how long
     /// Claude Code keeps its prompt cache, `5m` or `1h`, where the user set
@@ -2432,6 +2438,7 @@ impl Core {
         name: Option<&str>,
         harness_agent: Option<&str>,
         settings: &crate::integrated::AgentValues,
+        hold: StartHold,
         cols: u16,
         rows: u16,
         output: impl FnOnce(&str) -> Output,
@@ -2481,6 +2488,33 @@ impl Core {
                 }
             }
         }
+        // Left to itself, an agent's terminal resumes a conversation in the
+        // mode it recorded, or in its settings', so one held to a mode is
+        // told the one it starts in.
+        let named = mode.filter(|mode| !mode.trim().is_empty());
+        let most_mode = hold.most.filter(|_| named.is_none());
+        let held = most_mode.as_deref().and_then(|most| {
+            let adapter = registry.adapter_for(agent)?;
+            let harness = adapter.describe();
+            harness.mode(most)?;
+            let home = self.home.as_deref();
+            let expanded = harness
+                .account_dir(config_dir)
+                .and_then(|dir| home.map(|home| account::expand(home, dir)));
+            start_mode(
+                adapter.integrated()?,
+                harness,
+                None,
+                Some(most),
+                session.as_deref(),
+                home,
+                expanded.as_deref(),
+                &env::environment().vars,
+                cwd.unwrap_or(project),
+            )
+        });
+        let most_mode = most_mode.filter(|_| held.is_some());
+        let mode = named.or(held.as_deref());
         let Prepared {
             command,
             files,
@@ -2609,7 +2643,11 @@ impl Core {
             .unwrap_or_else(|error| error.into_inner())
             .insert(pty_id.clone(), agent.to_string());
         self.retire_phone_project(project);
-        Ok(Spawned { pty_id, session_id })
+        Ok(Spawned {
+            pty_id,
+            session_id,
+            most_mode,
+        })
     }
 
     /// The command a terminal session is started with, the files of its
@@ -7195,9 +7233,10 @@ fn orchestrator_path(home: &Path) -> PathBuf {
     crate::home::dir(home).join("orchestrator")
 }
 
-/// The mode an integrated session is started in: the one the window named,
-/// else for a resumed conversation the one its agent's terminal would
-/// resume it in, else none, which leaves it to the agent's own settings.
+/// The mode an integrated session is started in, and a terminal held to
+/// `most`: the one the window named, else for a resumed conversation the one
+/// its agent's terminal would resume it in, else none, which leaves it to
+/// the agent's own settings.
 /// Where the window named none, it goes no further than `most`.
 #[allow(clippy::too_many_arguments)]
 fn start_mode(
@@ -9694,6 +9733,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 &crate::integrated::NO_AGENT_SETTINGS,
+                Default::default(),
                 80,
                 24,
                 |_| Box::new(|_: &[u8]| true),
