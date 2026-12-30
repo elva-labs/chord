@@ -448,9 +448,9 @@ references to them unresolved.
 
 A lost direct connection sends unconfirmed frames back over the relay
 in order. The phone [checks the session](../direct-connections.md#is-the-session-still-there)
-with 30 seconds for the reply, allowing time for a relay renewal at either
-end. A brief pause during the switch shows no notice. The same delay
-applies when that check fails.
+at once. It allows up to 15 minutes while both paths are quiet. A successful
+renewal here or a new connection at the Mac that calls for a check starts
+the usual 10-second wait. A brief pause during the switch shows no notice.
 
 The sessions list and open conversation allow 12 seconds for each computer
 to reconnect. The phone keeps the last live rows and their colours during
@@ -509,7 +509,7 @@ underlying moves, so socket failure and foreground checks remain necessary.
 | --- | --- | --- |
 | Idle broker stops replying | Normally the next 60-second ping and following 60-second response window; blocked TCP writes can take longer | Reconnect begins and retains rows during grace. |
 | Foreground broker check | 3 seconds after check, extended by reads within the 30-second limit above | Retry retains the rows and their colours. |
-| Silent peer after a broker reply | 10 seconds from the first handoff of the ping's frame to the writer, 30 seconds for a failed direct connection | The phone retries and keeps the conversation and draft open. |
+| Silent peer after a broker reply | 10 seconds from the first handoff of the ping's frame or from the return of a connection after a failed link, whichever comes later | The phone retries and keeps the conversation and draft open. |
 | Interrupted relay or computer connection | 12 seconds from the first interrupted list | The list and conversation report continuing trouble. |
 | Discovery after broker return | 31 seconds | An unheard computer shows as offline. |
 | Missing frame exposed by a later frame | 2 seconds without in-order progress, 4 seconds per held frame | An unrepaired gap ends the session and starts a retry. |
