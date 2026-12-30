@@ -450,6 +450,9 @@
     const view = scroller.getBoundingClientRect();
     const box = node.getBoundingClientRect();
     if (box.bottom <= view.top || box.top >= view.bottom) return false;
+    // Opening the viewer ends the wheel gesture before the browser
+    // reflows the thread around the held name.
+    scrolledBy = Number.NEGATIVE_INFINITY;
     holding = { node, top: box.top - view.top, away: false };
     return true;
   }
@@ -668,7 +671,7 @@
   let spinningUntil = 0;
   function wheel(e: WheelEvent) {
     if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-    if (e.deltaY < 0 && e.deltaY >= wheelDelta && performance.now() < spinningUntil) {
+    if (e.deltaY < 0 && e.deltaY > wheelDelta && performance.now() < spinningUntil) {
       spinningUntil = performance.now() + WHEEL_GAP;
       deferred = true;
       pause();
@@ -678,6 +681,8 @@
 
   function userScrolls(delta = 0) {
     if (scroller === null) return;
+    // A reversal can arrive before the first movement's scroll event.
+    if (pending) heard();
     spinningUntil = 0;
     wheelDelta = 0;
     scrolledBy = performance.now();

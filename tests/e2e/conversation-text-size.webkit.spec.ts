@@ -266,13 +266,15 @@ test("a downward scroll follows within 32 px, even if a reply beats the scroll e
   await expect.poll(() => fromFoot(page)).toBe(40);
   await page.mouse.wheel(0, 35);
   await reaches(page);
-  await page.mouse.wheel(0, -200);
-  await expect.poll(() => fromFoot(page)).toBe(200);
+  // Both movements and the extra content arrive in one task. The
+  // browser only delivers the scroll event for their combined result.
   await view.evaluate(node => {
-    const wheel = new WheelEvent("wheel", { deltaY: 168, cancelable: true });
-    wheel.preventDefault();
-    node.dispatchEvent(wheel);
-    node.scrollTop += 168;
+    for (const deltaY of [-200, 168]) {
+      const wheel = new WheelEvent("wheel", { deltaY, cancelable: true });
+      wheel.preventDefault();
+      node.dispatchEvent(wheel);
+      node.scrollTop += deltaY;
+    }
     const more = document.createElement("div");
     more.style.height = "300px";
     node.querySelector(".col")!.appendChild(more);
@@ -323,12 +325,21 @@ test("Latest wins over the tail of a wheel gesture, and a fresh scroll still hol
   for (const delta of [-6, -5, -4, -3, -2, -1]) await page.mouse.wheel(0, delta);
   await drawn(page);
   await reaches(page);
+  // Residual motion without another wheel event belongs to the same spin.
+  await view.evaluate(node => { node.scrollTop -= 8; });
   await reply(page, "After the wheel stops.");
   await reaches(page);
   await page.mouse.wheel(0, -80);
   await expect.poll(() => fromFoot(page)).toBeGreaterThan(70);
   await reply(page, "After a fresh scroll.");
   await expect(page.getByTestId("jump-latest")).toBeVisible();
+  await page.getByTestId("composer-input").fill("My message");
+  await page.keyboard.press("Enter");
+  await expect(view.getByText("My message", { exact: true })).toBeInViewport();
+  await reaches(page);
+  await view.evaluate(node => { node.scrollTop -= 8; });
+  await reply(page, "The reply to my message.");
+  await reaches(page);
 });
 
 for (const turns of [12, 30, 200])
