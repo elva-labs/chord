@@ -75,6 +75,16 @@ impl Records for CodexRecords {
         crate::codex::title_of(&ctx.dir, session)
     }
 
+    fn command_file(
+        &self,
+        ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        session: &str,
+    ) -> Option<std::path::PathBuf> {
+        crate::codex::rollout_path(&ctx.dir, session)
+    }
+
     /// Read through a Codex started under the account's home, or with no
     /// home named, so that Codex finds its own as it would anywhere.
     fn history(

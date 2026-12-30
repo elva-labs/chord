@@ -1532,6 +1532,10 @@ export interface CurrentPlan {
     the order sent, a running one with its output so far, absent from a
     core that does not say. */
 export interface IntegratedSnapshot {
+  /** Supplied on a phone connection for command offers in this run. */
+  phoneFolder?: string | null;
+  phoneRecords?: boolean;
+  phoneCommands?: boolean;
   briefing?: RunBriefing;
   instance?: string | null;
   /** The run shown, when supplied by the phone. */

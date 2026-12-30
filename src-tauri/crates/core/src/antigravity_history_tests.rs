@@ -775,3 +775,29 @@ fn a_rewritten_or_vanished_transcript_reads_fresh_and_never_splices_mismatched_s
     assert_eq!(first_said(&path), None);
     assert!(last_said(&path, 3).is_empty());
 }
+
+#[test]
+fn only_a_whole_completed_model_step_can_offer_a_command() {
+    for (fields, expected) in [
+        (json!({}), true),
+        (json!({"source":"SYSTEM"}), false),
+        (json!({"status":"RUNNING"}), false),
+        (json!({"status":"ERROR"}), false),
+        (json!({"truncated_fields":["content"]}), false),
+    ] {
+        let mut reply = model(1, "2026-12-01T09:00:01Z", fields);
+        reply["content"] = json!("`! touch file`");
+        let (_home, path) = record("agy-offer", &lines(&[reply]), "");
+        let history = test_read(&path);
+        assert_eq!(
+            history.items.iter().any(|i| matches!(
+                i.event,
+                Event::Text {
+                    may_offer_command: true,
+                    ..
+                }
+            )),
+            expected
+        );
+    }
+}

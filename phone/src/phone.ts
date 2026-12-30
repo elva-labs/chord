@@ -63,6 +63,7 @@ export type Follows = "held" | "connecting" | "update" | "away";
 export interface FollowedMachine {
   phoneApprovals?: boolean;
   phonePresentations?: boolean;
+  phoneCommands?: boolean;
   phoneStart?: boolean;
   phoneMakeProjects?: boolean;
   phoneOpenFolders?: boolean;
@@ -223,6 +224,36 @@ export interface ConversationItem {
 /** The event the conversation's items come in. */
 export const CONVERSATION_CHANGED = "chord-conversation";
 
+/** Only a mark with exactly this command in this main-agent block can open
+    a sheet. Display command and folder verbatim. Refresh after a run. */
+export interface PhoneCommandOffer {
+  offer: string;
+  block: string;
+  index: number;
+  command: string;
+}
+
+export interface PhoneCommandOffers {
+  conversation: string;
+  run: string | null;
+  folder: string;
+  offers: PhoneCommandOffer[];
+}
+
+/** Save a fresh UUID before sending. Only query that id after a lost reply. */
+export type PhoneCommandRun = {
+  id: string;
+  offer: string;
+  folder: string;
+};
+
+export interface PhoneCommandState {
+  state: "queued" | "running" | "ended" | "notRun" | "unknown";
+  /** For notRun, null means the request never arrived. */
+  reason: "offer" | "session" | "folder" | "restart" | "spent" | "expired"
+    | "withdrawn" | "cancelled" | "removed" | "account" | null;
+}
+
 /** Project and start calls address the machine with an empty token.
     What the page may ask of a session, with what is the page's own to
     give; the app fills in the run and where its history is kept. The
@@ -236,6 +267,10 @@ export type ConversationMethod =
   | "phone_project"
   | "phone_projects"
   | "phone_start"
+  | "phone_command_offers"
+  | "phone_command_run"
+  | "phone_command_state"
+  | "integrated_stop_command"
   | "integrated_snapshot"
   | "integrated_history"
   | "phone_presentation_follow"

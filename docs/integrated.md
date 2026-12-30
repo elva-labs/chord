@@ -1939,6 +1939,12 @@ for Claude Code, or has a turn of a Codex agent's on its way. Stopping the sessi
 When the session ends, a command still running ends as stopped and one
 that waits as dropped.
 
+A [paired phone](reference/phone.md#commands-offered-by-the-agent)
+can name a command the main agent offered in this conversation. The
+computer checks the offer and runs its own copy through the same queue.
+The user runs it under their own permissions, including in Reads only and
+Plan. The computer records which phone requested it.
+
 ## Going back
 
 A session at rest goes back to before a message of the user's: the message

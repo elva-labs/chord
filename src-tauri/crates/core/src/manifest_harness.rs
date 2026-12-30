@@ -110,7 +110,11 @@ impl ManifestHarness {
             records: profile
                 .filter(|_| manifest.acp_records)
                 .map(|profile| AcpRecords::new(profile, identity)),
-            conversation: profile.map(|profile| Acp::new(profile).identified(identity)),
+            conversation: profile.map(|profile| {
+                Acp::new(profile)
+                    .identified(identity)
+                    .replay_records(manifest.acp_records)
+            }),
             description,
             identity,
             manifest,

@@ -361,6 +361,10 @@ fn mode_of(approval: &Value, sandbox: &Value, reviewer: &Value) -> Option<String
 }
 
 impl Protocol for CodexAppServer {
+    fn takes_command_results(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &'static str {
         "codex"
     }
@@ -1981,6 +1985,8 @@ pub(crate) fn call_of(item: &Value) -> Option<(String, ToolKind, Value)> {
 pub(crate) fn said(item: &Value, id: &str, streamed: impl Fn(&str) -> bool) -> Vec<Event> {
     match item["type"].as_str() {
         Some("agentMessage") => vec![Event::Text {
+            complete_reply: true,
+            may_offer_command: !crate::integrated::error_reply(item),
             block: id.to_string(),
             parent: None,
             text: item["text"].as_str().unwrap_or_default().to_string(),
@@ -4177,6 +4183,8 @@ impl AppServer {
                         return;
                     }
                     out.events.push(Event::Text {
+                        complete_reply: false,
+                        may_offer_command: false,
                         block: block.to_string(),
                         parent: None,
                         text: delta.to_string(),
