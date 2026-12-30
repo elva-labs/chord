@@ -13,7 +13,7 @@
   import { core } from "$lib/core";
   import { harnessLabel } from "$lib/harness.svelte";
   import { linkOf } from "$lib/integrated.svelte";
-  import { layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
+  import { agentVisible, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import { shownName, type Session } from "$lib/sessions.svelte";
   import { subagentsOf } from "$lib/subagents";
   import { closeSubagentThread, threadReader, type OpenThread } from "$lib/subagentThread.svelte";
@@ -132,6 +132,7 @@
     root={session.cwd ?? session.project}
     {intro}
     agent={harnessLabel(session.agent)}
+    inView={agentVisible()}
     sender={() => ({ id: null, name: parent, key: null, asked: true })}
   />
   <div class="foot">
@@ -159,10 +160,10 @@
     background: var(--clear-surface);
     font-family: var(--chrome);
     color: var(--ink);
-    --conv-size: 13.5px;
-    --conv-small: var(--row-size);
-    --conv-meta: var(--meta-size);
-    --conv-fine: calc(var(--meta-size) - 0.5px);
+    --conv-size: calc(13.5px * var(--text-scale, 1));
+    --conv-small: calc(var(--row-size) * var(--text-scale, 1));
+    --conv-meta: calc(var(--meta-size) * var(--text-scale, 1));
+    --conv-fine: calc((var(--meta-size) - 0.5px) * var(--text-scale, 1));
     --conv-measure: 140ch;
   }
   .sub-thread:focus {
@@ -173,7 +174,7 @@
     --conv-wide: calc((100% - 520px) * 1000);
   }
   :global(:root:not([data-look="modern"])) .sub-thread {
-    --conv-size: 12.5px;
+    --conv-size: calc(12.5px * var(--text-scale, 1));
   }
   .foot {
     flex: none;
@@ -203,13 +204,13 @@
     flex: none;
     display: inline-flex;
     align-items: center;
-    height: 26px;
+    height: calc(26px * max(1, var(--text-scale, 1)));
     padding: 0 11px;
     border: 0;
     border-radius: var(--radius);
     background: var(--surface);
     box-shadow: inset 0 0 0 1px var(--rule-strong);
-    font: 500 12px var(--chrome);
+    font: 500 calc(12px * var(--text-scale, 1)) var(--chrome);
     letter-spacing: var(--label-track-tight);
     text-transform: var(--label-case);
     color: var(--ink);

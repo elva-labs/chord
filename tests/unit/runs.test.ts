@@ -90,12 +90,12 @@ describe("another round", () => {
         return RUN;
       },
       runAllowRound: async () => {
-        throw new Error("The work changed since the gates were read, so no round is allowed.");
+        throw new Error("The work changed since the approvals were read, so no round is allowed.");
       },
     } as unknown as Core;
     const { key, stop } = await followed();
     const before = reads;
-    expect(await allowRound(key, 2, SEEN)).toEqual({ error: "The work changed since the gates were read, so no round is allowed." });
+    expect(await allowRound(key, 2, SEEN)).toEqual({ error: "The work changed since the approvals were read, so no round is allowed." });
     expect(reads).toBe(before + 1);
     stop();
   });
@@ -261,11 +261,11 @@ describe("a waiver", () => {
     window.__CHORD_CORE__ = {
       runState: () => new Promise<RunState | null>(() => {}),
       runWaive: async () => {
-        throw new Error("The work changed since the gates were read.");
+        throw new Error("The work changed since the approvals were read.");
       },
     } as unknown as Core;
     const { key, stop } = await followed();
-    expect(await waive(key, 1, "Docs only", SEEN)).toBe("The work changed since the gates were read.");
+    expect(await waive(key, 1, "Docs only", SEEN)).toBe("The work changed since the approvals were read.");
     expect(rereading.of[key]).toBe(true);
     stop();
   });

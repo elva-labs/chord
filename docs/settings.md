@@ -1,12 +1,12 @@
 # Settings
 
-<kbd>Cmd</kbd><kbd>,</kbd> opens the settings (<kbd>Ctrl</kbd><kbd>,</kbd> on Windows and Linux). A choice applies at once, and every window on the machine follows it. Each setting is its name, its control and at most one short line, and one you have changed shows Reset beside it. The [settings reference](reference/settings.md) describes each one in full.
+<kbd>Cmd</kbd><kbd>,</kbd> opens the settings (<kbd>Ctrl</kbd><kbd>,</kbd> on Windows and Linux). A choice applies at once, and every window on the machine follows it. Each setting is its name, its control and at most one short line, and one you have changed shows Reset beside it. The command palette finds a setting by its name and opens the settings at it; see [finding a setting](reference/settings.md#finding-a-setting). The [settings reference](reference/settings.md) describes each one in full.
 
 ![The settings over the window, open on the appearance settings.](settings.png)
 
 ## Appearance
 
-Mode is system, light or dark. System follows the desktop. The Appearance tab also holds the look, the colour, compact mode, wrapping of long lines in the editor and the two fonts, then the background image, which opens in place, and custom styles.
+Light or dark is system, light or dark. System follows the desktop. The Appearance tab also holds the look, the colour, the compact window, wrapping of long lines in the editor, the text size of conversations and the two fonts, then the background image, which opens in place, and custom styles.
 
 ## Theme
 
@@ -15,6 +15,10 @@ The look: modern, with rounded cards in a sans, or terminal, with square boxes i
 ## Font
 
 The terminal and the editor draw in one family, the rest of the app in another, each the system's own to begin with. The terminal can have IBM Plex Mono or JetBrains Mono, and the interface IBM Plex Sans or Inter. See [font](reference/settings.md#font).
+
+## Conversation text size
+
+From 90 to 200 % of the usual size, one choice for every conversation. The zoom shortcuts step it as well. See [conversation text size](reference/settings.md#conversation-text-size).
 
 ## Colour
 
@@ -45,7 +49,7 @@ Let sessions talk to Chord, in the Sessions tab. Off, the app learns what a sess
 - **Fold inactive projects after**: 1 day, 7 days, 30 days or never, 7 days to begin with.
 - [**Let Claude Code list its steps**](reference/settings.md#let-claude-code-list-its-steps) gives newer models the list tools when a conversation starts or resumes. On to begin with.
 - **Keep notes**: on to begin with. Off, a session is not asked to keep notes, and a conversation is always resumed whole rather than going on from its notes. One too large for the model is left to the harness's own compaction.
-- **Agents and teams**: on to begin with. Off, nothing offers an agent, a team or a gate: the composer has no agent chip, the Agents tab is gone, and a session cannot start another as an agent. A team's run already going on stops holding anything until they are on again, so work it held goes through. Workflows are offered for new sessions only while agents and teams are off.
+- **Agents and teams**: on to begin with. Off, nothing offers an agent, a team or an approval: the composer has no agent chip, the Agents tab is gone, and a session cannot start another as an agent. A team's run already going on stops holding anything until they are on again, so work it held goes through. Workflows are offered for new sessions only while agents and teams are off.
 
 A remote machine follows these switches. None deletes anything. Turned on again, the notes, agents, teams and runs are all as they were.
 
@@ -61,7 +65,7 @@ A workflow names the model a session starts on, and the models it may hand work 
 
 ## Teams
 
-A team names who leads, who plans, who builds, the agents a lead may call and the gates their work passes: which agent approves the plan before building, or the change before handing over, and on which paths. You make and change them on the Agents tab, where a team reads as its flow from Lead to Hand over, and start a session as a team's lead from the composer. Chord ships Solo with a review, Ship with checks and Quick fix, and a settings file from before teams gets a team for each of its workflows, except those equal to one Chord ships, and its workflows stay as they were. See [teams](teams.md) and [teams in the settings file](reference/settings.md#teams).
+A team names who leads, who plans, who builds, the agents a lead may call and the approvals their work needs: which agent approves the plan before building, or the change before handing over, and on which paths. You make and change them on the Agents tab, where a team reads as its flow from Lead to Hand over, and start a session as a team's lead from the composer. Chord ships Solo with a review, Ship with checks and Quick fix, and a settings file from before teams gets a team for each of its workflows, except those equal to one Chord ships, and its workflows stay as they were. See [teams](teams.md) and [teams in the settings file](reference/settings.md#teams).
 
 ## Setup
 

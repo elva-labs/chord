@@ -98,7 +98,7 @@
 
 {#snippet line(row: SetupRow)}
   {const steps = $derived(row.open || opened.has(row.id))}
-  <div class={["row", { stale }]} data-check={row.id}>
+  <div class={["row", { stale }]} data-check={row.id} data-setting="setup:{row.id}">
     {@render icon(stale ? "busy" : row.icon)}
     <span class="name">{row.name}{#if row.binary}<code>{row.binary}</code>{/if}</span>
     <span class="meta">
@@ -202,7 +202,7 @@
       </div>
     </div>
   {:else}
-    <div class="row added" data-manifest={row.file} data-testid="manifest-row">
+    <div class="row added" data-manifest={row.file} data-setting="setup:{row.id}" data-testid="manifest-row">
       {@render icon(row.icon)}
       <span class="name"><span id="manifest-{row.id}-name">{row.name}</span><code>{row.binary}</code></span>
       <span class="meta">

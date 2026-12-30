@@ -2904,7 +2904,7 @@ export async function installFakeCore(
           }
           for (const gate of draft.gates)
             if (!hasMember(gate.who))
-              refused(`A gate of ${called} waits for "${gate.who}", which is not one of its agents.`);
+              refused(`An approval in ${called} waits for "${gate.who}", which is not one of its agents.`);
           const fits = (glob: string) =>
             glob.trim() !== "" &&
             !/[`\u0000-\u001f]/.test(glob) &&
@@ -2912,7 +2912,7 @@ export async function installFakeCore(
           for (const gate of draft.gates)
             for (const bad of (gate.touches ?? []).filter((glob) => !fits(glob)))
               refused(
-                `The gate of ${gate.who} in ${called} holds for paths in the project, such as infra/**, not "${bad}".`,
+                `${gate.who}'s approval in ${called} holds for paths in the project, such as infra/**, not "${bad}".`,
               );
           const leadAgent = draft.lead?.agent?.trim() || undefined;
           const planner = draft.plan?.trim() || leadAgent;
@@ -3035,7 +3035,7 @@ export async function installFakeCore(
           };
           if (JSON.stringify(showing) !== JSON.stringify(seen))
             throw new Error(
-              "The work changed since the gates were read, so the gate is not waived. Look at it again, and waive it again if it still should pass.",
+              "The work changed since the approvals were read, so the approval is not waived. Look at it again, and waive it again if the work still should pass.",
             );
           (w.__waivers ??= []).push({ token, gate, reason: reason.trim() });
           const waiver = { gate, reason: reason.trim(), at: Math.floor(Date.now() / 1000) };
@@ -3078,7 +3078,7 @@ export async function installFakeCore(
           };
           if (JSON.stringify(showing) !== JSON.stringify(seen))
             throw new Error(
-              "The work changed since the gates were read, so no round is allowed. Look at the gate again, and allow the round again if it still should go ahead.",
+              "The work changed since the approvals were read, so no round is allowed. Look at the approval again, and allow the round again if it still should go ahead.",
             );
           // The gate stands as the core would have it: its limit raised by
           // one, so it takes a verdict again.
@@ -3092,8 +3092,8 @@ export async function installFakeCore(
           };
           const run = w.__runs[token] as { gates: Held[]; waitsForTheUser: boolean };
           const held = run.gates.find((one) => one.gate.id === gate);
-          if (held === undefined) throw new Error(`The run has no gate ${gate}.`);
-          if (!held.atLimit) throw new Error(`${held.gate.who}'s gate does not wait for the user, so it needs no other round: ${held.reason}.`);
+          if (held === undefined) throw new Error("The run has no such approval.");
+          if (!held.atLimit) throw new Error(`${held.gate.who}'s approval does not wait for the user, so it needs no other round: ${held.reason}.`);
           (w.__allowed ??= []).push({ token, gate });
           const allowance = { gate, folder: held.gate.when === "plan" ? null : now.places[0]?.folder ?? null, at: Math.floor(Date.now() / 1000) };
           const next = held.asks + 1;
@@ -3861,14 +3861,18 @@ export async function installFakeCore(
           };
         },
         // As the core does: the index and what is untracked, so a file
-        // deleted from the tree but not from the index is still listed.
-        gitFiles: async () =>
-          [
+        // deleted from the tree but not from the index is still listed. The
+        // reads are counted in `__filesReads`.
+        gitFiles: async () => {
+          const w = window as unknown as { __filesReads?: number };
+          w.__filesReads = (w.__filesReads ?? 0) + 1;
+          return [
             ...new Set([
               ...state.fixture.files,
               ...state.fixture.status.filter((file) => file.status === "D").map((file) => file.path),
             ]),
-          ].sort(),
+          ].sort();
+        },
         // As the core does: what changed since the versions the window
         // holds, or everything when it holds another. The entries sent are
         // counted, for a spec to see what a refresh carried.

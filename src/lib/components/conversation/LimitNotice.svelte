@@ -118,7 +118,7 @@
 
   button {
     flex: none;
-    height: 28px;
+    height: calc(28px * max(1, var(--text-scale, 1)));
     padding: 0 11px;
     border: 0;
     border-radius: var(--radius);

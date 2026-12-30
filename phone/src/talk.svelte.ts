@@ -644,6 +644,7 @@ export class Talk {
     const wasCompacting = conversation.compacting;
     const before = event.id === this.run && (body.type === "permissionAsked" || body.type === "questionAsked") ? conversation.open.find(({ request }) => request === body.request)?.asked : undefined;
     conversation.apply(body);
+    if (body.type === "turnEnded" || (body.type === "text" && body.done) || (body.type === "command" && body.state !== "queued" && body.state !== "running")) this.offersMoved += 1;
     if (body.type === "message") this.#briefed(conversation, body.message, body.text);
     // Put anew under its id, it is another request, which takes nothing of
     // what was begun for the one before.
@@ -751,6 +752,34 @@ export class Talk {
       this.#catching = false;
     }
     if (gone) await this.#readAgain();
+  }
+
+  /** Counts what may have changed the commands the agent offers. */
+  offersMoved = $state(0);
+  /** Whether the run's harness takes commands from a phone; null while no
+      run says. */
+  takesCommands = $state<boolean | null>(null);
+  /** The commands being stopped or taken back. */
+  ending = $state.raw<ReadonlySet<string>>(new Set());
+
+  /** Stops a command that runs, or takes back one that waits, whichever
+      device it was started from. Says whether that was done. */
+  async endCommand(id: string, runs: boolean): Promise<boolean> {
+    if (this.#closed || this.ending.has(id) || (runs && this.run === null)) return false;
+    this.stopError = null;
+    this.ending = new Set([...this.ending, id]);
+    try {
+      if (runs) await this.#phone.conversationCall(this.machine, this.token, "integrated_stop_command", { run: this.run, instance: this.instance, command: id });
+      else await this.#phone.conversationCall(this.machine, this.token, "integrated_withdraw", { message: id });
+    } catch (error) {
+      if (!completed(error)) {
+        this.stopError = words(error);
+        this.ending = new Set([...this.ending].filter((other) => other !== id));
+        return false;
+      }
+    }
+    if (!runs) this.conversation.forget(id);
+    return true;
   }
 
   /** Follows anew and reads from the last known history item, once at a time, and
@@ -925,6 +954,7 @@ export class Talk {
     if (this.#presentationEvents) void this.#subscribe();
     this.#earlierState();
     this.running = snapshot !== null;
+    this.offersMoved += 1;
     this.requestsLoaded = true;
     this.phase = "open";
     this.why = null;
@@ -974,6 +1004,7 @@ export class Talk {
       with the history. */
   #lay(conversation: Conversation, snapshot: IntegratedSnapshot | null, plan?: CurrentPlan, live = this.#live) {
     this.harnessControls = (snapshot as (IntegratedSnapshot & { phoneHarness?: HarnessControls }) | null)?.phoneHarness ?? null;
+    this.takesCommands = snapshot === null ? null : snapshot.phoneCommands === true;
     this.controlsAvailable = (snapshot as (IntegratedSnapshot & { phoneComposer?: boolean }) | null)?.phoneComposer === true;
     this.instance = snapshot?.instance ?? null;
     this.run = snapshot?.run ?? null;

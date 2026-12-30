@@ -229,7 +229,7 @@ describe("a round the user allowed", () => {
 
   it("is said in the user's words", () => {
     expect(forYou(limit)).toBe(
-      "Reviewer asked for changes to the change 3 times; the gate waits for you: allow another round or waive it",
+      "Reviewer asked for changes to the change 3 times; the approval waits for you: allow another round or waive it",
     );
     expect(forYou("the user allowed Reviewer a 4th round on the change")).toBe(
       "you allowed Reviewer a 4th round on the change",
@@ -239,25 +239,37 @@ describe("a round the user allowed", () => {
 
   it("rewords each reason the core gives, as the core's fixture pins them, into the user's words alone", () => {
     expect(forYou(reasons.atLimit)).toBe(
-      "Reviewer asked for changes to the change 3 times; the gate waits for you: allow another round or waive it",
+      "Reviewer asked for changes to the change 3 times; the approval waits for you: allow another round or waive it",
     );
     expect(forYou(reasons.allowedNext)).toBe("you allowed Reviewer a 4th round on the change");
     expect(forYou(reasons.raisedOnce)).toBe(
-      "Reviewer asked for changes to the change 4 times, once in a round you allowed; the gate waits for you: allow another round or waive it",
+      "Reviewer asked for changes to the change 4 times, once in a round you allowed; the approval waits for you: allow another round or waive it",
     );
     expect(forYou(reasons.raisedTwice)).toBe(
-      "Reviewer asked for changes to the change 5 times, twice in rounds you allowed; the gate waits for you: allow another round or waive it",
+      "Reviewer asked for changes to the change 5 times, twice in rounds you allowed; the approval waits for you: allow another round or waive it",
     );
     expect(forYou(reasons.raisedThrice)).toBe(
-      "Reviewer asked for changes to the change 6 times, 3 times in rounds you allowed; the gate waits for you: allow another round or waive it",
+      "Reviewer asked for changes to the change 6 times, 3 times in rounds you allowed; the approval waits for you: allow another round or waive it",
     );
     expect(forYou(reasons.atLimitOnce)).toBe(
-      "Reviewer asked for changes to the plan once; the gate waits for you: allow another round or waive it",
+      "Reviewer asked for changes to the plan once; the approval waits for you: allow another round or waive it",
     );
     expect(forYou(reasons.atLimitTwice)).toBe(
-      "Reviewer asked for changes to the plan twice; the gate waits for you: allow another round or waive it",
+      "Reviewer asked for changes to the plan twice; the approval waits for you: allow another round or waive it",
     );
-    for (const said of Object.values(reasons)) expect(forYou(said)).not.toContain("the user");
+    for (const said of Object.values(reasons)) {
+      expect(forYou(said)).not.toContain("the user");
+      expect(forYou(said)).not.toContain("gate");
+    }
+  });
+
+  it("calls a waived gate an approval, and leaves the user's own reason and an agent's name as written", () => {
+    expect(forYou("the user waived Gate keeper's gate: the gate waits for the user, who may allow another round or waive it")).toBe(
+      "you waived Gate keeper's approval: the gate waits for the user, who may allow another round or waive it",
+    );
+    expect(forYou(`the user waived Reviewer's gate for an earlier plan, and ${reasons.allowedNext}`)).toBe(
+      "you waived Reviewer's approval for an earlier plan, and you allowed Reviewer a 4th round on the change",
+    );
   });
 
   it("is said on the line while its reviewer reads, and as the user's own while none does", () => {

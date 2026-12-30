@@ -347,15 +347,25 @@
   }
 
   /* The card is drawn as every ask is, in the conversation's sizes and on
-     its surface, and never taller than half the window or so. */
+     its surface, and never taller than half the window or so, nor than the
+     conversation has room for. A long command scrolls in its own block, so
+     the answers stand in view under it; where they have no room even then,
+     as with large text in a small window, the card scrolls to them. */
   .hold > :global(.ask-card) {
     --ask-surface: var(--clear-surface);
     --ask-size: var(--conv-small);
     --ask-what-size: var(--conv-small);
     --ask-fine: var(--conv-meta);
+    --ask-scale: var(--text-scale, 1);
+    flex: 0 1 auto;
+    min-height: 90px;
     margin: 0 0 8px;
     max-height: 55vh;
-    overflow: hidden;
+    overflow: hidden auto;
+  }
+
+  .hold > :global(.ask-card > .thing) {
+    max-height: min(9lh, 22vh);
   }
 
   .more {
@@ -400,8 +410,8 @@
     border-radius: var(--radius-tag);
     background: var(--accent-soft);
     color: var(--accent);
-    font-size: var(--label-size);
-    line-height: 17px;
+    font-size: calc(var(--label-size) * var(--text-scale, 1));
+    line-height: calc(17px * var(--text-scale, 1));
     vertical-align: 1px;
     letter-spacing: var(--label-track-fine);
     text-transform: var(--label-case);

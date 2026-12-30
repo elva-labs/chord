@@ -12,11 +12,11 @@
     flex: none;
     display: inline-grid;
     place-items: center;
-    min-width: 15px;
-    height: 15px;
+    min-width: calc(15px * var(--ask-scale, 1));
+    height: calc(15px * var(--ask-scale, 1));
     padding: 0 3px;
     border-radius: 4px;
-    font: 600 10px/1 var(--sans);
+    font: 600 calc(10px * var(--ask-scale, 1)) / 1 var(--sans);
     font-variant-numeric: tabular-nums;
     background: color-mix(in srgb, currentColor 14%, transparent);
   }

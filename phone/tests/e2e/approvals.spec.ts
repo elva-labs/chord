@@ -422,7 +422,7 @@ test("the lead's question opens what was asked for and goes as any answer", asyn
   expect(await answers(page)).toEqual([]);
 });
 
-const FACT = "In shop. Reviewer asked for changes to the change 3 times, and its gate waits for you. Allow round 4? The gate allows 3.";
+const FACT = "In shop. Reviewer asked for changes to the change 3 times, and its approval waits for you. Allow round 4? The team allows 3 rounds.";
 const asksRound = { ...question("lead", "round", "gate"), gate: REV, who: "Reviewer", roundId: "x", prompt: "Read it again.", fact: FACT };
 const ASKING = { run: "run-2", instance: "host", waits: "permission", conduct: [asksRound] } as const;
 
@@ -582,7 +582,7 @@ test("an older computer looks as it did", async ({ page }) => {
   // Only a computer that says that it tells its runs is taken to.
   sessions.sessions[0] = { ...sessions.sessions[0], ...ASKING, conduct: [{ ...asksRound, gate: undefined, who: undefined }] };
   await open(page, of, { sessions });
-  await expect(page.getByTestId("conversation-ask")).toContainText("Allow round 4? The gate allows 3.");
+  await expect(page.getByTestId("conversation-ask")).toContainText("Allow round 4? The team allows 3 rounds.");
   await expect(page.getByTestId("approval-card")).toHaveCount(0);
   sessions.sessions[0] = { ...sessions.sessions[0], waits: null, conduct: [] };
   await setSessions(page, sessions);

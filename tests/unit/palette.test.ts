@@ -51,6 +51,7 @@ import { quickChats } from "$lib/quickChats.svelte";
 import { paletteChanged, resetPluginPalette } from "$lib/pluginPalette.svelte";
 import { flash } from "$lib/flash.svelte";
 import { resetChats } from "$lib/chats.svelte";
+import { machineView } from "$lib/machineView.svelte";
 import { cameOnScreen, resetSeen } from "$lib/seen.svelte";
 import { inEarlier, moveToEarlier, resetEarlier, takeFromEarlier } from "$lib/earlier.svelte";
 import { resetSessionKinds, sessionKinds, setKind } from "$lib/sessionKind.svelte";
@@ -167,8 +168,8 @@ describe("opening", () => {
     setQuery(">");
     expect(palette).toMatchObject({ mode: "commands", query: "" });
     openGoTo();
-    setQuery(">zoom in");
-    expect(palette).toMatchObject({ mode: "commands", query: "zoom in" });
+    setQuery(">larger text");
+    expect(palette).toMatchObject({ mode: "commands", query: "larger text" });
   });
 
   it("does not read a > later in the text, or in commands, as a switch", () => {
@@ -295,7 +296,9 @@ describe("go to", () => {
     expect(sessionKeys(goToItems(""))).not.toContain(away.key);
   });
 
-  it("opens one put away that is found by typing, as a click on its row does", () => {
+  it.each(["goto", "commands"] as const)("opens one put away that is found by typing in the %s palette, as a click on its row does", (mode) => {
+    // The commands find sessions too once there are other machines.
+    vi.spyOn(machineView, "machines", "get").mockReturnValue([{ device: "mini", name: "Mac mini", rows: [] } as never]);
     const [one, two] = [create(A), create(B)];
     for (const session of [one, two]) {
       session.activeAt = Date.now();
@@ -303,9 +306,12 @@ describe("go to", () => {
     }
     select(two.key);
     moveToEarlier(two);
-    const found = goToItems("two").find((item) => item.kind === "session")!;
+    palette.mode = mode;
+    palette.query = "two";
+    const found = paletteItems().find((item) => item.kind === "session")!;
     const picked = pickItem(found);
     if (picked.type === "close") picked.then?.();
+    vi.restoreAllMocks();
     expect(inEarlier(two, two.activeAt!)).toBe(true);
     select(one.key);
     cameOnScreen(one.token);
@@ -786,10 +792,10 @@ describe("commands", () => {
   });
 
   it("narrows by the words of the label", () => {
-    expect(commandItems("terminal zoom").map((item) => item.label)).toEqual([
-      "Zoom the terminal in",
-      "Zoom the terminal out",
-      "Reset the terminal's zoom",
+    expect(commandItems("text").map((item) => item.label)).toEqual([
+      "Larger text",
+      "Smaller text",
+      "Text at its usual size",
     ]);
     expect(commandItems("another machine").map((item) => item.label)).toEqual([]);
   });
@@ -805,7 +811,7 @@ describe("commands", () => {
   });
 
   it("does not match the jump to a word it has none of, and keeps ids unique", () => {
-    expect(commandItems("zoom").some((item) => item.kind === "attention")).toBe(false);
+    expect(commandItems("text").some((item) => item.kind === "attention")).toBe(false);
     const ids = commandItems("").map((item) => item.id);
     expect(new Set(ids).size).toBe(ids.length);
   });
@@ -832,7 +838,7 @@ describe("commands", () => {
     exact("session-pty-1", "stop");
     create(B);
     expect(pickItem(commandItems("")[0])).toEqual({ type: "perform", action: { type: "attention" } });
-    const zoom = commandItems("zoom in")[0];
+    const zoom = commandItems("larger text")[0];
     expect(pickItem(zoom)).toEqual({ type: "perform", action: { type: "zoom", step: 1 } });
     expect(pickItem(commandItems("go to")[0])).toEqual({ type: "perform", action: { type: "goto" } });
   });
@@ -1954,7 +1960,7 @@ describe("the agent a new session works as", () => {
     expect(items.at(-1)).toMatchObject({
       label: "Ship",
       group: "Teams",
-      detail: "Lead plans · Lead builds · 0 gates",
+      detail: "Lead builds",
       icon: "team",
     });
     const outcome = choose("Reviewer");
@@ -2288,8 +2294,12 @@ describe("the way a new session runs", () => {
     expect(agentOfRow(reviewer.key, null)?.title).toBe("Reviewer");
     expect(agentPickedIn(A)).toBeNull();
     expect(line()).toBe("Claude Code · in a terminal");
-    setQuery("ship");
+    setQuery("team");
+    expect(stepItems("team")).toMatchObject([{ id: "as:team:Ship", group: "Leading which team", once: true }]);
     expect(take(entered())).toMatchObject({ kind: "integrated", team: "Ship" });
+    line();
+    choose("As");
+    expect(stepItems("team")).toMatchObject([{ id: "as:team:Ship", group: "Teams" }]);
     expect(line()).toBe("Claude Code · in a terminal");
     choose("As");
     expect(take(row("as:")).kind).toBe("terminal");

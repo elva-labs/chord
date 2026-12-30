@@ -430,7 +430,7 @@ fn rest_problems(
         problems.push(format!("{name} has {MOST_MEMBERS} agents at most"));
     }
     if team.gates.len() > MOST_GATES {
-        problems.push(format!("{name} has {MOST_GATES} gates at most"));
+        problems.push(format!("{name} has {MOST_GATES} approvals at most"));
     }
     if let Some(lead) = &team.lead {
         if let Some(agent) = &lead.agent {
@@ -493,7 +493,7 @@ fn rest_problems(
         let who = gate.who.trim();
         if team.member(who).is_none() {
             problems.push(format!(
-                "a gate of {name} waits for {who:?}, which is not one of its agents"
+                "an approval in {name} waits for {who:?}, which is not one of its agents"
             ));
         }
         if team.gates[..index].iter().any(|earlier| {
@@ -507,12 +507,12 @@ fn rest_problems(
         if let Some(globs) = &gate.touches {
             if globs.is_empty() || globs.len() > MOST_GLOBS {
                 problems.push(format!(
-                    "the gate of {who} in {name} names between 1 and {MOST_GLOBS} paths it holds for"
+                    "{who}'s approval in {name} names between 1 and {MOST_GLOBS} paths it holds for"
                 ));
             }
             for bad in globs.iter().filter(|glob| !fits_glob(glob)) {
                 problems.push(format!(
-                    "the gate of {who} in {name} holds for paths in the project, such as infra/**, not {bad:?}"
+                    "{who}'s approval in {name} holds for paths in the project, such as infra/**, not {bad:?}"
                 ));
             }
         }
@@ -770,7 +770,7 @@ pub struct SetAside {
 }
 
 const SHAPE: &str = "teams is a list of teams";
-const ONE_SHAPE: &str = "a team is a name, its agents, and its gates, each an agent who approves the plan or the change";
+const ONE_SHAPE: &str = "a team is a name, its agents, and its approvals (`gates`), each naming an agent who approves the plan or the change";
 
 /// Carries an earlier team's `startOnly` over into `build` on read:
 /// `startOnly: false` leaves `build` to the lead, while `startOnly: true`
@@ -2186,7 +2186,7 @@ mod tests {
             [
                 "There is already a team called quick fix.",
                 "Quick fix needs at least one agent.",
-                "A gate of quick fix waits for \"Reviewer\", which is not one of its agents.",
+                "An approval in quick fix waits for \"Reviewer\", which is not one of its agents.",
                 "No file in the open projects matches nothing/** yet.",
             ]
         );

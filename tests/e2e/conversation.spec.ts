@@ -4494,17 +4494,19 @@ test("says above the next message that Claude Code started again to compact wher
   expect(made.filter((call) => call.method === "send").at(-1)).toMatchObject({ id: "int-2", text: "next" });
 });
 
-test("the zoom shortcuts do nothing and say nothing with a conversation on screen", async ({ page }) => {
+test("the zoom shortcuts size the conversation's text and say so", async ({ page }) => {
   await openIntegrated(page);
   const readout = page.getByTestId("flash-readout");
-  await readout.evaluate((el) => {
-    const said: string[] = [];
-    (window as unknown as { __said: string[] }).__said = said;
-    new MutationObserver(() => said.push(el.textContent ?? "")).observe(el, { childList: true, characterData: true, subtree: true });
-  });
-  for (const key of ["=", "-", "0"]) await page.keyboard.press(`ControlOrMeta+${key}`);
-  // A word that does come is the only one there was.
-  await page.keyboard.press("ControlOrMeta+.");
-  await expect(readout).toHaveText("Nothing else needs you");
-  expect(await page.evaluate(() => (window as unknown as { __said: string[] }).__said)).toEqual(["Nothing else needs you"]);
+  const field = page.getByTestId("composer-input");
+  const size = () => field.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  const usual = await size();
+  await page.keyboard.press("ControlOrMeta+=");
+  await expect(readout).toHaveText("Conversation text 110 %");
+  expect(await size()).toBeCloseTo(usual * 1.1, 1);
+  await page.keyboard.press("ControlOrMeta+0");
+  await expect(readout).toHaveText("Conversation text 100 %");
+  expect(await size()).toBe(usual);
+  await page.keyboard.press("ControlOrMeta+-");
+  await page.keyboard.press("ControlOrMeta+-");
+  await expect(readout).toHaveText("Conversation text 90 %");
 });

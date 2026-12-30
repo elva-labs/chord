@@ -185,6 +185,16 @@ it("joins a record entry by entry and never mixes two versions of one", () => {
   expect(joinRecords("chord.models", '[["a",1],["b",1]]', '[["a",2]]')).toBe('[["b",1],["a",2]]');
 });
 
+it("reads the conversations' text size before the core has answered", async () => {
+  const db = database();
+  await start(db);
+  windowStorage.setItem("chord.textSize", "150");
+  await flushWindowStorage();
+  expect(db.disk).not.toHaveProperty(["chord.textSize"]);
+  resetWindowStorage();
+  expect(windowStorage.getItem("chord.textSize")).toBe("150");
+});
+
 it("moves a small value to the core when localStorage refuses it", async () => {
   const db = database();
   localStorage.setItem("chord.layout", "old");

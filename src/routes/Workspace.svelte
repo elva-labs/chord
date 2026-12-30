@@ -40,7 +40,7 @@
   import { chordAccount, joiningShown, setUpShown } from "$lib/chordAccount.svelte";
   import RefusalBanner from "$lib/components/RefusalBanner.svelte";
   import QuickChats from "$lib/components/QuickChats.svelte";
-  import { toggleQuickChats } from "$lib/quickChats.svelte";
+  import { quickChats, toggleQuickChats } from "$lib/quickChats.svelte";
   import ChatsNotice from "$lib/components/ChatsNotice.svelte";
   import SettingsAsk from "$lib/components/SettingsAsk.svelte";
   import SecretAsk from "$lib/components/SecretAsk.svelte";
@@ -121,6 +121,7 @@
   } from "$lib/browser.svelte";
   import { loadNotices } from "$lib/notice.svelte";
   import { loadZoom, zoomed } from "$lib/zoom.svelte";
+  import { stepText, textSizeWords } from "$lib/textSize.svelte";
   import { loadStartedFolds } from "$lib/startedFolds.svelte";
   import { loadEarlier } from "$lib/earlier.svelte";
   import { cameOnScreen, loadSeen, steppedTo } from "$lib/seen.svelte";
@@ -1252,7 +1253,7 @@
         toggleQuickChats();
         break;
       case "zoom":
-        zoomTerminal(action.step);
+        zoomText(action.step);
         break;
       case "goto":
         if (palette.open && palette.mode === "goto") closePalette();
@@ -1307,12 +1308,16 @@
     focusPane("agent");
   }
 
-  /** Zooms the terminal the keyboard belongs to: the panel's shell when the
-      panel has it, the agent on screen otherwise. A conversation has no
-      size to step, so nothing is done or said. */
-  function zoomTerminal(step: 1 | -1 | 0) {
+  /** Sizes the text of what the keyboard belongs to: the editor, the quick
+      chat, the panel's shell, and otherwise the session on screen, a
+      terminal alone or every conversation at once. */
+  function zoomText(step: 1 | -1 | 0) {
     if (editing && editorHasKeyboard()) {
       zoomEditor(step);
+      return;
+    }
+    if (quickChats.open && quickChats.focused) {
+      zoomConversations(step);
       return;
     }
     if (layout.focus === "terminal" && terminals.active !== null) {
@@ -1320,8 +1325,14 @@
       return;
     }
     const session = activeSession();
-    if (session === null || session.kind === "integrated") return;
-    say(`${zoomed(session.key, session.id, step)} px`);
+    if (session === null) return;
+    if (session.kind === "integrated") zoomConversations(step);
+    else say(`${zoomed(session.key, session.id, step)} px`);
+  }
+
+  function zoomConversations(step: 1 | -1 | 0) {
+    stepText(step);
+    say(`Conversation text ${textSizeWords()}`);
   }
 
   // Clamp against the grid's own content box rather than the window: the frame

@@ -40,6 +40,7 @@
   import { followGate, lock } from "./gate.svelte";
   import { endDemo, followPairing, pairing } from "./pairing.svelte";
   import { phone } from "./phone";
+  import { followCommands } from "./commands.svelte";
   import { clearOutboxes, followOutgoing, outgoing } from "./outbox.svelte";
   import { current, followHistory, route, startAtRoot, startup } from "./route.svelte";
   import { capturePlace, closeUnder, forgetPlace, lockPlace, placeRecord, placeShown, restorePlace, savePlace, screenUsed } from "./place.svelte";
@@ -125,7 +126,10 @@
   const follows = $derived(following.list?.inAccount === true);
   $effect(() => {
     if (open && paired.state === "paired" && follows) {
-      return untrack(() => followOutgoing(phone(), () => following.list));
+      return untrack(() => {
+        const stops = [followOutgoing(phone(), () => following.list), followCommands(phone(), () => following.list)];
+        return () => { for (const stop of stops) stop(); };
+      });
     }
   });
   let wasLocked = false;
