@@ -277,6 +277,14 @@ fn child(port: u16, host: bool, direct: bool) {
     }
     let net = TestNetwork::default();
     if direct {
+        // Only the route lookup uses this neighbouring address. Both
+        // processes bind the Mac's own address and talk only to each other.
+        #[cfg(target_os = "macos")]
+        if let Ok(peer) = std::env::var("CHORD_TEST_LAN_ROUTE") {
+            let binding = chord_link::relay::direct::addresses::listener(peer.parse().unwrap())
+                .expect("a directly connected private interface");
+            assert!(net.local.set(binding).is_ok());
+        }
         client.tell(Event::DirectForTest {
             host,
             network: net.clone(),

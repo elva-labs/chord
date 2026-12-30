@@ -104,6 +104,7 @@ fn select(interfaces: &[Interface<'_>], phone: Ipv4Addr) -> Option<Bind> {
 
 pub struct Endpoint {
     select: Select,
+    valid: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     lease: Option<driver::Lease>,
     #[cfg(any(test, feature = "test-support"))]
     testing: Option<driver::TestNetwork>,
@@ -118,6 +119,7 @@ impl Default for Endpoint {
     fn default() -> Self {
         Self {
             select,
+            valid: None,
             lease: None,
             #[cfg(any(test, feature = "test-support"))]
             testing: None,
@@ -210,12 +212,16 @@ impl Endpoint {
             return None;
         }
         #[cfg(any(test, feature = "test-support"))]
-        let (ask, offer) = if self.testing.is_some() {
+        let (ask, offer) = if let Some(test) = &self.testing {
             let mut ask = ask;
             let mut offer = offer;
-            ask.binding.address.ip = Ipv4Addr::LOCALHOST;
+            let ip = test
+                .local
+                .get()
+                .map_or(Ipv4Addr::LOCALHOST, |b| b.address.ip);
+            ask.binding.address.ip = ip;
             if let Record::Offer { address, .. } = &mut offer {
-                address.set_ip(Ipv4Addr::LOCALHOST);
+                address.set_ip(ip);
             }
             (ask, offer)
         } else {
@@ -300,6 +306,7 @@ impl Endpoint {
         let lease = self.lease.clone();
         #[cfg(any(test, feature = "test-support"))]
         let testing = self.testing.clone();
+        let valid = self.valid.take();
         let worker = thread::Builder::new()
             .name("direct".into())
             .spawn(move || {
@@ -329,7 +336,14 @@ impl Endpoint {
                 if attempt.current().is_some() {
                     let future = run(ends, stop, until, connect(attempt), ready);
                     if let Some(lease) = lease {
-                        worker_runtime.block_on(lease.guard(future));
+                        worker_runtime.block_on(async {
+                            let Some(valid) = valid else {return lease.guard(future).await};
+                            tokio::select! {
+                                biased;
+                                _ = async { while valid() { tokio::time::sleep(Duration::from_secs(1)).await; } } => (),
+                                _ = lease.guard(future) => (),
+                            }
+                        });
                     } else {
                         worker_runtime.block_on(future);
                     }

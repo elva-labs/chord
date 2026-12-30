@@ -34,6 +34,11 @@ class FollowArgs {
 }
 
 @InvokeArg
+class LocalArgs {
+  lateinit var device: String
+}
+
+@InvokeArg
 class ShieldArgs {
   var on: Boolean = true
 }
@@ -121,9 +126,26 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
     }
   }
 
+  private var lastLocal: LocalNetwork? = null
+
+  private fun localChanged() {
+    val current = localNetwork(connectivity)
+    if (current != lastLocal) {
+      lastLocal = current
+      send(JSObject().put("kind", "localNetwork"))
+    }
+  }
+
   private val networks = object : ConnectivityManager.NetworkCallback() {
-    override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = sendNetwork(network)
-    override fun onLost(network: Network) = sendNetwork()
+    override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+      localChanged()
+      sendNetwork(network)
+    }
+    override fun onLinkPropertiesChanged(network: Network, properties: android.net.LinkProperties) = localChanged()
+    override fun onLost(network: Network) {
+      localChanged()
+      sendNetwork()
+    }
   }
 
   private val focus = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
@@ -142,6 +164,8 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
 
   private fun attach(activity: MainActivity) {
     shown = activity
+    activity.viewing = { device -> send(JSObject().put("kind", "viewing").put("device", device)) }
+    activity.localGrant = { send(JSObject().put("kind", "localGrant")) }
     activity.window.decorView.viewTreeObserver.addOnWindowFocusChangeListener(focus)
     activity.shield(shield)
   }
@@ -211,6 +235,23 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
   private fun sendNetwork(network: Network? = connectivity.activeNetwork) {
     val (online, metered, identity) = online(network)
     send(JSObject().put("kind", "network").put("online", online).put("metered", metered).put("identity", identity))
+  }
+
+  @Command
+  fun localNetwork(invoke: Invoke) {
+    val activity = shown
+    if (activity == null || lockedSince || !activity.inFront()) return invoke.reject("Not in front")
+    val permission = activity.localState()
+    if (permission != LocalPermission.ALLOWED && permission != LocalPermission.FIRST) return invoke.reject("Denied")
+    val local = localNetwork(connectivity) ?: return invoke.reject("No local network")
+    invoke.resolve(local.report(permission == LocalPermission.ALLOWED))
+  }
+
+  @Command
+  fun requestLocal(invoke: Invoke) {
+    val device = invoke.parseArgs(LocalArgs::class.java).device
+    if (!lockedSince && localNetwork(connectivity) != null) shown?.askLocal(device)
+    invoke.resolve()
   }
 
   @Command

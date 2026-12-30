@@ -39,6 +39,7 @@ use super::{
     Hosts, Identity, KeptRemovals, Peers, Shared, Standing, Unready, RANGE,
 };
 
+mod direct;
 #[path = "run/hosting.rs"]
 mod hosting;
 #[cfg(test)]
@@ -108,6 +109,8 @@ pub(super) fn probes(before: Option<u64>, connection: u64, to_all: bool, flags: 
 pub enum Event<H: Hosts> {
     /// An address check preserves the scheduled renewal deadline.
     RelayRead(Box<Renewal>, Option<Instant>),
+    Devices(Box<Devices>),
+    Credentials(Box<Credentials>),
     Heard(u64, Got),
     /// Open a session to the device, and answer with its stream.
     Open(Id, mpsc::Sender<Result<Carried, String>>),
@@ -132,8 +135,12 @@ pub enum Event<H: Hosts> {
         host: bool,
         network: crate::relay::direct::driver::TestNetwork,
     },
-    #[cfg(any(test, feature = "test-support"))]
-    BackgroundForTest,
+    EnableDirect(crate::relay::direct::driver::Setup),
+    Viewing(Option<Id>),
+    LocalNetwork,
+    LocalGrant,
+    Background,
+    Locked(bool),
     /// The machine is on another network.
     Network,
     /// Say `here` under the next connection number without connecting
@@ -182,7 +189,7 @@ pub enum Event<H: Hosts> {
 impl<H: Hosts> Event<H> {
     pub(super) fn link_change(&self) -> Option<Change> {
         match self {
-            Self::Network | Self::Woke => Some(Change::Network),
+            Self::Network | Self::LocalNetwork | Self::Woke => Some(Change::Network),
             Self::Check => Some(Change::Foreground),
             Self::Sleeping(_) => Some(Change::Sleep),
             _ => None,
@@ -220,6 +227,9 @@ pub(super) fn start<H: Hosts>(
                 wanted: HashMap::new(),
                 withheld: false,
                 reread_due: false,
+                reading: false,
+                read_generation: 0,
+                read_again: false,
                 shared,
                 changed,
                 events,
@@ -228,6 +238,7 @@ pub(super) fn start<H: Hosts>(
                 discovery: None,
                 peers: Peers::default(),
                 up: None,
+                preparing: None,
                 replaced: Vec::new(),
                 seq: 0,
                 number: 0,
@@ -238,8 +249,7 @@ pub(super) fn start<H: Hosts>(
                 opening: HashMap::new(),
                 sessions: HashMap::new(),
                 direct: None,
-                #[cfg(any(test, feature = "test-support"))]
-                wake_pending: Default::default(),
+                drivers: Default::default(),
                 quiet_interval: Duration::from_secs(15 * 60),
                 seen: SeenOpens::default(),
                 checks: Checks::new(records),
@@ -528,6 +538,28 @@ enum Ended {
     Dropped(Ending),
 }
 
+/// Only the runner may extend a lease, after checking the identity and
+/// applying removals saved since this read began.
+pub struct Devices {
+    generation: u64,
+    started: Option<Duration>,
+    result: Result<(Peers, bool, bool), Unready>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reason {
+    Timed,
+    Upload,
+    Wake,
+    Network,
+}
+
+pub struct Credentials {
+    seq: u64,
+    result: Result<super::lookup::Prepared, Unready>,
+    retried: bool,
+}
+
 struct Running<H: Hosts> {
     lookup: Lookup,
     broker_since: u64,
@@ -546,6 +578,9 @@ struct Running<H: Hosts> {
     /// A device showed a removals head not read for yet, and the account is
     /// read for it within [`REREAD_SOONEST`], or before anything opens.
     reread_due: bool,
+    reading: bool,
+    read_generation: u64,
+    read_again: bool,
     shared: Arc<Mutex<Shared>>,
     changed: Arc<dyn Fn() + Send + Sync>,
     events: mpsc::Sender<Event<H>>,
@@ -553,6 +588,7 @@ struct Running<H: Hosts> {
     me: Option<Identity>,
     peers: Peers,
     up: Option<Up>,
+    preparing: Option<Reason>,
     /// Connections a renewal replaced, by their number in the run, each
     /// kept until the broker ends it: what it heard before the new one
     /// took the client id over is still read, and dropping it would stop
@@ -569,8 +605,7 @@ struct Running<H: Hosts> {
     opening: HashMap<Id, Pending>,
     sessions: HashMap<Id, Held>,
     direct: Option<Driver>,
-    #[cfg(any(test, feature = "test-support"))]
-    wake_pending: Arc<std::sync::atomic::AtomicBool>,
+    drivers: direct::Drivers,
     quiet_interval: Duration,
     /// The session ids devices opened with while it does not host.
     seen: SeenOpens,
@@ -790,6 +825,10 @@ impl<H: Hosts> Running<H> {
             self.number,
             stale,
         )?;
+        Ok(self.activate(opened))
+    }
+
+    fn activate(&mut self, opened: super::lookup::Opened) -> Up {
         let mut connection = opened.connection;
         self.seq += 1;
         let seq = self.seq;
@@ -802,7 +841,7 @@ impl<H: Hosts> Running<H> {
                 }
             }
         });
-        Ok(Up {
+        Up {
             seq,
             connection,
             number: self.number,
@@ -818,7 +857,7 @@ impl<H: Hosts> Running<H> {
             access: opened.access,
             discovered: opened.discovered,
             config: opened.config,
-        })
+        }
     }
 
     /// Says to every device that this one is here, asking each to answer.
@@ -957,34 +996,17 @@ impl<H: Hosts> Running<H> {
                         flush_queued = true;
                     }
                 }
-                Ok(Event::Direct) => {}
+                Ok(
+                    Event::Direct
+                    | Event::Background
+                    | Event::Locked(_)
+                    | Event::Viewing(_)
+                    | Event::LocalGrant
+                    | Event::LocalNetwork,
+                ) => {}
+                Ok(Event::EnableDirect(_)) => unreachable!(),
                 #[cfg(any(test, feature = "test-support"))]
-                Ok(Event::DirectForTest { host, network }) => {
-                    let events = self.events.clone();
-                    if let Some(access) = self
-                        .me
-                        .as_ref()
-                        .and_then(|me| self.authority.direct_access(self.account.clone(), me))
-                    {
-                        lock(&self.shared).direct_epochs[usize::from(host)] =
-                            Some(access.epoch.clone());
-                        let driver = Driver::testing(
-                            network,
-                            access,
-                            self.wake_pending.clone(),
-                            move || {
-                                let _ = events.send(Event::Direct);
-                            },
-                        );
-                        if host {
-                            self.host.install_direct(driver);
-                        } else {
-                            self.direct = Some(driver);
-                        }
-                    }
-                }
-                #[cfg(any(test, feature = "test-support"))]
-                Ok(Event::BackgroundForTest) => {}
+                Ok(Event::DirectForTest { .. }) => unreachable!(),
                 Ok(Event::Flush) => flush_queued = false,
                 Ok(Event::HostGone(session)) => self.host_gone(session, now),
                 #[cfg(any(test, feature = "test-support"))]
@@ -1000,6 +1022,12 @@ impl<H: Hosts> Running<H> {
                     self.flush(now);
                     let _ = done.send(());
                 }
+                Ok(Event::Credentials(credentials)) => {
+                    if let Some(end) = self.credentials(*credentials) {
+                        return end;
+                    }
+                }
+                Ok(Event::Devices(devices)) => self.devices(*devices),
                 Ok(Event::RelayRead(result, resume)) => {
                     let result = *result;
                     if let Some(up) = self.up.as_mut().filter(|up| up.seq == result.seq) {
@@ -1011,7 +1039,7 @@ impl<H: Hosts> Running<H> {
                                 {
                                     up.renew_at = resume;
                                 } else {
-                                    self.renew(true);
+                                    self.renew(Reason::Timed);
                                 }
                             }
                             Err(Unready::RelayUnavailable(after)) => {
@@ -1044,17 +1072,8 @@ impl<H: Hosts> Running<H> {
                 Ok(Event::Network) => {
                     self.lookup.retry_now();
                     self.journal.record(Recorded::NetworkRenewal);
-                    // The sessions go on across a renewed connection. Where
-                    // none can be made, the old one's network is gone.
-                    let old = self.up.as_ref().map(|up| up.seq);
-                    self.renew(false);
-                    if self.up.as_ref().map(|up| up.seq) == old {
-                        self.up = None;
-                        self.replaced.clear();
+                    if self.renew(Reason::Network) {
                         return Ended::Reconnect("the network changed");
-                    }
-                    if self.up.as_ref().is_some_and(|up| !up.discovered) {
-                        self.schedule_lookup(true);
                     }
                 }
                 #[cfg(any(test, feature = "test-support"))]
@@ -1095,20 +1114,7 @@ impl<H: Hosts> Running<H> {
                 }
                 Ok(Event::Woke) => {
                     self.lookup.retry_now();
-                    // A connection made now takes the client id over from
-                    // one that may have died in the sleep, and the sessions
-                    // go on across it, so nothing waits for keep-alive to
-                    // notice. The old one may have died, so every device is
-                    // asked to answer.
-                    let old = self.seq;
-                    self.renew(false);
-                    if self
-                        .up
-                        .as_ref()
-                        .is_some_and(|up| up.seq != old && !up.discovered)
-                    {
-                        self.schedule_lookup(true);
-                    }
+                    self.renew(Reason::Wake);
                 }
                 Ok(Event::Open(device, reply)) => self.open(device, reply, now),
                 Ok(Event::Line(session, line)) => self.send(session, &line, now),
@@ -1156,7 +1162,7 @@ impl<H: Hosts> Running<H> {
                                 .upload_progress()
                                 .is_some_and(|at| now >= at + up.retry_after())
                     }) {
-                        self.renew(false);
+                        self.renew(Reason::Upload);
                     }
                     if now >= self.peers_read + PEERS_EVERY
                         || (self.reread_due && now >= self.peers_read + REREAD_SOONEST)
@@ -1189,26 +1195,21 @@ impl<H: Hosts> Running<H> {
     // A generation raised by tell must be adopted even during reconnect.
     fn next_event(&mut self, wait: Duration) -> Result<Event<H>, mpsc::RecvTimeoutError> {
         let event = self.receiver.recv_timeout(wait)?;
-        #[cfg(any(test, feature = "test-support"))]
-        match &event {
-            Event::Direct => self
-                .wake_pending
-                .store(false, std::sync::atomic::Ordering::Release),
-            Event::BackgroundForTest => {
-                if let Some(driver) = &mut self.direct {
-                    driver.change(Change::Background, Instant::now());
+        self.direct_event(&event);
+        match event {
+            Event::EnableDirect(setup) => {
+                if crate::relay::direct::driver::ENABLED {
+                    self.configure(setup.host, direct::Source::Platform(setup));
                 }
+                Ok(Event::Direct)
             }
-            _ => {}
-        }
-        if let Some(change) = event.link_change() {
-            if let Some(driver) = &mut self.direct {
-                driver.change(change, Instant::now());
+            #[cfg(any(test, feature = "test-support"))]
+            Event::DirectForTest { host, network } => {
+                self.configure(host, direct::Source::Test(network));
+                Ok(Event::Direct)
             }
-            let out = self.host.drive(Some(change));
-            self.apply_host(out);
+            other => Ok(other),
         }
-        Ok(event)
     }
 
     fn drive(&mut self) {
@@ -1680,7 +1681,7 @@ impl<H: Hosts> Running<H> {
             let _ = reply.send(Err(unreachable_why(&lock(&self.shared).standing)));
             return;
         };
-        if self.withheld {
+        if self.withheld || (self.reading && !self.wanted.is_empty()) {
             let _ = reply.send(Err(WITHHELD.into()));
             return;
         }
@@ -1813,9 +1814,7 @@ impl<H: Hosts> Running<H> {
             let mut held = self.sessions.remove(&header.session).unwrap();
             held.session = held.session.promote(&mut self.outbox, &self.sent);
             self.sessions.insert(header.session, held);
-            if let Some(driver) = &mut self.direct {
-                driver.select(header.session, now);
-            }
+            self.select_link(from, header.session, now);
         }
         self.deliver(header.session, gap, received, now);
     }
@@ -1872,7 +1871,9 @@ impl<H: Hosts> Running<H> {
         let advertised = self
             .direct
             .as_ref()
-            .filter(|_| matches!(held.session, Owner::Relay(_)))
+            .filter(|d| {
+                matches!(held.session, Owner::Relay(_)) && d.accepts(self.peers.platform(&peer))
+            })
             .and_then(|d| d.advertise(line, true));
         match held.session.send(
             &Outgoing::Message(advertised.unwrap_or_else(|| line.to_string())),
@@ -2023,6 +2024,10 @@ impl<H: Hosts> Running<H> {
 
     /// The connection dropped: every session and every open with it.
     fn dropped(&mut self, why: &str) {
+        self.preparing = None;
+        self.read_generation += 1;
+        self.reading = false;
+        self.read_again = false;
         if let Some(driver) = &mut self.direct {
             driver.invalidate();
         }
@@ -2191,15 +2196,69 @@ impl<H: Hosts> Running<H> {
         if let Some((from, head)) = wanted {
             self.wanted.insert(from, head);
         }
-        let Some(me) = self.me.take() else { return };
+        let Some(me) = self.me.as_ref() else { return };
         let log = self.peers.removals().clone();
+        if self.drivers.installed.iter().any(Option::is_some) {
+            if !self.wanted.is_empty() {
+                self.keep_removals(me, &log);
+            }
+            if self.reading {
+                self.read_again = true;
+                return;
+            }
+            self.reading = true;
+            let me = me.clone();
+            let account = self.account.clone();
+            let events = self.events.clone();
+            let mut wanted = self.wanted.clone();
+            let generation = self.read_generation;
+            thread::spawn(move || {
+                let started = account.authority_now();
+                let result = super::peers::read_list(&*account, &me, log, &mut wanted);
+                let _ = events.send(Event::Devices(Box::new(Devices {
+                    generation,
+                    started,
+                    result,
+                })));
+            });
+            return;
+        }
         let read = self
             .authority
-            .read(&*self.account, &me, log, &mut self.wanted);
+            .read(&*self.account, me, log, &mut self.wanted);
+        self.apply_read(read);
+    }
+
+    fn devices(&mut self, devices: Devices) {
+        if self.read_generation != devices.generation || !self.reading {
+            return;
+        }
+        self.reading = false;
+        let Some(me) = &self.me else { return };
+        let read = devices.result.and_then(|(mut peers, withheld, complete)| {
+            self.wanted.retain(|from, head| {
+                peers.counted(from).is_some() && !peers.removals().holds(head)
+            });
+            let withheld = self.authority.checked(
+                me,
+                &mut peers,
+                withheld || !self.wanted.is_empty(),
+                complete,
+                devices.started,
+            )?;
+            Ok((peers, withheld))
+        });
+        self.apply_read(read);
+        if std::mem::take(&mut self.read_again) {
+            self.reread(None);
+        }
+    }
+
+    fn apply_read(&mut self, read: Result<(Peers, bool), Unready>) {
+        let Some(me) = &self.me else { return };
         let held = read.as_ref().map_or(&self.peers, |(peers, _)| peers);
-        self.keep_removals(&me, held.removals());
+        self.keep_removals(me, held.removals());
         let owner = me.account;
-        self.me = Some(me);
         match read {
             Ok((peers, withheld)) => {
                 if withheld && !self.withheld {
@@ -2426,17 +2485,106 @@ impl<H: Hosts> Running<H> {
         );
     }
 
-    /// Network and liveness takeovers can reuse a recent ticket.
-    fn renew(&mut self, timed: bool) {
-        let Some(old) = self.up.as_mut() else { return };
+    /// Credential reads can wait on another account operation. Keep
+    /// serving the link until the broker is ready for the takeover.
+    fn renew(&mut self, reason: Reason) -> bool {
+        let (Some(old), Some(me)) = (&mut self.up, &self.me) else {
+            return false;
+        };
+        old.upload_retried |= old.upload.is_some();
+        if self.drivers.installed.iter().any(Option::is_some) || self.preparing.is_some() {
+            if let Some(pending) = &mut self.preparing {
+                if reason == Reason::Network
+                    || (*pending != Reason::Network && reason == Reason::Wake)
+                {
+                    *pending = reason;
+                }
+            } else {
+                self.preparing = Some(reason);
+                self.prepare(false);
+            }
+            return false;
+        }
+        let stale = old.access.clone();
+        let result = self.connect(me.account, me.device, stale.as_deref().map(String::as_str));
+        self.replace(reason, result)
+    }
+
+    fn prepare(&mut self, retried: bool) {
+        let (Some(old), Some(me)) = (&mut self.up, &self.me) else {
+            return;
+        };
+        old.renew_at = None;
+        self.number = connection_number(unix_millis(), self.number);
+        let (owner, device, number, seq) = (me.account, me.device, self.number, old.seq);
+        let carrier = self.carriers[self.carrier % self.carriers.len()];
+        let stale = old.access.clone();
+        let (events, lookup, account) = (
+            self.events.clone(),
+            self.lookup.clone(),
+            self.account.clone(),
+        );
+        thread::spawn(move || {
+            let result = lookup.prepare(
+                &*account,
+                owner,
+                device,
+                carrier,
+                number,
+                stale.as_deref().map(String::as_str),
+            );
+            let _ = events.send(Event::Credentials(Box::new(Credentials {
+                seq,
+                result,
+                retried,
+            })));
+        });
+    }
+
+    fn credentials(&mut self, credentials: Credentials) -> Option<Ended> {
+        if self.up.as_ref()?.seq != credentials.seq {
+            return None;
+        }
+        let reason = self.preparing?;
+        let result = match credentials.result {
+            Err(Unready::SignedOut) => {
+                self.force_end("this app signed out of your account");
+                self.up = None;
+                return Some(Ended::Reconnect("the local identity changed"));
+            }
+            Err(error) => Err(error),
+            Ok(prepared) => {
+                let access = prepared.access.clone();
+                match self.lookup.finish(prepared, &mut self.carrier) {
+                    Ok(opened) => Ok(self.activate(opened)),
+                    Err(ConnectError::NotAuthorized) => {
+                        if let Some(access) = access {
+                            let account = self.account.clone();
+                            thread::spawn(move || {
+                                let _ = account.token(Some(&access));
+                            });
+                        } else if !credentials.retried {
+                            self.prepare(true);
+                            return None;
+                        }
+                        Err(Unready::Failed("the relay refused the connection".into()))
+                    }
+                    Err(error) => Err(Unready::Failed(error.to_string())),
+                }
+            }
+        };
+        self.preparing = None;
+        self.replace(reason, result)
+            .then_some(Ended::Reconnect("the network changed"))
+    }
+
+    fn replace(&mut self, reason: Reason, result: Result<Up, Unready>) -> bool {
+        let Some(old) = &self.up else { return false };
         let foreground = old.check_due.is_some();
         let replaying = old.upload.is_some();
-        old.upload_retried |= replaying;
-        let stale = old.access.clone();
         let previous = old.config.clone();
-        let uninterrupted = timed && !old.renewal_failed;
-        let Some(me) = &self.me else { return };
-        match self.connect(me.account, me.device, stale.as_deref().map(String::as_str)) {
+        let uninterrupted = reason == Reason::Timed && !old.renewal_failed;
+        match result {
             Ok(mut up) => {
                 let moved = !same_endpoint(&previous, &up.config);
                 let renewing = uninterrupted && !moved;
@@ -2480,6 +2628,11 @@ impl<H: Hosts> Running<H> {
                 );
             }
             Err(error) => {
+                if reason == Reason::Network {
+                    self.up = None;
+                    self.replaced.clear();
+                    return true;
+                }
                 self.journal.record(Recorded::RenewalFailed);
                 if let Some(up) = &mut self.up {
                     up.renew_at = Some(self.account.relay_now() + error.renewal_delay());
@@ -2487,6 +2640,15 @@ impl<H: Hosts> Running<H> {
                 }
             }
         }
+        if matches!(reason, Reason::Wake | Reason::Network)
+            && self
+                .up
+                .as_ref()
+                .is_some_and(|up| !up.discovered && !up.renewal_failed)
+        {
+            self.schedule_lookup(true);
+        }
+        false
     }
 
     fn quit(&mut self) {

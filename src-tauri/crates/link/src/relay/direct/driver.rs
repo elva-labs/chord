@@ -6,7 +6,8 @@ use std::future::{poll_fn, Future};
 use std::pin::Pin;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::Ordering::SeqCst;
-use std::sync::Arc;
+use std::sync::{atomic::AtomicBool, Arc};
+use std::task::Wake;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
@@ -19,8 +20,10 @@ use crate::relay::paths::{Path, Paths, Stop};
 use crate::relay::resend::Sent;
 use crate::relay::session::Received;
 
+mod platform;
 #[cfg(any(test, feature = "test-support"))]
 mod testing;
+pub use platform::{Local, Setup, ENABLED};
 #[cfg(any(test, feature = "test-support"))]
 pub use testing::TestNetwork;
 #[cfg(test)]
@@ -71,12 +74,33 @@ impl Lease {
 }
 
 trait Network: Send {
-    fn ask(&self, endpoint: &mut Endpoint, ends: SessionEnds) -> Option<Record>;
-    fn listen(&self, endpoint: &mut Endpoint, ends: SessionEnds, ask: Record) -> Option<Listening>;
+    fn accepts(&self, _peer: Option<crate::account_crypto::wire::Platform>) -> bool {
+        true
+    }
+    fn ask(&mut self, _: &mut Endpoint, _: SessionEnds) -> Option<Record> {
+        None
+    }
+    fn listen(&self, _: &mut Endpoint, _: SessionEnds, _: Record) -> Option<Listening> {
+        None
+    }
     fn offer(&self, offer: Record) -> Record {
         offer
     }
-    fn dial(&self, endpoint: &mut Endpoint, ends: SessionEnds, offer: Record) -> Option<Ready>;
+    fn dial(&self, _: &mut Endpoint, _: SessionEnds, _: Record) -> Option<Ready> {
+        None
+    }
+}
+
+struct Signal {
+    pending: Arc<AtomicBool>,
+    send: Box<dyn Fn() + Send + Sync>,
+}
+impl Wake for Signal {
+    fn wake(self: Arc<Self>) {
+        if !self.pending.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            (self.send)();
+        }
+    }
 }
 
 struct Live {
@@ -121,11 +145,15 @@ pub struct Driver {
     access: Access,
     wake: Waker,
     generation: u64,
+    pub(crate) journal: Option<crate::relay::journal::Journal>,
     pub last_relay: Option<Id>,
     selected: Option<Id>,
     foreground: bool,
+    client: bool,
+    sleeping: bool,
     request: Option<Instant>,
     retry: Option<Instant>,
+    asked_at: Option<Instant>,
     delay: Duration,
     current: Option<SessionEnds>,
     until: Option<Instant>,
@@ -135,6 +163,64 @@ pub struct Driver {
 }
 
 impl Driver {
+    fn new(
+        endpoint: Endpoint,
+        network: Box<dyn Network>,
+        access: Access,
+        pending: Arc<AtomicBool>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            endpoint,
+            network,
+            access,
+            wake: Waker::from(Arc::new(Signal {
+                pending,
+                send: Box::new(wake),
+            })),
+            journal: None,
+            last_relay: None,
+            selected: None,
+            generation: 0,
+            foreground: true,
+            client: false,
+            sleeping: false,
+            request: None,
+            retry: None,
+            asked_at: None,
+            delay: super::ASK_INTERVAL,
+            current: None,
+            until: None,
+            offer: None,
+            ready: None,
+            live: None,
+        }
+    }
+
+    /// A yes starts a fresh attempt. Respect the listener's ten-second
+    /// limit even when the permission dialog was answered immediately.
+    pub(crate) fn granted(&mut self, now: Instant) {
+        if self.live.is_some() {
+            return;
+        }
+        self.cancel();
+        self.delay = super::ASK_INTERVAL;
+        self.retry = self
+            .asked_at
+            .map(|at| at + super::ASK_INTERVAL + Duration::from_millis(250));
+        if let Some(id) = self.selected {
+            self.select(id, now);
+        }
+    }
+
+    pub(crate) fn deselect(&mut self) {
+        self.selected = None;
+        self.request = None;
+        if self.live.is_none() {
+            self.cancel();
+        }
+    }
+
     /// Each negotiated session has a turn in id order. None is the shared
     /// queue, between the highest id and the lowest. Peeking spends no turn.
     pub fn next_relay(
@@ -148,6 +234,10 @@ impl Driver {
             .map(|(id, size)| (Some(id), size))
             .chain(shared)
             .min_by_key(|&(id, _)| (id <= driver.last_relay, id))
+    }
+
+    pub fn accepts(&self, peer: Option<crate::account_crypto::wire::Platform>) -> bool {
+        self.network.accepts(peer)
     }
 
     pub fn advertise(&self, line: &str, client: bool) -> Option<String> {
@@ -223,14 +313,24 @@ impl Driver {
         if self.live.is_none() && self.current.is_some_and(|s| s.session != id) {
             self.cancel();
         }
+        self.client = true;
         self.selected = Some(id);
-        if self.foreground {
+        if self.foreground && !self.sleeping {
             self.request = Some(self.retry.unwrap_or(now));
         }
     }
 
     pub fn change(&mut self, change: Change, now: Instant) {
-        self.generation = self.access.epoch.load(std::sync::atomic::Ordering::Acquire);
+        let generation = self.access.epoch.load(std::sync::atomic::Ordering::Acquire);
+        if matches!(change, Change::Foreground)
+            && self.foreground
+            && self.current.is_some()
+            && self.generation == generation
+        {
+            return;
+        }
+        self.generation = generation;
+        self.sleeping = matches!(change, Change::Sleep);
         self.request = None;
         if matches!(change, Change::Background) {
             self.foreground = false;
@@ -258,6 +358,9 @@ impl Driver {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(test) = &self.endpoint.testing {
             test.linked.store(false, SeqCst);
+        }
+        if let Some(journal) = self.journal.as_ref().filter(|_| self.live.is_some()) {
+            journal.record(crate::relay::journal::Event::DirectEnded);
         }
         self.current = None;
         self.endpoint.cancel();
@@ -329,6 +432,7 @@ impl Driver {
             self.request = None;
             self.begin(paths, now);
             if let Some(ask) = self.network.ask(&mut self.endpoint, ends) {
+                self.asked_at = Some(now);
                 paths.send_record(&ask, now)?;
             } else {
                 self.failed(now);
@@ -341,7 +445,7 @@ impl Driver {
             Record::Ask { .. }
                 if paths.session().keys().role() == crate::account_crypto::relay::Role::Host =>
             {
-                if self.current.is_some_and(|old| old.client != ends.client) {
+                if self.sleeping || self.current.is_some_and(|old| old.client != ends.client) {
                     return Ok(());
                 }
                 self.cancel();
@@ -459,6 +563,9 @@ impl Driver {
                 return Ok(None);
             }
             self.until = None;
+            if let Some(journal) = &self.journal {
+                journal.record(crate::relay::journal::Event::DirectReady);
+            }
             self.live = Some(Live {
                 link,
                 since: now,
@@ -552,7 +659,7 @@ impl Driver {
         if received.is_some() && paths.deadline(now).is_none_or(|due| now >= due) {
             return Ok(received);
         }
-        if !self.foreground || self.selected.is_some_and(|id| id != paths.id()) {
+        if !self.foreground || (self.client && self.selected != Some(paths.id())) {
             paths.leave(now)?;
         }
         if !paths.linked() {

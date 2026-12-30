@@ -65,7 +65,7 @@ fn a_phone_in_front_again_without_a_relay_links_again() {
     let pair = Pair::new();
     let (first, _) = pair.world.open();
     pair.linked();
-    pair.world.opening.tell(Event::BackgroundForTest);
+    pair.world.opening.tell(Event::Background);
     pair.empty();
     away(&pair, false, |c| c.check());
     drop(first);
@@ -316,12 +316,12 @@ fn sleep_offline_and_a_check_with_both_drivers_allow_new_links() {
     pair.linked();
     pair.round(&connection, &events, 1);
 
+    let listens = pair.mac.listens.load(SeqCst);
     pair.world.hosting.check();
-    pair.empty();
-    pair.advance();
     pair.world.opening.check();
-    pair.linked();
     pair.round(&connection, &events, 2);
+    pair.linked();
+    assert_eq!(pair.mac.listens.load(SeqCst), listens);
     connection.close();
     pair.empty();
 }

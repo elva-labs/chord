@@ -29,6 +29,7 @@ impl<H: Hosts> Running<H> {
                 // stops and drops what waits.
                 self.host_close_all(CloseReason::NotAllowed, now);
                 self.host.stop();
+                self.stop_host_driver();
                 self.share_attached();
             }
         }
@@ -56,6 +57,7 @@ impl<H: Hosts> Running<H> {
         let Some(me) = &self.me else { return };
         let relay = self.up.as_ref().map(|up| up.config.host.as_str());
         let out = self.host.sync(me, &self.peers, self.withheld, relay, now);
+        self.install_drivers();
         self.apply_host(out);
     }
 

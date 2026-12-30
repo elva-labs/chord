@@ -180,6 +180,94 @@ fn sockaddr<'a>(fields: &mut &'a [u8]) -> Option<&'a [u8]> {
     padded.get(..len)
 }
 
+/// Darwin reports one row per address. Keep every local IPv4, including
+/// those on interfaces that cannot themselves host a listener.
+pub fn listener(phone: Ipv4Addr) -> Option<super::Binding> {
+    use super::{Address, Interface, Medium};
+    use std::collections::BTreeMap;
+
+    struct List(*mut libc::ifaddrs);
+    impl Drop for List {
+        fn drop(&mut self) {
+            // SAFETY: this is the original head returned by getifaddrs.
+            unsafe { libc::freeifaddrs(self.0) };
+        }
+    }
+
+    let mut head = ptr::null_mut();
+    // SAFETY: head is writable and the list is owned until List drops.
+    if unsafe { libc::getifaddrs(&mut head) } != 0 || head.is_null() {
+        return None;
+    }
+    let list = List(head);
+    let mut next = list.0;
+    let mut rows = BTreeMap::new();
+    // SAFETY: each node and its name and addresses live with the list.
+    while let Some(row) = unsafe { next.as_ref() } {
+        next = row.ifa_next;
+        if row.ifa_name.is_null() || row.ifa_addr.is_null() {
+            return None;
+        }
+        // SAFETY: ifa_name is a NUL-terminated interface name.
+        let name = unsafe { std::ffi::CStr::from_ptr(row.ifa_name) };
+        let index = unsafe { libc::if_nametoindex(row.ifa_name) };
+        if index == 0 {
+            return None;
+        }
+        let (ethernet, flags, addresses) =
+            rows.entry(index)
+                .or_insert((false, row.ifa_flags, Vec::new()));
+        if *flags != row.ifa_flags {
+            return None;
+        }
+        // SAFETY: the family and size identify each Darwin sockaddr.
+        let addr = unsafe { &*row.ifa_addr };
+        match i32::from(addr.sa_family) {
+            libc::AF_LINK if addr.sa_len >= 8 => {
+                let physical = name
+                    .to_bytes()
+                    .strip_prefix(b"en")
+                    .is_some_and(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit));
+                // IFT_ETHER includes Wi-Fi. Reject tunnels and virtual bridges.
+                *ethernet = physical
+                    && unsafe { (*row.ifa_addr.cast::<libc::sockaddr_dl>()).sdl_type } == 6;
+            }
+            libc::AF_INET => {
+                if row.ifa_netmask.is_null()
+                    || usize::from(addr.sa_len) != size_of::<libc::sockaddr_in>()
+                {
+                    return None;
+                }
+                // SAFETY: getifaddrs pairs the IPv4 address with an IPv4 mask.
+                let ipv4 = |p: *const libc::sockaddr| unsafe {
+                    u32::from_be((*p.cast::<libc::sockaddr_in>()).sin_addr.s_addr)
+                };
+                let mask = ipv4(row.ifa_netmask);
+                if mask.count_ones() != mask.leading_ones() {
+                    return None;
+                }
+                addresses.push(Address {
+                    ip: ipv4(row.ifa_addr).into(),
+                    prefix: mask.leading_ones() as u8,
+                });
+            }
+            _ => {}
+        }
+    }
+    let up = (libc::IFF_UP | libc::IFF_RUNNING | libc::IFF_BROADCAST) as u32;
+    let interfaces: Vec<_> = rows
+        .iter()
+        .map(|(&index, (ethernet, flags, addresses))| Interface {
+            index,
+            medium: Medium::Ethernet,
+            tunnel: !ethernet || flags & up != up || flags & libc::IFF_LOOPBACK as u32 != 0,
+            point_to_point: flags & libc::IFF_POINTOPOINT as u32 != 0,
+            addresses,
+        })
+        .collect();
+    super::mac_address(&interfaces, phone, route_interface)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

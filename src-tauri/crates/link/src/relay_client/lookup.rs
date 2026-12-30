@@ -55,6 +55,14 @@ pub struct Renewal {
     pub config: Result<RelayConfig, Unready>,
 }
 
+pub struct Prepared {
+    options: ConnectOptions,
+    endpoint: Arc<Endpoint>,
+    renew_at: Instant,
+    pub(super) access: Option<Zeroizing<String>>,
+    discovered: bool,
+}
+
 pub struct Opened {
     pub connection: Connection,
     pub config: RelayConfig,
@@ -199,18 +207,16 @@ impl Lookup {
         }
     }
 
-    /// Every MQTT attempt takes its address and password from one answer.
-    pub fn connect(
+    pub(super) fn prepare(
         &self,
         api: &dyn HostAccount,
         account: Id,
         device: Id,
-        (carriers, index): (&[Carrier], &mut usize),
+        carrier: Carrier,
         number: u64,
         stale: Option<&str>,
-    ) -> Result<Opened, Unready> {
+    ) -> Result<Prepared, Unready> {
         let now = || api.relay_now();
-        let mut retried = false;
         let mut discovered = false;
         loop {
             let saved = || {
@@ -267,7 +273,7 @@ impl Lookup {
                 host: config.host.clone(),
                 port: config.port,
                 websocket_path: config.websocket_path.clone(),
-                carrier: carriers[*index % carriers.len()],
+                carrier,
                 account,
                 device,
                 chord_version: env!("CARGO_PKG_VERSION").into(),
@@ -275,18 +281,75 @@ impl Lookup {
                 connection: number,
                 timeout: Duration::from_secs(30),
             };
-            match Connection::connect(&options) {
-                Ok(connection) => {
-                    return Ok(Opened {
-                        connection,
-                        config,
-                        renew_at,
-                        access,
-                        discovered,
-                    })
-                }
+            return Ok(Prepared {
+                options,
+                endpoint,
+                renew_at,
+                access,
+                discovered,
+            });
+        }
+    }
+
+    pub(super) fn finish(
+        &self,
+        prepared: Prepared,
+        index: &mut usize,
+    ) -> Result<Opened, ConnectError> {
+        let Prepared {
+            options,
+            endpoint,
+            renew_at,
+            access,
+            discovered,
+        } = prepared;
+        if !lock(&self.cache)
+            .saved
+            .as_ref()
+            .is_some_and(|saved| Arc::ptr_eq(saved, &endpoint))
+        {
+            return Err(ConnectError::Network("the relay address changed".into()));
+        }
+        let connection = Connection::connect(&options).inspect_err(|error| {
+            if matches!(error, ConnectError::NotAuthorized) {
+                self.refused();
+            } else {
+                *index += 1;
+            }
+        })?;
+        Ok(Opened {
+            connection,
+            config: endpoint.config.clone(),
+            renew_at,
+            access,
+            discovered,
+        })
+    }
+
+    /// Every MQTT attempt takes its address and password from one answer.
+    pub fn connect(
+        &self,
+        api: &dyn HostAccount,
+        account: Id,
+        device: Id,
+        (carriers, index): (&[Carrier], &mut usize),
+        number: u64,
+        stale: Option<&str>,
+    ) -> Result<Opened, Unready> {
+        let mut retried = false;
+        loop {
+            let prepared = self.prepare(
+                api,
+                account,
+                device,
+                carriers[*index % carriers.len()],
+                number,
+                stale,
+            )?;
+            let access = prepared.access.clone();
+            match self.finish(prepared, index) {
+                Ok(opened) => return Ok(opened),
                 Err(ConnectError::NotAuthorized) => {
-                    self.refused();
                     if let Some(access) = access {
                         let _ = api.token(Some(&access));
                     } else if !retried {
@@ -296,7 +359,6 @@ impl Lookup {
                     return Err(Unready::Failed("the relay refused the connection".into()));
                 }
                 Err(error) => {
-                    *index += 1;
                     return Err(Unready::Failed(error.to_string()));
                 }
             }

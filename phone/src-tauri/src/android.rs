@@ -33,6 +33,36 @@ use crate::reports::{lock, network, Told, Unheard};
 /// The app's Kotlin plugin, once it is registered.
 struct System(PluginHandle<Wry>);
 
+/// The plugin reads the current default again at offer and bind time.
+pub(crate) fn direct() -> Option<chord_link::relay::direct::driver::Setup> {
+    use chord_link::relay::direct::driver::{Local, Setup};
+    let app = crate::background_android::APP.get()?;
+    let system = app.try_state::<System>()?.0.clone();
+    let ask = system.clone();
+    Some(Setup::phone(
+        move || {
+            if !app.try_state::<crate::Phone>()?.gate.is_open() {
+                return None;
+            }
+            system
+                .run_mobile_plugin::<Option<Local>>("localNetwork", ())
+                .ok()
+                .flatten()
+        },
+        move |device| {
+            if app
+                .try_state::<crate::Phone>()
+                .is_some_and(|phone| phone.gate.is_open())
+            {
+                let _ = ask.run_mobile_plugin::<()>(
+                    "requestLocal",
+                    serde_json::json!({"device":device.to_string()}),
+                );
+            }
+        },
+    ))
+}
+
 /// The plugin that registers the app's Kotlin plugin.
 pub fn plugin() -> TauriPlugin<Wry> {
     Builder::new("chord-system")

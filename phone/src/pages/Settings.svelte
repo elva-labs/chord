@@ -12,6 +12,7 @@
   import { theme } from '../../../src/lib/themePaint.svelte';
   import ProfilePicture from '../components/ProfilePicture.svelte';
   import { hints, hintsOn, setHintsOn } from '../hints.svelte';
+  import { localPermission } from '../direct.svelte';
   import { noticeSystem } from '../notifications.svelte';
   import { accountCopy, addedDate, computersOf, computerSummary, profilePicture, refreshSettings, renamePhone, signOutPhone } from '../settings.svelte';
   import { covered, push } from '../route.svelte';
@@ -57,6 +58,8 @@
     };
   });
   const denied = () => noticeSystem()?.enabled === false;
+  const local = localPermission();
+  onMount(local.follow);
   let blocked = $state(denied());
   function refreshPermission() {
     blocked = denied();
@@ -137,6 +140,12 @@
         <button class="row" data-testid="settings-notifications" disabled={!status.data} onclick={()=>push({screen:"notifications"})}>
           <span>Notifications<small>Questions, permissions, finished turns</small></span>
           <span class="value">{!choices ? "" : !choices.on ? "Off" : blocked ? `Off in ${says.noticesIn}` : "On"}<Chevron open={false} size={14}/></span>
+        </button>
+      {/if}
+      {#if local.state.denied}
+        <button class="row" data-testid="settings-direct" onclick={() => window.ChordSystem?.allowDirect?.()}>
+          <span>Direct connection<small>Connect straight to a Mac on the same network.</small></span>
+          <span class="value">Off in Android<Chevron open={false} size={14} /></span>
         </button>
       {/if}
       <button class="row" role="switch" aria-label="Hints" aria-checked={hintsOn()} data-testid="settings-hints" disabled={!hints.known} onclick={() => setHintsOn(!hintsOn())}>

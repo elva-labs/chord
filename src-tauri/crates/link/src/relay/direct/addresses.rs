@@ -6,7 +6,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::route_interface;
+pub use macos::{listener, route_interface};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Medium {
