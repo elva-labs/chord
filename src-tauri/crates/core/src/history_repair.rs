@@ -1,10 +1,10 @@
 //! History reads can verify an existing split in the continuation graph.
 //! A transcript alone cannot establish that a conversation went on.
 use crate::going_on::{END, HEAD, RECORDS};
-use crate::records::{Records, RecordsCtx};
-use serde_json::Value;
 use crate::one_row::Turns;
+use crate::records::{Records, RecordsCtx};
 use crate::session_store::{SessionData, SessionStore};
+use serde_json::Value;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
@@ -155,7 +155,7 @@ impl crate::Core {
             return Ok(0);
         }
         for (id, from) in &due {
-            self.prove(&store, &data, id, from.as_deref())?;
+            self.prove(store, &data, id, from.as_deref())?;
         }
         Ok(due.len())
     }
@@ -200,7 +200,10 @@ impl crate::Core {
 
     /// What `look` finds first among the records of each harness, under the
     /// harness's own directory and then each account's.
-    fn found_in<T>(&self, mut look: impl FnMut(&dyn Records, &RecordsCtx) -> Option<T>) -> Option<T> {
+    fn found_in<T>(
+        &self,
+        mut look: impl FnMut(&dyn Records, &RecordsCtx) -> Option<T>,
+    ) -> Option<T> {
         self.each_records(|_, _, records, ctx| look(records, ctx))
     }
 
@@ -306,7 +309,7 @@ impl crate::Core {
                 .collect()
         };
         for (one, from) in &doubtful {
-            self.prove(&store, &data, one, from.as_deref())?;
+            self.prove(store, &data, one, from.as_deref())?;
         }
         if !doubtful.is_empty() {
             data = store.get()?.data;

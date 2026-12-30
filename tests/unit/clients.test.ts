@@ -46,6 +46,7 @@ vi.mock("$lib/integrated.svelte", () => ({
 }));
 
 vi.mock("$lib/sessions.svelte", () => ({
+  isDetached: (row: Row) => row.detached === true,
   sessions: {
     get all() {
       return rows;

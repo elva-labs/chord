@@ -29,6 +29,7 @@ use std::time::SystemTime;
 use chord_link::wait_line::{self, WaitLine};
 use serde::{Deserialize, Serialize};
 
+use crate::one_row::Turns;
 use crate::session_store::SessionData;
 
 /// Sent with [`Changes`] each time the sessions held change.
@@ -981,6 +982,7 @@ mod tests {
                     starter: None,
                     harness: "claude".into(),
                     account: (id == "conv-2").then(|| "Work".into()),
+                    began: None,
                     last_turn: Some(9_000),
                     cwd: None,
                 };

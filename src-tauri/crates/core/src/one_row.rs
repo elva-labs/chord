@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// When a conversation had its last turn and its first, in one unit, each
 /// where it is known.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Turns {
     pub last: Option<u64>,
     pub began: Option<u64>,
@@ -320,7 +320,7 @@ pub(crate) fn current(
 ) -> Option<String> {
     let group = group(data, token, project, times)?;
     let joined = join(&group);
-    [&joined.own, &joined.by_hand]
+    let current = [&joined.own, &joined.by_hand]
         .into_iter()
         .find_map(|line| newest_listed(data, &joined.from, line.heads.last().copied()?, listed))
         .or_else(|| {
@@ -330,8 +330,8 @@ pub(crate) fn current(
                 .filter(|id| listed(id))
                 .max_by_key(|id| group.place.get(**id))
                 .copied()
-        })
-        .map(str::to_owned)
+        });
+    current.map(str::to_owned)
 }
 
 fn newest_listed<'a>(
@@ -376,7 +376,11 @@ pub(crate) fn current_from(
     group.ids.retain(|one| stored(one));
     group.asked = Some((id, by_hand));
     let joined = join(&group);
-    let line = if by_hand { &joined.by_hand } else { &joined.own };
+    let line = if by_hand {
+        &joined.by_hand
+    } else {
+        &joined.own
+    };
     let Some(&end) = line.heads.last() else {
         return itself();
     };

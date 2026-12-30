@@ -6025,7 +6025,9 @@ impl Core {
         let by_hand = row.detached == Some(true);
         let project = Path::new(&row.project);
         if self.current_of(&row.harness, project, &conversation, by_hand)? != conversation {
-            return Err(format!("the session {token} has gone on since; try again in a moment"));
+            return Err(format!(
+                "the session {token} has gone on since; try again in a moment"
+            ));
         }
         let account = match row.harness_account.as_deref() {
             Some(name) => Some(self.account_directories(name)?),
@@ -7726,6 +7728,7 @@ pub(crate) mod tests {
                             .map(|i| transcripts::Transcript {
                                 id: format!("conversation-{i}"),
                                 modified: 1,
+                                began: None,
                                 active: None,
                                 size: 10,
                                 title: None,
@@ -11857,6 +11860,7 @@ pub(crate) mod tests {
                     vec![transcripts::Transcript {
                         id: "s-1".into(),
                         modified: 1,
+                        began: None,
                         active: None,
                         size: 2,
                         title: Some(format!("{} in {}", project.display(), ctx.dir.display())),
@@ -13884,6 +13888,7 @@ pub(crate) mod tests {
             let listed = || transcripts::Transcript {
                 id: "c-work".into(),
                 modified: 7,
+                began: None,
                 active: None,
                 size: 0,
                 title: None,

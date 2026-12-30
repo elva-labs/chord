@@ -19,9 +19,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::going_on::{decided, GoingOn, EXCHANGES};
 use crate::integrated::{Back, History, Point, Points};
+use crate::one_row::Turns;
 use crate::records::{GoingBack, Records, RecordsCtx, TakeUp, EMPTY, FIRST, UNSAID};
 use crate::transcripts::{
-    epoch_seconds, last_in_tail, read_head, read_tail, tidy, Transcript, TITLE_SCAN_BYTES,
+    epoch_seconds, first_at, last_in_tail, read_head, read_tail, tidy, Transcript, TITLE_SCAN_BYTES,
 };
 
 /// Why no message of a Claude Code conversation can be gone back to.
@@ -548,6 +549,7 @@ pub fn directory_for(claude_dir: &Path, project: &Path) -> PathBuf {
 struct Details {
     cwd: Option<String>,
     active: Option<u64>,
+    began: Option<u64>,
     title: OnceLock<Option<String>>,
 }
 
