@@ -26,6 +26,7 @@ import { known } from "$lib/accounts.svelte";
 import { loginUnread, readLoginStore, sessionDir } from "$lib/logins.svelte";
 import { writeContinuation, onContinuationSnapshot } from "$lib/continuationStore";
 import { hiddenAncestors } from "$lib/continuationVisibility";
+import { joinRow, type Joined } from "$lib/oneRow";
 import { hostOf } from "$lib/remotePath";
 import { core, type SessionContinuation, type SessionStoreData, type GoingOn } from "$lib/core";
 import { logUsage } from "$lib/usageLog";
@@ -124,7 +125,14 @@ const listedByProject = new Map<string, Set<string>>();
 /** Takes the conversations the project currently lists on disk. */
 export function takeListedTranscripts(project: string, ids: string[], times: Record<string, number> = {}) {
   load();
-  for (const [id, at] of Object.entries(times)) modified.set(id, at);
+  let reordered = false;
+  const rows = rowsByHost.get(hostOf(project));
+  for (const [id, at] of Object.entries(times)) {
+    if (modified.get(id) === at) continue;
+    modified.set(id, at);
+    if (rows?.groupOf.has(id)) reordered = true;
+  }
+  if (reordered) graphEpoch.value++;
   listedByProject.set(project, new Set(ids));
   const before = skipped.size;
   for (const id of ids) {
@@ -133,6 +141,79 @@ export function takeListedTranscripts(project: string, ids: string[], times: Rec
   }
   if (skipped.size !== before) saveSkipped();
 }
+/** What each machine's core keeps of its conversations besides the links:
+    the rows they belong to, by token and project. */
+interface Rows {
+  groups: Map<string, string[]>;
+  /** The group of each conversation that shares its token. */
+  groupOf: Map<string, string>;
+  place: Map<string, number>;
+  detached: Record<string, string>;
+  tokens: SessionStoreData["tokens"];
+  forks: Set<string>;
+  /** Tells one snapshot's rows from another's. */
+  said: string;
+}
+const rowsByHost = new Map<string | null, Rows>();
+const joinedByHost = new Map<string | null, { epoch: number; rows: Map<string, Joined> }>();
+
+function takeRows(host: string | null, data: SessionStoreData) {
+  const unsure = new Set(data.quarantined ?? []);
+  const all = new Map<string, string[]>();
+  for (const [id, { token, project }] of Object.entries(data.tokens)) {
+    if (unsure.has(id)) continue;
+    const key = `${project}\n${token}`;
+    const ids = all.get(key);
+    if (ids === undefined) all.set(key, [id]);
+    else ids.push(id);
+  }
+  const groups = new Map([...all].filter(([, ids]) => ids.length > 1));
+  const groupOf = new Map<string, string>(), place = new Map<string, number>();
+  for (const [key, ids] of groups) {
+    ids.sort();
+    for (const id of ids) groupOf.set(id, key);
+  }
+  for (const ids of Object.values(data.mine))
+    ids.forEach((id, at) => { if (groupOf.has(id)) place.set(id, at); });
+  const detached = data.desktop?.detached ?? {};
+  const forks = new Set(Object.keys(data.forks ?? {}).filter((id) => groupOf.has(id)));
+  const said = JSON.stringify([[...groups], [...place], [...groupOf.keys()].filter((id) => detached[id] !== undefined), [...forks]]);
+  if (rowsByHost.get(host)?.said === said) return;
+  rowsByHost.set(host, { groups, groupOf, place, detached, tokens: data.tokens, forks, said });
+  graphEpoch.value++;
+}
+
+function linkOn(host: string | null, id: string): SessionContinuation | undefined {
+  const graph = hostLinks.get(host);
+  if (graph !== undefined) return graph[id];
+  return going.lineage[id] === undefined && going.back[id] === undefined && going.took[id] === undefined ? undefined : entryOf(id);
+}
+
+/** The conversations of the row `id` belongs to, joined into one line. With
+    `last` the line leads up to `id`, whichever of them is newest. */
+function joinedFor(host: string | null, id: string, last = false, apart?: ReadonlySet<string>): Joined | undefined {
+  const rows = rowsByHost.get(host);
+  const key = rows?.groupOf.get(id);
+  if (rows === undefined || key === undefined) return undefined;
+  const cached = joinedByHost.get(host);
+  const kept = !last && apart === undefined && cached?.epoch === graphEpoch.value ? cached.rows.get(key) : undefined;
+  if (kept !== undefined) return kept;
+  const joined = joinRow({
+    ids: rows.groups.get(key)!,
+    link: (one) => linkOn(host, one),
+    time: (one) => modified.get(one) ?? null,
+    place: (one) => rows.place.get(one) ?? -1,
+    detached: (one) => apart?.has(one) === true || (rows.detached[one] !== undefined && rows.detached[one] === rows.tokens[one]?.token),
+    forked: (one) => rows.forks.has(one),
+    ...(last ? { last: id } : {}),
+  });
+  if (!last && apart === undefined) {
+    if (cached?.epoch === graphEpoch.value) cached.rows.set(key, joined);
+    else joinedByHost.set(host, { epoch: graphEpoch.value, rows: new Map([[key, joined]]) });
+  }
+  return joined;
+}
+
 const supported = new Set<string | null>();
 const persisted = new Map<string, SessionContinuation>();
 const importing = new Set<string>();
@@ -151,6 +232,7 @@ export function takeStoredContinuations(host: string | null, data: SessionStoreD
   for (const [project, ids] of Object.entries(data.mine))
     for (const id of ids) projects.set(id, project);
   for (const [id, token] of Object.entries(data.tokens)) projects.set(id, token.project);
+  takeRows(host, data);
   if (data.continuations === undefined) {
     for (const key of importing) if (key.startsWith(`${host ?? ""}\n`)) importing.delete(key);
     supported.delete(host);
@@ -758,8 +840,16 @@ export function identified(key: string, id: string) {
   hold(went);
 }
 
-/** The shared visibility rule for closed conversations and saved open rows. */
-export function hiddenConversations(project: string, visible: ReadonlySet<string>, protectedIds: ReadonlySet<string> = new Set(), anchors: ReadonlySet<string> = visible): Set<string> {
+/** The shared visibility rule for closed conversations and saved open rows.
+    `apart` are the rows opened by hand as sessions of their own, besides
+    those the core keeps as such. */
+export function hiddenConversations(
+  project: string,
+  visible: ReadonlySet<string>,
+  protectedIds: ReadonlySet<string> = new Set(),
+  anchors: ReadonlySet<string> = visible,
+  apart?: ReadonlySet<string>,
+): Set<string> {
   load();
   void graphEpoch.value;
   const host = hostOf(project);
@@ -776,7 +866,37 @@ export function hiddenConversations(project: string, visible: ReadonlySet<string
       if (hosts.size === 1) links.set(id, [going.lineage[id], going.back[id]].filter((value): value is string => value !== undefined));
     }
   }
+  joinRows(host, project, links, visible, apart);
   return hiddenAncestors(links, visible, protectedIds, anchors);
+}
+
+/** Adds to `links` what joins the conversations of each row of `project`.
+    One of the row's that is not listed is passed over: the row's thread
+    passes over it too, and still reads those before it. */
+function joinRows(host: string | null, project: string, links: Map<string, string[]>, visible: ReadonlySet<string>, apart?: ReadonlySet<string>) {
+  const rows = rowsByHost.get(host);
+  if (rows === undefined) return;
+  const marked = apart !== undefined && [...apart].some((id) => rows.groupOf.has(id)) ? apart : undefined;
+  for (const [key, ids] of rows.groups) {
+    if (!key.startsWith(`${project}\n`)) continue;
+    const { from, undone } = joinedFor(host, ids[0], false, marked)!;
+    for (const [id, earlier] of from) links.set(id, [...(links.get(id) ?? []), earlier]);
+    for (const [id, earlier] of undone) links.set(id, [...(links.get(id) ?? []), ...earlier]);
+    const through = new Map<string, string[]>();
+    for (const id of ids) {
+      if (!visible.has(id)) continue;
+      const parents = new Set<string>(), seen = new Set([id]), pending = [...(links.get(id) ?? [])];
+      while (pending.length > 0) {
+        const at = pending.pop()!;
+        if (seen.has(at)) continue;
+        seen.add(at);
+        if (visible.has(at) || rows.groupOf.get(at) !== key) parents.add(at);
+        else pending.push(...(links.get(at) ?? []));
+      }
+      through.set(id, [...parents]);
+    }
+    for (const [id, parents] of through) links.set(id, parents);
+  }
 }
 
 /** Every step from a conversation to the one that went on from it or took
@@ -810,6 +930,9 @@ export function replacedBy(key: string, from: string, to: string) {
   if (undoing) delete going.back[from];
   else going.back[to] = from;
   going.took[to] = from;
+  // The conversation an undoing leaves took nothing over: what it says is
+  // all in the one it went back to.
+  if (undoing) delete going.took[from];
   save();
   movedOn(from, to, key);
   const went = going.runs[key];
@@ -858,7 +981,24 @@ export function wentOnFromConversation(project: string, id: string): boolean {
   const graph = hostLinks.get(hostOf(project));
   return graph === undefined
     ? Object.values(going.lineage).includes(id)
-    : Object.values(graph).some(entry => entry.from === id);
+    : Object.values(graph).some(entry => entry.from === id) ||
+      [...(joinedFor(hostOf(project), id)?.from.values() ?? [])].includes(id);
+}
+
+/** The conversation the row `id` belongs to went on to and has now, among
+    `visible`, or `id` where nothing listed went on from it. */
+export function currentOf(project: string, id: string, visible: ReadonlySet<string>): string {
+  const ids = rowsByHost.get(hostOf(project))?.groupOf.get(id);
+  if (ids === undefined) return id;
+  const after = [...visible].filter((one) => one !== id && rowsByHost.get(hostOf(project))!.groupOf.get(one) === ids);
+  const leads = after.filter((one) => hiddenConversations(project, visible, new Set(), new Set([one])).has(id));
+  return leads.find((one) => !leads.some((other) => other !== one && hiddenConversations(project, visible, new Set(), new Set([other])).has(one))) ?? id;
+}
+
+/** A row left on `from` as the window went comes back on `to`, which its
+    session had gone on to: what is kept by the old id follows it. */
+export function broughtForward(key: string, from: string, to: string) {
+  movedOn(from, to, key);
 }
 
 /** The newest conversation of each chain where one went on from a
@@ -914,7 +1054,9 @@ export function lineageOf(id: string, project?: string, limit = CHAIN_MOST): str
   load();
   const chain = [id];
   const graph = project === undefined ? undefined : hostLinks.get(hostOf(project));
-  const before = (key: string) => graph === undefined ? going.lineage[key] : graph[key]?.from ?? undefined;
+  if (project !== undefined) void graphEpoch.value;
+  const joined = project === undefined ? undefined : joinedFor(hostOf(project), id, true);
+  const before = (key: string) => joined?.from.get(key) ?? (graph === undefined ? going.lineage[key] : graph[key]?.from ?? undefined);
   let at = before(id);
   while (at !== undefined && chain.length < limit && !chain.includes(at)) {
     chain.unshift(at);
@@ -930,7 +1072,8 @@ export function wholeLineageOf(id: string, project?: string): string[] {
   load();
   if (project !== undefined) void graphEpoch.value;
   const graph = project === undefined ? undefined : hostLinks.get(hostOf(project));
-  const from = (id: string) => graph === undefined ? going.lineage[id] : graph[id]?.from ?? undefined;
+  const joined = project === undefined ? undefined : joinedFor(hostOf(project), id, true);
+  const from = (id: string) => joined?.from.get(id) ?? (graph === undefined ? going.lineage[id] : graph[id]?.from ?? undefined);
   const back = (id: string) => graph === undefined ? going.back[id] : graph[id]?.back ?? undefined;
   const chain: string[] = [];
   const seen = new Set<string>();
@@ -942,6 +1085,7 @@ export function wholeLineageOf(id: string, project?: string): string[] {
     seen.add(next.id);
     stack.push({id:next.id,after:true});
     const replaced=back(next.id), earlier=from(next.id);
+    for(const undone of joined?.undone.get(next.id)??[])stack.push({id:undone,after:false});
     if(replaced!==undefined)stack.push({id:replaced,after:false});
     if(earlier!==undefined)stack.push({id:earlier,after:false});
   }
@@ -997,6 +1141,8 @@ export function resetGoingOn() {
   modified.clear();
   graphEpoch.value++;
   hostLinks.clear();
+  rowsByHost.clear();
+  joinedByHost.clear();
   projects.clear();
   skipped.clear();
   listedByHost.clear();

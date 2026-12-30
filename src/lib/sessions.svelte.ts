@@ -1737,12 +1737,14 @@ function closed(project: string): HistoryEntry[] {
   const leaving = leftBy(forProject(project).map(row => row.key));
   const detached = detachedIn(project);
   const visible = new Set([...known.map(entry => entry.id), ...open]);
-  const hidden = hiddenConversations(project, visible, open);
+  // A row of the user's own takes no part in joining its session's others.
+  const apart = new Set([...(detached ?? []), ...forProject(project).flatMap((row) => row.detached === true && row.id !== null ? [row.id] : [])]);
+  const hidden = hiddenConversations(project, visible, open, visible, apart);
   if (detached?.size) {
     // A detached row stands apart from the child, but its own fresh
     // runs still take the place of their earlier conversations.
     const marked = new Set([...visible].filter(id => detached.has(id)));
-    const replaced = marked.size > 1 ? hiddenConversations(project, visible, open, marked) : null;
+    const replaced = marked.size > 1 ? hiddenConversations(project, visible, open, marked, apart) : null;
     for (const id of marked) if (!replaced?.has(id)) hidden.delete(id);
   }
   const writing = unnamedRows(project);
