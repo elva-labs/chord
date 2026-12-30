@@ -149,10 +149,38 @@ describe("the teams in use", () => {
     );
     expect(team({ ...some, touches: [...some.touches] })).toBe("Developer builds, Cloud architect approves some changes");
     expect(team({ ...some, when: "plan", touches: [...some.touches] })).toBe("Developer builds, Cloud architect approves some plans");
+    // Two approvals of the change by one agent: the one of every change
+    // counts, whichever comes first.
+    for (const gates of [
+      [{ ...some, touches: [...some.touches] }, { who: "Cloud architect", when: "change" }],
+      [{ who: "Cloud architect", when: "change" }, { ...some, touches: [...some.touches] }],
+    ] as Team["gates"][])
+      expect(team(...gates)).toBe("Developer builds, Cloud architect approves");
+    // Asked about every plan, but only some changes: the line is of the change.
+    for (const gates of [
+      [{ who: "cloud architect", when: "plan" }, { ...some, touches: [...some.touches] }],
+      [{ ...some, touches: [...some.touches] }, { who: "cloud architect", when: "plan" }],
+    ] as Team["gates"][])
+      expect(team(...gates)).toBe("Developer builds, cloud architect approves some changes");
+    expect(team({ who: "Cloud architect", when: "plan" }, { ...some, touches: [...some.touches] }, { who: "B", when: "change" })).toBe(
+      "Developer builds, up to 2 agents approve",
+    );
     // Asked about every change as well, the agent always approves.
     expect(team({ ...some, when: "plan", touches: [...some.touches] }, { who: "Cloud architect", when: "change" })).toBe(
       "Developer builds, Cloud architect approves",
     );
+  });
+
+  it("say it is the plan that is approved, where nobody approves the change", () => {
+    const team = (...gates: Team["gates"]) => line({ build: "Developer", gates });
+    const plan = (who: string, touches?: string[]) => ({ who, when: "plan", ...(touches ? { touches } : {}) }) as Team["gates"][number];
+    expect(team(plan("Reviewer"))).toBe("Developer builds, Reviewer approves the plan");
+    expect(team(plan("A"), plan("B"))).toBe("Developer builds, A and B approve the plan");
+    expect(team(plan("A"), plan("B"), plan("C"))).toBe("Developer builds, 3 agents approve the plan");
+    expect(team(plan("A"), plan("B", ["infra/**"]))).toBe("Developer builds, up to 2 agents approve the plan");
+    for (const gates of [[plan("A"), plan("A", ["infra/**"])], [plan("A", ["infra/**"]), plan("A")]])
+      expect(team(...gates)).toBe("Developer builds, A approves the plan");
+    expect(team(plan("Reviewer"), { who: "Reviewer", when: "change" })).toBe("Developer builds, Reviewer approves");
   });
 
   it("say who plans where nobody approves and it is not the lead", () => {
@@ -163,8 +191,8 @@ describe("the teams in use", () => {
   });
 
   it("are found by name, and all of them by the word team", () => {
-    for (const typed of ["te", "team", "Teams ", "quick fix team", "fix"]) expect(teamMatches("Quick fix", typed)).toBe(true);
-    for (const typed of ["am", "steam", "team fix", "ship"]) expect(teamMatches("Quick fix", typed)).toBe(false);
+    for (const typed of ["te", "team", "Teams ", "quick fix team", "quick team", "team quick", "fix  quick", "fix"]) expect(teamMatches("Quick fix", typed)).toBe(true);
+    for (const typed of ["am", "steam", "team ship", "ship"]) expect(teamMatches("Quick fix", typed)).toBe(false);
   });
 });
 

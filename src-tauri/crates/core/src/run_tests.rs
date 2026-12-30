@@ -5565,6 +5565,11 @@ fn another_round_is_refused_where_the_gate_does_not_wait_for_the_user() {
         allowed(home.path(), 1).unwrap_err(),
         "The user waived Reviewer's approval, so it needs no other round."
     );
+    write(&dir, "src/main.rs", "fn main() { b() }\n");
+    assert_eq!(
+        allowed(home.path(), 1).unwrap_err(),
+        "Reviewer's approval does not wait for the user, so it needs no other round: the user waived Reviewer's approval for an earlier change, and Reviewer asked for changes to the change."
+    );
     assert!(Runs::open(home.path())
         .unwrap()
         .allowances("lead")

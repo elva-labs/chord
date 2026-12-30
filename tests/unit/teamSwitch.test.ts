@@ -83,7 +83,13 @@ describe("picking a team partway through a session", () => {
   it("asks before ending a run in the words of what was picked", () => {
     const on = run(gate(2, "Reviewer", "change", "waiting"));
     expect(endAskWords(on, "Solo with a review begins here.")).toBe(
-      "Reviewer has not approved the change, and its approvals no longer hold. Solo with a review begins here.",
+      "Reviewer has not approved the change, and the run no longer waits for it. Solo with a review begins here.",
+    );
+    expect(endAskWords(run(gate(2, "Reviewer", "change", "waiting"), gate(3, "Tester", "change", "waiting")), "")).toBe(
+      "Reviewer and Tester have not approved the change, and the run no longer waits for them.",
+    );
+    expect(endAskWords(run(gate(1, "Reviewer", "plan", "waiting"), gate(2, "Reviewer", "change", "waiting")), "")).toBe(
+      "Reviewer has not approved the plan, and Reviewer has not approved the change, and the run no longer waits for them.",
     );
     expect(endAskWords(run(), "")).toBe("Its approvals no longer hold.");
   });

@@ -745,7 +745,7 @@ test("offers to end the run from a member when its lead has no row", async ({ pa
   // It asks first; Escape leaves the run as it was.
   const ask = page.getByTestId("gate-end-ask");
   await expect(ask).toContainText("End this run?");
-  await expect(ask).toContainText("It holds again if its lead is started again.");
+  await expect(ask).toContainText("They hold again if its lead is started again.");
   await expect(page.getByTestId("gate-end-confirm")).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(ask).toHaveCount(0);
@@ -820,9 +820,9 @@ test("a gate at its limit is allowed another round from the closed line, beside 
   await tellGate(page, own, AT_LIMIT);
   const another = page.getByTestId("run-another-round");
   const waive = page.getByTestId("run-waive");
-  await expect(another).toBeVisible();
+  await expect(another).toHaveText("Allow round 4");
   await expect(page.getByTestId("gate-line-why")).toHaveText("Reviewer asked for changes 3 times");
-  // Another round comes first, on the same line as Waive.
+  // The round comes first, on the same line as Waive.
   const [a, w] = [(await another.boundingBox())!, (await waive.boundingBox())!];
   expect(a.x + a.width).toBeLessThanOrEqual(w.x);
   expect(Math.abs(a.y + a.height / 2 - (w.y + w.height / 2))).toBeLessThan(2);
@@ -963,10 +963,10 @@ test("a gate at its raised limit says, in the user's words alone, how many asks 
     "Reviewer asked for changes to the change 4 times, once in a round you allowed; the approval waits for you: allow another round or waive it",
   );
   await row.hover();
-  await expect(row.getByTestId("gate-another-round")).toBeVisible();
+  await expect(row.getByTestId("gate-another-round")).toHaveText("Allow round 5");
 });
 
-test("a double click on Another round allows one round, and says nothing was refused", async ({ page }) => {
+test("a double click on Allow round 4 allows one round, and says nothing was refused", async ({ page }) => {
   const own = await open(page);
   await tellGate(page, own, AT_LIMIT);
   // The core takes a while, so the second click lands while the first call is out.

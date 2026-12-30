@@ -61,6 +61,7 @@ import {
   refuse,
   resetConductor,
   revoke,
+  conductOffers,
   roundQuestion,
   NAME_MOST,
   idText,
@@ -10056,6 +10057,7 @@ describe("a start of an agent whose team gate waits for the user", () => {
     expect(roundQuestion(conductor.asking!.round!)).toBe(
       "Reviewer asked for changes to the change 6 times, and its approval waits for you. Allow round 7? The team allows 5 rounds, and you allowed 1 more.",
     );
+    expect(conductOffers(conductor.asking!).map(({ label }) => label)).toEqual(["Allow round 7", "Stop here"]);
     refuse();
     await asked;
     teamRun = waiting({ gate: { id: 1, who: "Reviewer", when: "change", touches: null, rounds: 1, added: false }, asks: 1 });

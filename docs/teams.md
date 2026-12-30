@@ -663,7 +663,7 @@ a prompt or sends a line to a finished one, where the member's agent
 is the approver of one that waits for the user, is asked about first, the round
 named against the rounds the team allows: "Reviewer asked for changes to the
 change 3 times, and its approval waits for you. Allow round 4? The team allows
-3 rounds." A yes allows the round and lets the start through;
+3 rounds." The choices are Allow round 4 and Stop here. A yes allows the round and lets the start through;
 a no refuses it, and the lead is told to ask the user how to go on. A
 Chord from before allowances ignores them and reads the approval at its
 limit, where the user can still waive it.
@@ -804,9 +804,9 @@ palette's New session, under Teams in its As step or under `Leading which
 team` as the line is typed on. Both lists show the team under the cursor
 beside them as its flow: Lead, Plan, Build and Hand over, each with who
 does it and the model it starts on, the approvals under the step whose
-result they approve, and the members the lead can also call. Typing `team` finds every team in either list,
-alone or after a team's name, and a team's name finds that team. The panel names the team over its flow and says whom the user talks to: "You talk to the lead. It hands over when everyone has approved." Each team also says in one line who builds and who approves, such as `Developer builds,
-Reviewer approves`. More than two approvers are counted, with `up to` where one of them is asked only for some paths. Its chip
+result they approve, and the members the lead can also call. In either list, typing `team`
+finds every team, and words of a team's name, with or without `team`, find that team. The panel names the team over its flow and says whom the user talks to: "You talk to the lead. It hands over when everyone has approved." Each team also says in one line who builds and who approves, such as `Developer builds,
+Reviewer approves`. More than two approvers are counted, with `up to` where one of them is asked only for some paths. Where nobody approves the change, it says so: `Developer builds, Reviewer approves the plan`. Its chip
 names the team, and the session keeps it once something is said, after
 the window opens again too, until another pick leaves it. Until then the flow stands above
 the composer as one line, or as the team's summary where the line has
@@ -845,8 +845,8 @@ them, as it leaves the team.
 While a team leads, the list starts with No agent, and the team in use is
 ticked. Picking another team, an agent or no agent ends the run first.
 While the run is on and not handed over, that is asked once, in the run's
-line above the composer, as End run asks: what is still open, that its
-approvals no longer hold, and what begins, with End and switch for a team and
+line above the composer, as End run asks: what is still open and that
+the run no longer waits for it, and what begins, with End and switch for a team and
 End run otherwise; Cancel keeps everything as it was, and a turn that
 starts meanwhile closes the ask with nothing changed. The flow of another
 team beside the list says the same before it is picked. Once handed over,
@@ -874,7 +874,7 @@ running no step is marked, except a recorded hand-over that stands, which
 reads Done · handed over without a live lead. Where nobody is at work on
 an approval that holds, the line gives why it holds, and when none holds
 and the lead kept an approval, that it did and why. An approval that waits for
-the user is named on the line, with Another round and Waive beside it. The
+the user is named on the line, with Allow round 4, or the round that comes, and Waive beside it. The
 step is read from the plan, the approvals, what changed in the run's folders
 and which of its sessions are at work, so it goes back to Build while the
 builder fixes what a review found.
@@ -931,7 +931,7 @@ what it last read of it. With nothing read, a lead spoken to whose chip
 names a team, or a session the window read in a run, says on the line that
 the team's run can't be read. The line opens to what that holds and to the
 core's own words for why, with a button that copies them. End run says, when it asks, that
-the run holds again if its lead is started again.
+the approvals hold again if its lead is started again.
 
 While a lead waits on approvals nobody is reading, the line gives the
 reason handing over is held, so a Codex lead sent back to work is going on

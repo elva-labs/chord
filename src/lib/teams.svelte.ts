@@ -76,20 +76,23 @@ export function teamByName(name: string, list: Team[] = teams.inUse): Team | und
 
 /** Who builds and who approves, each agent once: "Developer builds, Reviewer
     approves". Two approvers are named and more are counted, with "up to"
-    where one of them is asked only for some paths. Where nobody approves, it
-    says who plans when that is not the lead. */
+    where one of them is asked only for some paths. An agent that approves
+    both the plan and the change is described by its approval of the change,
+    and where nobody approves the change, the line says it is the plan that
+    is approved. Where nobody approves, it says who plans when that is not
+    the lead. */
 export function teamSummary(team: Team): string {
   const planner = team.plan?.trim() || "Lead";
   const builder = team.build?.trim() || "Lead";
-  const approvers = new Map<string, { who: string; always: boolean; change: boolean }>();
+  /** By agent, whether it is always asked for each kind of approval; null
+      for a kind it does not give. */
+  const approvers = new Map<string, { who: string; plan: boolean | null; change: boolean | null }>();
   for (const gate of [...team.gates.filter(({ when }) => when === "plan"), ...team.gates.filter(({ when }) => when !== "plan")]) {
     const who = gate.who.trim();
-    const known = approvers.get(who.toLowerCase());
-    approvers.set(who.toLowerCase(), {
-      who: known?.who ?? who,
-      always: known?.always === true || !gate.touches?.length,
-      change: known?.change === true || gate.when !== "plan",
-    });
+    const approver = approvers.get(who.toLowerCase()) ?? { who, plan: null, change: null };
+    const kind = gate.when === "plan" ? "plan" : "change";
+    approver[kind] = approver[kind] === true || !gate.touches?.length;
+    approvers.set(who.toLowerCase(), approver);
   }
   const all = [...approvers.values()];
   if (all.length === 0) {
@@ -97,18 +100,24 @@ export function teamSummary(team: Team): string {
     return planner.toLowerCase() === builder.toLowerCase() ? `${builder} plans and builds` : `${planner} plans, ${builder} builds`;
   }
   const builds = `${builder} builds, `;
-  const some = all.some(({ always }) => !always);
-  if (all.length === 1) return `${builds}${all[0].who} approves${some ? (all[0].change ? " some changes" : " some plans") : ""}`;
-  if (some) return `${builds}up to ${all.length} agents approve`;
-  return `${builds}${all.length === 2 ? `${all[0].who} and ${all[1].who}` : `${all.length} agents`} approve`;
+  const some = all.some(({ plan, change }) => !(change ?? plan));
+  const planOnly = all.every(({ change }) => change === null);
+  if (all.length === 1 && some) return `${builds}${all[0].who} approves some ${planOnly ? "plans" : "changes"}`;
+  const what = planOnly ? " the plan" : "";
+  if (all.length === 1) return `${builds}${all[0].who} approves${what}`;
+  if (some) return `${builds}up to ${all.length} agents approve${what}`;
+  return `${builds}${all.length === 2 ? `${all[0].who} and ${all[1].who}` : `${all.length} agents`} approve${what}`;
 }
 
-/** Whether what is typed finds a team: by its name, and every team by the
-    word "team" as it is typed, alone or after the name. */
+/** Whether what is typed finds a team: each word of it in the team's name
+    or the start of the word "team", in any order. */
 export function teamMatches(name: string, query: string): boolean {
-  const typed = query.trim().toLowerCase();
   const own = name.toLowerCase();
-  return own.includes(typed) || ` ${own} teams`.includes(` ${typed}`);
+  return query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .every((word) => own.includes(word) || "teams".startsWith(word));
 }
 
 /** How many times a gate asks for changes before it waits for the user

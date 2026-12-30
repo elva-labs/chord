@@ -750,7 +750,8 @@ export function conductOffers(ask: Ask): ConductQuestion["choices"] {
   const standing = standingChoice(ask);
   const offer = (choice: PermissionChoice, label: string, remembers: string | null = null) =>
     ({ choice, label, remembers, message: false });
-  if (ask.round) return [offer("allow", "Allow one more"), offer("deny", "Stop here")];
+  if (ask.round)
+    return [offer("allow", ask.round.gate ? `Allow round ${ask.round.limit + 1}` : "Allow one more"), offer("deny", "Stop here")];
   return [
     offer("allow", "Allow once"),
     offer("deny", "Don't allow"),

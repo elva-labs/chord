@@ -3681,7 +3681,11 @@ fn to_allow(now_state: &State, gate: i64, seen: &Seen) -> Result<Vec<Covered>, S
     let not_waiting = || {
         format!(
             "{who}'s approval does not wait for the user, so it needs no other round: {}.",
-            held.reason
+            held.reason.replacen(
+                &format!("the user waived {who}'s gate for"),
+                &format!("the user waived {who}'s approval for"),
+                1
+            )
         )
     };
     match held.gate.when {

@@ -326,9 +326,12 @@ export function pickNotes(team: Team, uncommitted: number | null, leading: RunSt
 }
 
 /** What the run's line asks before a pick ends the run: what is still
-    open, that its approvals no longer hold, and what begins. */
+    open and that the run no longer waits for it, or with nothing open, that
+    its approvals no longer hold; then what begins. */
 export function endAskWords(run: RunState, begins: string): string {
   const open = stillOpen(run, "the");
-  const stop = open === "" ? "Its approvals no longer hold." : `${open}, and its approvals no longer hold.`;
+  const waits = run.gates.filter(holds);
+  const one = new Set(waits.map((gate) => gate.gate.who)).size === 1 && new Set(waits.map((gate) => gate.gate.when)).size === 1;
+  const stop = open === "" ? "Its approvals no longer hold." : `${open}, and the run no longer waits for ${one ? "it" : "them"}.`;
   return begins === "" ? stop : `${stop} ${begins}`;
 }

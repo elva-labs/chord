@@ -102,6 +102,9 @@ export function allowedRound(gate: RunGateState): number | null {
   return allowed > 0 ? gate.gate.rounds + allowed : null;
 }
 
+/** The round the user would allow next, counted from the gate's first. */
+export const nextRound = (gate: RunGateState): number => gate.gate.rounds + (gate.allowed ?? 0) + 1;
+
 /** Whether the round a gate's approver is at is one the user allowed: one
     was, and the gate asked for changes as many times as its rounds. */
 export const inAllowedRound = (gate: RunGateState) =>

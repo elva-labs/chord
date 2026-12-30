@@ -14,6 +14,7 @@
     approvals,
     builder,
     forYou,
+    nextRound,
     holds,
     inAllowedRound,
     ordinal,
@@ -673,7 +674,7 @@
     <span class="w"><b>{gate.gate.who}</b>{#if gate.gate.touches?.length}<code title={gate.gate.touches.join(", ")}>{gate.gate.touches.join(", ")}</code>{/if}</span>
     <span class="e">
       {#if holds(gate) && gate.atLimit}
-        <button type="button" class="wv" disabled={allowing !== null} onclick={() => void anotherRound(gate)} data-testid="gate-another-round">{allowing === gate.gate.id ? "Allowing…" : "Another round"}</button>
+        <button type="button" class="wv" disabled={allowing !== null} onclick={() => void anotherRound(gate)} data-testid="gate-another-round">{allowing === gate.gate.id ? "Allowing…" : `Allow round ${nextRound(gate)}`}</button>
       {/if}
       {#if holds(gate)}
         <button type="button" class="wv" disabled={waivePending.includes(gate.gate.id)} onclick={(event) => void askWhy(gate.gate.id, event)} data-testid="gate-waive">{waivePending.includes(gate.gate.id) ? "Waiving…" : "Waive"}</button>
@@ -785,7 +786,7 @@
         <span class="now" title={fullLine} bind:this={nowEl} data-testid="gate-line-why">{#if said.who !== ""}<b>{said.who}</b>{" "}{/if}{shortLinks(said.what)}</span>
       </button>
       {#if limit !== null && !open}
-        <button type="button" class="wv shown" disabled={allowing !== null} onclick={() => void anotherRound(limit!, true)} data-testid="run-another-round">{allowing === limit!.gate.id ? "Allowing…" : "Another round"}</button>
+        <button type="button" class="wv shown" disabled={allowing !== null} onclick={() => void anotherRound(limit!, true)} data-testid="run-another-round">{allowing === limit!.gate.id ? "Allowing…" : `Allow round ${nextRound(limit!)}`}</button>
         <button type="button" class="wv shown" disabled={waivePending.includes(limit!.gate.id)} onclick={(event) => void askWhy(limit!.gate.id, event, true)} data-testid="run-waive">{waivePending.includes(limit!.gate.id) ? "Waiving…" : "Waive"}</button>
       {/if}
       {#if gone}
@@ -821,7 +822,7 @@
     {:else if ending}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <div class="wpop" role="group" aria-labelledby="gate-end-{sessionKey}" bind:this={endSheet} onkeydown={endKeys} data-testid="gate-end-ask">
-        <p id="gate-end-{sessionKey}"><b>End this run?</b> Its approvals no longer hold. It holds again if its lead is started again.</p>
+        <p id="gate-end-{sessionKey}"><b>End this run?</b> Its approvals no longer hold. They hold again if its lead is started again.</p>
         {#if endRefused !== null}<p class="refused" role="alert" data-testid="gate-end-problem">{endRefused}</p>{/if}
         <div class="acts">
           <button type="button" class="quiet" onclick={cancelEnd} data-testid="gate-end-cancel">Cancel</button>

@@ -770,7 +770,7 @@ pub struct SetAside {
 }
 
 const SHAPE: &str = "teams is a list of teams";
-const ONE_SHAPE: &str = "a team is a name, its agents, and its approvals, each naming an agent who approves the plan or the change";
+const ONE_SHAPE: &str = "a team is a name, its agents, and its approvals (`gates`), each naming an agent who approves the plan or the change";
 
 /// Carries an earlier team's `startOnly` over into `build` on read:
 /// `startOnly: false` leaves `build` to the lead, while `startOnly: true`
