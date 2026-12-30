@@ -83,6 +83,13 @@ impl Phone {
     }
 }
 
+#[test]
+fn an_address_is_drawn_and_one_too_long_is_not() {
+    let drawn = qr("https://github.com/elva-labs/chord/releases").unwrap();
+    assert!(drawn.size >= 21 && drawn.path.0.starts_with("M0 0h7v1h-7z"));
+    assert!(qr(&"a".repeat(4_000)).is_none());
+}
+
 /// A desk whose code a phone used, with the request shown.
 fn asked() -> (World, Phone, PhoneView) {
     let desk = desk();

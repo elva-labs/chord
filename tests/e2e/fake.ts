@@ -4949,6 +4949,12 @@ export async function installFakeCore(
           heldAccount.set({ ...heldAccount.overview, answers: answers.filter((answer) => answer.pairing !== pairing) });
           return heldAccount.overview;
         },
+        // `__noQrCodes` makes it draw none.
+        qrCode: async (text: string) => {
+          const w = window as unknown as { __qrCodes?: string[]; __noQrCodes?: boolean };
+          (w.__qrCodes ??= []).push(text);
+          return w.__noQrCodes ? null : { size: 33, path: "M0 0h7v7h-7zM26 0h7v7h-7zM0 26h7v7h-7zM9 9h15v15h-15z" };
+        },
         accountPhoneStart: async () => {
           accountCalls.push(["phoneStart"]);
           return heldPhone({
@@ -5445,4 +5451,13 @@ export async function beginTurn(page: Page, sessionId = "session-1") {
     sessionId,
   );
   await expect(page.locator(".session .dot.working")).toHaveCount(1);
+}
+
+/** Opens the Earlier fold of the first project that has one, where its past
+    sessions stand. */
+export async function openEarlier(page: Page) {
+  const fold = page.getByTestId("earlier-fold").first();
+  await expect(fold).toHaveAttribute("aria-expanded", /true|false/);
+  if ((await fold.getAttribute("aria-expanded")) === "false") await fold.click();
+  await expect(fold).toHaveAttribute("aria-expanded", "true");
 }

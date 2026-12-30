@@ -169,8 +169,9 @@ pub(super) fn is_phone(platform: Platform) -> bool {
     matches!(platform, Platform::Android | Platform::Ios)
 }
 
-/// The QR code of `link`, at the level that reads with 15 % of it lost.
-fn qr(link: &str) -> Option<Qr> {
+/// The QR code of `link`, at the level that reads with 15 % of it lost, or
+/// none where it is too long for one.
+pub fn qr(link: &str) -> Option<Qr> {
     let code = QrCode::with_error_correction_level(link, EcLevel::M).ok()?;
     let size = code.width();
     let colors = code.to_colors();

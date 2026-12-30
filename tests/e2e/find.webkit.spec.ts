@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { PROJECT, installFakeCore, startNew } from "./fake";
+import { PROJECT, installFakeCore, startNew, openEarlier } from "./fake";
 
 // Find in an integrated session's conversation, in WebKit as well as
 // Chromium: the bar over the thread, the count, the marks painted over the
@@ -526,6 +526,7 @@ test.describe("find in a long conversation", () => {
     );
     await page.goto("/");
     await agent(page, `f.transcript("${PAST}", ${JSON.stringify(long(now - TURNS * 60_000 - 3_600_000))});`);
+    await openEarlier(page);
     await page.getByTestId("past-session").click();
     await expect(page.getByTestId("agent-text").last()).toContainText(`Reply ${TURNS}.`);
   }
@@ -568,6 +569,7 @@ test.describe("find in a long conversation", () => {
     );
     await page.goto("/");
     await agent(page, `f.transcript("${PAST}", ${JSON.stringify(long(now - TURNS * 60_000 - 3_600_000))}); f.holdHistory();`);
+    await openEarlier(page);
     await page.getByTestId("past-session").click();
     await expect(page.getByTestId("earlier-reading")).toBeVisible();
     await page.getByTestId("composer-input").focus();

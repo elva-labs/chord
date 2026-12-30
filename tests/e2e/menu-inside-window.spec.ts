@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { PROJECT, installFakeCore } from "./fake";
+import { PROJECT, installFakeCore, openEarlier } from "./fake";
 
 /**
  * A menu in the sessions pane keeps its natural width and stands whole
@@ -26,6 +26,7 @@ async function narrow(page: Page) {
     };
   }, PROJECT);
   await page.goto("/");
+  await openEarlier(page);
   await page.getByTestId("past-session").click();
   await expect(page.getByTestId("session-row")).toHaveCount(1);
   const pane = (await page.locator("section[data-pane='sessions']").boundingBox())!;

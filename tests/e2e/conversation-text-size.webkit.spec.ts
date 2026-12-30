@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
-import { NO_WORKFLOW, PROJECT, installFakeCore, startNew } from "./fake";
+import { topWord, wordAt } from "./readingLine";
+import { NO_WORKFLOW, PROJECT, columnsAtRest, installFakeCore, openEarlier, startNew } from "./fake";
 
 // What the size of the conversations' text does to what is on screen: the
 // reader's place stays, and every answer of a card can still be reached.
@@ -22,49 +23,16 @@ async function step(page: Page, key: string, to: string) {
 const drawn = (page: Page) =>
   page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 
-/** The word at the start of the line at the top of the view. Every word of
-    the conversations here is there once. */
-const topWord = (page: Page) =>
-  thread(page).evaluate((node) => {
-    const top = node.getBoundingClientRect().top;
-    const range = document.createRange();
-    const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-    for (let text = texts.nextNode(); text !== null; text = texts.nextNode())
-      for (const word of (text as Text).data.matchAll(/w\d+x\d+/g)) {
-        range.setStart(text, word.index);
-        range.setEnd(text, word.index + word[0].length);
-        const box = range.getBoundingClientRect();
-        if (box.height > 0 && box.bottom > top + 3) return { word: word[0], at: box.top - top };
-      }
-    throw new Error("no word in view");
-  });
-
-/** How far below the top of the view a word's line stands, or null where
-    it is not drawn. */
-const wordAt = (page: Page, word: string) =>
-  thread(page).evaluate((node, word) => {
-    const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-    for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
-      const at = (text as Text).data.search(new RegExp(`${word}\\b`));
-      if (at < 0) continue;
-      const range = document.createRange();
-      range.setStart(text, at);
-      range.setEnd(text, at + 1);
-      return range.getBoundingClientRect().top - node.getBoundingClientRect().top;
-    }
-    return null;
-  }, word);
-
 const PAST = "past-sized";
 
 /** A conversation of `turns` turns, whose replies run over many lines with
     code among their words. */
-async function openTurns(page: Page, turns: number) {
+async function openTurns(page: Page, turns: number, wordsPerTurn = 150) {
   const now = Date.now();
   const items: unknown[] = [];
   let at = now - turns * 60_000 - 3_600_000;
   for (let turn = 1; turn <= turns; turn++) {
-    const words = Array.from({ length: 150 }, (_, n) => (n % 23 === 22 ? `\`w${turn}x${n}\`` : `w${turn}x${n}`));
+    const words = Array.from({ length: wordsPerTurn }, (_, n) => (n % 23 === 22 ? `\`w${turn}x${n}\`` : `w${turn}x${n}`));
     const text = `${words.slice(0, 100).join(" ")}\n\n${words.slice(100).join(" ")}`;
     items.push({ at, event: { type: "message", message: `m-${turn}`, state: "sent", error: null, text: `Question ${turn}`, images: [] } });
     items.push({ at, event: { type: "turnStarted", messages: [`m-${turn}`] } });
@@ -83,6 +51,7 @@ async function openTurns(page: Page, turns: number) {
   );
   await page.goto("/");
   await agent(page, `f.transcript("${PAST}", ${JSON.stringify(items)});`);
+  await openEarlier(page);
   await page.getByTestId("past-session").click();
   await expect(page.getByTestId("agent-text").last()).toContainText(`w${turns}x0 `);
   await expect.poll(() => fromFoot(page)).toBeLessThan(2);
@@ -105,6 +74,324 @@ async function scrollUp(page: Page, by: number) {
     .toBeLessThanOrEqual(3);
   await drawn(page);
 }
+
+for (const turns of [12, 200]) {
+  test(`a wheel up holds through a streaming reply, ${turns} turns`, async ({ page }) => {
+    await openTurns(page, turns);
+    await agent(page, `
+      f.startTurn("int-1");
+      f.emit("int-1", { type: "text", block: "burst", parent: null, text: "Beginning.\\n\\n", done: false });
+    `);
+    await expect(thread(page).getByText("Beginning.")).toBeInViewport();
+    await expect.poll(() => fromFoot(page)).toBeLessThan(2);
+    await thread(page).hover();
+    const start = await thread(page).evaluate(node => node.scrollTop);
+    // Start the burst on the wheel itself, before the browser reports
+    // the movement. Keep writing as it lands.
+    await agent(page, `
+      const view = document.querySelector('[data-testid="thread"]');
+      view.addEventListener("wheel", () => {
+        let n = 0;
+        function write() {
+          f.emit("int-1", { type: "text", block: "burst", parent: null, text: "Line " + ++n + "\\n\\n", done: false });
+          if (n < 20) requestAnimationFrame(write);
+          else view.dataset.written = "yes";
+        }
+        write();
+      }, { once: true });
+    `);
+    await page.mouse.wheel(0, -1500);
+    await expect(thread(page)).toHaveAttribute("data-written", "yes");
+    await expect.poll(() => thread(page).evaluate(node => node.scrollTop)).toBeLessThanOrEqual(start - 1499);
+    await expect(page.getByTestId("jump-latest")).toBeVisible();
+    const read = await topWord(page);
+    await agent(page, `f.endTurn("int-1"); f.turn("int-1", "Another reply");`);
+    await drawn(page);
+    await expect.poll(async () => Math.abs(((await wordAt(page, read.word)) ?? Infinity) - read.at)).toBeLessThan(3);
+  });
+
+  for (const input of ["PageUp", "scrollbar", "small wheel"]) {
+    test(`${input} leaves the foot while text arrives, ${turns} turns`, async ({ page }) => {
+      await openTurns(page, turns);
+      const view = thread(page);
+      await view.focus();
+      const start = await view.evaluate(node => node.scrollTop);
+      const write = () => agent(page, `f.turn("int-1", "Another reply below.");`);
+      if (input === "scrollbar") {
+        await view.evaluate(node => {
+          const edge = node.getBoundingClientRect();
+          node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: edge.right - 4, clientY: edge.bottom - 20 }));
+        });
+        await write();
+        await drawn(page);
+        await view.evaluate(node => {
+          // A long drag can end before the browser reports its movement.
+          const now = performance.now();
+          performance.now = () => now + 2000;
+          node.scrollTop -= 300;
+          window.dispatchEvent(new PointerEvent("pointerup"));
+        });
+      } else if (input === "PageUp") {
+        await page.keyboard.press("PageUp");
+      } else {
+        await view.hover();
+        await page.mouse.wheel(0, -8);
+      }
+      await expect.poll(() => view.evaluate(node => node.scrollTop)).toBeLessThan(start - 4);
+      await write();
+      await expect(page.getByTestId("jump-latest")).toBeVisible();
+      await expect.poll(() => view.evaluate(node => node.scrollTop)).toBeLessThan(start - 4);
+    });
+  }
+
+  test(`the line read stays through window and pane width changes, ${turns} turns`, async ({ page }) => {
+    await openTurns(page, turns, 450);
+    const resize = async (width: number) => {
+      await page.setViewportSize({ width, height: 900 });
+      await columnsAtRest(page);
+    };
+    for (const width of [900, 1440]) {
+      await resize(width);
+      await reaches(page);
+    }
+    await scrollUp(page, 1500);
+    const read = await topWord(page);
+    const holds = async (width: number) => {
+      await resize(width);
+      await expect.poll(async () => Math.abs(((await wordAt(page, read.word)) ?? Infinity) - read.at), `at ${width}px`).toBeLessThan(3);
+    };
+    // A single jump, then small steps and both side panes folding.
+    await holds(900);
+    await holds(1440);
+    const steps = [1420, 1400, 1380, 1360, 960, 900, 880, 640, 600];
+    for (const width of [...steps, 560, ...steps.reverse(), 1440]) await holds(width);
+
+    await page.getByTestId("file-tree").getByRole("treeitem", { name: /^lib\.rs,/ }).click();
+    await expect(page.getByTestId("viewer")).toBeInViewport();
+    await holds(1200);
+    await resize(900);
+    await expect(page.getByTestId("thread")).toBeHidden();
+    await holds(1200);
+    await holds(1440);
+  });
+
+  test(`the same line returns after hiding the agent beside the editor, ${turns} turns`, async ({ page }) => {
+    // At the editor's width the place being read lies beyond the entire
+    // height of the wider thread.
+    await openTurns(page, turns, 450);
+    await scrollUp(page, 1500);
+    const read = await topWord(page);
+    await page.getByTestId("mode-editor").click();
+    await columnsAtRest(page);
+    await page.getByTestId("toggle-right").click();
+    await columnsAtRest(page);
+    await expect(page.getByTestId("thread")).toBeHidden();
+    await page.getByTestId("toggle-right").click();
+    await columnsAtRest(page);
+    await expect(thread(page)).toBeVisible();
+    await page.getByTestId("mode-agent").click();
+    await columnsAtRest(page);
+    await expect.poll(async () => Math.abs(((await wordAt(page, read.word)) ?? Infinity) - read.at)).toBeLessThan(3);
+  });
+}
+
+async function reply(page: Page, text = "One.\n\nTwo.\n\nMore words below.") {
+  await agent(page, `f.turn("int-1", ${JSON.stringify(text)});`);
+  await expect(thread(page).getByTestId("agent-text").last()).toBeVisible();
+  await drawn(page);
+}
+
+const reaches = (page: Page) => expect.poll(() => fromFoot(page)).toBeLessThan(2);
+
+test("a sideways wheel over code or a table keeps following", async ({ page }) => {
+  await openTurns(page, 1, 450);
+  await reply(page, "```rust\n" + "wide code ".repeat(60) + "\n```\n\n| a | b |\n|---|---|\n| " + "cell".repeat(80) + " | b |");
+  for (const selector of ["pre", "table"]) {
+    const wide = thread(page).locator(selector).last();
+    await wide.hover({ position: { x: 100, y: 10 } });
+    await page.mouse.wheel(40, -1);
+    await expect.poll(() => wide.evaluate(node => node.scrollLeft)).toBeGreaterThan(0);
+    await reply(page);
+    await reaches(page);
+  }
+});
+
+test("zoom and sideways gestures leave the thread following through vertical drift", async ({ page }) => {
+  await openTurns(page, 12);
+  for (const gesture of [{ ctrlKey: true }, { deltaX: 40 }]) {
+    await thread(page).evaluate((node, gesture) => {
+      node.dispatchEvent(new WheelEvent("wheel", { ...gesture, deltaY: -3 }));
+      node.scrollTop -= 3;
+    }, gesture);
+    await reply(page);
+    await reaches(page);
+  }
+});
+
+test("an upward input holds the view briefly and follows again when nothing moves", async ({ page }) => {
+  await openTurns(page, 12);
+  const start = await thread(page).evaluate(node => node.scrollTop);
+  await agent(page, `
+    const view = document.querySelector('[data-testid="thread"]');
+    const wheel = new WheelEvent("wheel", { deltaY: -10, cancelable: true });
+    wheel.preventDefault();
+    view.dispatchEvent(wheel);
+    f.turn("int-1", "A reply before any movement.");
+    requestAnimationFrame(() => requestAnimationFrame(() => { view.dataset.top = String(view.scrollTop); }));
+  `);
+  await expect(thread(page)).toHaveAttribute("data-top", String(start));
+  await expect(thread(page).getByText("A reply before any movement.")).toBeInViewport();
+  await reaches(page);
+});
+
+test("a downward wheel at a clamped foot follows without moving", async ({ page }) => {
+  await openTurns(page, 12);
+  const view = thread(page);
+  await view.evaluate(node => { node.style.paddingBottom = "400px"; node.scrollTop = node.scrollHeight; });
+  await view.hover();
+  await page.mouse.wheel(0, -200);
+  await expect.poll(() => fromFoot(page)).toBeGreaterThan(150);
+  await view.evaluate(node => { node.style.paddingBottom = ""; });
+  await reaches(page);
+  await view.dispatchEvent("wheel", { deltaY: 100 });
+  await reply(page);
+  await reaches(page);
+});
+
+test("a downward scroll follows within 32 px, even if a reply beats the scroll event", async ({ page }) => {
+  await openTurns(page, 12);
+  const view = thread(page);
+  await view.hover();
+  await page.mouse.wheel(0, -200);
+  await expect.poll(() => fromFoot(page)).toBe(200);
+  await page.mouse.wheel(0, 160);
+  await expect.poll(() => fromFoot(page)).toBe(40);
+  await page.mouse.wheel(0, 35);
+  await reaches(page);
+  // Both movements and the extra content arrive in one task. The
+  // browser only delivers the scroll event for their combined result.
+  await view.evaluate(node => {
+    for (const deltaY of [-200, 168]) {
+      const wheel = new WheelEvent("wheel", { deltaY, cancelable: true });
+      wheel.preventDefault();
+      node.dispatchEvent(wheel);
+      node.scrollTop += deltaY;
+    }
+    const more = document.createElement("div");
+    more.style.height = "300px";
+    node.querySelector(".col")!.appendChild(more);
+  });
+  await reaches(page);
+  await reply(page);
+  await reaches(page);
+});
+
+test("letting go of a stationary scrollbar catches up with replies", async ({ page }) => {
+  await openTurns(page, 200);
+  const view = thread(page);
+  const top = await view.evaluate(node => {
+    const edge = node.getBoundingClientRect();
+    node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: edge.right - 4, clientY: edge.bottom - 20 }));
+    return node.scrollTop;
+  });
+  await reply(page);
+  expect(await view.evaluate(node => node.scrollTop)).toBe(top);
+  expect(await fromFoot(page)).toBeGreaterThan(50);
+  await view.dispatchEvent("pointerup");
+  await reaches(page);
+});
+
+test("the last line stays over a growing composer after a fold opens", async ({ page }) => {
+  await openTurns(page, 200);
+  await reply(page, "<details><summary>Fold</summary>\n\n</details>\n\nLast line.");
+  await reaches(page);
+  await thread(page).locator("summary").last().click();
+  await expect(thread(page).locator("details[open]")).toHaveCount(1);
+  await reaches(page);
+  await page.getByTestId("composer-input").last().focus();
+  for (let n = 0; n < 8; n++) await page.keyboard.press("Shift+Enter");
+  await expect(thread(page).getByText("Last line.")).toBeInViewport();
+  await reaches(page);
+});
+
+test("Page Up holds a reply until the key moves the view, then offers Latest", async ({ page }) => {
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 60_000));
+  await openTurns(page, 12);
+  const view = thread(page);
+  await view.focus();
+  const top = await view.evaluate(node => node.scrollTop);
+  // On a slow page the key's movement can come after both the frames
+  // reserved for a wheel and the entire interval for its momentum.
+  await agent(page, `
+    const view = document.querySelector('[data-testid="thread"]');
+    view.addEventListener("keydown", event => {
+      event.preventDefault();
+      f.turn("int-1", "A reply between the key and its movement.");
+    }, { once: true });
+  `);
+  await page.keyboard.press("PageUp");
+  await expect(view).toContainText("A reply between the key and its movement.");
+  await page.clock.runFor(1500);
+  expect(await view.evaluate(node => node.scrollTop)).toBe(top);
+  await view.evaluate(node => { node.scrollTop -= 300; });
+  await page.clock.resume();
+  await expect.poll(() => view.evaluate(node => node.scrollTop)).toBeCloseTo(top - 300, 0);
+  await expect(page.getByTestId("jump-latest")).toBeVisible();
+});
+
+test("Page Up with no room above keeps following", async ({ page }) => {
+  await openTurns(page, 1, 30);
+  const view = thread(page);
+  await view.focus();
+  await expect.poll(() => view.evaluate(node => node.scrollTop)).toBe(0);
+  await page.keyboard.press("PageUp");
+  await reply(page, "More words below. ".repeat(400));
+  await expect.poll(() => view.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+  await reaches(page);
+  await expect(page.getByTestId("jump-latest")).toBeHidden();
+});
+
+test("a view clamped upward to the foot keeps following", async ({ page }) => {
+  await openTurns(page, 12);
+  const view = thread(page);
+  await view.evaluate(node => { node.style.paddingBottom = "400px"; node.scrollTop = node.scrollHeight; });
+  await drawn(page);
+  // A change of height absorbs the movement before the scroll is heard.
+  await view.evaluate(node => {
+    const wheel = new WheelEvent("wheel", { deltaY: -10, cancelable: true });
+    wheel.preventDefault();
+    node.dispatchEvent(wheel);
+    node.style.paddingBottom = "";
+    node.dispatchEvent(new Event("scroll"));
+  });
+  await reply(page);
+  await reaches(page);
+});
+
+test("momentum reaching an old foot after more text stays with the reader", async ({ page }) => {
+  await openTurns(page, 12);
+  const view = thread(page);
+  await view.hover();
+  await page.mouse.wheel(0, -300);
+  await expect.poll(() => fromFoot(page)).toBe(300);
+  await drawn(page);
+  const top = await view.evaluate(node => {
+    const wheel = new WheelEvent("wheel", { deltaY: 100, cancelable: true });
+    wheel.preventDefault();
+    node.dispatchEvent(wheel);
+    node.scrollTop += 100;
+    node.dispatchEvent(new Event("scroll"));
+    const more = document.createElement("div");
+    more.style.height = "300px";
+    node.querySelector(".col")!.appendChild(more);
+    node.scrollTop += 200;
+    return node.scrollTop;
+  });
+  await reply(page);
+  await expect(page.getByTestId("jump-latest")).toBeVisible();
+  expect(await view.evaluate(node => node.scrollTop)).toBe(top);
+});
 
 for (const turns of [12, 30, 200])
   test(`the line read stays where it is as the size changes, ${turns} turns`, async ({ page }) => {
@@ -406,6 +693,60 @@ for (const height of [900, 600])
     expect(has).toBeGreaterThanOrEqual(needs - 8);
   });
 
+async function openLongFold(page: Page) {
+  await openTurns(page, 12);
+  await page.getByTestId("composer-input").fill("One\nTwo\nThree");
+  const lines = Array.from({ length: 60 }, (_, n) => `Inside ${n}.`).join("\n\n");
+  const text = `<details><summary>All of it</summary>\n\n${lines}\n\n</details>`;
+  await agent(page, `f.turn("int-1", ${JSON.stringify(text)});`);
+  const heading = thread(page).locator("summary");
+  await expect(heading).toBeInViewport();
+  await reaches(page);
+  await heading.click();
+  await expect.poll(() => fromFoot(page)).toBeGreaterThan(1000);
+  return heading;
+}
+
+test("a long fold holds through a late frame and larger text with a draft", async ({ page }) => {
+  // The thread's first scheduled follow runs after the fold opens.
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 60_000));
+  const heading = await openLongFold(page);
+  await page.clock.resume();
+  await drawn(page);
+  await expect(heading).toBeInViewport();
+  const height = await thread(page).evaluate(node => node.clientHeight);
+  await page.getByTestId("composer-input").focus();
+  await step(page, LARGER, "1.1");
+  await expect.poll(() => thread(page).evaluate(node => node.clientHeight)).toBeLessThan(height);
+  await expect.poll(() => fromFoot(page)).toBeGreaterThan(1000);
+});
+
+for (const change of ["larger text", "a longer draft", "a reply"]) {
+  test(`scrolling into a fold keeps the reader there through ${change}`, async ({ page }) => {
+    await openLongFold(page);
+    const input = page.getByTestId("composer-input");
+    const view = thread(page);
+    const open = await fromFoot(page);
+    await view.hover();
+    await page.mouse.wheel(0, 300);
+    await expect.poll(() => fromFoot(page)).toBeCloseTo(open - 300, 0);
+    const line = view.getByText("Inside 1.", { exact: true });
+    await expect(line).toBeInViewport();
+    const height = await view.evaluate(node => node.clientHeight);
+    await input.focus();
+    if (change === "a reply") {
+      await reply(page, "The next reply.");
+      await expect(page.getByTestId("jump-latest")).toBeVisible();
+    } else {
+      await page.keyboard.press(change === "larger text" ? LARGER : "Shift+Enter");
+      await expect.poll(() => view.evaluate(node => node.clientHeight)).toBeLessThan(height);
+      await drawn(page);
+    }
+    await expect(line).toBeInViewport();
+  });
+}
+
 test("a fold opened at the foot stays where it is as the size changes", async ({ page }) => {
   await openTurns(page, 12);
   const lines = Array.from({ length: 60 }, (_, n) => `w99x${n}`).join("\n\n");
@@ -417,10 +758,18 @@ test("a fold opened at the foot stays where it is as the size changes", async ({
   await expect.poll(() => fromFoot(page)).toBeGreaterThan(500);
   await drawn(page);
   const read = await topWord(page);
+  for (const width of [900, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await columnsAtRest(page);
+    await expect.poll(async () => Math.abs(((await wordAt(page, read.word)) ?? Infinity) - read.at)).toBeLessThan(3);
+  }
   const foot = await fromFoot(page);
   await step(page, LARGER, "1.1");
   expect(await fromFoot(page)).toBeGreaterThan(foot - 50);
   expect(Math.abs((await wordAt(page, read.word))! - read.at)).toBeLessThan(12);
+  await agent(page, `f.turn("int-1", "After the fold.");`);
+  await expect(thread(page).getByText("After the fold.")).toBeInViewport();
+  await expect.poll(() => fromFoot(page)).toBeLessThan(2);
 });
 
 for (const look of ["modern", "terminal"])

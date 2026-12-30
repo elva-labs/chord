@@ -25,8 +25,9 @@
    * with, where the system cannot ask who is there itself: in place under
    * the account key or a phone that asks on the Chord account page, or in the setting-up
    * dialog in place of its buttons (`inDialog`). Return checks it, Escape
-   * in it and Cancel close it. The field takes the keyboard as it opens and,
-   * emptied, after a wrong password.
+   * in it and Cancel close it, until it is being checked. The field takes
+   * the keyboard as it opens and, emptied, after a wrong password, and
+   * whatever has it keeps it meanwhile.
    */
 
   let { ask, inDialog = false }: { ask: KeyAsk; inDialog?: boolean } = $props();
@@ -49,7 +50,11 @@
     if (event.key !== "Escape") return;
     event.preventDefault();
     event.stopPropagation();
-    cancelKeyAsk();
+    cancel();
+  }
+
+  function cancel() {
+    if (!ask.busy) cancelKeyAsk();
   }
 </script>
 
@@ -75,7 +80,7 @@
       placeholder="Your computer password"
       autocomplete="current-password"
       aria-label="Your computer password"
-      disabled={ask.busy}
+      readonly={ask.busy}
       {onkeydown}
       data-testid="key-ask-password"
     />
@@ -83,15 +88,15 @@
       <button
         type="button"
         class={inDialog ? "btn" : "s-btn"}
-        onclick={cancelKeyAsk}
+        onclick={cancel}
         {onkeydown}
-        disabled={ask.busy}
+        aria-disabled={ask.busy}
         data-testid="key-ask-cancel">Cancel</button
       >
       <button
         type="submit"
         class={inDialog ? "btn pri" : "s-btn pri"}
-        disabled={ask.busy}
+        aria-disabled={ask.busy}
         {onkeydown}
         data-testid="key-ask-go"
         >{#if ask.busy}<AccountGlyph name="turning" size={13} />{:else if inDialog}<AccountGlyph
@@ -186,7 +191,7 @@
     cursor: pointer;
   }
 
-  .btn:hover:not(:disabled) {
+  .btn:hover:not([aria-disabled="true"]) {
     background: color-mix(in srgb, var(--ink) 6%, transparent);
   }
 
@@ -196,13 +201,13 @@
     color: var(--on-accent, var(--surface));
   }
 
-  .btn.pri:hover:not(:disabled) {
+  .btn.pri:hover:not([aria-disabled="true"]) {
     background: var(--accent);
     filter: brightness(1.06);
   }
 
-  .btn:disabled,
-  .field:disabled {
+  .btn[aria-disabled="true"],
+  .field:read-only {
     opacity: 0.45;
     cursor: default;
   }

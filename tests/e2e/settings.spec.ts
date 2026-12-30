@@ -915,7 +915,7 @@ test.describe("what the file holds that is not used", () => {
     await expect(entries.nth(1)).toContainText("The palette in the file is not used: it is dusk");
   });
 
-  test("names a span the file holds that is not used beside each span setting", async ({
+  test("names a span the file holds that is not used beside its setting", async ({
     page,
   }) => {
     await page.keyboard.press(`${MOD}+,`);
@@ -925,22 +925,18 @@ test.describe("what the file holds that is not used", () => {
       const w = window as unknown as { __settingsChanged?: (settings: unknown) => void };
       w.__settingsChanged?.({
         unreadEntries: [
-          { field: "pastSessions", section: "", name: "", reason: "it is fortnight, not forever, month, week or day" },
           { field: "inactiveAfter", section: "", name: "", reason: "it is fortnight, not day, week, month or never" },
         ],
       });
     });
     const entries = page.getByTestId("unread-entry");
-    await expect(entries).toHaveCount(2);
-    await expect(entries.first()).toContainText(
-      "The span past sessions stay listed in the file is not used",
-    );
-    await expect(entries.nth(1)).toContainText(
+    await expect(entries).toHaveCount(1);
+    await expect(entries).toContainText(
       "The span a project stays active in the file is not used: it is fortnight",
     );
-    const heading = page.getByRole("heading", { name: "Past sessions" });
+    const heading = page.getByRole("heading", { name: "Projects" });
     const box = await heading.boundingBox();
-    const notice = await entries.nth(1).boundingBox();
+    const notice = await entries.boundingBox();
     expect(notice!.y).toBeGreaterThan(box!.y);
     expect(notice!.y).toBeLessThan((await page.getByTestId("inactive-after").boundingBox())!.y);
   });

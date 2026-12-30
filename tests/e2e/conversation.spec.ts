@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { BUILD_AND_REVIEW, PROJECT, SETTINGS_FILE, WITH_WORKFLOW, installFakeCore, leaveRow, sessionRowOf, startNew, startWith, startIntegrated, startTerminal } from "./fake";
+import { BUILD_AND_REVIEW, PROJECT, SETTINGS_FILE, WITH_WORKFLOW, columnsAtRest, installFakeCore, leaveRow, sessionRowOf, startNew, startWith, startIntegrated, startTerminal, openEarlier } from "./fake";
 
 // An integrated session as the user meets it: the conversation the agent
 // pane draws in place of a terminal, driven by the fake core's scripted
@@ -2754,6 +2754,7 @@ test.describe("a resumed conversation", () => {
 
   test("copies from what it said before as from what it says now", async ({ page }) => {
     await withPast(page);
+    await openEarlier(page);
     await page.getByTestId("past-session").click();
     await expect(page.getByTestId("user-message")).toHaveCount(2);
     await page.getByTestId("user-message").first().hover();
@@ -2780,6 +2781,7 @@ test.describe("a resumed conversation", () => {
     );
     await withPast(page, { keep: true });
     await agent(page, "f.keepsBriefings = true;");
+    await openEarlier(page);
     await page.getByTestId("past-session").click();
     await expect(page.getByTestId("run-began")).toBeVisible();
     await agent(page, `f.emit("${H}", { type: "message", message: "11111111-1111-4111-8111-111111111111", state: "queued", text: "Sent by phone", error: null, images: [] });`);
@@ -2806,6 +2808,7 @@ test.describe("a resumed conversation", () => {
       briefing,
     );
     await withPast(page, { keep: true });
+    await openEarlier(page);
     await page.getByTestId("past-session").click();
     // The earlier messages are drawn above, and the line says how it went on.
     await expect(page.getByTestId("user-message")).toHaveCount(2);
@@ -2858,6 +2861,7 @@ test.describe("a resumed conversation", () => {
       briefing,
     );
     await withPast(page, { keep: true });
+    await openEarlier(page);
     await page.getByTestId("past-session").click();
     await expect(page.getByTestId("run-began")).toHaveText(/^Went on from its notes here/);
     const input = page.getByTestId("composer-input");
@@ -2886,6 +2890,7 @@ test.describe("a resumed conversation", () => {
       briefing,
     );
     await withPast(page, { keep: true });
+    await openEarlier(page);
     await page.getByTestId("past-session").click();
     await expect(page.getByTestId("run-began")).toHaveText(/^Went on from its notes here/);
     // The old conversation is the row's from the moment it went on.
@@ -2934,6 +2939,7 @@ test.describe("a resumed conversation", () => {
 
   test("draws what it said before above what it says now, with a line where it resumed", async ({ page }) => {
     await withPast(page, { keep: true });
+    await openEarlier(page);
     await page.getByTestId("past-session").click();
     await expect(page.getByTestId("user-message")).toHaveCount(2);
     await expect(page.getByTestId("user-message").first()).toContainText("Count the files in src");
@@ -2979,6 +2985,7 @@ test.describe("a resumed conversation", () => {
 
   test("draws the line at once and keeps the live part in place while the earlier messages are read", async ({ page }) => {
     await withPast(page, { hold: true });
+    await openEarlier(page);
     await page.getByTestId("past-session").click();
     await expect(page.getByTestId("earlier-reading")).toHaveText("Reading the earlier messages");
     await expect(page.getByTestId("run-began")).toHaveText(/^Resumed here, today \d{1,2}:\d{2}/);
@@ -3121,6 +3128,7 @@ test.describe("a resumed conversation", () => {
 
     test("draws what it said before as it was, read from Codex's thread, with a line where it resumed", async ({ page }) => {
       await withThread(page, true);
+      await openEarlier(page);
       await page.getByTestId("past-session").click();
       await expect(page.getByTestId("user-message")).toHaveCount(2);
       const asked = (await calls(page)).filter((call) => call.method === "start" || call.method === "history");
@@ -3169,6 +3177,7 @@ test.describe("a resumed conversation", () => {
 
     test("says so, and can be written to, when Codex cannot read the thread", async ({ page }) => {
       await withThread(page, false);
+      await openEarlier(page);
       await page.getByTestId("past-session").click();
       await expect(page.getByTestId("thread-intro")).toHaveText(
         "This session was resumed. Its earlier messages could not be read: Codex does not have this conversation.",
@@ -3298,9 +3307,9 @@ test.describe("in the sessions pane, an integrated session", () => {
     await expect(page.getByTestId("inactive-fold")).toHaveCount(0);
     await own.click();
     await expect(page.getByTestId("session-ended")).toBeVisible();
-    // The other project went unused as long, so it is the one folded now.
-    await page.getByTestId("inactive-fold").click();
-    await page.getByTestId("inactive-project").click();
+    // The other project was on screen until now, so it has not folded.
+    await expect(page.getByTestId("inactive-fold")).toHaveCount(0);
+    await page.locator(`[data-row="project:${OTHER}"] .project-row`).click();
     await page.clock.fastForward(8 * 24 * 60 * 60 * 1000);
     await expect(page.getByTestId("inactive-fold")).toHaveText(/1 project/);
   });
@@ -4021,12 +4030,16 @@ test.describe("copying from the conversation", () => {
     // The wrapped box ends no further right than a paragraph does, in a
     // wide pane; the block that keeps its lines takes the pane's width.
     await page.setViewportSize({ width: 2400, height: 900 });
-    const paragraph = (await page.locator("[data-testid='markdown'] p").first().boundingBox())!;
-    await expect
-      .poll(async () => (await blocks.nth(0).boundingBox())!.x + (await blocks.nth(0).boundingBox())!.width)
-      .toBeLessThanOrEqual(paragraph.x + paragraph.width + 1);
-    await expect.poll(async () => (await blocks.nth(1).boundingBox())!.width).toBeGreaterThan((await blocks.nth(0).boundingBox())!.width);
+    await columnsAtRest(page);
+    const wide = await blocks.evaluateAll(([prose, code]) => {
+      const paragraph = prose.closest("[data-testid='markdown']")!.querySelector("p")!.getBoundingClientRect();
+      const wrapped = prose.getBoundingClientRect();
+      return { paragraph: paragraph.right, right: wrapped.right, width: wrapped.width, code: code.getBoundingClientRect().width };
+    });
+    expect(wide.right).toBeLessThanOrEqual(wide.paragraph + 1);
+    expect(wide.code).toBeGreaterThan(wide.width);
     await page.setViewportSize({ width: 1440, height: 900 });
+    await columnsAtRest(page);
     // A list item's continuation lines start under its words.
     const item = blocks.nth(0).locator(".line", { hasText: "- first" });
     expect((await item.boundingBox())!.height).toBeGreaterThan(40);
@@ -4107,7 +4120,11 @@ test.describe("copying from the conversation", () => {
     // Enough below to scroll, so the thread is not simply at its foot.
     await agent(page, `f.turn("${H}", Array.from({ length: 40 }, (_, at) => "Line " + at).join("\\n\\n"));`);
     const thread = page.getByTestId("thread");
-    await thread.evaluate((node) => (node.scrollTop = 0));
+    await expect(thread.getByText("Line 39", { exact: true })).toBeInViewport();
+    await expect.poll(() => fromFoot(page)).toBeLessThan(2);
+    await thread.hover();
+    await page.mouse.wheel(0, -5000);
+    await expect.poll(() => thread.evaluate((node) => node.scrollTop)).toBe(0);
     const input = page.getByTestId("composer-input");
     await input.focus();
     const where = () =>
@@ -4342,6 +4359,7 @@ test.describe("the conversation's width", () => {
     );
     await page.keyboard.press("ControlOrMeta+Shift+E");
     await expect(page.getByTestId("shell")).toHaveAttribute("data-mode", "editing");
+    await columnsAtRest(page);
     const at = await page.evaluate((agent) => {
       const pane = document.querySelector(agent)!.getBoundingClientRect();
       const thread = document.querySelector(`${agent} .thread`)!;

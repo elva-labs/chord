@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PROJECT, installFakeCore, startNew, sessionBox, sessionRowOf } from "./fake";
+import { PROJECT, installFakeCore, startNew, sessionBox, sessionRowOf, openEarlier } from "./fake";
 
 /**
  * The notes a session keeps of its conversation are read from its row's
@@ -204,6 +204,7 @@ test("a terminal row goes on from its notes in its first prompt, and its menu re
     page.evaluate(
       () => (window as unknown as { __spawns?: { session?: string; prompt?: string }[] }).__spawns ?? [],
     );
+  await openEarlier(page);
   await page.getByTestId("past-session").click();
   await expect.poll(async () => (await spawns()).length).toBe(1);
   const [fresh] = await spawns();

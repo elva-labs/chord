@@ -21,9 +21,21 @@ type Told = Window & {
   __accountCalls: unknown[][];
 };
 
-async function open(page: Page, machines: unknown[] = [HERE, MINI], relay: unknown = null) {
+/** Your machines with the steps for a phone open. */
+async function open(page: Page, machines?: unknown[], relay?: unknown) {
+  await openTab(page, machines, relay);
+  await page.getByTestId("add-device").click();
+  await page.getByTestId("add-phone").click();
+  await expect(page.getByTestId("phone-start")).toBeVisible();
+}
+
+async function openTab(
+  page: Page,
+  machines: unknown[] = [HERE, MINI],
+  relay: unknown = { relay: { state: "connected" }, machines: [] },
+) {
   await installFakeCore(page, { open: [PROJECT] });
-  if (relay !== null) await page.addInitScript((read) => localStorage.setItem("fake.relay", JSON.stringify(read)), relay);
+  await page.addInitScript((read) => localStorage.setItem("fake.relay", JSON.stringify(read)), relay);
   await page.goto("/");
   await expect(page.getByTestId("status-bar")).toBeVisible();
   await setMachines(page, machines);
@@ -38,8 +50,6 @@ async function open(page: Page, machines: unknown[] = [HERE, MINI], relay: unkno
   );
   await page.keyboard.press("ControlOrMeta+,");
   await page.getByTestId("settings-tab-machines").click();
-  await page.getByTestId("add-device").click();
-  await expect(page.getByTestId("phone-row")).toBeVisible();
 }
 
 const setMachines = (page: Page, machines: unknown[]) =>
@@ -69,7 +79,6 @@ test.describe("adding a phone", () => {
     await page.getByTestId("phone-start").click();
     await expect(page.getByTestId("phone-short")).toHaveText("HX4F 9KQ2");
     await expect(page.getByTestId("phone-left")).toHaveText(/^(5:00|4:5\d) left$/);
-    await expect(page.getByTestId("phone-after")).toBeVisible();
     const qr = page.getByTestId("phone-qr");
     const box = (await qr.boundingBox())!;
     expect(box.width).toBeGreaterThanOrEqual(160);
@@ -88,8 +97,6 @@ test.describe("adding a phone", () => {
   test("brings the new code into view", async ({ page }) => {
     await page.setViewportSize({ width: 1000, height: 560 });
     await open(page);
-    // The row at the bottom edge leaves no room for the code under it.
-    await page.getByTestId("phone-row").evaluate((row) => row.scrollIntoView({ block: "end" }));
     await page.getByTestId("phone-start").click();
     await expect(page.getByTestId("phone-code")).toBeInViewport({ ratio: 0.99 });
   });
@@ -171,7 +178,8 @@ test.describe("adding a phone", () => {
     await page.getByTestId("phone-start").click();
     await expect(page.getByTestId("phone-code")).toBeVisible();
     await phone(page, { status: "expired", code: null, qr: null });
-    await expect(page.getByTestId("phone-row-line")).toHaveText("The code ran out before a phone used it.");
+    await expect(page.getByTestId("phone-step-code")).toContainText("The code ran out before a phone used it.");
+    await expect(page.getByTestId("phone-start")).toHaveText("New code");
     await page.getByTestId("phone-start").click();
     await expect(page.getByTestId("phone-code")).toBeVisible();
   });
@@ -180,7 +188,7 @@ test.describe("adding a phone", () => {
     await open(page);
     await page.evaluate(() => (window as unknown as Told).__noPhones(true));
     await page.getByTestId("phone-start").click();
-    await expect(page.getByTestId("phone-row-line")).toContainText("Phones cannot be added yet.");
+    await expect(page.getByTestId("phone-step-code")).toContainText("Phones cannot be added yet.");
   });
 
   test("offers a new key for a phone that did not finish", async ({ page }) => {
@@ -201,11 +209,6 @@ test.describe("adding a phone", () => {
     const fits = () =>
       page.getByTestId("settings").evaluate((group) => group.scrollWidth <= group.clientWidth);
     await expect(page.getByTestId("phone-code")).toBeVisible();
-    await expect(page.getByTestId("phone-code")).toContainText("Install Chord for Android: github.com/elva-labs/chord/releases.");
-    const download = page.getByTestId("phone-download");
-    await expect(download).toBeVisible();
-    await expect(download).toHaveAttribute("href", "https://github.com/elva-labs/chord/releases");
-    expect(await download.evaluate((link) => getComputedStyle(link).userSelect)).toBe("text");
     expect(await fits()).toBe(true);
     await asks(page);
     await expect(page.getByTestId("phone-add")).toBeVisible();
@@ -249,7 +252,7 @@ test.describe("the account's phones", () => {
 });
 
 test("a phone can be renamed while the relay is off", async ({ page }) => {
-  await open(page, [HERE, PIXEL], { relay: { state: "off" }, machines: [] });
+  await openTab(page, [HERE, PIXEL], { relay: { state: "off" }, machines: [] });
   const row = page.locator('[data-testid="machine-row"][data-device="pixel"]');
   await row.getByTestId("machine-row-rename").click();
   const field = row.getByTestId("machine-name-field");

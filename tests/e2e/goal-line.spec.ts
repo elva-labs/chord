@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PROJECT, SESSION_STORE_FILE, installFakeCore, startNew } from "./fake";
+import { PROJECT, SESSION_STORE_FILE, installFakeCore, startNew, openEarlier } from "./fake";
 
 // A conversation's goal, as the window draws it for every harness: set from
 // the composer's plus or `/goal`, one line above the composer, opened
@@ -739,6 +739,7 @@ test("a conversation read back from its transcript draws each check in the turn 
   );
   await page.goto("/");
   await agent(page, `f.transcript("${PAST}", ${JSON.stringify([...turn(1, at, "Columns done."), ...turn(2, at + 5_400, "Dates next.")])});`);
+  await openEarlier(page);
   await page.getByTestId("past-session").click();
 
   // One line in each turn it checked, in the turn's own run.

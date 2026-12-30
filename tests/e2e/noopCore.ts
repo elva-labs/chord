@@ -263,6 +263,7 @@ export const noopCore = (): Core => {
     accountRequestApprove: nothing,
     accountRequestNotMe: nothing,
     accountAnswerDismiss: nothing,
+    qrCode: nothing,
     accountPhoneStart: nothing,
     accountPhoneCancel: nothing,
     accountPhoneAdd: nothing,

@@ -2,7 +2,7 @@ import { loginLabel, folderForAccount, resolveChoices } from "$lib/logins.svelte
 import { tick } from "svelte";
 import { asksThere } from "$lib/accountThere";
 import { ACTIONS, chordFor, describe, inMode, type ActionKey } from "$lib/keys.svelte";
-import { takeFromEarlier } from "$lib/earlier.svelte";
+import { keepInEarlier } from "$lib/earlier.svelte";
 import { asWindowRow, destinationsOf, drawnUnder, listedInEarlier, standsInEarlier } from "$lib/putAway.svelte";
 import { seenAt } from "$lib/seen.svelte";
 import { elsewhere } from "$lib/elsewhere.svelte";
@@ -93,12 +93,14 @@ import {
   onScreen,
   pick,
   projectLabel,
+  putInFront,
   resumeChat,
+  revealPickedSession,
   startSession,
   watchRoot,
   workspace,
 } from "$lib/workspace.svelte";
-import { liveUnder, revealSession } from "$lib/projects.svelte";
+import { liveUnder } from "$lib/projects.svelte";
 import { treeMadeFor } from "$lib/conductor.svelte";
 import { startsIn } from "$lib/orchestratorFolder.svelte";
 import { unfoldSessions } from "$lib/viewers.svelte";
@@ -690,11 +692,14 @@ function pastItems(query: string, now: number): PaletteItem[] {
 
 /** Resumes a past session where it ran: in its worktree when it had one,
     and under the account it ran under. A worktree the app made for it is
-    still its own. A past chat resumes in the chats folder. */
+    still its own. Its row stays in Earlier until something is said in it.
+    A past chat resumes in the chats folder. */
 export function resumePast(path: string, transcript: HistoryEntry): Session | null {
   if (isChatsFolder(path)) return resumeChat(transcript);
+  putInFront(path);
   const session = openPast(path, transcript);
-  revealSession(session);
+  keepInEarlier(session);
+  revealPickedSession(session);
   session.madeTree = treeMadeFor(transcript.id, transcript.cwd ?? null);
   return session;
 }
@@ -1943,7 +1948,6 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
         type: "close",
         then: () => {
           revealMachine(item.session.project);
-          takeFromEarlier(item.session);
           if (goTo(item.session.key)) focusPane("agent");
         },
       };

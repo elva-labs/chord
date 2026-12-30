@@ -437,7 +437,7 @@ test("one deadline includes discovery and opening, with no flash on a quick pick
   expect(await remoteCalls(page)).not.toContain("sessions_held_resume t-relay");
 });
 
-test("a hosted session opens the project where its card stands", async ({ page }) => {
+test("a hosted session picked from go to marks the collapsed project where its card stands", async ({ page }) => {
   const card = await setup(page, studio("online", true));
   await card.click();
   await expect(page.getByTestId("composer-input")).toBeFocused();
@@ -446,10 +446,12 @@ test("a hosted session opens the project where its card stands", async ({ page }
   await page.getByTestId("go-to").click();
   await page.keyboard.type("Relay frame queue limits");
   await page.locator('[data-testid="palette-row"][data-kind="session"]').filter({ hasText: "Relay frame queue limits" }).click();
-  await expect(card).toBeVisible();
+  await expect(page.getByTestId("project-head")).toHaveClass(/\bmarked\b/);
+  await page.getByTestId("project-fold").click();
+  await expect(page.locator(".session.on").filter({ has: card })).toHaveCount(1);
 });
 
-test("cycling hosted sessions reveals the project displaying their cards", async ({ page }) => {
+test("cycling hosted sessions marks the collapsed project displaying their cards", async ({ page }) => {
   const first = await setup(page, studio("online", true), [], { ...think, machineId: relayOn.machineId, machine: relayOn.machine });
   await page.evaluate(held => {
     (window as unknown as StudioWindow).__heldRows!.push(held);
@@ -462,6 +464,7 @@ test("cycling hosted sessions reveals the project displaying their cards", async
   await expect(page.getByTestId("project-head")).toHaveCount(1);
   await page.getByTestId("project-fold").click();
   await page.keyboard.press("ControlOrMeta+Shift+ArrowDown");
-  await expect(first).toBeVisible();
+  await expect(page.getByTestId("project-head")).toHaveClass(/\bmarked\b/);
+  await page.getByTestId("project-fold").click();
   await expect(page.locator(".session.on")).toContainText(relayOn.title);
 });

@@ -26,10 +26,9 @@ import { cameOnScreen, forgetSeen, resetSeen, seenAt } from "$lib/seen.svelte";
 import {
   activeSession,
   adoptPastSessions,
-  aged,
   historyFor,
   reopened,
-  setPastSessions,
+  pastIn,
   hasName,
   historyLabel,
   rowName,
@@ -3239,95 +3238,19 @@ describe("by status", () => {
   });
 });
 
-describe("how long past sessions stay listed", () => {
-  const now = Math.floor(Date.now() / 1000);
-  const DAY = 24 * 60 * 60;
-  const transcript = (id: string, modified: number) => ({
-    id,
-    title: id,
-    modified,
-    size: 100,
-    agent: "claude-code" as const,
-    account: null,
-  });
-
-  function ours(...ids: string[]) {
-    for (const id of ids) {
-      const session = create(A);
-      started(session.key, `pty-${id}`, id);
-      close(session.key);
-    }
+it("tells a project's past sessions apart from the ones this app never ran, whatever their age", () => {
+  const transcript = (id: string, modified: number) => ({ id, title: id, modified, size: 100, agent: "claude-code" as const, account: null });
+  sessions.history[A] = [transcript("old", 1_000), transcript("new", 2_000), transcript("theirs", 3_000)];
+  for (const id of ["old", "new"]) {
+    const session = create(A);
+    started(session.key, `pty-${id}`, id);
+    close(session.key);
   }
-
-  it("lists everything forever to begin with", () => {
-    sessions.history[A] = [transcript("old", now - 400 * DAY), transcript("new", now - 60)];
-    ours("old", "new");
-    expect(aged(transcript("old", now - 400 * DAY))).toBe(false);
-    expect(historyFor(A).map((t) => t.id)).toEqual(["old", "new"]);
-    expect(outsideFor(A)).toHaveLength(0);
-  });
-
-  it("moves one left unchanged past the span behind the fold, and back when the span grows", () => {
-    sessions.history[A] = [
-      transcript("old", now - 10 * DAY),
-      transcript("new", now - 2 * DAY),
-    ];
-    ours("old", "new");
-    setPastSessions("week");
-    expect(historyFor(A).map((t) => t.id)).toEqual(["new"]);
-    expect(outsideFor(A).map((t) => t.id)).toEqual(["old"]);
-    expect(outsideFor(A, "claude-code")).toHaveLength(1);
-    expect(outsideFor(A, "codex")).toHaveLength(0);
-    setPastSessions("day");
-    expect(historyFor(A)).toHaveLength(0);
-    setPastSessions("month");
-    expect(historyFor(A)).toHaveLength(2);
-    // Still ours: resuming is not needed to bring it back.
-    expect(isMine(A, "old")).toBe(true);
-  });
-
-  it("takes a value the core does not know as forever", () => {
-    sessions.history[A] = [transcript("old", now - 10 * DAY)];
-    ours("old");
-    adoptPastSessions("week");
-    expect(historyFor(A)).toHaveLength(0);
-    adoptPastSessions("fortnight");
-    expect(historyFor(A)).toHaveLength(1);
-  });
-
-  it("keeps an unread dormant row past the history span", async () => {
-    const row = reopened(A, "old", "claude-code", null, null, null);
-    ours("old");
-    markUnread(row.key);
-    historyAnswer = [transcript("old", now - 10 * DAY)];
-    await loadHistory(A);
-    setPastSessions("week");
-    expect(forProject(A).map((s) => s.id)).toEqual(["old"]);
-  });
-
-  it("lets a row left from the last quit go behind the fold once its transcript has aged", async () => {
-    reopened(A, "stale", "claude-code", null, null, null);
-    reopened(A, "fresh", "claude-code", null, null, null);
-    ours("stale", "fresh");
-    historyAnswer = [
-      { id: "stale", title: "stale", modified: now - 10 * DAY, size: 1, cwd: null },
-      { id: "fresh", title: "fresh", modified: now - DAY, size: 1, cwd: null },
-    ];
-    await loadHistory(A);
-    expect(forProject(A).map((s) => s.id)).toEqual(["stale", "fresh"]);
-
-    const stopped = killed.length;
-    setPastSessions("week");
-    expect(forProject(A).map((s) => s.id)).toEqual(["fresh"]);
-    // Nothing was running behind the row, so nothing is stopped.
-    expect(killed).toHaveLength(stopped);
-    expect(outsideFor(A).map((t) => t.id)).toEqual(["stale"]);
-
-    // Read again later with the span unchanged, the next one to age goes too.
-    historyAnswer[1].modified = now - 8 * DAY;
-    await loadHistory(A);
-    expect(forProject(A)).toHaveLength(0);
-  });
+  const { own, outside } = pastIn(A);
+  expect(own.map((t) => t.id)).toEqual(["old", "new"]);
+  expect(outside.map((t) => t.id)).toEqual(["theirs"]);
+  expect(historyFor(A)).toEqual(own);
+  expect(outsideFor(A)).toEqual(outside);
 });
 
 describe("the next session that needs you", () => {

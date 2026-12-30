@@ -4,7 +4,7 @@ import { NO_WORKFLOW, PROJECT, SESSION_STORE_FILE, installFakeCore } from "./fak
 /**
  * A session row's × moves the session into Earlier under its project. It
  * stays there across a reload, nothing is deleted, and a running session
- * goes on running. Opened from Earlier, it stands in its own place again.
+ * goes on running. Opened from Earlier, it stays there.
  */
 
 const killed = (page: Page) =>
@@ -78,10 +78,14 @@ test("the × moves a row into Earlier, and a reload keeps it there", async ({ pa
   await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 1");
   expect(await underEarlier(page, row(page, true))).toBe(true);
 
-  // Opened from Earlier, it stands in its own place again.
-  await row(page, true).getByTestId("session-row").click();
-  await expect(page.getByTestId("earlier-fold")).toHaveCount(0);
-  await expect(page.getByTestId("session-row")).toHaveCount(2);
+  // Opened from Earlier, it stays there.
+  const id = await row(page, true).getAttribute("data-row");
+  const opened = page.locator(`[data-row="${id}"]`);
+  await opened.getByTestId("session-row").click();
+  await expect(opened).toHaveClass(/\bon\b/);
+  await leaveList(page);
+  await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 1");
+  expect(await underEarlier(page, opened)).toBe(true);
 });
 
 test("a folded project's dot is grey once all its sessions are in Earlier", async ({ page }) => {

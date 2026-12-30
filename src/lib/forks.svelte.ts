@@ -19,7 +19,7 @@ import {
   type HistoryEntry,
   type Session,
 } from "$lib/sessions.svelte";
-import { revealSession } from "$lib/projects.svelte";
+import { showNewRow } from "$lib/projects.svelte";
 import { spoken } from "$lib/instructions";
 import { clock } from "$lib/thread";
 import type { ForkLine } from "$lib/threadLines";
@@ -227,7 +227,7 @@ export function fork(key: string, message: string | null = null): Session | null
   const fresh = linkFor(row.key);
   tookUpTo.set(row.key, fresh.conversation.inherit(link.conversation, message));
   select(row.key);
-  revealSession(row);
+  showNewRow(row);
   return row;
 }
 

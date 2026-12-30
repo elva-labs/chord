@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fakeIntegrated } from "../fakeIntegrated";
 import { installNoopCore } from "./noopCore";
-import { BUILD_AND_REVIEW, foldedWidth, paletteChoice, sessionBox, sessionRowOf, startNew, startWith } from "./fake";
+import { BUILD_AND_REVIEW, foldedWidth, paletteChoice, sessionBox, sessionRowOf, startNew, startWith, openEarlier } from "./fake";
 
 /**
  * Sessions, driven by a fake core.
@@ -1431,6 +1431,7 @@ test.describe("working, and waiting for you", () => {
     // Closed, it can be resumed from Earlier, so it stays on the account.
     const gone = () => page.evaluate(() => (window as unknown as { __sessionsGone?: string[] }).__sessionsGone ?? []);
     expect(await gone()).toEqual([]);
+    await openEarlier(page);
     await expect(page.getByTestId("past-session")).toHaveText(/the one/);
     await page.getByTestId("past-session").hover();
     await expect(page.locator(".past-row .actions")).toHaveCount(0);
@@ -1527,9 +1528,15 @@ test.describe("several projects", () => {
     const idleBox = await idle.boundingBox();
     expect(idleBox!.y).toBeGreaterThanOrEqual(foldBox!.y + foldBox!.height - 1);
 
+    // Picked, it stays under the pointer, marked, and comes last once the
+    // pointer has left.
     await idle.click();
+    await expect(page.locator(".idle.marked")).toContainText("two");
+    expect((await idle.boundingBox())!.y).toBe(idleBox!.y);
+    await page.mouse.move(1000, 400);
     await expect(page.getByTestId("inactive-fold")).toHaveCount(0);
     await expect(projectRow).toHaveCount(2);
+    await expect(projectRow.last()).toContainText("two");
     await expect(page.locator(SESSIONS).locator(".project.on")).toContainText("two");
   });
 
@@ -1553,25 +1560,19 @@ test.describe("several projects", () => {
 
     await expect(page.getByTestId("project-sort")).toHaveAttribute("aria-label", "Sort projects: Last used");
     expect(await top("one")).toBeLessThan(await top("two"));
-    // Picking two uses it, but nothing moves under the pointer: the order
-    // settles once it leaves the pane, though the click left the keyboard
-    // there.
+    // Picking two uses it, and nothing moves, with the pointer over the
+    // pane or away from it.
     await page.locator(SESSIONS).getByText("two", { exact: true }).click();
     await expect(page.locator(`[data-row="project:${TWO}"]`)).toHaveClass(/on/);
     expect(await top("one")).toBeLessThan(await top("two"));
     const agent = (await page.locator(AGENT).boundingBox())!;
     await page.mouse.move(agent.x + agent.width / 2, agent.y + agent.height / 2);
-    await expect.poll(async () => (await top("two")) < (await top("one"))).toBe(true);
+    expect(await top("one")).toBeLessThan(await top("two"));
 
-    // Walking the rows with the keyboard holds the order too, until the
-    // keyboard leaves the pane.
-    await page.keyboard.press(`${MOD}+1`);
-    await page.keyboard.press("End");
-    await page.keyboard.press("Enter");
-    await expect(page.locator(`[data-row="project:${ONE}"]`)).toHaveClass(/on/);
-    expect(await top("two")).toBeLessThan(await top("one"));
-    await page.locator(AGENT).click();
-    await expect.poll(async () => (await top("one")) < (await top("two"))).toBe(true);
+    // Picking Last used again puts them in order.
+    await page.getByTestId("project-sort").click();
+    await page.getByTestId("project-sort-used").click();
+    await expect.poll(async () => (await top("two")) < (await top("one"))).toBe(true);
 
     await page.getByTestId("project-sort").click();
     const menu = page.getByTestId("project-sort-menu");
@@ -1823,6 +1824,7 @@ test.describe("with codex installed too", () => {
     await rows(page).first().click({ button: "right" });
     await page.getByTestId("session-menu-stop").click();
     await page.mouse.move(1000, 400);
+    await openEarlier(page);
     await expect(page.getByTestId("past-session")).toContainText(
       "Refactor billing",
     );
@@ -1868,9 +1870,10 @@ test.describe("when a dialog closes", () => {
     });
     await page.keyboard.press(`${MOD}+1`);
     await expect(page.getByTestId("sessions-nav")).toBeFocused();
-    const fold = page.getByTestId("earlier-fold");
+    const fold = page.getByTestId("earlier-fold").first();
     await expect(fold).toHaveText("Earlier · 1");
     await page.keyboard.press("End");
+    await page.keyboard.press("ArrowUp");
     await page.keyboard.press("ArrowUp");
     await expect(fold).toHaveClass(/cursor/);
     await expect.poll(() => cursorBar(page)).toBe("3px");

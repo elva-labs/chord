@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { PROJECT, asLinux, installFakeCore, startNew } from "./fake";
+import { PROJECT, asLinux, installFakeCore, startNew, openEarlier } from "./fake";
 
 // The rail into a starter's Done row, and from that row into the finished
 // sessions under it. The first integrated session's token is
@@ -291,6 +291,7 @@ for (const scheme of ["light", "dark"] as const) {
       await page.getByTestId("collapse-started").click();
       await expect(kids(page)).toHaveCount(0);
       await still(page);
+      await openEarlier(page);
       const owners = [session(page), page.getByTestId("past-session")];
       for (const [index, owner] of owners.entries()) {
         const dot = await box(owner.locator(".dot").first());

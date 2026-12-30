@@ -38,7 +38,7 @@ shows, and a stable one leaves it out.
 
 A Homebrew install is run by its name alone, as the commands below are written.
 Your machines in Settings gives installing and signing in as one command to
-copy.
+copy, under A server.
 
 `chord-remote sign-in` signs the machine in with a device code: it prints a
 page to open in a browser on any computer and a code to enter there, waits for

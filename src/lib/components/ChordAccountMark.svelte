@@ -1,7 +1,9 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
+  import { fromAction } from "svelte/attachments";
   import {
     answerSaid,
+    answersShown,
     approveRequest,
     askSignOut,
     cancelSignIn,
@@ -18,11 +20,13 @@
     requestLine,
     said,
     signIn,
+    typesCode,
     updateChord,
     type AccountAction,
     type AnswerButton,
   } from "$lib/chordAccount.svelte";
   import { chordFor, describe } from "$lib/keys.svelte";
+  import { keptFocus } from "$lib/keptFocus";
   import { putAway } from "$lib/popover";
   import { openChordAccount, settings as settingsWindow } from "$lib/settings.svelte";
   import AccountGlyph from "./AccountGlyph.svelte";
@@ -45,7 +49,8 @@
    * keyboard where it was, and Escape with it while something such as an
    * agent's terminal has it; a press in the popover gives its code field
    * the keyboard. How an answer given here ended is said in it until it is
-   * put away.
+   * put away. What had the keyboard in it gives it to the popover once
+   * it is gone.
    */
 
   const WIDTH = 300;
@@ -92,7 +97,7 @@
   /** The machine asking to join that the popover asks about, and else the
       answer given here it says the end of. */
   let request = $derived(overview.signedIn ? (overview.requests[0] ?? null) : null);
-  let answer = $derived(overview.signedIn && request === null ? (overview.answers[0] ?? null) : null);
+  let answer = $derived(overview.signedIn && request === null ? (answersShown()[0] ?? null) : null);
   let answerTold = $derived(answer === null ? null : answerSaid(answer, now));
   let width = $derived(request !== null || answer !== null ? WIDE : WIDTH);
   /** The code typed for the request, as digits. */
@@ -175,10 +180,11 @@
     const field = event.currentTarget as HTMLInputElement;
     code = codeDigits(field.value);
     field.value = codeWords(code);
+    if (request !== null) typesCode(request.pairing, code);
   }
 
   function approve() {
-    if (request === null || code.length < 6 || chordAccount.answeringRequest !== null) return;
+    if (request === null || code.length < 6) return;
     void approveRequest(request.pairing, code);
   }
 
@@ -331,6 +337,8 @@
     role="dialog"
     aria-label="Chord account"
     tabindex="-1"
+    data-keeps-focus="popover"
+    {@attach fromAction(keptFocus, () => () => popover)}
     {onfocusout}
     {onclick}
     style:right="{at.right}px"
@@ -372,47 +380,52 @@
         </div>
       {/if}
     {:else if request !== null}
-      <div class="hd" data-testid="account-request">
-        <span class="ic big accent"><AccountGlyph name="laptop" size={22} /></span>
-        <div class="who wrap said">
-          <b>A machine wants to join your account</b>
-          <span data-testid="account-request-line">{requestLine(request, now)}</span>
+      {#key request.pairing}
+        <div class="hd" data-testid="account-request">
+          <span class="ic big accent"><AccountGlyph name="laptop" size={22} /></span>
+          <div class="who wrap said">
+            <b>A machine wants to join your account</b>
+            <span data-testid="account-request-line">{requestLine(request, now)}</span>
+          </div>
         </div>
-      </div>
-      <div class="bd">
-        Type the code it shows. Do this only if you are signing in there now.
-        <input
-          class="codefield"
-          value={codeWords(code)}
-          oninput={typed}
-          onkeydown={(event) => {
-            if (event.key === "Enter") approve();
-          }}
-          inputmode="numeric"
-          autocomplete="off"
-          spellcheck="false"
-          placeholder="000 000"
-          aria-label="The code the machine shows"
-          data-testid="account-request-code"
-        />
-      </div>
-      {#if requestError !== null}
-        <p class="bd bad" role="alert" data-testid="account-request-error">{requestError}</p>
-      {/if}
-      <div class="ft">
-        <button
-          class="btn"
-          onclick={() => request !== null && void notMe(request.pairing)}
-          disabled={chordAccount.answeringRequest !== null}
-          data-testid="account-request-not-me">Not me</button
-        >
-        <button
-          class="btn pri"
-          onclick={approve}
-          disabled={code.length < 6 || chordAccount.answeringRequest !== null}
-          data-testid="account-request-approve">Approve</button
-        >
-      </div>
+        <div class="bd">
+          Type the code it shows. Do this only if you are signing in there now.
+          <input
+            class="codefield"
+            value={codeWords(code)}
+            oninput={typed}
+            onkeydown={(event) => {
+              if (event.key !== "Enter") return;
+              event.preventDefault();
+              approve();
+            }}
+            inputmode="numeric"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="000 000"
+            aria-label="The code the machine shows"
+            data-testid="account-request-code"
+          />
+        </div>
+        {#if requestError !== null}
+          <p class="bd bad" role="alert" data-testid="account-request-error">{requestError}</p>
+        {/if}
+        <div class="ft">
+          <button
+            class="btn"
+            onclick={() => request !== null && void notMe(request.pairing)}
+            aria-disabled={chordAccount.answeringRequest !== null}
+            data-testid="account-request-not-me">Not me</button
+          >
+          <button
+            class="btn pri"
+            onclick={approve}
+            disabled={code.length < 6}
+            aria-disabled={chordAccount.answeringRequest !== null}
+            data-testid="account-request-approve">Approve</button
+          >
+        </div>
+      {/key}
     {:else if answer !== null && answerTold !== null}
       <div class="hd" data-testid="account-answer" data-state={answer.state}>
         <span class="ic big {answerTold.icon}"
@@ -750,11 +763,12 @@
     cursor: pointer;
   }
 
-  .btn:hover:not(:disabled) {
+  .btn:hover:not(:disabled, [aria-disabled="true"]) {
     background: color-mix(in srgb, var(--ink) 6%, transparent);
   }
 
-  .btn:disabled {
+  .btn:disabled,
+  .btn[aria-disabled="true"] {
     opacity: 0.45;
     cursor: default;
   }
@@ -765,7 +779,7 @@
     color: var(--on-accent, var(--surface));
   }
 
-  .btn.pri:hover:not(:disabled) {
+  .btn.pri:hover:not(:disabled, [aria-disabled="true"]) {
     background: var(--accent);
     filter: brightness(1.06);
   }
