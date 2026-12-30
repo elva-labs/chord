@@ -233,6 +233,25 @@ impl Session {
     /// without a word. The records delivered come with the session's end
     /// when the frames delivered end it.
     pub fn receive(&mut self, header: &FrameHeader, body: &[u8], now: Instant) -> Received {
+        self.receive_inner(header, body, now, false)
+    }
+
+    pub(super) fn receive_pending(
+        &mut self,
+        header: &FrameHeader,
+        body: &[u8],
+        now: Instant,
+    ) -> Received {
+        self.receive_inner(header, body, now, true)
+    }
+
+    fn receive_inner(
+        &mut self,
+        header: &FrameHeader,
+        body: &[u8],
+        now: Instant,
+        draining: bool,
+    ) -> Received {
         let mut received = Received::default();
         if header.session != self.id() || header.counter == 0 {
             return received;
@@ -253,10 +272,13 @@ impl Session {
             return received;
         }
         received.opened = true;
-        let due = match self
-            .reorder
-            .receive(header.counter, (header.kind, plaintext), now)
-        {
+        let frame = (header.kind, plaintext);
+        let ordered = if draining {
+            self.reorder.receive_pending(header.counter, frame, now)
+        } else {
+            self.reorder.receive(header.counter, frame, now)
+        };
+        let due = match ordered {
             Ok(due) => due,
             Err(_) => {
                 received.end = Some(End::Close(CloseReason::Gap));
@@ -347,7 +369,7 @@ impl Session {
         self.keys.role() == Role::Client || self.heard
     }
 
-    fn expire(&self, now: Instant) -> Result<(), End> {
+    pub(super) fn expire(&self, now: Instant) -> Result<(), End> {
         if now.duration_since(self.started) >= SESSION_LIFETIME {
             return Err(End::Close(CloseReason::Expired));
         }

@@ -135,6 +135,7 @@ fn broker_check_holds_a_waiting_frame_across_both_cuts() {
         r.phone.join(ready).unwrap();
         let cut = ready + 50 * MS;
         let ack = link(&mut r.phone, cut);
+        assert_eq!(relay(&mut r.phone, cut), ack);
         deliver(&mut r.host, Direct, &ack, cut);
         let second = link(&mut r.host, cut);
         assert!(r.host.take_relay(cut).unwrap().is_none());
@@ -220,7 +221,7 @@ fn blocked_one_way_stalls_despite_reverse_traffic() {
             at += (50 + r.draw(250)) * MS;
         }
         let due = now + 2 * S;
-        r.host.poll(due).unwrap();
+        r.host.poll(due, due).unwrap();
         assert!(r.host.take_failure());
         assert!(r.host.limit().unwrap() > now + 10 * S);
         let _receipt = relay(&mut r.host, due);
@@ -307,7 +308,7 @@ fn limit_expires_mid_replay_before_any_more_work() {
         }
         send(&mut r.host, count + 1, now);
         let wake = now + 10 * S - MS;
-        r.host.poll(wake).unwrap();
+        r.host.poll(wake, wake).unwrap();
         let _receipt = relay(&mut r.host, wake);
         let _check = relay(&mut r.host, wake);
         let mut lines = Vec::new();
@@ -342,7 +343,7 @@ fn a_cut_has_one_second_in_all() {
         send(&mut r.host, 2, now);
         let _lost_check = relay(&mut r.host, now);
         assert!(r.host.take_relay(now + 999 * MS).unwrap().is_none());
-        r.host.poll(now + S).unwrap();
+        r.host.poll(now + S, now + S).unwrap();
         assert!(r.host.take_failure());
         let receipt = relay(&mut r.phone, now + S);
         deliver(&mut r.host, Relay, &receipt, now + S);
@@ -355,7 +356,7 @@ fn a_cut_has_one_second_in_all() {
         let at = r.join();
         r.host.leave(at).unwrap();
         finish(&mut r.host, &mut r.phone, at + 999 * MS);
-        r.host.poll(at + S).unwrap();
+        r.host.poll(at + S, at + S).unwrap();
         assert!(r.host.take_failure());
     });
 }
@@ -373,7 +374,7 @@ fn idle_ping_and_blocked_write_have_independent_deadlines() {
         r.host
             .receive(Direct, Message::Pong(n + 1), at + S)
             .unwrap();
-        r.host.poll(at + 2 * S).unwrap();
+        r.host.poll(at + 2 * S, at + 2 * S).unwrap();
         assert!(r.host.take_failure());
         r.phone.receive(Direct, Message::Ping(n), at).unwrap();
         assert!(matches!(r.phone.take_link(at), Ok(Some(Message::Pong(m))) if n == m));
@@ -401,7 +402,10 @@ fn phone_waits_ten_seconds_after_three_submitted_checks() {
         send(&mut r.host, 1, later + 3 * S);
         let f = link(&mut r.host, later + 3 * S);
         assert_eq!(deliver(&mut r.phone, Direct, &f, later + 3 * S), [1]);
-        assert_eq!(r.phone.poll(later + 12 * S), Err(Stop::Silent));
+        assert_eq!(
+            r.phone.poll(later + 12 * S, later + 12 * S),
+            Err(Stop::Silent)
+        );
     });
 }
 
@@ -504,14 +508,18 @@ fn relay_bytes_and_waiting_space_are_bounded_separately() {
     assert!(repair.bytes <= 4_096_000);
     assert!(repair.bytes + r.phone.waiting[0].len() > 4_096_000);
     assert!(r.phone.take_relay(now).unwrap().is_none());
-    for _ in 0..33 {
-        r.host.send(&block, now).unwrap();
-        send(&mut r.host, 1, now);
-    }
-    assert!(r.host.bytes <= BEHIND_BYTES);
-    r.host.send(&block, now).unwrap();
-    send(&mut r.host, 1, now);
-    r.host.send(&block, now).unwrap();
+    // A reply larger than the relay window still fits the waiting queue.
+    let text: String = (0..9_000_000)
+        .map(|_| (b' ' + r.draw(64) as u8) as char)
+        .collect();
+    let answer = Outgoing::Message(text);
+    r.host.send(&answer, now).unwrap();
+    assert!(r.host.bytes > BEHIND_BYTES);
+    r.host.send(&answer, now).unwrap();
+    assert!(r.host.bytes <= 16 << 20);
+    r.host.send(&answer, now).unwrap();
+    assert!(r.host.bytes > 16 << 20);
+    let _first = relay(&mut r.host, now);
     assert_eq!(
         r.host.send(&Outgoing::Message("1".into()), now),
         Err(Stop::Session(End::Close(CloseReason::TooLarge)))
@@ -546,8 +554,10 @@ fn a_blocked_end_cannot_grow_the_tail_or_spend_another_sessions_turn() {
         }
         assert!(other.host.waiting.is_empty());
         assert!(r.host.take_relay(now).unwrap().is_none());
+        send(&mut r.host, 801, now);
+        assert_eq!(r.host.waiting.len(), 801);
         assert_eq!(
-            r.host.send(&Outgoing::Message("801".into()), now),
+            r.host.send(&Outgoing::Message("802".into()), now),
             Err(Stop::Session(End::Close(CloseReason::TooLarge)))
         );
     });
@@ -569,7 +579,7 @@ fn changing_path_does_not_buy_time_for_a_gap_or_cancel_repeated_requests() {
         r.phone.failed(now + 1600 * MS).unwrap();
         assert!(deliver(&mut r.phone, Relay, &second, now + 1999 * MS).is_empty());
         assert_eq!(
-            r.phone.poll(now + 2 * S),
+            r.phone.poll(now + 2 * S, now + 2 * S),
             Err(Stop::Session(End::Close(CloseReason::Gap)))
         );
     });
@@ -660,4 +670,200 @@ fn relay_only_keeps_the_wire_and_original_clocks() {
     assert_eq!(host.receive(&header, body, now + S).retry.unwrap(), first);
     host.sibling_progress(now + 5 * S);
     assert_eq!(host.unanswered_deadline(), Some(now + 25 * S));
+}
+
+#[test]
+fn an_advancing_receipt_clears_phone_uncertainty_even_after_only_the_host_joined() {
+    seeded(|r| {
+        let now = r.now;
+        send(&mut r.phone, 1, now);
+        let _lost = relay(&mut r.phone, now);
+        r.phone.join(now).unwrap();
+        r.host.join(now).unwrap();
+        send(&mut r.host, 1, now);
+        let frame = link(&mut r.host, now);
+        assert_eq!(deliver(&mut r.phone, Direct, &frame, now), [1]);
+        assert_eq!(r.phone.path(), Relay);
+        r.phone.failed(now).unwrap();
+        let _receipt = relay(&mut r.phone, now);
+        let _check = relay(&mut r.phone, now);
+        let _batched_receipt = relay(&mut r.phone, now + ACK_DELAY);
+        let _check = relay(&mut r.phone, now + S);
+        let _check = relay(&mut r.phone, now + 2 * S);
+        let due = now + 12 * S;
+        assert_eq!(r.phone.limit(), Some(due));
+        let ack = r.host.control(ACK, 2);
+        deliver(&mut r.phone, Relay, &ack, due);
+        assert_eq!(r.phone.limit(), None);
+        r.phone.poll(due, due).unwrap();
+    });
+}
+
+#[test]
+fn partial_confirmation_restarts_stall_and_check_clocks_and_cancels_the_copy() {
+    seeded(|r| {
+        let now = r.join();
+        for n in 1..=2 {
+            send(&mut r.host, n, now);
+            let _frame = link(&mut r.host, now);
+        }
+        let request = r.phone.control(REQUEST, 2);
+        deliver(&mut r.host, Direct, &request, now);
+        assert!(r.host.relay_waiting(now).unwrap().is_some());
+        let at = now + 1500 * MS;
+        let ack = r.phone.control(ACK, 2);
+        deliver(&mut r.host, Direct, &ack, at);
+        assert_eq!(r.host.relay_waiting(at).unwrap(), None);
+        assert!(r.host.take_link(at + 999 * MS).unwrap().is_none());
+        let check = link(&mut r.host, at + S);
+        assert!(FrameHeader::parse(&check).unwrap().0.counter >= CONTROL);
+        r.host.poll(at + 2 * S, at + 2 * S).unwrap();
+        assert!(r.host.take_failure());
+        assert!(!r.host.join(at + 2 * S).unwrap());
+    });
+}
+
+#[test]
+fn finish_moves_a_pending_receipt_to_the_relay() {
+    seeded(|r| {
+        let now = r.join();
+        send(&mut r.host, 1, now);
+        let f = link(&mut r.host, now);
+        assert_eq!(deliver(&mut r.phone, Direct, &f, now), [1]);
+        let at = now + ACK_DELAY;
+        r.phone.leave(at).unwrap();
+        assert_eq!(r.phone.relay_waiting(at).unwrap(), None);
+        finish(&mut r.phone, &mut r.host, at);
+        let ack = relay(&mut r.phone, at);
+        deliver(&mut r.host, Relay, &ack, at);
+        assert!(r.host.confirmed());
+        finish(&mut r.host, &mut r.phone, at);
+        assert!(!r.phone.linked());
+    });
+}
+
+#[test]
+fn relay_after_peer_finish_does_not_fail_the_return_direction() {
+    seeded(|r| {
+        let now = r.join();
+        send(&mut r.host, 1, now);
+        let f = link(&mut r.host, now);
+        deliver(&mut r.phone, Direct, &f, now);
+        let at = now + ACK_DELAY;
+        let ack = link(&mut r.phone, at);
+        deliver(&mut r.host, Direct, &ack, at);
+        r.host.leave(at).unwrap();
+        finish(&mut r.host, &mut r.phone, at);
+        send(&mut r.host, 2, at);
+        let f = relay(&mut r.host, at);
+        assert_eq!(deliver(&mut r.phone, Relay, &f, at), [2]);
+        assert!(!r.phone.take_failure());
+        finish(&mut r.phone, &mut r.host, at);
+    });
+}
+
+#[test]
+fn requests_use_both_paths_during_join_and_the_switch_shortens_the_next_wait() {
+    seeded(|r| {
+        let now = r.now;
+        send(&mut r.phone, 1, now);
+        let _lost = relay(&mut r.phone, now);
+        r.phone.join(now).unwrap();
+        let _check = relay(&mut r.phone, now);
+        send(&mut r.host, 1, now);
+        send(&mut r.host, 2, now);
+        let _lost = relay(&mut r.host, now);
+        let second = relay(&mut r.host, now);
+        assert!(deliver(&mut r.phone, Relay, &second, now).is_empty());
+        let at = now + 50 * MS;
+        assert_eq!(link(&mut r.phone, at), relay(&mut r.phone, at));
+        let ack = r.host.control(ACK, 2);
+        deliver(&mut r.phone, Relay, &ack, at);
+        assert!(deliver(&mut r.phone, Relay, &second, at).is_empty());
+        assert!(r.phone.take_relay(at + 49 * MS).unwrap().is_none());
+        assert_eq!(
+            link(&mut r.phone, at + 50 * MS),
+            relay(&mut r.phone, at + 50 * MS)
+        );
+    });
+}
+
+#[test]
+fn a_relay_copy_puts_the_same_receipt_on_both_paths() {
+    seeded(|r| {
+        let now = r.join();
+        send(&mut r.host, 1, now);
+        let f = link(&mut r.host, now);
+        deliver(&mut r.phone, Direct, &f, now);
+        let at = now + ACK_DELAY;
+        let _lost = link(&mut r.phone, at);
+        assert_eq!(r.phone.relay_waiting(at).unwrap(), None);
+        assert!(deliver(&mut r.phone, Relay, &f, at).is_empty());
+        let at = at + ACK_DELAY;
+        assert_eq!(relay(&mut r.phone, at), link(&mut r.phone, at));
+    });
+}
+
+#[test]
+fn a_check_without_held_data_gets_six_requests_until_another_check() {
+    seeded(|r| {
+        let now = r.join();
+        for start in [now, now + 60 * S] {
+            let check = r.host.control(CHECK, 2);
+            deliver(&mut r.phone, Relay, &check, start);
+            for i in 0..6 {
+                let at = start + (50 + i * 250) * MS;
+                assert_eq!(relay(&mut r.phone, at), link(&mut r.phone, at));
+            }
+            assert!(r.phone.take_relay(start + 2 * S).unwrap().is_none());
+        }
+    });
+}
+
+#[test]
+fn a_drain_can_read_more_early_frames_before_the_missing_one() {
+    seeded(|r| {
+        let now = r.now;
+        for n in 1..=3 {
+            send(&mut r.host, n, now);
+        }
+        let first = relay(&mut r.host, now);
+        let second = relay(&mut r.host, now);
+        let third = relay(&mut r.host, now);
+        assert!(deliver(&mut r.phone, Relay, &second, now).is_empty());
+        let wake = now + 2 * S;
+        r.phone.poll(wake, now).unwrap();
+        assert!(deliver(&mut r.phone, Relay, &third, wake).is_empty());
+        assert_eq!(deliver(&mut r.phone, Relay, &first, wake), [1, 2, 3]);
+        r.phone.poll(wake, wake).unwrap();
+    });
+}
+
+#[test]
+fn pending_receipts_can_save_a_link_and_session_but_sending_checks_now() {
+    for late in [2 * S, 10 * S] {
+        let mut r = Run::new(1167);
+        let now = r.join();
+        send(&mut r.host, 1, now);
+        let f = link(&mut r.host, now);
+        deliver(&mut r.phone, Direct, &f, now);
+        let ack = link(&mut r.phone, now + ACK_DELAY);
+        let wake = now + late;
+        r.host.poll(wake, now).unwrap();
+        deliver(&mut r.host, Direct, &ack, wake);
+        r.host.poll(wake, wake).unwrap();
+        assert!(r.host.linked() && r.host.confirmed());
+        send(&mut r.host, 2, wake);
+        let _lost = link(&mut r.host, wake);
+        let due = wake + 10 * S;
+        r.host.poll(due, wake).unwrap();
+        assert_eq!(r.host.take_relay(due), Err(Stop::Silent));
+        assert_eq!(
+            r.host.receive(Direct, Message::Frame(ack), due),
+            Err(Stop::Silent)
+        );
+        let session = r.host.into_session();
+        let id = session.id();
+        assert_eq!(session.cut().id(), id);
+    }
 }

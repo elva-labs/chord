@@ -196,6 +196,12 @@ queue, in number order, and one sender that takes from it.**
 - The sender knows its path. The receiver takes frames from both paths at any
   time, and its count delivers each number once.
 
+Before accepting a record, the sender counts the sealed frames waiting for
+their first submission. It ends the session only when that queue already
+exceeds 800 frames or 16 MiB. It accepts a record at the limit in full,
+including a last part waiting in a batch. The waiting space is therefore
+bounded by those limits plus one record.
+
 A session that has had a link never submits a frame that would push an
 unconfirmed one out of what is kept: 256 frames or 4,096,000 bytes on the
 relay, 128 frames or 1 MiB on the link. The next frame is counted before it is
@@ -241,8 +247,9 @@ An end leaves the link at once when:
   whatever else arrives;
 - one write takes 2 seconds;
 - a ping has no matching pong after 2 seconds. An end that has submitted
-  nothing for 15 seconds sends one, so an idle link that died is noticed
-  within 17;
+  nothing for 15 seconds sends one. With no submissions a dead link is
+  noticed within 17 seconds. Even a receipt restarts the idle timer, so
+  an end that only receives data can take longer to notice.
 - a new numbered frame arrives through the relay from an end that had moved to
   the link and has not sent finish. That end has left.
 
@@ -257,11 +264,15 @@ sessions share.
 
 ### Missing frames after a change
 
+- When the last numbered frame came through the relay, even as a copy,
+  a receipt sent on the link also goes through the relay. The sender may
+  have left before its first link frame arrived.
 - A request goes on both paths while a link is up, as one sealed control with
   one number. The answer goes through the relay, ahead of the replay.
 - Receipts, requests and checks share one rising count, so a newer check can
-  make an older request count for nothing. While a gap is open a new request
-  is therefore made every 250 ms.
+  make an older request count for nothing. The receiver asks again every
+  250 ms while it holds a later frame. A gap seen only through a check gets
+  at most six requests. Another check starts the six again.
 - A change of path resets the number of attempts and the 50 ms pause between
   answers. It does not reset the age of the gap, what is confirmed or the send
   limit.
@@ -341,7 +352,10 @@ gap counts when it is delivered in order.
 - **While the link is used** the relay connection keeps its subscriptions,
   pings and renewals, and presence is handled as today.
 
-Expiry and scheduled work run on time under constant traffic, and time is read
+Each end handles waiting input before giving up on a gap, a link or an
+answer. A deadline can pass only once the end has read all input through
+that time. Before sending it checks deadlines against the current time.
+Expiry and scheduled work run under constant traffic, and time is read
 again after anything that blocks.
 
 ## Ending a session
