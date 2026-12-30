@@ -838,6 +838,34 @@ test("a gate at its limit is allowed another round from the closed line, beside 
   await expect(page.getByTestId("user-message").filter({ hasText: "I allowed Reviewer another round on the change." })).toBeVisible();
 });
 
+test("a lead's start of an approver that waits asks by the round, in the words of the strip above it", async ({ page }) => {
+  const team = { name: "Ship with checks", members: [{ agent: "Reviewer" }], gates: [{ who: "Reviewer", when: "change" }] };
+  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"], teams: [team] } });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await page.locator("[data-testid='more-chip']:visible").click();
+  await page.getByTestId("more-option").filter({ hasText: "Agent" }).click();
+  await page.getByTestId("agent-option").filter({ hasText: team.name }).click();
+  await page.getByTestId("composer-input").fill("Check the cache");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("gate-line-ended")).toBeVisible();
+  const own = await token(page);
+  await page.evaluate(() => void ((window as unknown as { __runs?: Record<string, unknown> }).__runs ??= {}));
+  await tellGate(page, own, AT_LIMIT);
+  await page.evaluate(({ own, project }) => {
+    (window as unknown as { __conductRequest: (call: unknown) => void }).__conductRequest({
+      id: "again", session: own, cwd: project, tool: "start",
+      arguments: { project, agent: "Reviewer", prompt: "Review it again" },
+    });
+  }, { own, project: PROJECT });
+  await expect(page.getByTestId("conduct-round")).toContainText("its approval waits for you. Allow round 4? The team allows 3 rounds.");
+  await expect(page.getByTestId("conduct-allow-round")).toContainText("Allow round 4");
+  await expect(page.getByTestId("run-another-round")).toHaveText("Allow round 4");
+  await page.getByTestId("conduct-allow-round").click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __allowed?: unknown[] }).__allowed)).toEqual([{ token: own, gate: 2 }]);
+});
+
 test("a gate's row at its limit offers another round, and says the round allowed and its approval", async ({ page }) => {
   const own = await open(page);
   await tellGate(page, own, AT_LIMIT);
