@@ -111,8 +111,8 @@ pub(crate) fn has_alias<'a>(names: impl Iterator<Item = &'a Path>, targets: &[Pa
     false
 }
 
-/// Folder reads can outlive a request. Only the caller edits settings.
-/// All attempts at the same edit share one deadline and one destination.
+/// Folder reads can outlive a request. All attempts at the same trust
+/// edit share one deadline and one destination. Only the caller grants trust.
 pub(crate) struct Lookup {
     deadline: Instant,
     destination: Option<PathBuf>,
@@ -126,19 +126,22 @@ impl Lookup {
         }
     }
 
-    pub(crate) fn read<T: Send + 'static>(
+    fn no_answer(folder: &Path) -> String {
+        format!(
+            "{} did not answer in time. Check the drive and try again.",
+            folder.display()
+        )
+    }
+
+    /// The caller can stop waiting at the deadline. The worker keeps its
+    /// slot until the filesystem answers and its work is complete.
+    pub(crate) fn start(
         &mut self,
         folder: &Path,
-        read: impl FnOnce(&Path) -> T + Send + 'static,
-    ) -> Result<T, String> {
-        let no_answer = || {
-            format!(
-                "{} did not answer in time. Check the drive and try again.",
-                folder.display()
-            )
-        };
+        work: impl FnOnce(&Path) + Send + 'static,
+    ) -> Result<Instant, String> {
         if Instant::now() >= self.deadline {
-            return Err(no_answer());
+            return Err(Self::no_answer(folder));
         }
         #[cfg(test)]
         if tests::EXPIRE_ON_START.take() {
@@ -146,25 +149,35 @@ impl Lookup {
         }
         let worker = READS
             .reserve(folder, self.deadline, false)
-            .ok_or_else(no_answer)?;
-        let (send, receive) = mpsc::channel();
+            .ok_or_else(|| Self::no_answer(folder))?;
         #[cfg(test)]
         let alias_wait = tests::ALIAS_WAIT.get();
         std::thread::Builder::new()
             .spawn(move || {
                 #[cfg(test)]
                 tests::ALIAS_WAIT.set(alias_wait);
-                let path = &worker.request.path;
-                let before = resolved(path);
-                let result = read(path);
-                let after = resolved(path);
-                let _ = send.send((before, result, after));
+                work(&worker.request.path);
                 drop(worker);
             })
-            .map_err(|why| format!("Could not check the folder to trust: {why}"))?;
+            .map_err(|why| format!("Could not check the folder: {why}"))?;
+        Ok(self.deadline)
+    }
+
+    pub(crate) fn read<T: Send + 'static>(
+        &mut self,
+        folder: &Path,
+        read: impl FnOnce(&Path) -> T + Send + 'static,
+    ) -> Result<T, String> {
+        let (send, receive) = mpsc::channel();
+        let deadline = self.start(folder, move |path| {
+            let before = resolved(path);
+            let result = read(path);
+            let after = resolved(path);
+            let _ = send.send((before, result, after));
+        })?;
         let (before, result, after) = receive
-            .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
-            .map_err(|_| no_answer())?;
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| Self::no_answer(folder))?;
         crate::integrated::check_trust_target(&before, &after)?;
         crate::integrated::check_trust_target(&after, self.destination.get_or_insert(before))?;
         Ok(result)
@@ -323,20 +336,20 @@ pub(crate) fn checkout(folder: &Path) -> Option<Checkout<'_>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{claude_install, codex_install};
     use std::sync::Arc;
 
     thread_local! {
-        pub(super) static EXPIRE_ON_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub(crate) static EXPIRE_ON_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         pub(super) static ALIAS_WAIT: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(30)) };
     }
 
     type Pause = (PathBuf, mpsc::Sender<()>, mpsc::Receiver<()>);
     static PAUSES: Mutex<Vec<Pause>> = Mutex::new(Vec::new());
 
-    pub(super) fn before_lookup(folder: &Path) {
+    pub(crate) fn before_lookup(folder: &Path) {
         let pause = {
             let mut pauses = PAUSES.lock().unwrap();
             pauses
@@ -350,7 +363,7 @@ mod tests {
         }
     }
 
-    fn pause(path: &Path) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    pub(crate) fn pause(path: &Path) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
         let (entered, waiting) = mpsc::channel();
         let (release, resume) = mpsc::channel();
         PAUSES
@@ -360,7 +373,7 @@ mod tests {
         (waiting, release)
     }
 
-    fn wait_for_exit(path: &Path) {
+    pub(crate) fn wait_for_exit(path: &Path) {
         let (pending, _) = READS
             .available
             .wait_timeout_while(
