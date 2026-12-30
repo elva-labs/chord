@@ -257,9 +257,7 @@ team under Teams with its members. The cursor starts on the agent the row
 named, and <kbd>Enter</kbd> starts the session as the one picked, on the
 harness and the account the line named; <kbd>Backspace</kbd> on an empty
 field goes back to the line. Typing on the line lists the agents too, under
-`As which agent`, and the teams under `Leading which team`: a team by its
-name, and every team by the word `team`. Beside the list, the team under the
-cursor says whom you talk to, over its steps. Agents and teams
+`As which agent`, and the teams under `Leading which team`: a team by its name, and every team by the word `team`. Beside the list, the team under the cursor says whom you talk to, over its steps. Agents and teams
 do not run in a terminal. Where the line starts a terminal, As still offers
 them, and each says that it starts in Chord, this time only; the project's
 next session starts in a terminal again, as no agent. A session that follows

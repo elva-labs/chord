@@ -1746,8 +1746,8 @@ reading only refuses and what it asks.
 In Codex's Full access, reading only keeps the read-only sandbox and asks
 the user before a command goes outside it. The chip and its menu describe
 that combination; the thread adds no notice that repeats them. A refused
-file change or a push held by an approval is explained to the agent and
-in the thread. See [permissions](../integrated.md#permissions).
+file change or a push held by an approval is explained to the agent and in the
+thread. See [permissions](../integrated.md#permissions).
 
 While the session reads only, the mode chip has a lock and says Reads only
 with the mode after it, such as Reads only · Auto, or Reads only alone in
@@ -3123,8 +3123,8 @@ turn that ended done, of a goal that is active and not paused, is judged
 where it is still the session's last turn, no message of the user's came
 after it, and the session waits on nothing: a question or a permission it
 asked, a message of the user's queued for the next turn, a session it
-started that is still at work, or an open approval in its team's run. A
-turn the user stopped, or one that failed, is not judged.
+started that is still at work, or an open approval in its team's run.
+A turn the user stopped, or one that failed, is not judged.
 
 A turn that fails, or a line of Chord's the session refuses, which drops
 it with no turn, leaves nothing running for the goal. While the goal is
@@ -3146,13 +3146,13 @@ turn as it starts, and a turn's end says the count it ended at; the turn
 is still the last while the count is still that, whether or not Chord
 has yet heard of what moved it on.
 
-A turn, or a goal's start, held back by a session still at work, an open
-approval or a team's run that cannot be read is kept and taken up once
-that clears: when another session's turn or session ends, and every
-fifteen seconds besides. It is not judged while it is held. A message of
-the user's or a turn that starts drops what is held, a start included,
-since the session has taken up other work; a goal resumed again holds
-its start afresh.
+A turn, or a goal's start, held back by a session still at work, an
+open approval or a team's run that cannot be read is kept and taken up once that
+clears: when another session's turn
+or session ends, and every fifteen seconds besides. It is not judged
+while it is held. A message of the user's or a turn that starts drops
+what is held, a start included, since the session has taken up other
+work; a goal resumed again holds its start afresh.
 
 The judge is a small model, run once for the question on a harness the
 user is signed in to, with no key of Chord's own: Claude Code on Haiku

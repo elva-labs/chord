@@ -68,26 +68,28 @@ moves any of the user's own hooks that came after them up one place, and
 Codex holds those as changed, and does not run them, until the user trusts
 them again in `/hooks`. Installing only adds at the end and moves none.
 
-For Antigravity CLI, which reads hooks only from a global file, a set named
-`chord` in `~/.gemini/config/hooks.json`, and in the same file under each
-account's home that has been signed in or had a session started under it, since
-an account is a home of its own on macOS, written while any project has the
-hooks and taken out of each once none has: one when a new conversation gets its
-first prompt, which logs it, notes the conversation's id and gives a session
-under a workflow its instructions; one before each call of the model, whose
-first of a turn is the prompt; and one at a turn's end, which says whether an
-error ended it and, where the daemon is on the machine, asks whether a team's
-approval holds the stop. Where the daemon is on the machine, two more run before
-a tool: one approves the calls of Chord's tools that run without asking, and one
-denies a held push or pull request with the approval's reason. The command check
-also runs in Antigravity CLI conversations. Subagent hooks, which carry a
-`rootConversationId` different from their own `conversationId`, are left aside:
-a subagent's start does not record its id or take the workflow's instructions,
-its model calls and stop do not count against the root conversation's row, and
-its stop is not held by a team's approval. Every command does nothing for a
-session Chord did not start, and prints nothing but those answers, since `agy`
-takes any output before a tool as its decision. Every other key of the file
-stays as it was. Nothing is installed on Windows.
+For Antigravity CLI, which reads hooks only from a global file, a set
+named `chord` in `~/.gemini/config/hooks.json`, and in the same file under
+each account's home that has been signed in or had a session started under
+it, since an account is a home of its own on macOS, written while any
+project has the hooks and taken out of
+each once none has: one when a new conversation
+gets its first prompt, which logs it, notes the conversation's id and
+gives a session under a workflow its instructions; one before each call
+of the model, whose first of a turn is the prompt; and one at a turn's
+end, which says whether an error ended it and, where the daemon is on the
+machine, asks whether a team's approval holds the stop. Where the daemon is
+on the machine, two more run before a tool: one approves the calls of
+Chord's tools that run without asking, and one denies a held push or
+pull request with the approval's reason. The command check also runs in
+Antigravity CLI conversations. Subagent hooks, which carry a `rootConversationId` different
+from their own `conversationId`, are left aside: a subagent's start does
+not record its id or take the workflow's instructions, its model calls and
+stop do not count against the root conversation's row, and its stop is not
+held by a team's approval. Every command does nothing for a session Chord did not
+start, and prints nothing but those answers, since `agy` takes any output
+before a tool as its decision. Every other key of the file stays as it was.
+Nothing is installed on Windows.
 
 For a harness [added by a manifest](manifests.md#hooks) with hooks, entries
 in the one file in the project the manifest names, written as Claude Code

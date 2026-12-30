@@ -474,8 +474,8 @@ reads as on. Versions that do not know the field keep it when saving.
 
 ### Agents and teams
 
-Whether [agents](#agents), [teams](#teams) and their approvals are
-offered, on to begin with, kept as `agentsOn`. Off:
+Whether [agents](#agents), [teams](#teams) and their approvals are offered,
+on to begin with, kept as `agentsOn`. Off:
 
 - the composer has no agent chip and its menu no agent, and a session is
   started as itself; an agent picked for a session not yet sent sets
@@ -488,8 +488,8 @@ offered, on to begin with, kept as `agentsOn`. Off:
 - a session's question to start another has no As choice, and a plugin's
   start suggests no agent;
 - the start tool has no `agent`, and a start that names one is refused;
-- the run's tools, `plan`, `gate_add`, `keep`, `hand_over`, `verdict` and
-  `gates`, are neither listed nor answered, and no session shows a run's line;
+- the run's tools, `plan`, `gate_add`, `keep`, `hand_over`, `verdict` and `gates`, are
+  neither listed nor answered, and no session shows a run's line;
 - no team's run begins: a session picked as a team's lead starts as a
   plain one, which its conversation says, and so does a lead resumed.
 
@@ -501,11 +501,11 @@ offer no workflow to pick, and As stays available. A session already
 running under a workflow keeps it.
 
 A session that already works as an agent keeps working as one. A team's
-run already going on is kept as it is, its plan, approvals and verdicts,
-but holds nothing: building, a push, a pull request and the lead's stop
-all go ahead as in a session of no team, and work the run held when the
-switch went off goes through. A session that joins the run while the
-switch is off is still counted as its member. Turned on again, the
+run already going on is kept as it is, its plan, approvals and verdicts, but
+holds nothing: building, a push, a pull request and the lead's stop all
+go ahead as in a session of no team, and work the run held when the
+switch went off goes through. A session that joins the run while
+the switch is off is still counted as its member. Turned on again, the
 agents and teams are offered as before, and the run holds again as it
 stands.
 
@@ -577,10 +577,10 @@ asks. A list received through account sync waits for approval on this
 machine before it can be used, as other agent changes do. Older Chord
 preserves the list when saving the agent.
 
-Automatic takeover applies to a team's approvers that read only. Agents that
-edit do not use the list automatically. The attempt keeps the list it began
-with. The [team run](../teams.md#reviewer-usage-limits) describes the handoff,
-the reset wait and the approval's record.
+Automatic takeover applies to a team's approvers that read only.
+Agents that edit do not use the list automatically. The attempt keeps the
+list it began with. The [team run](../teams.md#reviewer-usage-limits) describes
+the handoff, the reset wait and the approval's record.
 
 Under them, the agents the user installed for the harnesses in the active
 project are listed under where each was found. From Claude Code reads the
@@ -764,45 +764,47 @@ may call and the approvals their work needs, as [teams](../teams.md)
 describes. The settings file keeps them in `teams`, a list in the order the
 user keeps them, beside `workflows`.
 
-A team is a name, a few words of 40 characters at most with no quotation marks
-and nothing unprintable, and unique among the teams ignoring case, of which
-there are 16 at most; optionally `lead`, with `agent` (an agent's title,
-optional) and `models` (each a harness and a model's name, 16 at most,
-optional); optionally `plan` and `build`, each naming one of its members by
-title, where leaving either out means the lead does that step; `members`, from 1
-to 16, each an agent's title once, with `models`, each a harness and a model's
-name, 16 at most; and `gates`, the approvals, 16 at most, each naming one of its
-members in `who`, `plan` or `change` in `when`, and optionally `touches`, from 1
-to 16 globs relative to the project of 200 characters at most, with no part that
-is empty, `.` or `..`, and no backtick or unprintable character. One member
-approves the plan or the change once at most. Neither `build` nor a lead with no
-`build` may name an agent that only reads; this is checked when the team is
-saved, against the agents as they are then, so a team whose agent later comes to
-only read stays in use until it is next changed. Starting a fresh lead with the
-team applies `lead.agent` (its description, effort and reading-only rule) and
-the first model in `lead.models` for the session's harness (or the lead agent's
-model when `lead.models` is empty) as the starting model, unless the start names
-a model. A new session the user starts in the window and gives a team before its
-first message starts on the team's model and effort where the team gives them,
-in place of those last chosen, unless the user picked a model or an effort for
-that session; where the team gives none, it starts on those last chosen. Taking
-the team off, or picking another, before the first message goes back to the
-model last chosen. The lead's model is only a starting choice: the user may
-change it afterwards, and resuming the lead does not reset it. A lead whose
-agent only reads, on a team that names no builder, stays reading only and is
-told to leave the change to the user. A team does not set how many sessions of a
-member run at once: Chord runs three. It may set `rounds`, how many times each
-of its approvers may ask for changes before the approval waits for the user, and
-an approval may set its own `rounds` in place of the team's; each is a whole
-number from 1 to 10, and where neither is set an approval has 3. A change or the
-editor that sets another value is refused. A value in the file that is not a
-whole number from 1 to 10 sets no team aside: it is kept as written and not
-used. A `count` in the file, and any unknown field inside `lead` such as an
-earlier single harness and model, is kept as written and not used too. A version
-of Chord from before rounds keeps both fields as written, also when the team is
-changed there, and gives every approval 3. A run takes each approval's rounds
-when it begins and keeps them, so a version from before reads a run begun with
-other rounds by them.
+A team is a name, a few words of 40 characters at most with no quotation
+marks and nothing unprintable, and unique among the teams ignoring case, of
+which there are 16 at most; optionally `lead`, with `agent` (an agent's
+title, optional) and `models` (each a harness and a model's name, 16 at
+most, optional); optionally `plan` and `build`, each naming one of its
+members by title, where leaving either out means the lead does that step;
+`members`, from 1 to 16, each an agent's title once, with `models`, each a
+harness and a model's name, 16 at most; and `gates`, the approvals, 16 at most, each
+naming one of its members in `who`, `plan` or `change` in `when`, and
+optionally `touches`, from 1 to 16 globs relative to the project of 200
+characters at most, with no part that is empty, `.` or `..`, and no
+backtick or unprintable character. One member approves the plan or the
+change once at most. Neither `build` nor a lead with no `build` may name
+an agent that only reads; this is checked when the team is saved, against
+the agents as they are then, so a team whose agent later comes to only
+read stays in use until it is next changed. Starting a fresh lead with the
+team applies `lead.agent` (its description, effort and reading-only rule)
+and the first model in `lead.models` for the session's harness (or the
+lead agent's model when `lead.models` is empty) as the starting model,
+unless the start names a model. A new session the user starts in the
+window and gives a team before its first message starts on the team's
+model and effort where the team gives them, in place of those last
+chosen, unless the user picked a model or an effort for that session;
+where the team gives none, it starts on those last chosen. Taking the team
+off, or picking another, before the first message goes back to the model
+last chosen. The lead's model is only a starting choice: the user may
+change it afterwards, and resuming the lead does not reset it. A lead whose agent only reads, on a team that names no builder,
+stays reading only and is told to leave the change to the user. A team
+does not set how many sessions of a member run at once: Chord runs three.
+It may set `rounds`, how many times each of its approvers may ask for changes
+before the approval waits for the user, and an approval may set its own `rounds` in place
+of the team's; each is a whole number from 1 to 10, and where neither is
+set an approval has 3. A change or the editor that sets another value is
+refused. A value in the file that is not a whole number from 1 to 10 sets
+no team aside: it is kept as written and not used. A `count` in the file,
+and any unknown field inside `lead` such as an earlier single harness and
+model, is kept as written and not used too. A version of Chord from before
+rounds keeps both fields as written, also when the team is changed there,
+and gives every approval 3. A run takes each approval's rounds when it begins and
+keeps them, so a version from before reads a run begun with other rounds
+by them.
 
 A team written before `plan` and `build` existed is carried over on read,
 with nothing written to the file until the first save: `startOnly` missing
@@ -814,32 +816,33 @@ team synced through the Chord account is read and written the same way,
 so a team no one changed reads the same on machines running either
 version and is not sent again after an upgrade.
 
-The [agents](#agents) tab lists the teams in use above the agents, each as
-one line, such as "Developer builds, Reviewer approves", with the model
-its lead starts on where it names one, and New team at the foot. With no
-teams in use, the list offers the shipped teams to add, smallest first,
-then Blank team, which opens an empty team. A team opens on one screen:
-its name, then its flow top to bottom, Lead, Plan, Build and Hand over,
-then the agents it can also call. Lead picks the agent the lead runs as,
-or No agent for a plain session, and its starting model. Plan and Build
-each pick the lead or one agent, with that agent's model, and an agent
-picked joins the team; Build lists the agents that only read but they
-cannot be picked. Picking a model sets that one model in place of the
-list. Each approval stands under the step whose result it approves: under
-Plan the approvals of the plan, under Build those of the change, each
-added there and naming who approves, then its rounds, with its menu
+The [agents](#agents) tab lists the teams in use above the agents, each
+as one line, such as "Developer builds, Reviewer approves", with the
+model its lead starts on where it names one, and New team at the foot.
+With no teams in use, the list offers the shipped teams to add, smallest
+first, then Blank team, which opens an empty team. A team opens on one
+screen: its name, then its flow top to bottom, Lead, Plan, Build and Hand
+over, then the agents it can also call. Lead picks the agent the lead runs
+as, or No agent for a plain session, and its starting model. Plan and
+Build each pick the lead or one agent, with that agent's model, and an
+agent picked joins the team; Build lists the agents that only read but
+they cannot be picked. Picking a model sets that one model in place of
+the list. Each approval stands under the step whose result it approves:
+under Plan the approvals of the plan, under Build those of the change,
+each added there and naming who approves, then its rounds, with its menu
 holding the paths it waits on and Remove approval. An approval's rounds
 read in a muted weight while they are the team's; their menu offers As the
 team, which follows the team's, then 1 to 10 rounds, which the approval
 keeps whatever the team's are. Under the flow, Review rounds sets the
-team's, 3 written as none. Picking who approves lists the agents that only
-read first, and puts the agent picked on the team. The team's agents that
-neither plan, build nor approve are under Can also call, with Add at their
-end, and taken off the team there. An agent whose step goes back to the
-lead, or whose approvals are removed, stays on the team under Can also
-call. Save, or Enter in the name, keeps the team, Cancel leaves it as it
-was, and Remove team is in the menu by a kept team's name. Back, Cancel or
-Escape asks first whether to discard the changes, when there are any.
+team's, 3 written as none. Picking who approves lists the agents
+that only read first, and puts the agent picked on the team. The team's
+agents that neither plan, build nor approve are under Can also call, with
+Add at their end, and taken off the team there. An agent whose step goes
+back to the lead, or whose approvals are removed, stays on the team under
+Can also call. Save, or Enter in the name, keeps the team, Cancel leaves
+it as it was, and Remove team is in the menu by a kept team's name. Back,
+Cancel or Escape asks first whether to discard the changes, when there
+are any.
 
 Chord checks the team as it is edited. What it finds about who plans or
 who builds shows under that step at once, such as a lead working as an
@@ -855,8 +858,8 @@ that step to the lead. A team that a session in a run leads can be
 changed: a run in progress starts the agents the team then has, and keeps
 who leads, plans and builds and its approvals as it began, as
 [teams](../teams.md#a-teams-run) says. The rest of the change applies to
-runs begun after it. The first change writes every team in use to the
-file as `teams`, and leaves its workflows as they were.
+runs begun after it. The first change writes every team in use to
+the file as `teams`, and leaves its workflows as they were.
 
 A fresh install has the three shipped teams: Solo with a review, Ship with
 checks and Quick fix. A file with no `teams` is given its teams each time
@@ -876,10 +879,10 @@ never changed has only the shipped teams. Of a workflow:
 - how many times a review may send the work back becomes the team's
   `rounds`, one more than the review's limit, at most 10, and none where
   that is 3: a review with a limit of 3 runs 4 times before the user is
-  asked, each one but a passing one a request for changes, and an approval
-  with 4 rounds waits for the user after its 4th request. Of several
-  reviews the largest is taken. While the team is still the workflow's,
-  Review rounds says where its number came from;
+  asked, each one but a passing one a request for changes, and an approval with
+  4 rounds waits for the user after its 4th request. Of several reviews the
+  largest is taken. While the team is still the workflow's, Review rounds
+  says where its number came from;
 - the orchestrator's model and how many sessions a step ran at once are
   not carried over, since the lead is the session the user starts and a
   team uses Chord's own count;
@@ -895,8 +898,8 @@ never given them again.
 
 A team in the file that does not read or keep the rules is not used, and
 is kept as written in its place in the list until a team of its name
-replaces it. A field of a team, its lead, a member, an approval or a model
-that this version does not know is kept as written.
+replaces it. A field of a team, its lead, a member, an approval or a model that
+this version does not know is kept as written.
 
 ## Setup
 
