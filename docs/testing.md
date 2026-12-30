@@ -168,10 +168,7 @@ and the logic behind it is unit tested on its own.
 
 Use a test account, a signed Mac app with hosting on and a paired phone.
 Read the [connection records](reference/phone.md#connection-records)
-on both. With direct connections switched off, check that opening a
-conversation on the same Wi-Fi brings up no local network question, adds
-no row in Settings and opens no local port. Run the following checks on
-builds with direct connections enabled.
+on both.
 
 1. Start with a fresh install on Android 17 and a private home network.
    The list alone must leave the Mac without a listener. Open a conversation
@@ -204,11 +201,15 @@ builds with direct connections enabled.
    socket closes. An ordinary foreground check on a live session must
    leave the socket alone. Reopen the conversation on the home network
    and check that a new connection can join.
-7. Check for no listener and no dial on guest Wi-Fi, a VPN, mobile data,
-   a public address and different subnets. Check the sockets on both
-   devices. A dial that times out still counts as a dial. Try a relay-only
-   phone and a relay-only desktop in turn. Both must still work.
-8. While sending, turn off hosting, remove the phone, then try signing
+7. Try guest Wi-Fi with both devices on the same private subnet. A direct
+   connection may work when guests can reach one another. With client
+   isolation on, check that the attempt ends, the port closes and messages
+   and pictures arrive once over the relay.
+8. Check for no listener and no dial on a VPN, mobile data, a public
+   address and different subnets. Check the sockets on both devices.
+   Try a relay-only phone and a relay-only desktop in turn. Both must
+   still work without a local network question or listener.
+9. While sending, turn off hosting, remove the phone, then try signing
    out on either end in separate runs. Check that the socket closes and
    the old device cannot resume. Pair again and check a fresh session.
 

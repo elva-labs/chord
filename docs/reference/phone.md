@@ -174,9 +174,12 @@ That holds the hint's name and nothing of the account.
 
 ### Direct connection
 
-Direct connections are off in the Android preview. In builds that offer
-them, Android 17 and later can ask to use the local network when a
-conversation on a Mac is open. [When Android asks](../direct-connections.md#permission)
+When you open a Mac's conversation on your Android phone, the phone can
+connect directly to the Mac over the same local network. On guest Wi-Fi
+that keeps devices apart, the conversation stays on the relay.
+
+Android 17 and later can ask to use the local network while the
+conversation is open. [When Android asks](../direct-connections.md#permission)
 describes the timing. Declining or dismissing the question keeps the
 conversation on the relay.
 
@@ -348,13 +351,14 @@ service can read those encrypted contents. They still receive the network
 addresses and routing information needed to deliver them. The agent and its
 provider receive messages on the machine under that agent's own terms.
 
-In builds with [direct connections](#direct-connection), the phone and
+To set up a [direct connection](#direct-connection), the phone and
 Mac exchange private IPv4 addresses and the Mac's temporary port inside
 the encrypted session. The phone can make one TCP connection per offer.
-Other devices on the network can observe addresses, timing and traffic
-volume. A device with the same address on a different network can receive
-the start of a TLS handshake. The phone checks the Mac's key before
-sending the secret. Session frames remain end-to-end encrypted.
+Other devices on the network can see the temporary open port and may
+observe addresses, timing and traffic volume. A device with the same
+address on a different network can receive the start of a TLS handshake.
+The phone checks the Mac's key before sending the secret. Session frames
+remain end-to-end encrypted.
 
 For a [message left in the account](#messages-left-in-the-account) the
 service sees:

@@ -7,7 +7,7 @@ use crate::relay::direct::addresses::Address;
 use std::net::Ipv4Addr;
 
 /// The release switch for both greetings.
-pub const ENABLED: bool = false;
+pub const ENABLED: bool = true;
 
 #[derive(Clone)]
 pub struct Setup {

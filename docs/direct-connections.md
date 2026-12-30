@@ -1,9 +1,9 @@
 # Direct connections on a local network
 
-Direct connections are switched off in the app. Neither greeting offers
-`directPath`. This page describes how builds with the feature enabled move
-one session between the relay and a local connection. "Today" means the
-behaviour over the relay alone.
+An Android phone and a Mac on the same local network can move an open
+conversation's session from the relay to a direct connection. Both stay
+connected to the relay so the session can return to it. "Today" means
+the behaviour over the relay alone.
 
 Words used here:
 
@@ -76,8 +76,9 @@ They refuse their own address and the subnet's network and broadcast
 addresses, and the phone a port below 1024. An end that cannot bind as
 described makes no attempt.
 
-A private subnet and Android's trust flag cannot distinguish guest Wi-Fi
-from a home network. A guest network can have all the same properties.
+The same rules apply on guest Wi-Fi. When the addresses qualify, the
+devices can try a direct connection. On a network that isolates clients,
+the phone cannot reach the Mac and the session stays on the relay.
 
 A match does not prove that the two are in the same place, since many homes
 use the same range. An unrelated device then gets the start of a TLS handshake
@@ -144,9 +145,16 @@ control or a close.
 
 ### Before the secret is shown
 
-A stranger can find the port, see addresses, sizes and times, and keep the
-phone from getting its link, which leaves the session on the relay. These
-bounds keep it from costing more:
+Someone on the same network can see that a TCP port is open on the Mac
+for the few seconds an offer lasts, at most 15 seconds. Someone who can
+observe the traffic can also see addresses, packet sizes and timing.
+They cannot read anything in the session. Before either end sends session
+frames over the link, the phone checks the Mac's key and the Mac checks
+the phone's proof that it holds the secret from the encrypted offer. The
+frames stay end-to-end encrypted.
+
+A stranger can prevent the link from opening. The session then stays on
+the relay. The Mac limits the work it does for an offer:
 
 - The Mac has one listener at most, for one offer at most. It closes when the
   secret is spent, when the attempt is cancelled, and after 15 seconds.
