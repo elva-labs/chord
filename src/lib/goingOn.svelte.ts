@@ -222,6 +222,14 @@ function linkOn(host: string | null, id: string): SessionContinuation | undefine
   return going.lineage[id] === undefined && going.back[id] === undefined && going.took[id] === undefined ? undefined : entryOf(id);
 }
 
+/** The previous conversation in the run, without joins inferred from times. */
+export function predecessorOf(project: string, id: string): string | undefined {
+  load();
+  void graphEpoch.value;
+  const link = linkOn(hostOf(project), id);
+  return link?.back ?? link?.from ?? undefined;
+}
+
 /** How conversations are to be taken in place of what the core keeps of
     them: of a row opened by hand that is open, or closed, or of the
     session's own row. */

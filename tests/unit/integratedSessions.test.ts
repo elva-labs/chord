@@ -526,6 +526,28 @@ describe("a row at rest whose conversation went cold and large", () => {
     expect(sentTexts()).toEqual(["BRIEFING\n\nFirst", "Next"]);
   });
 
+  it("reads the conversation named by a phone resume before the agent reports its id", async () => {
+    const { adopt } = await import("$lib/clients.svelte");
+    const { workspace } = await import("$lib/workspace.svelte");
+    const open = workspace.open;
+    workspace.open = [{ path: PROJECT, name: "demo", repository: null, isGit: false }];
+    onTestFinished(() => { workspace.open = open; });
+    const row = reopened(PROJECT, "old", "claude-code", null, null, null, "integrated", null, true, "held");
+    fake.transcript("old", written(1000, "First", "Before"));
+    fake.transcript("current", written(5000, "Next", "After"));
+    fake.holdReady = true;
+    const run = fake.start({ project: PROJECT, agent: row.agent, token: row.token, session: "current" });
+    expect(adopt({
+      kind: "integrated", id: run.id, sessionId: null, startedBy: { client: "phone", label: "" },
+      about: { kind: "integrated", project: PROJECT, id: "current", token: row.token, agent: row.agent },
+    })).toBe("adopted");
+    expect(await linkOf(row.key)!.attaching).toBe("up");
+    expect(agentTexts(conversationOf(row.key))).toContain("After");
+    fake.ready(run.id);
+    expect(row.id).toBe("current");
+    expect(sessions.all).toHaveLength(1);
+  });
+
   it.each(["known", "early", "late", "stale", "reattach"])("links a phone start C to B while the window holds B from A (%s ready)", async (order) => {
     fake.keepsBriefings = true;
     const { key, handle, from: a, session } = await wentCold();

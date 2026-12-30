@@ -98,6 +98,8 @@ vi.mock("$lib/workspace.svelte", () => ({
   },
 }));
 
+import { resetGoingOn, takeStoredContinuations } from "$lib/goingOn.svelte";
+import { emptySessionStore } from "$lib/sessionStore";
 import { followClients, adopt, adoptFrom, elsewhere, heardClients, othersNamed, resetClients } from "$lib/clients.svelte";
 
 const PROJECT = "chord://box/srv/api";
@@ -119,6 +121,7 @@ beforeEach(() => {
   calls.length = 0;
   of.length = 0;
   rows.length = 0;
+  resetGoingOn();
   shells.length = 0;
   running.length = 0;
   for (const key of Object.keys(handles)) delete handles[key];
@@ -219,6 +222,17 @@ describe("another computer's starts", () => {
       adopt(started({ sessionId: null }, { id: "conv-1", account: "Work" }));
       expect(calls).toEqual(["reattach own chord://box#int-4 on conv-1"]);
       expect(of).toEqual([{ agent: "claude-code", account: "Work" }]);
+    });
+
+    it("find the nearest row after two continuations away from this window", () => {
+      two();
+      const after = (from: string) => ({ from, took: from, back: null });
+      takeStoredContinuations("box", {
+        ...emptySessionStore(), continuations: { "conv-2": after("conv-1"), "conv-1": after("conv-0") },
+      });
+      adopt(started({ sessionId: "conv-2" }, { id: "conv-0" }));
+      expect(calls).toEqual(["reattach own chord://box#int-4 on conv-2"]);
+      expect(rows).toHaveLength(2);
     });
 
     it("go to the session's own row where none is named, or no row has it", () => {
