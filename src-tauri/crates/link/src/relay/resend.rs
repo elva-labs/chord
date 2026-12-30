@@ -149,6 +149,12 @@ impl Sent {
         self.queued.insert(to, frame)
     }
 
+    pub(super) fn reserved(&self, peer: Id, frame: &[u8]) -> bool {
+        frame
+            .first_chunk()
+            .is_some_and(|header| self.queued.keys.contains(&(peer, *header)))
+    }
+
     /// Releases the reservation on publication or when a client leaves.
     pub fn discard_queued(&mut self, to: Id, frame: &[u8]) -> bool {
         if frame

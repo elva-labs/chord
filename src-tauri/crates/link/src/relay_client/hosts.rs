@@ -74,6 +74,11 @@ pub trait Hosts: Send + 'static {
         relay: Option<&str>,
         now: Instant,
     ) -> Vec<Self::Out>;
+    fn install_direct(&mut self, _driver: crate::relay::direct::driver::Driver) {}
+    fn drive(&mut self, _change: Option<crate::relay::direct::driver::Change>) -> Vec<Self::Out> {
+        Vec::new()
+    }
+
     /// A frame the connection heard.
     fn heard(&mut self, topic: &Topic, frame: &[u8], now: Instant, unix: u64) -> Vec<Self::Out>;
     /// A line for a hosted session.

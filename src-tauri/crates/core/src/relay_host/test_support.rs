@@ -39,7 +39,10 @@ pub(crate) struct Machine {
 }
 
 pub(crate) fn machine(byte: u8, ask: &AccountSigningKey) -> Machine {
-    let keys = DeviceKeys::generate();
+    machine_with_keys(byte, ask, DeviceKeys::generate())
+}
+
+pub(crate) fn machine_with_keys(byte: u8, ask: &AccountSigningKey, keys: DeviceKeys) -> Machine {
     let certificate = certify(
         ask,
         &account(),

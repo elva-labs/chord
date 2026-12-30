@@ -194,6 +194,14 @@ pub struct Unpacker {
 
 impl Unpacker {
     pub fn read(&mut self, plaintext: &[u8]) -> Result<Vec<Incoming>, CloseReason> {
+        self.read_with(plaintext, None)
+    }
+
+    pub(super) fn read_with(
+        &mut self,
+        plaintext: &[u8],
+        mut direct: Option<&mut Option<super::direct::records::Record>>,
+    ) -> Result<Vec<Incoming>, CloseReason> {
         let (&compression, rest) = plaintext.split_first().ok_or(CloseReason::Unreadable)?;
         let decompressed;
         let records = match Compression::from_byte(compression) {
@@ -226,6 +234,13 @@ impl Unpacker {
                     self.joining = Some(joined);
                 }
                 (None, RecordType::LastPart) => return Err(CloseReason::Unreadable),
+                (None, RecordType::Direct) => {
+                    if let Some(slot) = direct.as_deref_mut() {
+                        if let Some(record) = super::direct::records::Record::decode(record) {
+                            *slot = Some(record);
+                        }
+                    }
+                }
                 (None, kind) => incoming.extend(read_record(kind, record.bytes)?),
             }
         }

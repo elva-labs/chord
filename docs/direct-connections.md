@@ -87,7 +87,8 @@ who is allowed. The phone's has the ask id and the same two numbers.
 
 - An offer whose ask id is not the current one is ignored.
 - A new ask from the same phone replaces the Mac's attempt or link. While
-  another phone has the link, an ask is not answered.
+  another phone has an attempt or a link, an ask is not answered. Replacing
+  an attempt leaves the Mac's limit of one ask in ten seconds in force.
 - Going to the background, a network change, the session's end, a change in
   who is allowed, and the deadline each cancel the attempt. The attempt is
   replaced first, so a dial or callback that finishes late closes its socket.
@@ -97,8 +98,10 @@ who is allowed. The phone's has the ask id and the same two numbers.
 
 A new attempt is made only when the person opens the Mac's content, the app
 comes to the front or the phone's network changes. It waits until 10 seconds
-after a failure, doubling up to 10 minutes. A network change, or a link that
-lasted 5 minutes, sets the wait back to 10 seconds.
+after a failure, doubling up to 10 minutes. The end of the wait alone does
+not start an attempt. A network change lets the phone try immediately.
+After a network change or a link that lasted 5 minutes, the next failure
+starts a wait of 10 seconds.
 
 ## The link
 
@@ -185,6 +188,15 @@ sessions share, where a later number could overtake them on another path. When
 both greetings list `directPath`, **each direction of the session has one
 queue, in number order, and one sender that takes from it.**
 
+Once the greetings establish both capabilities, the sender takes any
+numbered frames still waiting for their first submission from the shared
+outbox, in order. This can include the Mac's greeting. Copies held for
+renewal stay in the shared outbox until the ready exchange.
+
+On each end, the shared outbox and the negotiated sessions take turns on
+the relay, starting after the last queue served and skipping empty or
+blocked queues.
+
 - A frame is waiting, submitted or confirmed. Its sealed bytes are kept from
   before it is handed to a writer until it is confirmed.
 - A frame handed to a writer counts as submitted, even if the write failed or
@@ -202,10 +214,10 @@ exceeds 800 frames or 16 MiB. It accepts a record at the limit in full,
 including a last part waiting in a batch. The waiting space is therefore
 bounded by those limits plus one record.
 
-A session that has had a link never submits a frame that would push an
-unconfirmed one out of what is kept: 256 frames or 4,096,000 bytes on the
-relay, 128 frames or 1 MiB on the link. The next frame is counted before it is
-submitted. Controls and requested frames move even when the window is full.
+Once both capabilities are agreed, the sender keeps every unconfirmed
+frame. It counts the next frame before submitting it and stops at 256
+frames or 4,096,000 bytes on the relay, 128 frames or 1 MiB on the link.
+Controls and requested frames move even when the window is full.
 
 ## Changing path
 
@@ -356,6 +368,8 @@ gap counts when it is delivered in order.
 - **Relay loss:** when either end loses its relay connection without a renewed
   one in its place, it closes the link, and today's recovery runs. The Mac
   must do this itself, since the sessions it hosts outlive its connection.
+  Both ends still handle network changes, sleep, wake and foreground
+  events while the relay is away.
 - **While the link is used** the relay connection keeps its subscriptions,
   pings and renewals, and presence is handled as today.
 
@@ -367,8 +381,8 @@ again after anything that blocks.
 
 ## Ending a session
 
-**Normal end.** When a session that has had a link finishes, its last line may
-still be in the 100 ms batch. The end that closes stops accepting new
+**Normal end.** In a session that negotiated both capabilities, the last
+line may still be in the 100 ms batch. The end that closes stops accepting new
 records and flushes the batch. It allows 1 second in all for the waiting
 frames to leave and for everything submitted to be confirmed. It still
 handles incoming frames during this wait.
@@ -379,7 +393,9 @@ open. Nothing follows a finish on the link. The relay carries the final
 receipt and close through its ordinary queue and keeps them in the
 3-second store for renewal. When the wait runs out, the close still goes
 and the sender reports an interruption. A close cannot skip a missing
-number at the receiver.
+number at the receiver. The link writer has two seconds in all to finish
+its current write and send the final receipt and close. A forced end
+cancels this work too.
 
 When both ends close, one may receive the other's close while it still has
 frames waiting or unconfirmed. It reports an interruption and sends no

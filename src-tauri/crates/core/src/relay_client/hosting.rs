@@ -27,6 +27,8 @@ pub const DESKTOP_UPDATES: &str =
 pub struct Desktop {
     /// What it hosts with while it lets itself be opened.
     hosting: Option<Hosting>,
+    #[cfg(test)]
+    pub(super) delivered: Option<mpsc::Sender<String>>,
 }
 
 /// What the desktop hosts with while it lets itself be opened.
@@ -156,6 +158,16 @@ impl Hosts for Desktop {
         out
     }
 
+    fn install_direct(&mut self, driver: crate::relay::direct::driver::Driver) {
+        if let Some(host) = self.host() {
+            host.direct = Some(driver);
+        }
+    }
+
+    fn drive(&mut self, change: Option<crate::relay::direct::driver::Change>) -> Vec<Out> {
+        self.with_host(|host| host.drive(change))
+    }
+
     fn heard(&mut self, topic: &Topic, frame: &[u8], now: Instant, unix: u64) -> Vec<Out> {
         self.with_host(|host| host.heard(topic, frame, now, unix))
     }
@@ -237,6 +249,12 @@ impl Hosts for Desktop {
                 Hosted::Attached
             }
             Out::Lines { session, lines } => {
+                #[cfg(test)]
+                if let Some(delivered) = &self.delivered {
+                    for line in &lines {
+                        let _ = delivered.send(line.clone());
+                    }
+                }
                 // A desktop restarts for nobody, so a hello asking for it
                 // is served as any other, and its app updates itself, so a
                 // hello asking for that is refused.

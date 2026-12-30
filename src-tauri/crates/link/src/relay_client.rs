@@ -132,6 +132,7 @@ pub struct Heard {
 /// heard, by device.
 #[derive(Default)]
 struct Shared {
+    direct_epochs: [Option<Arc<std::sync::atomic::AtomicU64>>; 2],
     /// A quit fences every subsequent write of account files.
     quitting: bool,
     standing: Option<Standing>,
@@ -389,7 +390,7 @@ impl<H: Hosts> RelayClient<H> {
 
     /// Renews a connection after sleep while retaining its sessions.
     pub fn woke(&self) {
-        let _ = self.events.send(Event::Woke);
+        self.tell(Event::Woke);
     }
 
     /// Every frame this client published, the hosting's among them, with
@@ -435,6 +436,12 @@ impl<H: Hosts> RelayClient<H> {
 
     /// Hands the runner `event`, as the device's hosting calls do.
     pub fn tell(&self, event: Event<H>) {
+        // A resume can race with a runner draining old socket notifications.
+        if event.link_change().is_some() {
+            for epoch in lock(&self.shared).direct_epochs.iter().flatten() {
+                epoch.fetch_add(1, std::sync::atomic::Ordering::Release);
+            }
+        }
         let _ = self.events.send(event);
     }
 

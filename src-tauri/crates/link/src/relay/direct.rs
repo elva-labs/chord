@@ -20,6 +20,7 @@ use records::{Record, MAX_SECONDS};
 use transport::{Report, Stream};
 
 pub mod addresses;
+pub mod driver;
 mod messages;
 pub mod records;
 mod tls;
@@ -39,6 +40,9 @@ struct Ask {
 }
 
 struct Attempt {
+    lease: Option<driver::Lease>,
+    #[cfg(any(test, feature = "test-support"))]
+    testing: Option<driver::TestNetwork>,
     ask_id: [u8; 16],
     until: Instant,
     cancel: watch::Receiver<bool>,
@@ -46,6 +50,9 @@ struct Attempt {
 
 impl Attempt {
     fn current(&self) -> Option<()> {
+        if let Some(lease) = &self.lease {
+            lease.left()?;
+        }
         (!*self.cancel.borrow() && Instant::now() < self.until).then_some(())
     }
 }
@@ -97,6 +104,9 @@ fn select(interfaces: &[Interface<'_>], phone: Ipv4Addr) -> Option<Bind> {
 
 pub struct Endpoint {
     select: Select,
+    lease: Option<driver::Lease>,
+    #[cfg(any(test, feature = "test-support"))]
+    testing: Option<driver::TestNetwork>,
     sockets: Arc<Semaphore>,
     ask: Option<Ask>,
     next_ask: Option<Instant>,
@@ -108,6 +118,9 @@ impl Default for Endpoint {
     fn default() -> Self {
         Self {
             select,
+            lease: None,
+            #[cfg(any(test, feature = "test-support"))]
+            testing: None,
             sockets: Arc::new(Semaphore::new(1)),
             ask: None,
             next_ask: None,
@@ -196,6 +209,18 @@ impl Endpoint {
         {
             return None;
         }
+        #[cfg(any(test, feature = "test-support"))]
+        let (ask, offer) = if self.testing.is_some() {
+            let mut ask = ask;
+            let mut offer = offer;
+            ask.binding.address.ip = Ipv4Addr::LOCALHOST;
+            if let Record::Offer { address, .. } = &mut offer {
+                address.set_ip(Ipv4Addr::LOCALHOST);
+            }
+            (ask, offer)
+        } else {
+            (ask, offer)
+        };
         let until = ask
             .until
             .min(Instant::now() + Duration::from_secs(seconds.into()));
@@ -259,6 +284,9 @@ impl Endpoint {
         self.cancel();
         let (cancel, stop) = watch::channel(false);
         let attempt = Attempt {
+            lease: self.lease.clone(),
+            #[cfg(any(test, feature = "test-support"))]
+            testing: self.testing.clone(),
             ask_id,
             until,
             cancel: stop.clone(),
@@ -269,9 +297,14 @@ impl Endpoint {
             result: receive,
             stop: stop.clone(),
         };
+        let lease = self.lease.clone();
+        #[cfg(any(test, feature = "test-support"))]
+        let testing = self.testing.clone();
         let worker = thread::Builder::new()
             .name("direct".into())
             .spawn(move || {
+                #[cfg(any(test, feature = "test-support"))]
+                let _worker = testing.as_ref().map(|t| t.worker());
                 let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -290,9 +323,16 @@ impl Endpoint {
                     }
                 });
                 let Some(_permit) = permit else { return };
+                #[cfg(any(test, feature = "test-support"))]
+                let _sockets = testing.as_ref().map(|t| t.sockets());
                 let worker_runtime = runtime;
                 if attempt.current().is_some() {
-                    worker_runtime.block_on(run(ends, stop, until, connect(attempt), ready));
+                    let future = run(ends, stop, until, connect(attempt), ready);
+                    if let Some(lease) = lease {
+                        worker_runtime.block_on(lease.guard(future));
+                    } else {
+                        worker_runtime.block_on(future);
+                    }
                 }
             })
             .ok()?;

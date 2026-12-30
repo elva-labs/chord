@@ -1392,3 +1392,72 @@ fn the_relay_receipt_waiting_after_finish_also_precedes_close() {
     assert!(link.is_none());
     assert_eq!(FrameHeader::parse(&close).unwrap().0.kind, FrameKind::Close);
 }
+
+#[test]
+fn both_runner_owners_preserve_ordinary_frames_deadlines_and_relay_units() {
+    use crate::relay::owner::Owner;
+    let now = Instant::now();
+    let (a, b) = session_keys();
+    let mut plain = [Session::new(a.clone(), now), Session::new(b.clone(), now)];
+    let mut owners = [
+        Owner::from(Session::new(a, now)),
+        Owner::from(Session::new(b, now)),
+    ];
+    for (i, line) in [
+        r#"{"method":"hello","params":{"can":["frameRepair"]}}"#.to_string(),
+        r#"{"result":{"protocol":4,"can":["frameRepair"]}}"#.to_string(),
+        "a".repeat(5500),
+        "answer".into(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let n = i % 2;
+        let record = Outgoing::Message(line);
+        let frames = owners[n].send(&record, now).unwrap();
+        assert_eq!(frames, plain[n].send(&record, now).unwrap());
+        for frame in frames {
+            let (h, body) = FrameHeader::parse(&frame).unwrap();
+            owners[n].published(&h, &frame, now);
+            plain[n].published(&h, &frame, now);
+            assert_eq!(
+                owners[1 - n].receive(Relay, &h, body, now).unwrap(),
+                plain[1 - n].receive(&h, body, now)
+            );
+        }
+    }
+    for (owner, mut original) in owners.iter_mut().zip(plain) {
+        assert!(!owner.session().negotiated());
+        for at in [now + 250 * MS, now + S, now + 2 * S, now + 3 * S] {
+            assert_eq!(owner.deadline(at), original.deadline());
+            assert_eq!(owner.unanswered_deadline(), original.unanswered_deadline());
+            let frames = owner.poll(at, at).unwrap();
+            assert_eq!(frames, original.poll(at).unwrap());
+            for frame in frames {
+                let (h, _) = FrameHeader::parse(&frame).unwrap();
+                owner.published(&h, &frame, at);
+                original.published(&h, &frame, at);
+            }
+            assert_eq!(owner.session().repair.units, original.repair.units);
+        }
+    }
+}
+
+#[test]
+fn a_runner_waits_for_the_marker_before_expiring_an_answer() {
+    let mut run = Run::new(1167);
+    let now = run.now;
+    let host = &mut run.host;
+    host.adopt(&mut VecDeque::<(Id, Vec<u8>)>::new(), &Sent::default());
+    send(host, 1, now);
+    let bytes = relay(host, now);
+    assert_eq!(deliver(&mut run.phone, Relay, &bytes, now), [1]);
+    let due = now + 10 * S;
+    send(host, 2, due);
+    assert!(host.waiting(due).is_none());
+    let ack = relay(&mut run.phone, now + ACK_DELAY);
+    deliver(host, Relay, &ack, due);
+    host.poll(due, due).unwrap();
+    let frame = relay(host, due);
+    assert_eq!(deliver(&mut run.phone, Relay, &frame, due), [2]);
+}

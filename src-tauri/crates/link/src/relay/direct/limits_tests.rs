@@ -74,6 +74,8 @@ async fn drive_until_cancel(
 ) {
     let until = Instant::now() + LIFETIME;
     let attempt = Attempt {
+        lease: None,
+        testing: None,
         ask_id: [0; 16],
         until,
         cancel: stop.clone(),

@@ -20,6 +20,7 @@ pub mod direct;
 pub mod journal;
 pub mod mqtt;
 pub mod order;
+pub mod owner;
 pub mod pace;
 pub mod records;
 mod repair;

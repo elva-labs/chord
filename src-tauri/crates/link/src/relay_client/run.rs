@@ -20,14 +20,14 @@ use crate::account_crypto::wire::{
     RemovalHead, SigningPublicKey, Topic, NO_SESSION,
 };
 use crate::relay::connect::{connection_number, same_endpoint, Backoff};
+use crate::relay::direct::driver::{Change, Driver};
 use crate::relay::mqtt::{Carrier, ConnectError, Connection, Ending, Heard as Got};
+use crate::relay::owner::Owner;
 use crate::relay::pace::{Side, Turns};
-use crate::relay::paths::Paths;
+use crate::relay::paths::{Path, Stop};
 use crate::relay::records::{Incoming, Outgoing};
 use crate::relay::resend::{Sent, RESEND_WINDOW};
-use crate::relay::session::{
-    handshake_frame, refusal_frame, End, Opening, Received, SeenOpens, Session,
-};
+use crate::relay::session::{handshake_frame, refusal_frame, End, Opening, Received, SeenOpens};
 
 use crate::relay::journal::{Event as Recorded, Journal};
 
@@ -126,6 +126,14 @@ pub enum Event<H: Hosts> {
     Check,
     Poll,
     Flush,
+    Direct,
+    #[cfg(any(test, feature = "test-support"))]
+    DirectForTest {
+        host: bool,
+        network: crate::relay::direct::driver::TestNetwork,
+    },
+    #[cfg(any(test, feature = "test-support"))]
+    BackgroundForTest,
     /// The machine is on another network.
     Network,
     /// Say `here` under the next connection number without connecting
@@ -146,6 +154,9 @@ pub enum Event<H: Hosts> {
     PollHostForTest(Duration),
     #[cfg(any(test, feature = "test-support"))]
     PollClientForTest(Duration),
+    /// No more input can arrive from the peer. Advance both deadline clocks.
+    #[cfg(any(test, feature = "test-support"))]
+    DrainForTest(Duration, mpsc::Sender<usize>),
     /// A forced stop discards session content and bounds the writer wait.
     Stop {
         deadline: Instant,
@@ -166,6 +177,17 @@ pub enum Event<H: Hosts> {
     /// The system is going to sleep: tell the machines attached, and say
     /// so once it went.
     Sleeping(mpsc::Sender<()>),
+}
+
+impl<H: Hosts> Event<H> {
+    pub(super) fn link_change(&self) -> Option<Change> {
+        match self {
+            Self::Network | Self::Woke => Some(Change::Network),
+            Self::Check => Some(Change::Foreground),
+            Self::Sleeping(_) => Some(Change::Sleep),
+            _ => None,
+        }
+    }
 }
 
 fn line_event<H: Hosts>(session: Id, line: String) -> Event<H> {
@@ -215,7 +237,9 @@ pub(super) fn start<H: Hosts>(
                 connections: HashMap::new(),
                 opening: HashMap::new(),
                 sessions: HashMap::new(),
-                paths: HashMap::new(),
+                direct: None,
+                #[cfg(any(test, feature = "test-support"))]
+                wake_pending: Default::default(),
                 quiet_interval: Duration::from_secs(15 * 60),
                 seen: SeenOpens::default(),
                 checks: Checks::new(records),
@@ -334,7 +358,7 @@ struct Pending {
 /// A session that is open, and the stream the router reads it from.
 struct Held {
     peer: Id,
-    session: Session,
+    session: Owner,
     lines: mpsc::Sender<String>,
     why: Arc<Mutex<String>>,
     /// A queued probe or the deadline for its answer.
@@ -346,7 +370,7 @@ struct Held {
 }
 
 impl Held {
-    fn queue_probe(&mut self, foreground: bool, now: Instant) -> Result<Vec<Vec<u8>>, End> {
+    fn queue_probe(&mut self, foreground: bool, now: Instant) -> Result<Vec<Vec<u8>>, Stop> {
         let request = self.next_probe;
         self.next_probe -= 1;
         let mut line = format!(r#"{{"id":{request},"method":"ping""#);
@@ -362,11 +386,8 @@ impl Held {
         }
         let frames = self.session.send(&Outgoing::Message(line), now)?;
         // A request flushes the batch. Its last part completes the ping.
-        let (header, _) =
-            FrameHeader::parse(frames.last().expect("a client request emits a frame"))
-                .expect("sealed frame");
         self.probed = Some(Probe {
-            queued: Some(header.counter),
+            queued: Some(self.session.session().last_number()),
             reply: foreground.then_some(request),
             due: now + PROBE_WAIT,
         });
@@ -397,7 +418,8 @@ impl Held {
     }
 
     fn quiet_probe(&self, interval: Duration) -> Option<Instant> {
-        (self.probed.is_none() && self.session.repairing()).then_some(self.last_data + interval)
+        (self.probed.is_none() && self.session.session().repairing())
+            .then_some(self.last_data + interval)
     }
 }
 
@@ -546,7 +568,9 @@ struct Running<H: Hosts> {
     connections: HashMap<Id, u64>,
     opening: HashMap<Id, Pending>,
     sessions: HashMap<Id, Held>,
-    paths: HashMap<Id, Paths>,
+    direct: Option<Driver>,
+    #[cfg(any(test, feature = "test-support"))]
+    wake_pending: Arc<std::sync::atomic::AtomicBool>,
     quiet_interval: Duration,
     /// The session ids devices opened with while it does not host.
     seen: SeenOpens,
@@ -847,9 +871,7 @@ impl<H: Hosts> Running<H> {
                 let _ = self.events.send(Event::Poll);
                 marker = Some(now);
             }
-            let event = self
-                .receiver
-                .recv_timeout(deadline.saturating_duration_since(now));
+            let event = self.next_event(deadline.saturating_duration_since(now));
             let now = Instant::now();
             match event {
                 // Earlier connections on this broker can still carry session
@@ -935,6 +957,34 @@ impl<H: Hosts> Running<H> {
                         flush_queued = true;
                     }
                 }
+                Ok(Event::Direct) => {}
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::DirectForTest { host, network }) => {
+                    let events = self.events.clone();
+                    if let Some(access) = self
+                        .me
+                        .as_ref()
+                        .and_then(|me| self.authority.direct_access(self.account.clone(), me))
+                    {
+                        lock(&self.shared).direct_epochs[usize::from(host)] =
+                            Some(access.epoch.clone());
+                        let driver = Driver::testing(
+                            network,
+                            access,
+                            self.wake_pending.clone(),
+                            move || {
+                                let _ = events.send(Event::Direct);
+                            },
+                        );
+                        if host {
+                            self.host.install_direct(driver);
+                        } else {
+                            self.direct = Some(driver);
+                        }
+                    }
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::BackgroundForTest) => {}
                 Ok(Event::Flush) => flush_queued = false,
                 Ok(Event::HostGone(session)) => self.host_gone(session, now),
                 #[cfg(any(test, feature = "test-support"))]
@@ -1019,6 +1069,13 @@ impl<H: Hosts> Running<H> {
                     self.poll(drained + offset, drained);
                 }
                 #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::DrainForTest(offset, reply)) => {
+                    let at = Instant::now() + offset;
+                    self.host_poll(at);
+                    self.poll(at, at);
+                    let _ = reply.send(self.sessions.len() + self.host.session_count());
+                }
+                #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::QuietForTest(interval, reply)) => {
                     let _ = reply.send(std::mem::replace(&mut self.quiet_interval, interval));
                 }
@@ -1055,9 +1112,23 @@ impl<H: Hosts> Running<H> {
                 }
                 Ok(Event::Open(device, reply)) => self.open(device, reply, now),
                 Ok(Event::Line(session, line)) => self.send(session, &line, now),
-                Ok(Event::Gone(session)) => self.end(session, End::Close(CloseReason::Done), ""),
+                Ok(Event::Gone(session)) => {
+                    if let Some(paths) = self
+                        .sessions
+                        .get_mut(&session)
+                        .and_then(|h| h.session.paths())
+                    {
+                        if let Err(stop) = paths.close(now) {
+                            self.stopped(session, stop);
+                        }
+                    } else {
+                        self.end(session, End::Close(CloseReason::Done), "");
+                    }
+                }
                 Ok(Event::Poll) | Err(mpsc::RecvTimeoutError::Timeout) => {
                     let drained = marker.take().unwrap_or(now);
+                    self.drive();
+                    let now = Instant::now();
                     self.host_poll_through(now, drained);
                     if self.up.as_ref().is_some_and(|up| {
                         up.upload_progress()
@@ -1108,8 +1179,96 @@ impl<H: Hosts> Running<H> {
                     self.poll(Instant::now(), drained);
                 }
             }
+            self.drive();
             if !flush_queued {
                 self.flush(Instant::now());
+            }
+        }
+    }
+
+    // A generation raised by tell must be adopted even during reconnect.
+    fn next_event(&mut self, wait: Duration) -> Result<Event<H>, mpsc::RecvTimeoutError> {
+        let event = self.receiver.recv_timeout(wait)?;
+        #[cfg(any(test, feature = "test-support"))]
+        match &event {
+            Event::Direct => self
+                .wake_pending
+                .store(false, std::sync::atomic::Ordering::Release),
+            Event::BackgroundForTest => {
+                if let Some(driver) = &mut self.direct {
+                    driver.change(Change::Background, Instant::now());
+                }
+            }
+            _ => {}
+        }
+        if let Some(change) = event.link_change() {
+            if let Some(driver) = &mut self.direct {
+                driver.change(change, Instant::now());
+            }
+            let out = self.host.drive(Some(change));
+            self.apply_host(out);
+        }
+        Ok(event)
+    }
+
+    fn drive(&mut self) {
+        let out = self.host.drive(None);
+        self.apply_host(out);
+        let Some(driver) = &mut self.direct else {
+            return;
+        };
+        if self.withheld || self.up.is_none() {
+            driver.invalidate();
+            return;
+        }
+        driver.drain();
+        let ids: Vec<_> = self
+            .sessions
+            .iter()
+            .filter_map(|(&id, h)| matches!(h.session, Owner::Negotiated(_)).then_some(id))
+            .collect();
+        for id in ids {
+            let Some(held) = self.sessions.get_mut(&id) else {
+                continue;
+            };
+            if self.peers.allowed(&held.peer).is_err() {
+                self.end(
+                    id,
+                    End::Close(CloseReason::Removed),
+                    "the machine was removed from your account",
+                );
+                continue;
+            }
+            let gap = held.session.session().has_gap();
+            let paths = held.session.paths().unwrap();
+            let result = self.direct.as_mut().unwrap().step(
+                paths,
+                &mut self.sent,
+                &mut self.outbox,
+                |counter, now| {
+                    if let Some(probe) = &mut held.probed {
+                        probe.submitted(counter, now);
+                    }
+                },
+            );
+            let failed = paths.take_failure();
+            let now = Instant::now();
+            match result {
+                Ok(Some(received)) => self.deliver(id, gap, received, now),
+                Err(stop) => self.stopped(id, stop),
+                Ok(None) => {}
+            }
+            if failed
+                && self
+                    .sessions
+                    .get_mut(&id)
+                    .is_some_and(|h| ProbeReason::Foreground.needs_ping(h.probed.as_mut(), now))
+            {
+                #[cfg(any(test, feature = "test-support"))]
+                if let Some(driver) = &self.direct {
+                    driver.probe();
+                }
+                self.probe_session(id, true, now);
             }
         }
     }
@@ -1148,7 +1307,7 @@ impl<H: Hosts> Running<H> {
         }
         let blocked = self.waiting_for_broker();
         for held in self.sessions.values() {
-            if let Some(due) = held.session.deadline() {
+            if let Some(due) = held.session.deadline(now) {
                 deadline = deadline.min(due);
             }
             if let Some(due) = held.quiet_probe(self.quiet_interval) {
@@ -1163,12 +1322,15 @@ impl<H: Hosts> Running<H> {
             }
         }
         if !blocked {
-            let waiting = self.outbox.front().map(|(_, frame)| frame.len());
+            let waiting = self.client_waiting(now).map(|(_, size)| size);
             if let Some(paced) = self.pace.due(now, waiting, self.host.waiting(now)) {
                 deadline = deadline.min(paced);
             }
         }
         if let Some(due) = self.checks.deadline() {
+            deadline = deadline.min(due);
+        }
+        if let Some(due) = self.direct.as_ref().and_then(Driver::deadline) {
             deadline = deadline.min(due);
         }
         if let Some(due) = self.host_deadline(now) {
@@ -1192,7 +1354,7 @@ impl<H: Hosts> Running<H> {
                 continue;
             }
             let left = due.min(until) - now;
-            match self.receiver.recv_timeout(left) {
+            match self.next_event(left) {
                 Ok(Event::Stop { deadline, done }) => {
                     self.stop_deadline = Some(deadline);
                     self.quitting = Some(done);
@@ -1466,8 +1628,12 @@ impl<H: Hosts> Running<H> {
         if let Some(since) = self.up.as_ref().and_then(|up| up.upload) {
             self.sent.retain_from(since, now);
         }
-        self.sent
-            .renew(&mut self.outbox, self.paths.values_mut(), to, now);
+        self.sent.renew(
+            &mut self.outbox,
+            self.sessions.values_mut().filter_map(|h| h.session.paths()),
+            to,
+            now,
+        );
     }
 
     /// Successive foreground checks share the outstanding ping until its reply arrives.
@@ -1501,7 +1667,7 @@ impl<H: Hosts> Running<H> {
                     .extend(frames.into_iter().map(|frame| (held.peer, frame)));
                 self.journal.record(Recorded::ProbeQueued);
             }
-            Err(end) => self.end(id, end, "the session through the relay broke off"),
+            Err(stop) => self.stopped(id, stop),
         }
     }
 
@@ -1619,7 +1785,7 @@ impl<H: Hosts> Running<H> {
             session,
             Held {
                 peer: from,
-                session: opened,
+                session: opened.into(),
                 lines,
                 why,
                 probed: None,
@@ -1638,9 +1804,27 @@ impl<H: Hosts> Running<H> {
         if held.peer != from {
             return;
         }
-        let gap = held.session.has_gap();
-        let received = held.session.receive(header, body, now);
-        let restate = (!gap && held.session.has_gap() || received.retry.is_some())
+        let gap = held.session.session().has_gap();
+        let received = match held.session.receive(Path::Relay, header, body, now) {
+            Ok(received) => received,
+            Err(stop) => return self.stopped(header.session, stop),
+        };
+        if self.direct.is_some() && matches!(&held.session, Owner::Relay(s) if s.negotiated()) {
+            let mut held = self.sessions.remove(&header.session).unwrap();
+            held.session = held.session.promote(&mut self.outbox, &self.sent);
+            self.sessions.insert(header.session, held);
+            if let Some(driver) = &mut self.direct {
+                driver.select(header.session, now);
+            }
+        }
+        self.deliver(header.session, gap, received, now);
+    }
+
+    fn deliver(&mut self, session: Id, gap: bool, received: Received, now: Instant) {
+        let held = self.sessions.get_mut(&session).unwrap();
+        let from = held.peer;
+        let stopped = held.session.paths().and_then(|p| p.stopped());
+        let restate = (!gap && held.session.session().has_gap() || received.retry.is_some())
             .then(|| held.screen.clone())
             .flatten();
         if held.answered(&received, now) {
@@ -1661,16 +1845,18 @@ impl<H: Hosts> Running<H> {
                 self.outbox.push_front(requested);
             }
         }
-        if let Some(end) = received.end {
+        if let Some(stop) = stopped {
+            self.stopped(session, stop);
+        } else if let Some(end) = received.end {
             // Only a signed here says whether hosting is enabled. A host
             // can withhold access while it checks a removal.
             let why = match end {
                 End::Closed(reason) => closed_why(reason),
                 End::Close(_) => "the session through the relay broke off",
             };
-            self.end(header.session, end, why);
+            self.end(session, end, why);
         } else if let Some(screen) = restate {
-            self.send(header.session, &screen, now);
+            self.send(session, &screen, now);
         }
     }
 
@@ -1683,11 +1869,19 @@ impl<H: Hosts> Running<H> {
             held.screen = Some(line.to_owned());
         }
         let peer = held.peer;
-        match held.session.send(&Outgoing::Message(line.to_string()), now) {
+        let advertised = self
+            .direct
+            .as_ref()
+            .filter(|_| matches!(held.session, Owner::Relay(_)))
+            .and_then(|d| d.advertise(line, true));
+        match held.session.send(
+            &Outgoing::Message(advertised.unwrap_or_else(|| line.to_string())),
+            now,
+        ) {
             Ok(frames) => self
                 .outbox
                 .extend(frames.into_iter().map(|frame| (peer, frame))),
-            Err(end) => self.end(session, end, "the session through the relay broke off"),
+            Err(stop) => self.stopped(session, stop),
         }
     }
 
@@ -1733,13 +1927,13 @@ impl<H: Hosts> Running<H> {
                 continue;
             }
             let peer = held.peer;
-            match held.session.poll_through(now, drained) {
+            match held.session.poll(now, drained) {
                 Ok(frames) => {
                     for frame in frames {
                         enqueue(&mut self.outbox, peer, frame);
                     }
                 }
-                Err(end) => self.end(id, end, "the session through the relay broke off"),
+                Err(stop) => self.stopped(id, stop),
             }
         }
         let due = self.checks.poll(now);
@@ -1749,10 +1943,51 @@ impl<H: Hosts> Running<H> {
         }
     }
 
+    fn stopped(&mut self, id: Id, stop: Stop) {
+        let broken = "the session through the relay broke off";
+        match stop {
+            Stop::Silent => self.end(id, End::Closed(CloseReason::Gap), broken),
+            Stop::Session(end) => {
+                let why = match end {
+                    End::Closed(reason) => closed_why(reason),
+                    End::Close(_) => broken,
+                };
+                self.end(id, end, why);
+            }
+            Stop::Finished { interrupted } => {
+                let held = self.sessions.get_mut(&id).unwrap();
+                let peer = held.peer;
+                let close = held.session.paths().unwrap().take_close();
+                let mut relay = Vec::new();
+                let mut tail = VecDeque::new();
+                for (frame, link) in close.into_iter().flatten() {
+                    relay.push(frame);
+                    tail.extend(link);
+                }
+                if let Some(driver) = &mut self.direct {
+                    driver.finish(id, tail);
+                }
+                let reason = if interrupted {
+                    CloseReason::Gap
+                } else {
+                    CloseReason::Done
+                };
+                self.end(
+                    id,
+                    End::Closed(reason),
+                    if interrupted { broken } else { "" },
+                );
+                for frame in relay {
+                    self.outbox.push_back((peer, frame));
+                }
+            }
+        }
+    }
+
     /// Ends a session: a `close` goes when this side ends it, and the
     /// stream the router reads ends with `why`.
     fn end(&mut self, session: Id, end: End, why: &str) {
-        let Some(mut held) = self.sessions.remove(&session) else {
+        let Some(held) = self.sessions.remove(&session) else {
             return;
         };
         self.journal
@@ -1764,18 +1999,23 @@ impl<H: Hosts> Running<H> {
         if why.starts_with("the machine no longer holds") {
             eprintln!("chord-relay: session ended probe-deadline");
         } else {
-            let detail = held.session.end_detail(end, Instant::now());
+            let detail = held.session.session().end_detail(end, Instant::now());
             eprintln!("chord-relay: session ended {detail} {end:?}");
         }
+        if let Some(driver) = &mut self.direct {
+            driver.detach(session);
+        }
         self.sent.forget_session(session);
-        if matches!(
-            end,
-            End::Closed(CloseReason::Removed | CloseReason::NotAllowed)
-        ) {
+        if matches!(held.session, Owner::Negotiated(_))
+            || matches!(
+                end,
+                End::Closed(CloseReason::Removed | CloseReason::NotAllowed)
+            )
+        {
             self.sent.purge(&mut self.outbox, session);
         }
         if let End::Close(reason) = end {
-            let frame = held.session.close(reason);
+            let frame = held.session.into_session().close(reason);
             self.outbox.push_back((held.peer, frame));
         }
         *lock(&held.why) = why.to_string();
@@ -1783,6 +2023,9 @@ impl<H: Hosts> Running<H> {
 
     /// The connection dropped: every session and every open with it.
     fn dropped(&mut self, why: &str) {
+        if let Some(driver) = &mut self.direct {
+            driver.invalidate();
+        }
         let now = Instant::now();
         self.host.disconnected(now);
         self.host_poll(now);
@@ -1819,6 +2062,16 @@ impl<H: Hosts> Running<H> {
             .is_some_and(|up| broker_blocks(up.upload.is_some(), up.check_due))
     }
 
+    fn client_waiting(&self, now: Instant) -> Option<(Option<Id>, usize)> {
+        Driver::next_relay(
+            self.direct.as_ref(),
+            self.outbox.front().map(|(_, frame)| frame.len()),
+            self.sessions
+                .iter()
+                .filter_map(|(&id, held)| Some((id, held.session.waiting(now)?))),
+        )
+    }
+
     /// Publishes what the pace lets go at `now`, the client's frames and
     /// the hosting's in turn. Both queues wait for a live connection.
     fn flush(&mut self, now: Instant) {
@@ -1827,24 +2080,39 @@ impl<H: Hosts> Running<H> {
         }
         let mut uploaded = 0;
         loop {
-            let client = self
-                .outbox
-                .front()
-                .filter(|_| self.up.is_some())
-                .map(|(_, frame)| frame.len());
-            match self.pace.take(now, client, self.host.waiting(now)) {
+            let client = self.client_waiting(now);
+            match self
+                .pace
+                .take(now, client.map(|(_, size)| size), self.host.waiting(now))
+            {
                 Some(Side::Client) => {
-                    let (to, frame) = self.outbox.pop_front().expect("there is a front");
+                    let (queue, _) = client.expect("a paced frame");
+                    let (to, frame) = if let Some(id) = queue {
+                        let held = self.sessions.get_mut(&id).unwrap();
+                        let Ok(Some(frame)) =
+                            self.sent.take_relay(held.session.paths().unwrap(), now)
+                        else {
+                            break;
+                        };
+                        (held.peer, frame)
+                    } else {
+                        self.outbox.pop_front().unwrap()
+                    };
+                    if let Some(driver) = &mut self.direct {
+                        driver.last_relay = queue;
+                    }
                     let header = FrameHeader::parse(&frame).ok().map(|(header, _)| header);
-                    if let Some(header) = &header {
-                        if let Some(held) = self.sessions.get_mut(&header.session) {
-                            held.session.published(header, &frame, now);
+                    if queue.is_none() {
+                        if let Some(header) = &header {
+                            if let Some(held) = self.sessions.get_mut(&header.session) {
+                                held.session.published(header, &frame, now);
+                            }
+                        }
+                        if !self.withheld && self.peers.allowed(&to).is_ok() {
+                            self.sent.submitted(now, to, &frame);
                         }
                     }
                     uploaded += frame.len();
-                    if !self.withheld && self.peers.allowed(&to).is_ok() {
-                        self.sent.submitted(now, to, &frame);
-                    }
                     let _ = self.publish(now, Some(to), frame, header);
                     if uploaded >= 64 * 1024 {
                         break;
@@ -1870,7 +2138,7 @@ impl<H: Hosts> Running<H> {
                 up.upload_stalled = false;
                 up.connection.check();
             }
-        } else if self.outbox.is_empty() && self.host.waiting(now).is_none() {
+        } else if self.client_waiting(now).is_none() && self.host.waiting(now).is_none() {
             if let Some(up) = self.up.as_mut() {
                 if let Some(check) = up.check_due.as_mut().filter(|check| !check.issued) {
                     check.hard = check.hard.max(up.connection.last_write() + CONNECT_TIMEOUT);
@@ -1982,6 +2250,14 @@ impl<H: Hosts> Running<H> {
     }
 
     fn replace_peers(&mut self, peers: Peers, withheld: bool) {
+        if let Some(driver) = &mut self.direct {
+            if withheld
+                || !peers.newly_allowed(&self.peers).is_empty()
+                || !self.peers.newly_allowed(&peers).is_empty()
+            {
+                driver.cancel();
+            }
+        }
         let allowed = |device: &Id| !withheld && peers.allowed(device).is_ok();
         self.sent.keep_devices(allowed);
         self.outbox.retain(|(to, frame)| {
@@ -2015,6 +2291,9 @@ impl<H: Hosts> Running<H> {
     }
 
     fn force_end(&mut self, why: &str) {
+        if let Some(driver) = &mut self.direct {
+            driver.invalidate();
+        }
         self.withheld = true;
         self.outbox.clear();
         self.sent = Sent::default();

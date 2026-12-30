@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -76,6 +77,8 @@ struct Client {
 /// Broker observations for a limited connection, without packet contents.
 #[derive(Debug, Default, Clone)]
 pub struct Traffic {
+    /// MQTT payload bytes published by this device, including controls.
+    pub bytes: usize,
     pub frames: Vec<(u64, usize)>,
     pub delayed: usize,
     pub dropped: usize,
@@ -117,6 +120,7 @@ impl Quota {
                 let mut stats = stats.lock().unwrap();
                 stats.delayed += usize::from(delayed);
                 if upload {
+                    stats.bytes += size;
                     if let Ok((header, _)) = FrameHeader::parse(&packet.payload) {
                         if header.kind == FrameKind::Data {
                             stats.frames.push((header.counter, size));
@@ -158,23 +162,58 @@ pub struct Broker {
     state: Arc<Mutex<State>>,
     pub connected: mpsc::Receiver<Connected>,
     published: mpsc::Receiver<Published>,
+    _listener: Listener,
+}
+
+struct Listener {
+    port: u16,
+    stopping: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.stopping.store(true, Ordering::Release);
+        // Wake accept even when the last device died without disconnecting.
+        if TcpStream::connect(("127.0.0.1", self.port)).is_ok() {
+            if let Some(listener) = self.thread.take() {
+                let _ = listener.join();
+            }
+        }
+    }
 }
 
 impl Broker {
     pub fn start(websocket: bool) -> Broker {
+        Self::listen(websocket, false)
+    }
+
+    /// The caller owns every client and drops them before the broker.
+    /// Wait for all accepted sockets to close, even during unwinding.
+    pub fn scoped() -> Broker {
+        Self::listen(false, true)
+    }
+
+    fn listen(websocket: bool, scoped: bool) -> Broker {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let state = Arc::new(Mutex::new(State::default()));
         let (connected_tx, connected) = mpsc::channel();
         let (published_tx, published) = mpsc::channel();
         let shared = state.clone();
-        thread::spawn(move || {
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stop = stopping.clone();
+        let listener = thread::spawn(move || {
+            let mut workers = Vec::new();
             for stream in listener.incoming() {
-                let Ok(stream) = stream else { return };
+                let Ok(stream) = stream else { break };
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
                 let state = shared.clone();
                 let connected = connected_tx.clone();
                 let published = published_tx.clone();
-                thread::spawn(move || {
+                let worker = thread::spawn(move || {
                     let link: Box<dyn Link> = if websocket {
                         match WebSocketLink::accept(stream) {
                             Ok(link) => Box::new(link),
@@ -185,6 +224,12 @@ impl Broker {
                     };
                     serve(link, &state, &connected, &published);
                 });
+                if scoped {
+                    workers.push(worker);
+                }
+            }
+            for worker in workers {
+                let _ = worker.join();
             }
         });
         Broker {
@@ -192,6 +237,11 @@ impl Broker {
             state,
             connected,
             published,
+            _listener: Listener {
+                port,
+                stopping,
+                thread: Some(listener),
+            },
         }
     }
 

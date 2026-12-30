@@ -16,9 +16,11 @@ use crate::account_crypto::wire::{
     here_flags, CloseReason, FrameHeader, FrameKind, Id, RemovalHead, SigningPublicKey, Topic,
     NO_SESSION,
 };
+use crate::relay::direct::driver::{Change, Driver};
 use crate::relay::order::HOLD_FRAMES;
+use crate::relay::owner::Owner;
 use crate::relay::pace::{Pacer, BEHIND_BYTES};
-use crate::relay::paths::Paths;
+use crate::relay::paths::{Path, Stop};
 use crate::relay::records::Outgoing;
 use crate::relay::resend::Sent;
 use crate::relay::session::{refusal_frame, End, SeenOpens, Session};
@@ -120,7 +122,7 @@ struct Notice {
 struct Held {
     purpose: Purpose,
     peer: Id,
-    session: Session,
+    session: Owner,
 }
 
 /// The host's state for one run of its connection and the sessions that
@@ -138,7 +140,7 @@ pub struct Host {
     #[cfg(test)]
     pub(crate) unknown_here: usize,
     sessions: HashMap<Id, Held>,
-    paths: HashMap<Id, Paths>,
+    pub(crate) direct: Option<Driver>,
     notices: VecDeque<Notice>,
     offline_until: Option<Instant>,
     /// The checks of record versions it holds, which it answers itself
@@ -174,7 +176,7 @@ impl Host {
             #[cfg(test)]
             unknown_here: 0,
             sessions: HashMap::new(),
-            paths: HashMap::new(),
+            direct: None,
             notices: VecDeque::new(),
             offline_until: None,
             checks: Checks::new(Arc::new(NoRecords)),
@@ -247,7 +249,9 @@ impl Host {
         self.offline_until = None;
         if self.connection != connection {
             for held in self.sessions.values_mut() {
-                held.session.reconnect(now);
+                if let Owner::Relay(session) = &mut held.session {
+                    session.reconnect(now);
+                }
             }
         }
         if self.connection != 0 && self.connection != connection {
@@ -275,6 +279,11 @@ impl Host {
     /// no longer open this host.
     pub fn set_peers(&mut self, peers: Peers, withheld: bool, now: Instant) -> Vec<Out> {
         let added = peers.newly_allowed(&self.peers);
+        if let Some(driver) = &mut self.direct {
+            if withheld || !added.is_empty() || !self.peers.newly_allowed(&peers).is_empty() {
+                driver.cancel();
+            }
+        }
         #[cfg(test)]
         let added = if self.announce_new_peers {
             added
@@ -400,13 +409,31 @@ impl Host {
             out.extend(self.flush(now));
             return out;
         }
-        match held.session.send(&outgoing(line), now) {
+        let advertised = self
+            .direct
+            .as_ref()
+            .filter(|_| {
+                matches!(held.purpose, Purpose::Client) && matches!(held.session, Owner::Relay(_))
+            })
+            .and_then(|d| d.advertise(line, false));
+        match held
+            .session
+            .send(&outgoing(advertised.as_deref().unwrap_or(line)), now)
+        {
             Ok(frames) => {
+                let promote = self.direct.is_some()
+                    && matches!(held.purpose, Purpose::Client)
+                    && matches!(&held.session, Owner::Relay(s) if s.negotiated());
                 for frame in frames {
                     self.queue(Some(peer), frame);
                 }
+                if promote {
+                    let mut held = self.sessions.remove(&session).unwrap();
+                    held.session = held.session.promote(&mut self.outbox, &self.sent);
+                    self.sessions.insert(session, held);
+                }
             }
-            Err(end) => out.extend(self.end(session, end)),
+            Err(stop) => out.extend(self.stopped(session, stop, now)),
         }
         out.extend(self.flush(now));
         out
@@ -415,7 +442,17 @@ impl Host {
     /// The session's client left the hub, or was cut off: the session ends.
     pub fn client_gone(&mut self, session: Id, now: Instant) -> Vec<Out> {
         let mut out = Vec::new();
-        out.extend(self.end(session, End::Close(CloseReason::Done)));
+        if let Some(paths) = self
+            .sessions
+            .get_mut(&session)
+            .and_then(|h| h.session.paths())
+        {
+            if let Err(stop) = paths.close(now) {
+                out.extend(self.stopped(session, stop, now));
+            }
+        } else {
+            out.extend(self.end(session, End::Close(CloseReason::Done)));
+        }
         out.extend(self.flush(now));
         out
     }
@@ -437,6 +474,9 @@ impl Host {
     /// waits; they are few and small, and the runner counts them in its
     /// pace.
     pub fn close_all(&mut self, reason: CloseReason, now: Instant) -> Vec<Out> {
+        if let Some(driver) = &mut self.direct {
+            driver.invalidate();
+        }
         if matches!(reason, CloseReason::Removed | CloseReason::NotAllowed) {
             self.outbox.clear();
             self.sent = Sent::default();
@@ -468,6 +508,9 @@ impl Host {
     /// Ends the sessions of `device` with `reason`, as when the person at
     /// this machine disconnects it. It may open a session again.
     pub fn close_device(&mut self, device: &Id, reason: CloseReason, now: Instant) -> Vec<Out> {
+        if let Some(driver) = &mut self.direct {
+            driver.revoke(*device);
+        }
         self.outbox.retain(|(to, frame)| {
             to.as_ref() != Some(device) || self.sent.keep_close(*device, frame, true)
         });
@@ -506,7 +549,7 @@ impl Host {
                         self.queue(Some(peer), frame);
                     }
                 }
-                Err(end) => out.extend(self.end(id, end)),
+                Err(stop) => out.extend(self.stopped(id, stop, now)),
             }
         }
         out.extend(self.flush(now));
@@ -538,13 +581,18 @@ impl Host {
                 out.extend(self.retire(id, CloseReason::Expired));
                 continue;
             }
-            match held.session.poll(now) {
+            let through = if matches!(held.session, Owner::Relay(_)) {
+                now
+            } else {
+                drained
+            };
+            match held.session.poll(now, through) {
                 Ok(frames) => {
                     for frame in frames {
                         self.queue(Some(peer), frame);
                     }
                 }
-                Err(end) => out.extend(self.end(id, end)),
+                Err(stop) => out.extend(self.stopped(id, stop, now)),
             }
         }
         let due = self.checks.poll(now);
@@ -568,13 +616,14 @@ impl Host {
             .values()
             .flat_map(|held| {
                 held.session
-                    .deadline()
+                    .deadline(now)
                     .into_iter()
                     .chain(held.purpose.deadline())
                     .chain(held.session.unanswered_deadline())
             })
             .chain(self.notices.iter().map(|n| n.cut.until))
             .chain(self.checks.deadline())
+            .chain(self.direct.as_ref().and_then(Driver::deadline))
             .min();
         let paced = match (self.waiting(now), &mut self.pacer) {
             (Some(bytes), Some(pacer)) => Some(pacer.due(now, bytes)),
@@ -696,7 +745,7 @@ impl Host {
             Held {
                 purpose: Purpose::Pending(now + GREETING_WAIT),
                 peer: from,
-                session: Session::new(accepted.keys, now),
+                session: Session::new(accepted.keys, now).into(),
             },
         );
         vec![Out::Attach {
@@ -737,6 +786,14 @@ impl Host {
 
     /// Repeated failed reconnects share the same outage deadline.
     pub fn disconnected(&mut self, now: Instant) {
+        if let Some(driver) = &mut self.direct {
+            driver.invalidate();
+            for held in self.sessions.values_mut() {
+                if let Some(paths) = held.session.paths() {
+                    let _ = paths.failed(now);
+                }
+            }
+        }
         self.offline_until
             .get_or_insert(now + Duration::from_secs(20));
     }
@@ -798,7 +855,10 @@ impl Host {
             .into_iter()
             .map(|session| {
                 let held = self.sessions.remove(&session).unwrap();
-                let cut = held.session.cut();
+                if let Some(driver) = &mut self.direct {
+                    driver.detach(session);
+                }
+                let cut = held.session.into_session().cut();
                 if now < cut.until {
                     if self.notices.len() == 64 {
                         self.notices.pop_front();
@@ -851,7 +911,22 @@ impl Host {
         if held.purpose.expired(now) {
             return self.retire(header.session, CloseReason::Expired);
         }
-        let received = held.session.receive(header, body, now);
+        let received = match held.session.receive(Path::Relay, header, body, now) {
+            Ok(received) => received,
+            Err(stop) => return self.stopped(header.session, stop, now),
+        };
+        self.deliver(from, header.session, received, now)
+    }
+
+    fn deliver(
+        &mut self,
+        from: Id,
+        session: Id,
+        received: crate::relay::session::Received,
+        now: Instant,
+    ) -> Vec<Out> {
+        let held = self.sessions.get_mut(&session).unwrap();
+        let stopped = held.session.paths().and_then(|p| p.stopped());
         if let Some(frame) = received.retry {
             if self.sent.retry(from, &frame) {
                 self.outbox.push_front((Some(from), frame));
@@ -872,35 +947,115 @@ impl Host {
                 held.purpose = Purpose::first_line(first, now);
                 if matches!(held.purpose, Purpose::Client | Purpose::Watch) {
                     let watch = matches!(held.purpose, Purpose::Watch);
-                    out.extend(self.replace_client(from, header.session, watch));
+                    out.extend(self.replace_client(from, session, watch));
                 }
             }
-            out.push(Out::Lines {
-                session: header.session,
-                lines,
-            });
+            out.push(Out::Lines { session, lines });
         }
         if received.fresh {
             for (id, sibling) in &mut self.sessions {
-                if *id != header.session && sibling.peer == from {
-                    sibling.session.sibling_progress(now);
+                if *id != session && sibling.peer == from {
+                    if let Owner::Relay(session) = &mut sibling.session {
+                        session.sibling_progress(now);
+                    }
                 }
             }
         }
-        if let Some(end) = received.end {
-            out.extend(self.end(header.session, end));
+        if let Some(stop) = stopped {
+            out.extend(self.stopped(session, stop, now));
+        } else if let Some(end) = received.end {
+            out.extend(self.end(session, end));
         }
         out
+    }
+
+    pub(crate) fn drive(&mut self, change: Option<Change>) -> Vec<Out> {
+        let Some(driver) = &mut self.direct else {
+            return Vec::new();
+        };
+        if let Some(change) = change {
+            driver.change(change, Instant::now());
+        }
+        if self.withheld || self.offline_until.is_some() {
+            driver.cancel();
+            return Vec::new();
+        }
+        driver.drain();
+        let mut out = Vec::new();
+        let ids: Vec<_> = self
+            .sessions
+            .iter()
+            .filter_map(|(&id, h)| matches!(h.session, Owner::Negotiated(_)).then_some(id))
+            .collect();
+        for id in ids {
+            let Some(held) = self.sessions.get_mut(&id) else {
+                continue;
+            };
+            let peer = held.peer;
+            if !matches!(held.purpose, Purpose::Client) || self.peers.allowed(&peer).is_err() {
+                out.extend(self.retire(id, CloseReason::NotAllowed));
+                continue;
+            }
+            let paths = held.session.paths().unwrap();
+            let result = self.direct.as_mut().unwrap().step(
+                paths,
+                &mut self.sent,
+                &mut self.outbox,
+                |_, _| {},
+            );
+            paths.take_failure();
+            match result {
+                Ok(Some(received)) => out.extend(self.deliver(peer, id, received, Instant::now())),
+                Err(stop) => out.extend(self.stopped(id, stop, Instant::now())),
+                Ok(None) => {}
+            }
+        }
+        out
+    }
+
+    fn stopped(&mut self, id: Id, stop: Stop, now: Instant) -> Vec<Out> {
+        match stop {
+            Stop::Silent => self.cut(vec![id], now),
+            Stop::Session(end) => self.end(id, end),
+            Stop::Finished { interrupted } => {
+                let held = self.sessions.get_mut(&id).unwrap();
+                let peer = held.peer;
+                let close = held.session.paths().unwrap().take_close();
+                let mut relay = Vec::new();
+                let mut tail = VecDeque::new();
+                for (frame, link) in close.into_iter().flatten() {
+                    relay.push(frame);
+                    tail.extend(link);
+                }
+                if let Some(driver) = &mut self.direct {
+                    driver.finish(id, tail);
+                }
+                let reason = if interrupted {
+                    CloseReason::Gap
+                } else {
+                    CloseReason::Done
+                };
+                let out = self.end(id, End::Closed(reason));
+                for frame in relay {
+                    self.queue(Some(peer), frame);
+                }
+                out
+            }
+        }
     }
 
     /// Ends a session: a `close` goes when this side ends it, and the hub's
     /// client for it leaves either way.
     fn end(&mut self, session: Id, end: End) -> Vec<Out> {
-        let Some(mut held) = self.sessions.remove(&session) else {
+        let Some(held) = self.sessions.remove(&session) else {
             return Vec::new();
         };
+        if let Some(driver) = &mut self.direct {
+            driver.detach(session);
+        }
         self.sent.forget_session(session);
-        if self.offline_until.is_some()
+        if matches!(held.session, Owner::Negotiated(_))
+            || self.offline_until.is_some()
             || matches!(
                 end,
                 End::Closed(CloseReason::Removed | CloseReason::NotAllowed)
@@ -909,7 +1064,7 @@ impl Host {
             self.sent.purge(&mut self.outbox, session);
         }
         if let End::Close(reason) = end {
-            let frame = held.session.close(reason);
+            let frame = held.session.into_session().close(reason);
             self.queue(Some(held.peer), frame);
         }
         vec![Out::Detach { session, end }]
@@ -918,8 +1073,12 @@ impl Host {
     /// Publishes again, ahead of what waits, the frames lately published to
     /// `to`, or to every device.
     fn send_again(&mut self, to: Option<Id>, now: Instant) {
-        self.sent
-            .renew(&mut self.outbox, self.paths.values_mut(), to, now);
+        self.sent.renew(
+            &mut self.outbox,
+            self.sessions.values_mut().filter_map(|h| h.session.paths()),
+            to,
+            now,
+        );
     }
 
     fn queue(&mut self, to: Option<Id>, frame: Vec<u8>) {
@@ -943,12 +1102,13 @@ impl Host {
             FrameHeader::parse(frame)
                 .ok()
                 .and_then(|(header, _)| self.sessions.get(&header.session))
-                .is_none_or(|held| {
-                    held.session.has_budget()
-                        && held
-                            .session
-                            .unanswered_deadline()
-                            .is_none_or(|due| now < due)
+                .is_none_or(|held| match &held.session {
+                    Owner::Relay(s) => {
+                        s.has_budget() && s.unanswered_deadline().is_none_or(|due| now < due)
+                    }
+                    Owner::Negotiated(p) => {
+                        p.has_budget() && p.deadline(now).is_some_and(|due| now < due)
+                    }
                 })
         })
     }
@@ -958,7 +1118,20 @@ impl Host {
         if let Some(n) = self.notices.iter().find(|n| n.pending && now < n.cut.until) {
             return Some(n.cut.frame.len());
         }
-        Some(self.outbox[self.ready_index(now)?].1.len())
+        self.next_relay(now, self.ready_index(now))
+            .map(|(_, size)| size)
+    }
+
+    fn next_relay(&self, now: Instant, index: Option<usize>) -> Option<(Option<Id>, usize)> {
+        Driver::next_relay(
+            self.direct
+                .as_ref()
+                .filter(|_| self.offline_until.is_none()),
+            index.map(|i| self.outbox[i].1.len()),
+            self.sessions
+                .iter()
+                .filter_map(|(&id, held)| Some((id, held.session.waiting(now)?))),
+        )
     }
 
     /// Takes the frame waiting to be published next, published at `now`,
@@ -979,7 +1152,17 @@ impl Host {
             }
             return Some(notice);
         }
-        let index = self.ready_index(now)?;
+        let index = self.ready_index(now);
+        if let (Some(id), _) = self.next_relay(now, index)? {
+            let held = self.sessions.get_mut(&id)?;
+            let frame = self.sent.take_relay(held.session.paths()?, now).ok()??;
+            self.direct.as_mut()?.last_relay = Some(id);
+            return Some((Some(held.peer), frame));
+        }
+        let index = index?;
+        if let Some(driver) = &mut self.direct {
+            driver.last_relay = None;
+        }
         let (_, frame) = &self.outbox[index];
         if let Ok((header, _)) = FrameHeader::parse(frame) {
             if let Some(held) = self.sessions.get_mut(&header.session) {

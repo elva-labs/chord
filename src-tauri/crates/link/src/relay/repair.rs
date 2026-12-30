@@ -27,8 +27,21 @@ const SILENCE: Duration = Duration::from_secs(20);
 const REPEAT: Duration = Duration::from_millis(250);
 const CHECK_AFTER: Duration = Duration::from_secs(1);
 
+pub(super) fn greeting_for_repair(value: &serde_json::Value, client: bool) -> bool {
+    if client {
+        value["method"] == "hello" && can(&value["params"], FRAME_REPAIR)
+    } else {
+        value["result"]["protocol"].is_u64() && can(&value["result"], FRAME_REPAIR)
+    }
+}
+
+pub(super) fn regular(params: &serde_json::Value) -> bool {
+    params["watchHeld"] != true && params["update"] != true
+}
+
 #[derive(Default)]
 pub(super) struct Repair {
+    direct: [bool; 2],
     client: Option<bool>,
     host: Option<bool>,
     sent: u64,
@@ -62,12 +75,15 @@ impl Repair {
             let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
                 return false;
             };
-            if client {
-                value["method"] == "hello" && can(&value["params"], FRAME_REPAIR)
-            } else {
-                value["result"]["protocol"].is_u64() && can(&value["result"], FRAME_REPAIR)
-            }
+            let params = &value[if client { "params" } else { "result" }];
+            self.direct[usize::from(client)] =
+                can(params, "directPath") && (!client || regular(params));
+            greeting_for_repair(&value, client)
         });
+    }
+
+    pub fn direct(&self) -> bool {
+        self.enabled() && self.direct == [true, true]
     }
 
     pub fn enabled(&self) -> bool {

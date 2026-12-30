@@ -210,10 +210,37 @@ fn continuous_time() -> Option<Duration> {
 #[derive(Default)]
 pub struct Authority {
     local: Option<Arc<Access>>,
-    verified: Option<(Id, Id, Duration)>,
+    verified: Arc<std::sync::Mutex<Verified>>,
 }
 
+type Verified = Option<(Id, Id, Duration)>;
+
 impl Authority {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn direct_access(
+        &self,
+        account: Arc<dyn HostAccount>,
+        me: &Identity,
+    ) -> Option<crate::relay::direct::driver::Access> {
+        let local = self.local.clone()?;
+        let verified = self.verified.clone();
+        let identity = (me.account, me.device);
+        Some(crate::relay::direct::driver::Access {
+            local,
+            epoch: Default::default(),
+            remaining: Arc::new(move || {
+                let (owner, device, at) = (*super::lock(&verified))?;
+                if (owner, device) != identity {
+                    return None;
+                }
+                let age = account.authority_now()?.checked_sub(at)?;
+                Duration::from_secs(600)
+                    .checked_sub(age)
+                    .filter(|left| !left.is_zero())
+            }),
+        })
+    }
+
     pub fn watch(
         &mut self,
         account: &dyn HostAccount,
@@ -225,7 +252,7 @@ impl Authority {
         }) {
             return;
         }
-        self.verified = None;
+        *super::lock(&self.verified) = None;
         let access = Arc::new(Access::new(me.account, me.device, Arc::new(wake)));
         account.watch_access(&access);
         self.local = Some(access);
@@ -265,7 +292,7 @@ impl Authority {
     }
 
     pub fn last_verified(&self, me: &Identity) -> Option<Duration> {
-        self.verified
+        (*super::lock(&self.verified))
             .filter(|&(account, device, _)| (account, device) == (me.account, me.device))
             .map(|(_, _, at)| at)
     }
@@ -283,7 +310,7 @@ impl Authority {
         self.apply_local(&mut peers)?;
         let withheld = withheld || matches!(peers.allowed(&me.device), Err(CloseReason::Removed));
         if complete && !withheld {
-            self.verified = started.map(|at| (me.account, me.device, at));
+            *super::lock(&self.verified) = started.map(|at| (me.account, me.device, at));
         }
         Ok((peers, withheld))
     }
