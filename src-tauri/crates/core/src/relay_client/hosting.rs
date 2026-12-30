@@ -156,6 +156,16 @@ impl Hosts for Desktop {
         out
     }
 
+    fn install_direct(&mut self, driver: crate::relay::direct::driver::Driver) {
+        if let Some(host) = self.host() {
+            host.direct = Some(driver);
+        }
+    }
+
+    fn drive(&mut self, change: Option<crate::relay::direct::driver::Change>) -> Vec<Out> {
+        self.with_host(|host| host.drive(change))
+    }
+
     fn heard(&mut self, topic: &Topic, frame: &[u8], now: Instant, unix: u64) -> Vec<Out> {
         self.with_host(|host| host.heard(topic, frame, now, unix))
     }

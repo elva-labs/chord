@@ -124,6 +124,10 @@ impl Session {
         self.repair.direct()
     }
 
+    pub(super) fn started(&self) -> Instant {
+        self.started
+    }
+
     pub fn last_number(&self) -> u64 {
         self.sent
     }

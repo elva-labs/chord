@@ -101,6 +101,8 @@ pub struct Paths {
     closing: Option<Instant>,
     close: Option<(Vec<Vec<u8>>, bool)>,
     stopped: Option<Stop>,
+    // The runners drain both inboxes through a marker before allowing expiry.
+    through: Option<Instant>,
 }
 
 impl Paths {
@@ -124,6 +126,7 @@ impl Paths {
             closing: None,
             close: None,
             stopped: None,
+            through: None,
         }
     }
 
@@ -134,6 +137,7 @@ impl Paths {
         outbox: &mut VecDeque<(T, Vec<u8>)>,
         sent: &Sent,
     ) {
+        self.through = Some(self.session.started());
         outbox.retain_mut(|(to, frame)| {
             if (*to).into() == Some(self.peer())
                 && FrameHeader::parse(frame).is_ok_and(|(header, _)| {
@@ -188,6 +192,14 @@ impl Paths {
 
     pub fn linked(&self) -> bool {
         self.link.is_some()
+    }
+
+    pub fn failure_pending(&self) -> bool {
+        self.failed
+    }
+
+    pub fn direct(&self) -> bool {
+        self.path() == Path::Link
     }
 
     pub fn take_failure(&mut self) -> bool {
@@ -269,7 +281,7 @@ impl Paths {
     }
 
     fn admit(&mut self, now: Instant) -> Result<bool, Stop> {
-        self.poll(now, now)?;
+        self.poll(now, self.through.unwrap_or(now))?;
         if self.closing.is_some() {
             return Ok(false);
         }
@@ -284,7 +296,7 @@ impl Paths {
     /// Stop accepting records and flush the last batch. Keep draining
     /// incoming frames and both writers until poll reports Finished.
     pub fn close(&mut self, now: Instant) -> Result<(), Stop> {
-        self.poll(now, now)?;
+        self.poll(now, self.through.unwrap_or(now))?;
         if self.closing.is_none() {
             let frames = self.session.flush(now);
             self.enqueue(frames)?;
@@ -321,6 +333,9 @@ impl Paths {
     /// Incoming events through `drained` have been handled. Only those
     /// deadlines can expire. Writer handoffs check against `now` itself.
     pub fn poll(&mut self, now: Instant, drained: Instant) -> Result<(), Stop> {
+        if let Some(through) = &mut self.through {
+            *through = drained;
+        }
         if let Some(stop) = self.stopped {
             return Err(stop);
         }
@@ -427,7 +442,7 @@ impl Paths {
     }
 
     pub fn leave(&mut self, now: Instant) -> Result<(), Stop> {
-        self.poll(now, now)?;
+        self.poll(now, self.through.unwrap_or(now))?;
         self.start_leave(now);
         Ok(())
     }
@@ -451,7 +466,7 @@ impl Paths {
     /// Socket error, network change or sleep. A forced session end instead
     /// drops Paths altogether.
     pub fn failed(&mut self, now: Instant) -> Result<(), Stop> {
-        self.poll(now, now)?;
+        self.poll(now, self.through.unwrap_or(now))?;
         self.fail();
         Ok(())
     }
@@ -605,7 +620,7 @@ impl Paths {
     /// The link writer finished the complete message. This does not
     /// confirm a numbered frame.
     pub fn written(&mut self, now: Instant) -> Result<(), Stop> {
-        self.poll(now, now)?;
+        self.poll(now, self.through.unwrap_or(now))?;
         if let Some(link) = &mut self.link {
             link.writing = None;
             if link.phase == Phase::Finishing {
@@ -674,6 +689,9 @@ impl Paths {
 
     /// Size for the pacer without expiring input still ahead of the poll marker.
     pub fn waiting(&self, now: Instant) -> Option<usize> {
+        if self.deadline(now).is_none_or(|due| now >= due) {
+            return None;
+        }
         self.next_frame(Path::Relay, now).map(Next::size)
     }
 

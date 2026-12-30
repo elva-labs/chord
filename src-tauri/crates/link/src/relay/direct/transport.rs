@@ -89,6 +89,14 @@ pub(super) async fn dial(attempt: &Attempt, socket: TcpSocket, offer: Record) ->
     attempt.current()?;
     let bytes = proof(&link_id, &secret);
     drop(secret);
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(test) = &attempt.testing {
+        use std::sync::atomic::Ordering::SeqCst;
+        test.dialled.store(true, SeqCst);
+        while test.hold_dial.load(SeqCst) {
+            test.wake.notified().await;
+        }
+    }
     phone_ready(&mut stream, bytes).await?;
     attempt.current()?;
     Some(stream.into())
@@ -199,6 +207,14 @@ pub(super) async fn listen(
     .await?;
     attempt.current()?;
     stream.get_mut().0.reader_mut().set_limit(u64::MAX);
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(test) = &attempt.testing {
+        use std::sync::atomic::Ordering::SeqCst;
+        test.proved.store(true, SeqCst);
+        while test.hold_ready.load(SeqCst) {
+            test.wake.notified().await;
+        }
+    }
     mac_ready(&mut stream).await?;
     attempt.current()?;
     report.counts.ready = true;

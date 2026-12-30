@@ -1,0 +1,565 @@
+//! The relay runner owns the endpoint. Its wakeups carry no link data.
+//! Dropping a generation drops every receiver that could deliver its work.
+
+use std::collections::VecDeque;
+use std::future::{poll_fn, Future};
+use std::pin::Pin;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::atomic::Ordering::SeqCst;
+use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
+use std::time::{Duration, Instant};
+
+use tokio::sync::oneshot;
+
+use super::{Endpoint, Link, Listening, Message, Ready, Record, LIFETIME};
+use crate::account_crypto::relay::SessionEnds;
+use crate::account_crypto::wire::{FrameHeader, Id};
+use crate::relay::paths::{Path, Paths, Stop};
+use crate::relay::resend::Sent;
+use crate::relay::session::Received;
+
+#[cfg(any(test, feature = "test-support"))]
+mod testing;
+#[cfg(any(test, feature = "test-support"))]
+pub use testing::TestNetwork;
+
+#[derive(Clone)]
+pub(crate) struct Access {
+    pub(crate) local: Arc<crate::account_store::Access>,
+    pub(crate) epoch: Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) remaining: Arc<dyn Fn() -> Option<Duration> + Send + Sync>,
+}
+
+#[derive(Clone)]
+pub(super) struct Lease {
+    generation: u64,
+    access: Access,
+    peer: Id,
+}
+
+impl Lease {
+    fn left(&self) -> Option<Duration> {
+        if self.access.epoch.load(std::sync::atomic::Ordering::Acquire) != self.generation {
+            return None;
+        }
+        self.access.local.submit(Some(self.peer), || ())?;
+        (self.access.remaining)()
+    }
+
+    // The runner may be blocked on the account when the lease expires.
+    // Recheck before every poll, including the first after sleep.
+    pub(super) async fn guard(self, work: impl Future<Output = ()>) {
+        let mut work = std::pin::pin!(work);
+        while let Some(left) = self.left() {
+            tokio::select! {
+                biased;
+                _ = tokio::time::sleep(left) => (),
+                _ = poll_fn(|cx| {
+                    if self.left().is_none() {Poll::Ready(())} else {work.as_mut().poll(cx)}
+                }) => break,
+            }
+        }
+    }
+}
+
+trait Network: Send {
+    fn ask(&self, endpoint: &mut Endpoint, ends: SessionEnds) -> Option<Record>;
+    fn listen(&self, endpoint: &mut Endpoint, ends: SessionEnds, ask: Record) -> Option<Listening>;
+    fn offer(&self, offer: Record) -> Record {
+        offer
+    }
+    fn dial(&self, endpoint: &mut Endpoint, ends: SessionEnds, offer: Record) -> Option<Ready>;
+}
+
+struct Live {
+    link: Link,
+    since: Instant,
+    write: Option<oneshot::Receiver<()>>,
+    tail: VecDeque<Message>,
+}
+
+impl Live {
+    fn written(&mut self, cx: &mut Context<'_>) -> Poll<bool> {
+        let Some(done) = &mut self.write else {
+            return Poll::Ready(true);
+        };
+        let result = std::task::ready!(Pin::new(done).poll(cx));
+        self.write = None;
+        Poll::Ready(result.is_ok())
+    }
+
+    fn submit(&mut self, message: Message, cx: &mut Context<'_>) -> bool {
+        let (done, wait) = oneshot::channel();
+        if self.link.writer.try_send((message, done)).is_err() {
+            return false;
+        }
+        cx.waker().wake_by_ref();
+        self.write = Some(wait);
+        true
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Change {
+    Background,
+    Foreground,
+    Network,
+    Sleep,
+}
+
+pub struct Driver {
+    endpoint: Endpoint,
+    network: Box<dyn Network>,
+    access: Access,
+    wake: Waker,
+    generation: u64,
+    selected: Option<Id>,
+    foreground: bool,
+    request: Option<Instant>,
+    retry: Option<Instant>,
+    delay: Duration,
+    current: Option<SessionEnds>,
+    until: Option<Instant>,
+    offer: Option<oneshot::Receiver<Record>>,
+    ready: Option<Ready>,
+    live: Option<Live>,
+}
+
+impl Driver {
+    pub fn advertise(&self, line: &str, client: bool) -> Option<String> {
+        use crate::protocol::{can, FRAME_REPAIR};
+        let mut value: serde_json::Value = serde_json::from_str(line).ok()?;
+        if client && value["method"] != "hello" {
+            return None;
+        }
+        let params = &mut value[if client { "params" } else { "result" }];
+        if (!client && !params["protocol"].is_u64())
+            || params["watchHeld"] == true
+            || params["update"] == true
+            || !can(params, FRAME_REPAIR)
+            || can(params, "directPath")
+        {
+            return None;
+        }
+        params["can"].as_array_mut()?.push("directPath".into());
+        Some(value.to_string())
+    }
+
+    pub fn finish(&mut self, id: Id, tail: VecDeque<Message>) {
+        if self.selected == Some(id) {
+            self.selected = None;
+            self.request = None;
+        }
+        if self.current.is_some_and(|s| s.session == id) {
+            if let Some(live) = &mut self.live {
+                if !tail.is_empty() {
+                    live.tail = tail;
+                    self.until = Some(Instant::now() + Duration::from_secs(2));
+                    self.drain();
+                    return;
+                }
+            }
+            self.cancel();
+        }
+    }
+
+    pub fn drain(&mut self) {
+        let Some(live) = &mut self.live else { return };
+        if self.until.is_none() {
+            return;
+        }
+        let cx = &mut Context::from_waker(&self.wake);
+        let lease = self.endpoint.lease.as_ref().unwrap();
+        if lease.left().is_some() && self.until.is_some_and(|at| Instant::now() < at) {
+            match live.written(cx) {
+                Poll::Pending => return,
+                Poll::Ready(true) => {
+                    if let Some(message) = live.tail.pop_front() {
+                        if self
+                            .access
+                            .local
+                            .submit(Some(lease.peer), || live.submit(message, cx))
+                            == Some(true)
+                        {
+                            return;
+                        }
+                    }
+                }
+                Poll::Ready(false) => {}
+            }
+        }
+        self.cancel();
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        let lease = self
+            .current
+            .map(|_| Instant::now() + (self.access.remaining)().unwrap_or_default());
+        [
+            self.until,
+            self.request.filter(|_| self.current.is_none()),
+            lease,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    pub fn select(&mut self, id: Id, now: Instant) {
+        self.selected = Some(id);
+        if self.foreground {
+            self.request = Some(self.retry.unwrap_or(now));
+        }
+    }
+
+    pub fn change(&mut self, change: Change, now: Instant) {
+        self.generation = self.access.epoch.load(std::sync::atomic::Ordering::Acquire);
+        self.request = None;
+        if matches!(change, Change::Background) {
+            self.foreground = false;
+            if self.live.is_none() {
+                self.cancel();
+            }
+            return;
+        }
+        self.cancel();
+        if matches!(change, Change::Network) {
+            self.delay = super::ASK_INTERVAL;
+            self.retry = None;
+        }
+        if matches!(change, Change::Foreground) {
+            self.foreground = true;
+        }
+        if !matches!(change, Change::Sleep) {
+            if let Some(id) = self.selected {
+                self.select(id, now);
+            }
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(test) = &self.endpoint.testing {
+            test.linked.store(false, SeqCst);
+        }
+        self.current = None;
+        self.endpoint.cancel();
+        self.offer = None;
+        self.ready = None;
+        self.live = None;
+        self.until = None;
+    }
+
+    pub fn detach(&mut self, id: Id) {
+        if self.selected == Some(id) {
+            self.selected = None;
+            self.request = None;
+        }
+        if self.current.is_some_and(|s| s.session == id)
+            && !(self.live.is_some() && self.until.is_some())
+        {
+            self.cancel();
+        }
+    }
+
+    pub fn invalidate(&mut self) {
+        self.selected = None;
+        self.request = None;
+        self.cancel();
+    }
+
+    pub fn revoke(&mut self, peer: Id) {
+        if self.endpoint.lease.as_ref().is_some_and(|l| l.peer == peer) {
+            self.cancel();
+        }
+    }
+
+    fn failed(&mut self, now: Instant) {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(test) = &self.endpoint.testing {
+            test.failures.fetch_add(1, SeqCst);
+        }
+        if self.selected.is_some() {
+            if self
+                .live
+                .as_ref()
+                .is_some_and(|l| now.duration_since(l.since) >= Duration::from_secs(300))
+            {
+                self.delay = super::ASK_INTERVAL;
+            }
+            self.retry = Some(now + self.delay);
+            self.delay = (self.delay * 2).min(Duration::from_secs(600));
+        }
+        self.cancel();
+    }
+
+    fn begin(&mut self, paths: &Paths, now: Instant) {
+        self.endpoint.lease = Some(Lease {
+            generation: self.generation,
+            access: self.access.clone(),
+            peer: paths.peer(),
+        });
+        self.current = Some(*paths.session().keys().ends());
+        self.until = Some(now + LIFETIME);
+    }
+
+    fn record(&mut self, paths: &mut Paths, now: Instant) -> Result<(), Stop> {
+        let ends = *paths.session().keys().ends();
+        if self.selected == Some(paths.id())
+            && self.request.is_some_and(|at| now >= at)
+            && self.current.is_none()
+        {
+            self.request = None;
+            self.begin(paths, now);
+            if let Some(ask) = self.network.ask(&mut self.endpoint, ends) {
+                paths.send_record(&ask, now)?;
+            } else {
+                self.failed(now);
+            }
+        }
+        let Some(record) = paths.take_record() else {
+            return Ok(());
+        };
+        match record {
+            Record::Ask { .. }
+                if paths.session().keys().role() == crate::account_crypto::relay::Role::Host =>
+            {
+                if self.current.is_some_and(|old| old.client != ends.client) {
+                    return Ok(());
+                }
+                self.cancel();
+                if paths.linked() {
+                    paths.failed(now)?;
+                    paths.take_failure();
+                }
+                self.begin(paths, now);
+                if let Some(listener) = self.network.listen(&mut self.endpoint, ends, record) {
+                    self.offer = Some(listener.offer);
+                    self.ready = Some(listener.ready);
+                } else {
+                    self.cancel();
+                }
+            }
+            Record::Offer { .. } if self.current == Some(ends) && self.endpoint.ask.is_some() => {
+                self.ready = self.network.dial(&mut self.endpoint, ends, record);
+                if self.ready.is_none() && self.endpoint.ask.is_none() {
+                    self.failed(now);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub fn step<T: Copy + Into<Option<Id>>>(
+        &mut self,
+        paths: &mut Paths,
+        sent: &mut Sent,
+        outbox: &mut VecDeque<(T, Vec<u8>)>,
+        mut submitted: impl FnMut(u64, Instant),
+    ) -> Result<Option<Received>, Stop> {
+        let now = Instant::now();
+        let ends = *paths.session().keys().ends();
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(test) = &self.endpoint.testing {
+            let advance = Duration::from_secs(test.advance.swap(0, SeqCst) as u64);
+            for at in [&mut self.until, &mut self.request, &mut self.retry]
+                .into_iter()
+                .flatten()
+            {
+                *at -= advance;
+            }
+            if let Some(at) = &mut self.endpoint.next_ask {
+                *at -= advance;
+            }
+            test.linked.store(paths.direct(), SeqCst);
+            if paths.linked() && test.fail.swap(false, SeqCst) {
+                paths.failed(now)?;
+            }
+        }
+        if self.access.epoch.load(std::sync::atomic::Ordering::Acquire) != self.generation {
+            self.cancel();
+            paths.take_record();
+            return Ok(None);
+        }
+        let here = self.current == Some(ends);
+        if paths.linked() && !here {
+            paths.failed(now)?;
+        }
+        if (self.access.remaining)().is_none()
+            || self
+                .access
+                .local
+                .submit(Some(paths.peer()), || ())
+                .is_none()
+        {
+            if here {
+                self.cancel();
+                paths.failed(now)?;
+            }
+            if self.selected == Some(paths.id()) {
+                self.request = None;
+            }
+            paths.take_record();
+            return Ok(None);
+        }
+        if here && self.until.is_some_and(|at| now >= at) {
+            self.failed(now);
+        }
+        self.record(paths, now)?;
+        if self.current != Some(ends) {
+            return Ok(None);
+        }
+        let wake = self.wake.clone();
+        let cx = &mut Context::from_waker(&wake);
+        #[cfg(any(test, feature = "test-support"))]
+        if self.offer.is_some()
+            && self
+                .endpoint
+                .testing
+                .as_ref()
+                .is_some_and(|t| t.hold_offer.load(SeqCst))
+        {
+            return Ok(None);
+        }
+        if let Some(offer) = &mut self.offer {
+            match Pin::new(offer).poll(cx) {
+                Poll::Pending => return Ok(None),
+                Poll::Ready(Err(_)) => {
+                    self.failed(now);
+                    return Ok(None);
+                }
+                Poll::Ready(Ok(record)) => {
+                    self.offer = None;
+                    paths.send_record(&self.network.offer(record), now)?;
+                }
+            }
+        }
+        if self.ready.is_some() && paths.deadline(now).is_none_or(|due| now >= due) {
+            return Ok(None);
+        }
+        if let Some(ready) = &mut self.ready {
+            let Poll::Ready(result) = Pin::new(&mut ready.result).poll(cx) else {
+                return Ok(None);
+            };
+            let link = result
+                .ok()
+                .filter(|l| l.ends == ends && !*ready.stop.borrow());
+            self.ready = None;
+            let Some(link) = link else {
+                self.failed(now);
+                return Ok(None);
+            };
+            if self.endpoint.lease.as_ref().and_then(Lease::left).is_none()
+                || !sent.join(outbox, paths, now)?
+            {
+                self.failed(now);
+                return Ok(None);
+            }
+            self.until = None;
+            self.live = Some(Live {
+                link,
+                since: now,
+                write: None,
+                tail: VecDeque::new(),
+            });
+        }
+        let Some(live) = &mut self.live else {
+            return Ok(None);
+        };
+        if !paths.linked() {
+            if paths.failure_pending() {
+                self.failed(now);
+            } else {
+                self.cancel();
+            }
+            return Ok(None);
+        }
+        let reader = &mut live.link.reader;
+        let mut closed = false;
+        let received = match reader.incoming.poll_recv(cx) {
+            Poll::Ready(Some(message)) if !*reader.stop.borrow() => {
+                if self.endpoint.lease.as_ref().and_then(Lease::left).is_none() {
+                    self.cancel();
+                    paths.failed(now)?;
+                    return Ok(None);
+                }
+                wake.wake_by_ref();
+                Some(paths.receive(Path::Link, message, now)?)
+            }
+            Poll::Ready(_) => {
+                closed = true;
+                None
+            }
+            Poll::Pending => None,
+        };
+        // Deliver final records before acting on a stop. A busy reader
+        // still gives a completed write its turn.
+        if paths.stopped().is_some() {
+            return Ok(received);
+        }
+        if paths.failure_pending() {
+            self.failed(now);
+            return Ok(received);
+        }
+        if live.write.is_some() {
+            match live.written(cx) {
+                Poll::Pending if !closed => return Ok(received),
+                Poll::Ready(true) => {
+                    if paths.written(now).is_err() {
+                        return Ok(received);
+                    }
+                }
+                _ => closed = true,
+            }
+        }
+        if closed {
+            if paths.linked() {
+                paths.failed(now)?;
+                self.failed(now);
+            } else {
+                self.cancel();
+            }
+            return Ok(received);
+        }
+        if received.is_some() && paths.deadline(now).is_none_or(|due| now >= due) {
+            return Ok(received);
+        }
+        if !self.foreground || self.selected.is_some_and(|id| id != ends.session) {
+            paths.leave(now)?;
+        }
+        if !paths.linked() {
+            self.cancel();
+            return Ok(received);
+        }
+        let now = Instant::now();
+        if paths.deadline(now).is_none_or(|due| now >= due) {
+            return Ok(received);
+        }
+        if let Some(message) = paths.take_link(now)? {
+            let accepted = self.access.local.submit(Some(paths.peer()), || {
+                if self.access.epoch.load(std::sync::atomic::Ordering::Acquire) != self.generation
+                    || (self.access.remaining)().is_none()
+                {
+                    return false;
+                }
+                if let Message::Frame(bytes) = &message {
+                    if let Ok((h, _)) = FrameHeader::parse(bytes) {
+                        submitted(h.counter, now);
+                    }
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                if let Some(test) = &self.endpoint.testing {
+                    test.submissions.fetch_add(1, SeqCst);
+                }
+                live.submit(message, cx)
+            });
+            if accepted != Some(true) {
+                paths.failed(now)?;
+                self.failed(now);
+            }
+        }
+        Ok(received)
+    }
+}

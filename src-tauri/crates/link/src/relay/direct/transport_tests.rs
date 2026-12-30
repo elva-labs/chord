@@ -261,6 +261,7 @@ mod limits;
 async fn the_right_proof_must_be_current_unspent_and_on_time() {
     let (change, cancel) = watch::channel(false);
     let attempt = Attempt {
+        testing: None,
         ask_id: [1; 16],
         until: Instant::now() + LIFETIME,
         cancel,
