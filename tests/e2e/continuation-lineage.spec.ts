@@ -129,7 +129,7 @@ test("a session whose latest conversation cannot be told is not started until it
   await expect.poll(() => page.evaluate(() => (window as unknown as { __settles?: unknown[] }).__settles?.length ?? 0)).toBe(1);
   await page.clock.runFor(6_000);
   const status = page.getByTestId("agent-status");
-  await expect(status).toContainText("could not tell which of its conversations");
+  await expect(status).toContainText("could not tell which conversation");
   expect(await page.evaluate(() => (window as unknown as { __spawns?: unknown[] }).__spawns ?? [])).toEqual([]);
   await page.evaluate(() => delete (window as unknown as { __settleRow?: string }).__settleRow);
   await page.getByTestId("start-undecided").click();

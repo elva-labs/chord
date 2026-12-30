@@ -435,10 +435,22 @@ projects, in the order they had and under the names they had, with nothing
 running behind them. Their time and their dot are the ones they had: a quit and a start change neither. The session that was on screen
 starts at once, through the harness's resume command, and each of the others
 starts when it is selected, so bringing a project forward starts none. With
-no session on screen at the quit, none is put there. After an unexpected end the record can name a conversation the
-session has since [gone on from](#going-on-from-the-notes). The row then
-comes back on the conversation the session has now, unless the user opened
-the earlier one by hand.
+no session on screen at the quit, none is put there. After an unexpected
+end the record can name a conversation the session has since
+[gone on from](#going-on-from-the-notes). The row then comes back on the
+conversation the session has now, unless the user opened the earlier one by
+hand.
+
+A row starts only on the conversation its session has now. Where the links
+between the session's conversations do not say which that is, the start
+waits while the core settles it. The core first looks for the briefing at
+the head of each conversation, which names the one before, and then compares
+when each last had a message. It reads only that session's conversations. If
+it has no answer within five seconds, or one that may be the latest cannot
+be read, the row stays at rest, says so and offers Try again. A session
+whose links are whole starts without this. A session resumed from a phone or
+another computer is checked the same way, and is refused while the row is on
+an earlier conversation.
 
 A session on this machine that was running when the app quit or stopped
 unexpectedly starts again by itself as the app starts, as Resume would,
@@ -2830,9 +2842,20 @@ and the core use the same rule, so a phone and another machine show
 the same row. These stand apart: a fork, a conversation opened by hand as a
 session of its own, one the row was moved off without going on from it, and
 one that is open or running. In the list a session another one started is
-not joined with the user's own either, since the list leaves it out. A session that went back to a whole earlier
-conversation is on that one, whichever is newer. `/clear` in a terminal
-leaves no link, so the cleared conversation is under the row in the same way.
+not joined with the user's own either, since the list leaves it out. A
+session that went back to a whole earlier conversation is on that one,
+whichever is newer. `/clear` in a terminal leaves no link, so the cleared
+conversation is under the row in the same way.
+
+A row opened by hand keeps its own conversations as it goes on, and they are
+joined the same way, apart from those of the session's other row. A closed
+conversation marked as opened by hand is joined with the session's others
+when its last message came before the session's next conversation began,
+since nothing was said in it after it was opened.
+
+A run started elsewhere goes to the row that has the conversation the start
+names. Where it names none, or no row has it, it goes to the session's own
+row.
 
 Back replacements fold under the conversation that replaced them. Clean saved rows fold too; a run,
 cut turn, live handle or pty, draft, question, unread mark or later activity

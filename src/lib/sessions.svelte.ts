@@ -3477,7 +3477,7 @@ export async function onCurrent(key: string): Promise<boolean> {
   const to = settled?.current ?? null;
   if (to === null || sessions.all.some((row) => row.id === to)) {
     undecided.set(key, to === null
-      ? "Chord could not tell which of its conversations this session was last in, so it was not started."
+      ? "Chord could not tell which conversation this session was last in, so it was not started."
       : "This session went on in another row, so this one was not started.");
     session.status = "dormant";
     changed(session);

@@ -1494,7 +1494,7 @@ describe("a record from before the app ended without warning", () => {
         await vi.advanceTimersByTimeAsync(5_000);
         expect(await starting).toBe(false);
         expect(row).toMatchObject({ status: "dormant", id: "a" });
-        expect(statusMessage(row)).toContain("could not tell which of its conversations");
+        expect(statusMessage(row)).toContain("could not tell which conversation");
         settling.answer = () => Promise.reject(new Error("the conversation b could not be read"));
         expect(await start(wokenRow().key)).toBe(false);
         expect(row.status).toBe("dormant");
