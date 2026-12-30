@@ -616,6 +616,37 @@ for (const turns of [1, 100])
       expect((await top(name)) - before).toBeGreaterThan(20);
     });
 
+for (const action of ["scroll", "Latest"]) {
+  test(`a ${action === "scroll" ? "scroll" : "press on Latest"} releases the file name held for resizing`, async ({ page }) => {
+    await open(page);
+    await answers(page, NAMED);
+    const name = link(page, "src/cache/mod.rs:5");
+    await placed(page, name);
+    await name.click();
+    await expect(path(page)).toHaveText("src/cache/mod.rs");
+    await page.keyboard.press("Escape");
+    await expect(name).toBeFocused();
+    await still(page, name);
+    const thread = page.getByTestId("thread");
+    if (action === "scroll") {
+      const was = await top(name);
+      await thread.hover();
+      await page.mouse.wheel(0, -180);
+      await expect.poll(() => top(name)).toBeGreaterThan(was + 160);
+      await resize(page, "=", "1.1");
+      await still(page, name);
+      expect(await top(name)).toBeGreaterThan(was + 120);
+    } else {
+      await agent(page, `f.turn("${H}", "Another answer.");`);
+      await page.getByTestId("jump-latest").click();
+      const gap = () => thread.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop);
+      await expect.poll(gap).toBeLessThan(2);
+      await resize(page, "=", "1.1");
+      await expect.poll(gap).toBeLessThan(2);
+    }
+  });
+}
+
 test("keeps the name at its height at the foot of the thread as the text changes size", async ({ page }) => {
   await open(page);
   await answers(page, `${LONG}\n\n${LONG}\n\n\`src/cache/mod.rs\` holds the cache.`);

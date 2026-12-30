@@ -513,15 +513,16 @@
       returning = false;
       const widthChanged = scrolled.clientWidth !== across;
       across = scrolled.clientWidth;
-      const shrank = scrolled.clientHeight < height;
+      const previousHeight = height;
       height = scrolled.clientHeight;
       if (holding !== null && (holding.away || widthChanged) && settle(holding)) {
         if (windowed) requestAnimationFrame(look);
         return;
       }
-      // Opening a fold holds its heading still. Losing room under the
-      // thread must still leave the last line above the composer.
-      if (shrank) foldOpened = false;
+      // Keep the last line above a growing composer when the fold left
+      // it within half a view of the old bottom edge.
+      if (foldOpened && height < previousHeight && scrolled.scrollHeight - scrolled.scrollTop - previousHeight < previousHeight / 2)
+        foldOpened = false;
       if (back && !following()) putBack();
       heard();
       // Which rows to draw is worked out again a frame on: drawing them
@@ -578,7 +579,8 @@
       if (!pinned || scroller === null) return;
       void tick().then(() =>
         requestAnimationFrame(() => {
-          if (scroller !== null) toEnd(scroller);
+          // A fold may have opened since this follow was scheduled.
+          if (!foldOpened && scroller !== null) toEnd(scroller);
         }),
       );
     });
@@ -635,7 +637,6 @@
   let footThen = Infinity;
 
   function resume() {
-    heard();
     if (!deferred || scroller === null) return;
     deferred = false;
     toEnd(scroller);
@@ -648,6 +649,7 @@
       if (--frames) pending = requestAnimationFrame(frame);
       else {
         pending = 0;
+        heard();
         resume();
       }
     }
@@ -655,36 +657,16 @@
   }
 
   function follow() {
-    cancelAnimationFrame(pending);
-    pending = 0;
-    deferred = false;
     scrolledBy = Number.NEGATIVE_INFINITY;
     holding = null;
     pinned = true;
     behind = false;
   }
 
-  // A wheel keeps sending smaller deltas as it spins down through a
-  // press on Latest. A stronger, reversed or separate gesture is new.
-  const WHEEL_GAP = 250;
-  let wheelDelta = 0;
-  let spinningUntil = 0;
-  function wheel(e: WheelEvent) {
-    if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-    if (e.deltaY < 0 && e.deltaY > wheelDelta && performance.now() < spinningUntil) {
-      spinningUntil = performance.now() + WHEEL_GAP;
-      deferred = true;
-      pause();
-    } else userScrolls(e.deltaY);
-    wheelDelta = e.deltaY;
-  }
-
   function userScrolls(delta = 0) {
     if (scroller === null) return;
     // A reversal can arrive before the first movement's scroll event.
     if (pending) heard();
-    spinningUntil = 0;
-    wheelDelta = 0;
     scrolledBy = performance.now();
     footThen = delta > 0 ? scroller.scrollHeight - scroller.clientHeight : Infinity;
     if (delta > 0 && endShows()) follow();
@@ -703,12 +685,14 @@
     scrolledBy = performance.now();
     holding = null;
     const foot = scroller.scrollHeight - scroller.clientHeight;
-    if (!down && top < foot) {
-      pinned = false;
-      if (deferred) behind = true;
-    } else if (down && Math.min(foot - top, Math.abs(footThen - top)) <= 32) {
+    if (down && Math.min(foot - top, Math.abs(footThen - top)) <= 32) {
       follow();
       toEnd(scroller);
+    } else if (top < foot && (!down || foldOpened)) {
+      // Scrolling into an open fold also chooses a place to read.
+      pinned = false;
+      foldOpened = false;
+      if (deferred) behind = true;
     }
     footThen = Infinity;
   }
@@ -844,7 +828,6 @@
 
   export function toFoot() {
     if (scroller === null) return;
-    if (wheelDelta < 0 && performance.now() - scrolledBy < 1000) spinningUntil = performance.now() + WHEEL_GAP;
     follow();
     moves += 1;
     scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
@@ -1734,8 +1717,8 @@
       userScrolls();
       dragging = true;
       const up = () => {
+        heard();
         dragging = false;
-        scrolledBy = performance.now();
         resume();
         window.removeEventListener("pointerup", up);
         window.removeEventListener("pointercancel", up);
@@ -1751,7 +1734,9 @@
   }}
   onkeydown={onThreadKey}
   onclickcapture={pressed}
-  onwheel={wheel}
+  onwheel={(e) => {
+    if (!e.ctrlKey && Math.abs(e.deltaY) >= Math.abs(e.deltaX)) userScrolls(e.deltaY);
+  }}
   ontouchstart={(e) => { finger = e.touches.length === 1 ? e.touches[0] : undefined; }}
   ontouchmove={(e) => {
     if (finger === undefined || e.touches.length !== 1) return;

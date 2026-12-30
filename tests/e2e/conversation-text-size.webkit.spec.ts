@@ -157,6 +157,9 @@ for (const turns of [12, 200]) {
         await write();
         await drawn(page);
         await view.evaluate(node => {
+          // A long drag can end before the browser reports its movement.
+          const now = performance.now();
+          performance.now = () => now + 2000;
           node.scrollTop -= 300;
           window.dispatchEvent(new PointerEvent("pointerup"));
         });
@@ -312,34 +315,65 @@ test("the last line stays over a growing composer after a fold opens", async ({ 
   await reaches(page);
 });
 
-test("Latest wins over the tail of a wheel gesture, and a fresh scroll still holds", async ({ page }) => {
+test("Page Up holds a reply until the key moves the view, then offers Latest", async ({ page }) => {
+  await openTurns(page, 12);
+  const view = thread(page);
+  await view.focus();
+  const top = await view.evaluate(node => node.scrollTop);
+  // Deliver the movement after the reply has had a frame to lay out.
+  await agent(page, `
+    const view = document.querySelector('[data-testid="thread"]');
+    view.addEventListener("keydown", event => {
+      event.preventDefault();
+      f.turn("int-1", "A reply between the key and its movement.");
+      requestAnimationFrame(() => requestAnimationFrame(() => { view.scrollTop -= 300; }));
+    }, { once: true });
+  `);
+  await page.keyboard.press("PageUp");
+  await expect(view).toContainText("A reply between the key and its movement.");
+  await expect.poll(() => view.evaluate(node => node.scrollTop)).toBeCloseTo(top - 300, 0);
+  await expect(page.getByTestId("jump-latest")).toBeVisible();
+});
+
+test("a view clamped upward to the foot keeps following", async ({ page }) => {
+  await openTurns(page, 12);
+  const view = thread(page);
+  await view.evaluate(node => { node.style.paddingBottom = "400px"; node.scrollTop = node.scrollHeight; });
+  await drawn(page);
+  // A change of height absorbs the movement before the scroll is heard.
+  await view.evaluate(node => {
+    const wheel = new WheelEvent("wheel", { deltaY: -10, cancelable: true });
+    wheel.preventDefault();
+    node.dispatchEvent(wheel);
+    node.style.paddingBottom = "";
+    node.dispatchEvent(new Event("scroll"));
+  });
+  await reply(page);
+  await reaches(page);
+});
+
+test("momentum reaching an old foot after more text stays with the reader", async ({ page }) => {
   await openTurns(page, 12);
   const view = thread(page);
   await view.hover();
-  // The wheel events belong to one gesture even on a busy machine.
-  await page.evaluate(() => { const now = performance.now(); performance.now = () => now; });
-  await page.mouse.wheel(0, -600);
-  await expect.poll(() => fromFoot(page)).toBeGreaterThan(590);
-  await reply(page);
-  await page.getByTestId("jump-latest").evaluate(node => (node as HTMLElement).click());
-  for (const delta of [-6, -5, -4, -3, -2, -1]) await page.mouse.wheel(0, delta);
+  await page.mouse.wheel(0, -300);
+  await expect.poll(() => fromFoot(page)).toBe(300);
   await drawn(page);
-  await reaches(page);
-  // Residual motion without another wheel event belongs to the same spin.
-  await view.evaluate(node => { node.scrollTop -= 8; });
-  await reply(page, "After the wheel stops.");
-  await reaches(page);
-  await page.mouse.wheel(0, -80);
-  await expect.poll(() => fromFoot(page)).toBeGreaterThan(70);
-  await reply(page, "After a fresh scroll.");
+  const top = await view.evaluate(node => {
+    const wheel = new WheelEvent("wheel", { deltaY: 100, cancelable: true });
+    wheel.preventDefault();
+    node.dispatchEvent(wheel);
+    node.scrollTop += 100;
+    node.dispatchEvent(new Event("scroll"));
+    const more = document.createElement("div");
+    more.style.height = "300px";
+    node.querySelector(".col")!.appendChild(more);
+    node.scrollTop += 200;
+    return node.scrollTop;
+  });
+  await reply(page);
   await expect(page.getByTestId("jump-latest")).toBeVisible();
-  await page.getByTestId("composer-input").fill("My message");
-  await page.keyboard.press("Enter");
-  await expect(view.getByText("My message", { exact: true })).toBeInViewport();
-  await reaches(page);
-  await view.evaluate(node => { node.scrollTop -= 8; });
-  await reply(page, "The reply to my message.");
-  await reaches(page);
+  expect(await view.evaluate(node => node.scrollTop)).toBe(top);
 });
 
 for (const turns of [12, 30, 200])
@@ -641,6 +675,60 @@ for (const height of [900, 600])
     });
     expect(has).toBeGreaterThanOrEqual(needs - 8);
   });
+
+async function openLongFold(page: Page) {
+  await openTurns(page, 12);
+  await page.getByTestId("composer-input").fill("One\nTwo\nThree");
+  const lines = Array.from({ length: 60 }, (_, n) => `Inside ${n}.`).join("\n\n");
+  const text = `<details><summary>All of it</summary>\n\n${lines}\n\n</details>`;
+  await agent(page, `f.turn("int-1", ${JSON.stringify(text)});`);
+  const heading = thread(page).locator("summary");
+  await expect(heading).toBeInViewport();
+  await reaches(page);
+  await heading.click();
+  await expect.poll(() => fromFoot(page)).toBeGreaterThan(1000);
+  return heading;
+}
+
+test("a long fold holds through a late frame and larger text with a draft", async ({ page }) => {
+  // The thread's first scheduled follow runs after the fold opens.
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 60_000));
+  const heading = await openLongFold(page);
+  await page.clock.resume();
+  await drawn(page);
+  await expect(heading).toBeInViewport();
+  const height = await thread(page).evaluate(node => node.clientHeight);
+  await page.getByTestId("composer-input").focus();
+  await step(page, LARGER, "1.1");
+  await expect.poll(() => thread(page).evaluate(node => node.clientHeight)).toBeLessThan(height);
+  await expect.poll(() => fromFoot(page)).toBeGreaterThan(1000);
+});
+
+for (const change of ["larger text", "a longer draft", "a reply"]) {
+  test(`scrolling into a fold keeps the reader there through ${change}`, async ({ page }) => {
+    await openLongFold(page);
+    const input = page.getByTestId("composer-input");
+    const view = thread(page);
+    const open = await fromFoot(page);
+    await view.hover();
+    await page.mouse.wheel(0, 300);
+    await expect.poll(() => fromFoot(page)).toBeCloseTo(open - 300, 0);
+    const line = view.getByText("Inside 1.", { exact: true });
+    await expect(line).toBeInViewport();
+    const height = await view.evaluate(node => node.clientHeight);
+    await input.focus();
+    if (change === "a reply") {
+      await reply(page, "The next reply.");
+      await expect(page.getByTestId("jump-latest")).toBeVisible();
+    } else {
+      await page.keyboard.press(change === "larger text" ? LARGER : "Shift+Enter");
+      await expect.poll(() => view.evaluate(node => node.clientHeight)).toBeLessThan(height);
+      await drawn(page);
+    }
+    await expect(line).toBeInViewport();
+  });
+}
 
 test("a fold opened at the foot stays where it is as the size changes", async ({ page }) => {
   await openTurns(page, 12);
