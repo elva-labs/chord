@@ -1181,6 +1181,7 @@ export type IntegratedEventBody =
       uses and the window does not. */
   | {
       type: "turnEnded";
+      needsUser?: string;
       outcome: "done" | "interrupted" | "failed";
       error: string | null;
       totalCostUsd: number | null;
@@ -1532,6 +1533,7 @@ export interface CurrentPlan {
     the order sent, a running one with its output so far, absent from a
     core that does not say. */
 export interface IntegratedSnapshot {
+  needsUser?: string | null;
   /** Supplied on a phone connection for command offers in this run. */
   phoneFolder?: string | null;
   phoneRecords?: boolean;
@@ -1739,6 +1741,7 @@ export interface RefreshLimitsOptions {
     `prompt` (the user sent one), `stop` (the turn ended), `permission` (it
     is asking), `idle` (it has been waiting a while). */
 export interface SessionEvent {
+  needsUser?: string;
   sessionId: string;
   kind: "prompt" | "stop" | "delegated" | "failed" | "permission" | "idle";
   /** With a stop, the first line of what the agent last said; with a

@@ -282,7 +282,10 @@ impl Host {
         quiet.open.retain(|_, expiry| *expiry > now);
         let delayed = quiet.open_until(&wait) > now;
         self.write(|tx| {
-            let turn = if wait.kind == NotificationKind::Finished {
+            // A question with no request is answered by the next message.
+            // Its turn is what a device sees when it opens the conversation.
+            let question = wait.kind == NotificationKind::Question && wait.request.is_empty();
+            let turn = if question || wait.kind == NotificationKind::Finished {
                 Self::end_turn(tx, token)?;
                 Some(tx.query_row(
                     "INSERT INTO turns(token,last,seen) VALUES(?,?,0)
@@ -294,8 +297,8 @@ impl Host {
                 None
             };
             let inserted = tx.execute(
-                "INSERT OR IGNORE INTO waits(session,conversation,request,turn) VALUES(?,?,?,?)",
-                params![token, conversation, wait.request, turn],
+                "INSERT OR IGNORE INTO waits(session,conversation,request,turn,question) VALUES(?,?,?,?,?)",
+                params![token, conversation, wait.request, turn, wait.text.as_deref().filter(|_| question)],
             )?;
             if inserted == 0
                 || [token.as_str(), conversation, &wait.request]
@@ -346,18 +349,26 @@ impl Host {
         if !self.sharing(account.account) || Path::new(&wait.session.project) == self.chats {
             return Ok(());
         }
-        let Some((project, text)) = account.wants(
+        let mut kind = wait.kind;
+        let wanted = account.wants(
             &wait.session.project,
-            wait.kind,
+            kind,
             wait.request.starts_with("conduct-"),
-        ) else {
+        );
+        let Some((project, text)) = wanted.or_else(|| {
+            if kind != NotificationKind::Question || turn.is_none() {
+                return None;
+            }
+            kind = NotificationKind::Finished;
+            account.wants(&wait.session.project, kind, false)
+        }) else {
             return Ok(());
         };
         let token = &wait.session.token;
         let conversation = wait.conversation();
         let mut content = NotificationContent {
             version: NOTIFICATION_CONTENT_VERSION,
-            kind: wait.kind,
+            kind,
             host: account.host,
             project,
             session: token.clone(),
@@ -370,7 +381,7 @@ impl Host {
             text: wait
                 .text
                 .as_deref()
-                .filter(|_| text && turn.is_none())
+                .filter(|_| text && kind != NotificationKind::Finished)
                 .and_then(|s| s.lines().next())
                 .map(|s| clean(s, NOTIFICATION_TEXT_BYTES))
                 .filter(|s| !s.is_empty()),

@@ -3736,6 +3736,20 @@ describe("telling a starter as the user writes to it", () => {
   const prompt = (extra: Partial<ConductRequest> = {}, own: string | null = "caller-1") =>
     handle(ask(extra, own));
 
+  it("reports a child's turn question only to its starter", async () => {
+    const row = own(A, "pty-1", "sid-1", "caller-1");
+    exact("sid-1", "prompt");
+    flushSync();
+    exact("sid-1", "stop", null, false, { needsUser: "East or west?" });
+    flushSync();
+    expect(row.needsUser).toBeUndefined();
+    expect(row.unread).toBe(false);
+    await prompt();
+    expect(last().content).toBe(`${REPORTS_HEAD}\nSession sid-1 asks you: "East or west?"`);
+    await prompt();
+    expect(last().content).toBe("");
+  });
+
   it("tells a stop the caller has not heard, once, ahead of the user's words", async () => {
     stoppedOne("pty-1", "sid-1", "the cache is fixed");
     await prompt();

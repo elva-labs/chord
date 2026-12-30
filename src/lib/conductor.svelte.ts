@@ -5283,6 +5283,8 @@ function restWay(session: Session): RestWay {
 function restText(session: Session, rest: RestWay = restWay(session)): string {
   if (reviewTakeovers.has(session.token)) return `${namedAs(session)}: the gate manages continuation on a saved reviewer choice. See the gate for its state.`;
   const name = namedAs(session);
+  if (session.asksStarter && rest.way === "done")
+    return `Session ${name} asks you: ${quotedLine(session.asksStarter)}`;
   const last = lastLine(session);
   switch (rest.way) {
     case "ended": {

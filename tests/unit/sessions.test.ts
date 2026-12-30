@@ -3254,6 +3254,22 @@ it("tells a project's past sessions apart from the ones this app never ran, what
 });
 
 describe("the next session that needs you", () => {
+  it("counts a terminal question after reading and drops it on input", () => {
+    const first = live(A, "pty-1");
+    live(B, "pty-2");
+    exact("session-pty-1", "prompt");
+    exact("session-pty-1", "stop", "Done", false, { needsUser: "Which region?" });
+    viewed(first.key);
+    expect(first.unread).toBe(false);
+    expect(unreadCount()).toBe(1);
+    expect(nextNeedingYou()?.key).toBe(first.key);
+    expect(waitingRecord()["session-pty-1"]).toMatchObject({ unread: false, needsUser: "Which region?" });
+    typed("pty-1", "West\r");
+    expect(unreadCount()).toBe(0);
+    expect(nextNeedingYou()).toBeNull();
+    expect(waitingRecord()["session-pty-1"]).toBeUndefined();
+  });
+
   it("lists askers first, then the longest waiting, the one on screen included", () => {
     vi.useFakeTimers();
     attention.focused = false;

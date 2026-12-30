@@ -3,6 +3,7 @@ import { lock } from "./gate.svelte";
 
 type Shown = {
   finished: boolean;
+  terminal?: boolean;
   request: string | null;
   // A held row can arrive on either side of the event that changes the card.
   lastTurn?: number | null;
@@ -22,6 +23,7 @@ function observe(api: Phone, machine: string, token: string, shown: () => Shown 
   let active = $state(true);
   let pulse = $state(0);
   let open = false;
+  let terminal = false;
   function report(view: Shown | "front" | null) {
     if (!view && !open) return;
     open = !!view;
@@ -29,8 +31,9 @@ function observe(api: Phone, machine: string, token: string, shown: () => Shown 
     const params = view === "front" ? { open: false, front: true } : view
       ? { open: true, active, finished: view.finished, request: view.request }
       : { open: false };
-    const id = view && run?.();
-    void api.conversationCall(machine, token, "conversation_shown", id ? { ...params, run: id } : params).catch(() => {});
+    if (view) terminal = view !== "front" && !!view.terminal;
+    const id = view && !terminal && run?.();
+    void api.conversationCall(machine, token, "conversation_shown", terminal ? { ...params, terminal: true } : id ? { ...params, run: id } : params).catch(() => {});
   }
 
   $effect(() => {

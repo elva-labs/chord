@@ -63,6 +63,8 @@ import {
   turnReadsOnly,
   unspoken,
   workAs,
+  waitsOn,
+  waitsFor,
 } from "$lib/integrated.svelte";
 import { going, lineage, resetGoingOn, wentOn, wholeOf } from "$lib/goingOn.svelte";
 import {
@@ -1838,6 +1840,22 @@ describe("an integrated session behind its row", () => {
     fake.endTurn(handle);
     expect(session.working).toBe(false);
     expect(session.note).toBe("Done");
+  });
+
+  it("keeps a turn question after a look and settles it on a message from another device", async () => {
+    const { session, handle } = await started();
+    send(session.key, "go");
+    fake.startTurn(handle);
+    noted(session.key, "Build ready");
+    fake.emit(handle, { type: "turnEnded", outcome: "done", needsUser: "Which region?", error: null, usage: null, durationMs: null, totalCostUsd: null });
+    viewed(session.key);
+    expect(session.unread).toBe(false);
+    expect(waitsOn(session)).toBe("question");
+    expect(waitsFor(session)).toBe("Which region?");
+    expect(conversationOf(session.key).open).toHaveLength(0);
+    fake.emit(handle, { type: "message", message: "other", state: "sent", text: "West", error: null, images: [] });
+    expect(waitsOn(session)).toBeNull();
+    expect(waitsFor(session)).toBeNull();
   });
 
   it("keeps a line the agent left of its own over its last words", async () => {

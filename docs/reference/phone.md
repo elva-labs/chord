@@ -987,7 +987,13 @@ line.
 
 ## Answering on the phone
 
-A permission or a question takes the message box's place, with its answers
+A question left at turn end opens the conversation with the message box.
+It has no buttons. Reading it leaves the session under **Needs you**.
+Writing to the session, stopping it or closing it clears the question on
+every device. A terminal session shows the question and points you to the
+desktop to reply.
+
+A permission or a question with choices takes the message box's place, with its answers
 to tap. With a keyboard connected, the arrows move between the answers and a
 digit picks one. The digits show on the answers once a key is pressed on
 that keyboard, and go when the app is left.
@@ -2021,6 +2027,12 @@ blocks the whole app. [Messages not sent](#messages-not-sent) have a channel
 and no switch in Chord. On iPhone, Open Settings leads to one switch for
 Chord. Choose the kinds of alerts in Chord itself.
 
+An agent can [leave a question at turn end](sessions.md#what-a-row-says).
+With Questions on, that turn sends one question alert with the line when
+details are shown. With Questions off and Finished turns on, it sends a
+finished turn alert instead. Either opens the session. A session another
+agent started asks its starter. Quick chats stay on the desktop.
+
 Switching off a machine silences all its projects and keeps their settings.
 The phone lists projects by the folders each computer reports. Choices belong
 to this phone. They take effect locally and sync as an encrypted record
@@ -2075,7 +2087,8 @@ must still have the request open to accept an answer.
 While App lock is open and the conversation is in front and connected,
 the phone [reports it open](../remote.md#notification-reports). Once
 the page has caught up, it marks the finished turn or request it shows
-as seen. Other phones clear the notice when they learn it was seen.
+as seen. A question left at turn end counts as seeing that turn. For a
+terminal the phone reports it only while the question line is visible. Other phones clear the notice when they learn it was seen.
 Leaving the conversation, losing the connection, locking the app,
 going into the background or three minutes without input ends the report.
 
@@ -2217,7 +2230,8 @@ account's phones whose choices take the machine and the project. It names the
 message by its id, with the session and why it was not sent. Only the phone
 that sent the message shows it. Input at the computer does not hold it back.
 
-For a question in the main conversation the computer checks the latest
+A question left at turn end always opens the session. For a question with
+choices in the main conversation the computer checks the latest
 presentation in the session at the time of the request. It must belong
 to the current turn and come after the person’s last message or answer.
 There is no time limit within that turn. The same rule applies when an
@@ -2251,8 +2265,8 @@ transaction. The original retry and expiry deadlines still apply.
 Signing out or changing accounts clears the host's queue.
 
 Seeing a turn or request clears its notice. An answer, withdrawal or turn
-end resolves a request. Starting the next turn resolves the previous turn's
-notice. The host keeps these changes together with the work left to send.
+end resolves a request. Starting the next turn clears a finished turn
+notice. A background turn can begin while a question still waits for you. The host keeps these changes together with the work left to send.
 When a create may still arrive after the wait ends, the host sends a resolve
 under the same id so that the late create wakes nobody.
 

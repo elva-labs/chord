@@ -403,10 +403,10 @@ Delete on a project closes it, and Up and Down walk the rows in the order
 drawn.
 
 <kbd>Cmd</kbd><kbd>.</kbd> goes to the next session that needs you and
-puts the keyboard in it. A session needs you when it is asking for a
-permission, or when it finished a turn, ended on its own or rang while nobody was looking.
-They are taken in order: those asking for a permission first, and within
-each kind the one that has waited longest first. The shortcut goes to the one
+puts the keyboard in it. A session needs you while it waits on a question
+or permission, or when it finished a turn, ended on its own or rang while
+nobody was looking. Questions and permissions come first. Within each
+group the session that has waited longest comes first. The shortcut goes to the one
 after the session on screen, or to the first when the session on screen is
 not among them, and round to the first again after the last. A project
 with a session waiting is active by then, even when collapsed. When no
@@ -548,8 +548,8 @@ question on the host for the next run of the conversation.
 
 A row that was unread when the app quit comes back unread, with the line it
 had under its name, whether it went unread by itself or was marked by hand;
-a row that was read comes back read, and none of its lines is kept, so
-marking it unread then puts no line back. A mark made by hand comes back
+a row that was read comes back read. Only an outstanding question at
+turn end keeps its line after reading. A mark made by hand comes back
 with its rule. This holds for a terminal and an in-Chord session, whether
 its harness is started again or the row is left as it was, and for a session
 another session started. The local core keeps open rows and unread marks
@@ -571,8 +571,8 @@ yellow when that was more than 4 days ago, whether or not a process runs
 behind it, and a row older than 14 days that still shows, because it is
 unread or running, is yellow too. It is the accent while the session waits
 for you, it breathes while the agent works, and it is a quiet grey once the
-session is done or has ended; only a session asking for a permission has a
-ring, and a team's lead while an approval of its run waits for you. These
+session is done or has ended. A ring marks a question, a permission or a
+team lead waiting for your approval. These
 states win over the colour of the age. The yellow is the
 terminal's, so a theme that sets its yellow sets this dot too. In the amber
 palette, whose accent is a yellow, it is a lemon instead, so it is never
@@ -588,7 +588,7 @@ started on another machine has a laptop icon after its name. Hovering over
 the icon shows the machine name. A session on this
 machine has no mark. A session
 the agent has left a line for, or one that started others, takes a second
-line: the agent's line, in the accent while it asks for a permission, or
+line showing the agent's words, in the accent while it asks you, or
 for a session that started others what those are doing; at its end is the
 model the session runs on, or for a session that started others how many
 of them it has not yet heard from, as the
@@ -617,7 +617,7 @@ it is started again on the one chosen for it, or on Codex's default. The
 with neither takes one line, and its dot says what it is doing. A row left
 from the last quit with nothing running behind it takes one line too, its
 name and its time, the one it had at the quit, or the time of the last turn in its transcript where that is later, as when the session went on outside the app or a turn ended while the window was away; for a row from a version that did not keep a time, that turn's time, or when the transcript was last written where it holds none, unless it
-came back unread with a line, as [after a restart](#after-a-restart)
+came back with an unread line or a question, as [after a restart](#after-a-restart)
 says. A row not active for more than 14 days folds away at once, unless it is unread, running or asking, or a session it started is. Once a project has more
 than three rows with nothing running, the first two stand and the rest fold
 away. The project's past sessions are folded away from the start. Opening a
@@ -681,7 +681,18 @@ and a turn with less than three seconds of output is not seen at all.
 With hooks on, every turn is reported, one the agent starts by itself
 included, and output decides neither. The dot says
 it on the row, with the words on hover and for a screen reader; the status
-bar spells the state out. A session that goes quiet, ends on its own, crashes or
+bar spells the state out.
+
+An agent that needs your answer, approval or action to go on can leave
+a question at the end of its turn with [`needs_user`](../hooks.md).
+The row shows the question with a ring and counts once under **Needs you**.
+Opening it marks it read. The ring, line and count stay, even after a
+restart. Write in the conversation or terminal to settle it on all devices.
+Stopping or closing the session also settles it. There are no choices to
+pick. A team approval takes precedence. A session another agent started
+asks its starter instead.
+
+A session that goes quiet, ends on its own, crashes or
 rings for attention while nobody is looking at it is **unread**: the accent dot, the
 name a step stronger than a live session's that has been read, as it is
 while a session asks for a permission, and a count on the app's icon. While
@@ -1363,7 +1374,8 @@ apps add to an account is named without the prefix they give it, which the
 core leaves out before the window sees the call; the whole request still
 gives the name as the agent made it. Some of Chord's tools are not
 drawn at all: wait, which an agent calls to hear from the sessions it
-started, notify, which leaves a line on its row, name, which names the
+started, notify, which leaves a line on its row, needs_user, which leaves
+a question at turn end, name, which names the
 row, and note and notes. None has a step, a
 count in the line work folds into, or a line at the foot of its own, and
 none folds anything: what the agent wrote before them stays the last

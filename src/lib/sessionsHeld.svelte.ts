@@ -11,7 +11,7 @@
 
 import { core, type RunState, type SessionHereRow, type SessionsHeldChanges } from "$lib/core";
 import { runs, stepNow, workingOf } from "$lib/runs.svelte";
-import { memberWords, stepOf } from "$lib/runSteps";
+import { memberWords, stepOf, waitingOnYou } from "$lib/runSteps";
 import { pendingBriefingFrom } from "$lib/goingOn.svelte";
 import { inEarlier } from "$lib/earlier.svelte";
 import { drawnIn, isActive } from "$lib/projects.svelte";
@@ -68,6 +68,7 @@ export function heldRowOf(session: Session): SessionHereRow {
   const active = working && (working.lead || team?.members?.some(m => working.member(m.agent)));
   const briefingFrom = pendingBriefingFrom(session);
   const owner = rowStarter(session);
+  const approval = session.needsUser && team && waitingOnYou(team) !== null;
   return {
     ...row,
     ...(team && working ? {
@@ -86,8 +87,8 @@ export function heldRowOf(session: Session): SessionHereRow {
     ...(inEarlier(session, knownActive(session) ?? 0) ? { earlier: true } : {}),
     inactive: inactive.get(drawnIn(session)),
     terminal: session.kind !== "integrated",
-    waits: waitsOn(session),
-    waitsFor: waitsFor(session),
+    waits: approval ? null : waitsOn(session),
+    waitsFor: approval ? null : waitsFor(session),
     effort: effortNow(session),
     profile: session.profile,
     readsOnly: readsOnlyNext(session),

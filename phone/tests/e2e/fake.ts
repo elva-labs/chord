@@ -350,6 +350,11 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         await new Promise<void>((resolve) => starts.push(resolve));
         return { state: "notRun", reason: null };
       }
+      if (method === "conversation_shown" && params.terminal === true) {
+        if (params.open === false || (sessions.inAccount && sessions.sessions.some(row =>
+          row.machine === device && row.token === of && row.terminal && row.waits === "question" && row.waitsFor))) return null;
+        throw { message: "That terminal has no question." };
+      }
       const writes = ["integrated_send", "sessions_held_resume", "integrated_snapshot", "integrated_history"].includes(method);
       const destination = JSON.stringify([device, of]);
       if (writes && sessions.inAccount && sessions.sessions.some((row) => row.machine === device && row.token === of)) admitted.add(destination);

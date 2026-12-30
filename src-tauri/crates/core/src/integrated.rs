@@ -1344,6 +1344,8 @@ impl Event {
 /// session's events, as it goes out.
 #[derive(Serialize)]
 struct Payload<'a> {
+    #[serde(rename = "needsUser", skip_serializing_if = "Option::is_none")]
+    needs_user: Option<chord_link::wait_line::WaitLine>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     stopped: bool,
     id: &'a str,
@@ -2061,6 +2063,7 @@ pub struct Settings {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    pub needs_user: Option<chord_link::wait_line::WaitLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub briefing: Option<crate::briefings::Briefing>,
     pub state: SessionState,
@@ -3198,6 +3201,7 @@ impl Tracker {
     /// What a window that comes late reads to catch up.
     fn snapshot(&self) -> Snapshot {
         Snapshot {
+            needs_user: None,
             briefing: None,
             state: self.state(),
             turn: self.turn,
@@ -3422,7 +3426,7 @@ enum Out {
     Silent(Event),
     Event(Event),
     Reply(Sender<Result<Value, Unanswered>>, Result<Value, Unanswered>),
-    Mark(Sender<u64>),
+    Mark(Sender<(u64, Option<chord_link::wait_line::WaitLine>)>),
     Last(Box<dyn FnOnce() + Send>),
 }
 
@@ -5673,23 +5677,26 @@ fn send_out(id: &str, sink: &Arc<dyn Sink>, outbox: &Outbox) {
     let mut stopped = false;
     loop {
         let item = outbox.next();
+        let mut needs_user = None;
         if let (Some(host), Out::Event(event)) =
             (outbox.notifications.as_ref().filter(|_| !stopped), &item)
         {
-            if host.integrated(id, event).is_err() {
-                eprintln!("could not record a notification transition");
+            match host.integrated(id, event) {
+                Ok(line) => needs_user = line,
+                Err(_) => eprintln!("could not record a notification transition"),
             }
         }
         match item {
             Out::Stop(reason) => {
                 stopped = reason != Shutdown::Idle;
                 if let Some(host) = &outbox.notifications {
-                    host.stopped(id, reason == Shutdown::Idle);
+                    host.stopped(id, reason == Shutdown::Idle, reason == Shutdown::Requested);
                 }
             }
             Out::Event(event) | Out::Silent(event) => {
                 seq += 1;
                 let payload = Payload {
+                    needs_user,
                     stopped,
                     id,
                     seq,
@@ -5701,7 +5708,11 @@ fn send_out(id: &str, sink: &Arc<dyn Sink>, outbox: &Outbox) {
                 let _ = waiting.send(reply);
             }
             Out::Mark(waiting) => {
-                let _ = waiting.send(seq);
+                let question = outbox
+                    .notifications
+                    .as_ref()
+                    .and_then(|host| host.turn_question(id));
+                let _ = waiting.send((seq, question));
             }
             Out::Last(then) => {
                 then();
@@ -7727,7 +7738,11 @@ pub fn snapshot(sessions: &Sessions, id: &str) -> Result<Snapshot, String> {
         (snapshot, out)
     };
     match out.recv_timeout(live.deadlines.control) {
-        Ok(seq) => Ok(Snapshot { seq, ..snapshot }),
+        Ok((seq, needs_user)) => Ok(Snapshot {
+            seq,
+            needs_user,
+            ..snapshot
+        }),
         Err(RecvTimeoutError::Timeout) => Err("the session's news did not go out in time".into()),
         Err(RecvTimeoutError::Disconnected) => Err("the agent ended".into()),
     }
@@ -11897,6 +11912,7 @@ pub(crate) mod tests {
             activity: None,
         };
         let value = serde_json::to_value(Payload {
+            needs_user: None,
             stopped: false,
             id: "int-1",
             seq: 3,
@@ -11911,6 +11927,7 @@ pub(crate) mod tests {
         assert_eq!(value["usage"]["cachedTokens"], 0);
         assert_eq!(value["usage"]["reasoningTokens"], 0);
         let compacting = serde_json::to_value(Payload {
+            needs_user: None,
             stopped: false,
             id: "int-1",
             seq: 4,

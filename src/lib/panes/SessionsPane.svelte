@@ -140,7 +140,7 @@
   import { hasNotes, openNotes } from "$lib/notes";
   import { tokensText, wholeOf } from "$lib/goingOn.svelte";
   import { resumesWords } from "$lib/autoResume.svelte";
-  import { keepForNext, leftUnsent, resumeWhole, takeLeftUnsent, waitsOn } from "$lib/integrated.svelte";
+  import { keepForNext, leftUnsent, resumeWhole, takeLeftUnsent, waitingRequest, waitsOn } from "$lib/integrated.svelte";
   import { lastSegment } from "$lib/paths";
   import {
     FOLDED,
@@ -941,8 +941,8 @@
                   : `Resume whole, reads ${tokensText(wentOnNow.context)}`,
               title: "Go on with the whole earlier conversation read again, rather than from its notes",
               // The request the agent waits on would go with the run left.
-              ...(session.kind === "integrated" && waitsOn(session) !== null ? { detail: "Answer the agent first" } : {}),
-              disabled: session.working || (session.kind === "integrated" && waitsOn(session) !== null),
+              ...(session.kind === "integrated" && waitingRequest(session) !== null ? { detail: "Answer the agent first" } : {}),
+              disabled: session.working || (session.kind === "integrated" && waitingRequest(session) !== null),
               run: () =>
                 void (session.kind === "integrated"
                   ? resumeWhole(session.key)
@@ -3045,6 +3045,8 @@
   {const trust = $derived(trustPending(session.key) || asksForTrust(session.token))}
   {const line = $derived(there !== null
     ? `Waiting for you on ${there}`
+    : session.needsUser
+    ? session.needsUser
     : folded
     ? startedWords(kids)
     : (session.note ??
@@ -3062,14 +3064,14 @@
   {const on = $derived(run === null ? null : stepNow(run))}
   {const step = $derived(run === null ||
     on === null ||
-    isAsking(session) ||
-    (session.unread && session.note !== null) ||
+    ((isAsking(session) || (session.unread && session.note !== null)) &&
+      !(session.needsUser && waitingOnYou(run) !== null)) ||
     resumes !== null ||
     (folded && kids.some(isAsking))
       ? null
       : rowStep(run, on))}
   {const due = $derived(step !== null && run !== null && waitingOnYou(run) !== null)}
-  {const owned = $derived(step === null && session.note !== null && !folded)}
+  {const owned = $derived(step === null && (!!session.needsUser || (session.note !== null && !folded)))}
   <!-- What plugins mark the session with, quietly on its second line
        before what stands at its end. -->
   {const marks = $derived(marksOf(session.token))}
@@ -3133,7 +3135,7 @@
           working: went === null ? conducting(session) : went.turn === "running",
           cut: went?.turn === "cutOff",
           unread: went === null && session.unread,
-          permission: trust || session.needs === "permission" || secretWaits(session.token) || due,
+          permission: trust || !!session.needsUser || session.needs === "permission" || secretWaits(session.token) || due,
           moved: moved !== null && went === null,
         }]}
         title={due ? "waits for you" : stays === null ? stateWord(session) : `${stateWord(session)}, ${stays.line}`}
@@ -3214,7 +3216,7 @@
             class={["note", {
               asking: there !== null ||
                 (owned
-                  ? session.needs === "permission"
+                  ? !!session.needsUser || session.needs === "permission"
                   : chatSaid !== null
                     ? chatStarted(session).some(isAsking)
                     : subsSaid !== null

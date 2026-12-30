@@ -808,7 +808,7 @@ export function goToItems(query: string): PaletteItem[] {
       return [{
         token: session.token,
         changed: lastChanged(session),
-        asks: session.needs !== null,
+        asks: session.needs !== null || !!session.needsUser,
         away: standsAway(session),
         item: {
           kind: "session",

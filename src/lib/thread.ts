@@ -124,7 +124,7 @@ export function segments(parts: Part[], over = false): Segment[] {
     notes kept of the conversation and read back. None is work the user
     reads, so none has a step, a count or a line of its own, and what the
     agent wrote before them stays the last thing in its run. */
-const UNDRAWN = new Set(["wait", "notify", "name", "note", "notes"]);
+const UNDRAWN = new Set(["wait", "notify", "needs_user", "name", "note", "notes"]);
 
 /** The thinking in a run that has something in it, is done, and has one
     of the workbench's own calls after it, with nothing between them but

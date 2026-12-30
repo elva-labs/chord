@@ -73,7 +73,7 @@ export function bodyFor(session: Session): string {
     session asking is told of by its questions, each by itself. */
 export function announce(session: Session) {
   if (attention.focused) return;
-  if (session.kind === "integrated" && session.needs === "permission") return;
+  if (session.needsUser || (session.kind === "integrated" && session.needs === "permission")) return;
   tell(waitingName(session.key), titleFor(session), bodyFor(session), session.key);
 }
 

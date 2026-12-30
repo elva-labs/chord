@@ -48,7 +48,7 @@ import { secretWaits } from "$lib/secrets.svelte";
     nothing else. Its dot has the ring by this wherever one is drawn, and it
     is what the counts call asking. */
 export function isAsking(session: Session): boolean {
-  return trustPending(session.key) || isLive(session) && (session.needs === "permission" || secretWaits(session.token));
+  return !!session.needsUser || trustPending(session.key) || isLive(session) && (session.needs === "permission" || secretWaits(session.token));
 }
 
 /** The rows by token, the live one taking a token a row that has
@@ -135,7 +135,7 @@ export function summary(session: Session): {
     over it. */
 export function conducting(session: Session): boolean {
   if (session.working) return true;
-  if (session.unread || session.needs === "permission") return false;
+  if (session.unread || session.needsUser || session.needs === "permission") return false;
   return summary(session).working;
 }
 

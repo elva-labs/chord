@@ -48,6 +48,14 @@ const LINE = 100;
 export function openAsks(): Waiting[] {
   const out: Waiting[] = [];
   for (const row of sessions.all) {
+    if (row.needsUser && row.questionTurn !== undefined) {
+      out.push({
+        name: JSON.stringify(["turn", row.key, row.questionTurn]),
+        title: titleFor(row),
+        body: line(`Asks: ${row.needsUser}`),
+        at: row.key,
+      });
+    }
     if (row.kind !== "integrated") continue;
     // Read so a row whose link is made after it was last looked at is
     // looked at again: a link is made as its run starts.

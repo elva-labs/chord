@@ -522,16 +522,18 @@ impl Sink for Overheard {
         self.inner.held(changes, phone);
     }
 
-    fn emit(&self, event: &str, payload: serde_json::Value) {
-        let text = |key: &str| payload.get(key).and_then(|value| value.as_str());
+    fn emit(&self, event: &str, mut payload: serde_json::Value) {
         if matches!(
             event,
             SESSION_IDENTIFIED | pty::SESSION_ENDED | activity::SESSION_EVENT
         ) {
             if let Some(host) = &self.notifications {
-                let _ = host.terminal(event, &payload);
+                if let Ok(Some(line)) = host.terminal(event, &payload) {
+                    payload["needsUser"] = line.as_str().into();
+                }
             }
         }
+        let text = |key: &str| payload.get(key).and_then(|value| value.as_str());
         match event {
             watch::GIT_CHANGED => {
                 if let Some(root) = payload.as_str() {
@@ -7035,7 +7037,13 @@ impl Core {
     }
 
     pub fn pty_write(&self, id: &str, data: &[u8]) -> Result<(), String> {
-        pty::write(&self.sessions, id, data)
+        pty::write(&self.sessions, id, data)?;
+        if data.contains(&b'\r') || data.contains(&b'\n') {
+            if let Some(host) = &self.integrated.notifications {
+                let _ = host.terminal_input(id);
+            }
+        }
+        Ok(())
     }
 
     pub fn pty_resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {

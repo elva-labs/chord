@@ -159,6 +159,7 @@ import {
   renamed,
   titled,
   newTurnLine,
+  turnQuestion,
   lineComing,
   userWrote,
   leaveRun,
@@ -556,23 +557,21 @@ export function readsOnlyNext(session: Session): boolean | null {
 
 /** What a session waits on from the user: a question its agent asked, a
     permission request, or nothing. A question is said over a permission
-    request. A terminal's questions are not seen, only the permission its
-    hooks say it is blocked on. */
+    request. A turn question has no open request. */
 export function waitsOn(session: Session): "question" | "permission" | null {
-  if (session.kind !== "integrated") return session.needs;
+  if (session.kind !== "integrated") return session.needs ?? (session.needsUser ? "question" : null);
   const first = waitingRequest(session);
-  return first === null ? null : first.asked.type === "questionAsked" ? "question" : "permission";
+  if (!first) return session.needsUser ? "question" : null;
+  return first.asked.type === "questionAsked" ? "question" : "permission";
 }
 
 onWaitingCheck(waitsOn);
 onResumeRun((key) => void resume(key));
 
-/** What an integrated session waits for, in one line, or null where it
-    waits on nothing. Null for a terminal, whose hooks say only that it is
-    blocked. */
+/** The words of the open request or the question left at turn end. */
 export function waitsFor(session: Session): string | null {
   const first = session.kind === "integrated" ? waitingRequest(session) : null;
-  if (first === null) return null;
+  if (first === null) return session.needsUser ?? null;
   const call = first.asked.type === "permissionAsked" ? first.asked.call : null;
   const conversation = linkOf(session.key)?.conversation;
   return waitLine(
@@ -584,7 +583,7 @@ export function waitsFor(session: Session): string | null {
 
 /** The first question an integrated session waits on, or where there is
     none the first permission request. */
-function waitingRequest(session: Session): Request | null {
+export function waitingRequest(session: Session): Request | null {
   const open = linkOf(session.key)?.conversation.open ?? [];
   return (
     open.find((request) => request.asked.type === "questionAsked") ??
@@ -855,6 +854,9 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   const session = byKey(key);
   if (session === null) return;
   if (usedElsewhere) usedOnScreen(session.token);
+  if (session.needsUser && ((usedElsewhere && body.type === "message") ||
+      (body.type === "command" && (body.state === "queued" || body.state === "running"))))
+    userWrote(key);
   if (body.type === "conversationPolicy" && body.policy.effective === "auto" && previousPolicy !== "auto")
     void restoreOutage(session.project, previousPolicy !== undefined);
   if (body.type === "notice" && body.reviewerOutage) void checkOutage(session.project);
@@ -953,6 +955,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       // Interrupted is the user's stop; a turn that failed ended on an
       // error, a usage limit among them, which is said for what it is.
       session.turnEnd = body.outcome === "done" ? "done" : body.outcome === "interrupted" ? "cut" : "failed";
+      if (body.outcome === "done" && body.needsUser) turnQuestion(session, body.needsUser);
       session.background = body.outcome === "done" ? leftRunning(link.conversation.tasks) : [];
       session.failure = body.outcome === "failed" ? failureOf(null, body.error === null ? null : shown(body.error)) : null;
       logUsage(session, "turn", {
@@ -1123,6 +1126,7 @@ function ended(session: Session, link: Link, code: number | null, clean: boolean
   // A run a reopen stopped goes on the other way, and its row never ends.
   if (runEnded(session.key)) return;
   session.status = clean && !link.conversation.notLoggedIn ? "exited" : "crashed";
+  session.needsUser = undefined;
   session.exitCode = code;
   session.working = false;
   session.needs = null;
@@ -2423,6 +2427,7 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
       session.status = "running";
       for (const body of before) deliver(key, link, body);
       const was = link.conversation.state;
+      if (snapshot.needsUser !== undefined) session.needsUser = snapshot.needsUser ?? undefined;
       link.conversation.restore(snapshot, marked ? [] : heard.slice(unbrokenFrom));
       // The state as the snapshot, and the events heard with it, leave it.
       const state = link.conversation.state ?? snapshot.state;

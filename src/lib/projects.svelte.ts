@@ -336,7 +336,7 @@ export function lastActive(path: string, byWork = false): number | null {
 /** Whether a session drawn under the project is live or waiting for the
     user, which keeps it active however long ago it was used or filed. */
 export function holdsActive(path: string): boolean {
-  return drawnUnder(path).some((session) => isLive(session) || session.unread);
+  return drawnUnder(path).some((session) => isLive(session) || session.unread || session.needsUser);
 }
 
 /** What keeps a session from being at rest: it works (a turn, a message
@@ -348,6 +348,7 @@ export function holdsActive(path: string): boolean {
 export type Holding = "working" | "asking" | "unread";
 
 export function holding(session: Session): Holding | null {
+  if (session.needsUser) return "asking";
   if (isLive(session)) {
     const doing = drawing.doing(session);
     if (session.needs === "permission" || doing === "asking") return "asking";

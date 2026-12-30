@@ -51,7 +51,7 @@
   import { screen } from "../screen.svelte";
   import { MADE_ROOM } from "../attachments.svelte";
   import { core } from "../core";
-  import { phone } from "../phone";
+  import { accountPhone, phone } from "../phone";
   import { beforeLock, ownSheet, placeOf } from "../place.svelte";
   import { restTaps } from "../rest";
   import { back, current, home, push, sheetClosed } from "../route.svelte";
@@ -285,7 +285,13 @@
   // Reading the session here marks it read on its machine, as far as its
   // last turn.
   $effect(() => {
-    if (!reachable || talk === null || talk.phase !== "open" || session === undefined || !session.unread) return;
+    if (!reachable || session === undefined || !session.unread) return;
+    if (terminal && session.waits === "question" && session.waitsFor) {
+      if (visibility === "visible" && !covering && listed?.held)
+        void accountPhone(phone()).sessionAction(machine, token, "sessions_held_read", { turn: session.lastTurn }).catch(() => {});
+      return;
+    }
+    if (talk === null || talk.phase !== "open") return;
     if (notice?.request && (!focused || session.lastTurn === tappedTurn)) return;
     talk.markRead(session.lastTurn);
   });
@@ -785,7 +791,11 @@
   });
 
   $effect(() => followPresence(phone(), machine, token, () => {
-    if (!conversation || terminal) return null;
+    if (terminal) {
+      if (!reachable || !listed?.held || listed.waits !== "question" || !listed.waitsFor || covering) return null;
+      return { terminal: true, finished: true, request: null, lastTurn: listed.lastTurn };
+    }
+    if (!conversation) return null;
     if (!reachable || failed || !talk?.followed || where?.notifications === false) return "front";
     // The page can retain an old row while the host is reconnecting.
     const live = following.list?.sessions.find(row => row.machine === machine && row.token === token);
@@ -896,7 +906,12 @@
       {#if conversation !== null}<Thread sender={messageSender} {conversation} stalled root={kept?.project ?? ""} intro={null} {agent} />{/if}
     </div>
   {:else if terminal}
-    <div class="card plain"><p class="line" data-testid="conversation-terminal">Runs in a terminal on {place}. Read it on the desktop.</p></div>
+    <div class="card plain">
+      <p class="line" data-testid="conversation-terminal">
+        {#if session?.waits === "question" && session.waitsFor}{session.waitsFor}<br />{/if}
+        Runs in a terminal on {place}. Read it on the desktop.
+      </p>
+    </div>
   {:else if talk === null}
     <div class="card plain"><p class="line" data-testid="conversation-away">Opens when {place} is back.</p></div>
   {:else if conversation !== null}

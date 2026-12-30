@@ -23,12 +23,15 @@ impl View {
 struct Open {
     machine: Arc<Machine>,
     opening: u64,
+    terminal: bool,
     token: String,
 }
 
 impl Open {
     fn live(&self) -> bool {
-        self.machine.notification_opening(&self.token) == Some(self.opening)
+        self.machine
+            .notification_opening(&self.token, self.terminal)
+            == Some(self.opening)
     }
 
     fn close(self) {
@@ -143,8 +146,9 @@ impl Presence {
         let screen = machine
             .clone()
             .zip(params["run"].as_str().map(str::to_owned));
+        let terminal = params["terminal"] == true;
         let live = (machine.filter(|_| open))
-            .and_then(|machine| Some((machine.notification_opening(token)?, machine)));
+            .and_then(|machine| Some((machine.notification_opening(token, terminal)?, machine)));
         let Some((opening, machine)) = live else {
             return self.change(|s| {
                 if s.view.as_ref().is_some_and(|v| v.matches(device, token)) {
@@ -156,7 +160,9 @@ impl Presence {
         };
         let alert = match (params["finished"].as_bool(), &params["request"]) {
             (Some(true), Value::Null) => Some(Alert::Finished),
-            (Some(false), Value::String(id)) if !id.is_empty() => Some(Alert::Request(id.clone())),
+            (Some(false), Value::String(id)) if !terminal && !id.is_empty() => {
+                Some(Alert::Request(id.clone()))
+            }
             _ => None,
         };
         self.change(|s| {
@@ -167,6 +173,7 @@ impl Presence {
                 open: Open {
                     machine,
                     opening,
+                    terminal,
                     token: token.into(),
                 },
                 alert,
@@ -370,6 +377,49 @@ mod tests {
             .filter_map(|p| p.get("onScreen").cloned())
             .collect();
         assert_eq!(json!(reports), json!([[], ["a"], [], ["b"], [], ["c"], []]));
+    }
+
+    #[test]
+    fn only_a_visible_terminal_question_can_report_its_turn_without_a_thread() {
+        let (carried, far) = FarEnd::start(Box::new(|method, _| match method {
+            "hello" => {
+                let mut hello = hello_ok()?;
+                hello["can"] = json!(["notifications"]);
+                Ok(hello)
+            }
+            "sessions_held" => {
+                let mut ask = row("asks");
+                ask["terminal"] = json!(true);
+                ask["waits"] = json!("question");
+                ask["waitsFor"] = json!("East or west?");
+                let mut idle = row("idle");
+                idle["terminal"] = json!(true);
+                Ok(json!({"rows":[ask, idle, row("thread")]}))
+            }
+            "sessions_held_open" => Ok(json!({"turn":55, "requests":[["asks","one"]]})),
+            _ => Ok(Value::Null),
+        }));
+        let machine = Machine::open(carried, "Phone", Arc::new(|_| {}), unheard()).unwrap();
+        machine.announce();
+        let p = presence(true);
+        for token in ["thread", "idle", "asks"] {
+            p.show(
+                "m",
+                token,
+                Some(machine.clone()),
+                &json!({"open":true, "active":true, "terminal":true, "finished":true}),
+            );
+            settled(&p);
+            assert_eq!(p.visible("m", token, &Alert::Finished), token == "asks");
+        }
+        assert_eq!(
+            &far.calls.lock().unwrap()[2..],
+            ["sessions_held_open", "sessions_held_seen"]
+        );
+        assert_eq!(
+            far.params.lock().unwrap()[3],
+            json!({"token":"asks", "turn":55, "requests":[]})
+        );
     }
 
     #[test]

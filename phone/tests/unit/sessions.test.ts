@@ -129,6 +129,16 @@ describe("the relay's line", () => {
 });
 
 describe("the list as drawn", () => {
+  it("pins a read question at rest until the host settles it", () => {
+    const list = mockupList();
+    const row = session("region", "Choose a region", { running: false, unread: false, waits: "question", waitsFor: "East or west?" });
+    list.sessions = [row];
+    expect(tokens(drawn(list, shown(), NOW).needs)).toEqual(["region"]);
+    expect(needsWords(row)).toBe("East or west?");
+    row.waits = null;
+    expect(drawn(list, shown(), NOW).needs).toEqual([]);
+  });
+
   it("pins what needs you on top and groups the rest by project, most recent first", () => {
     const list = drawn(mockupList(), shown(), NOW);
     expect(tokens(list.needs)).toEqual(["relay", "flaky"]);

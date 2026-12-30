@@ -1,8 +1,10 @@
 //! Only a run launched here can introduce a wait. Window rows supply
 //! names and conversation bindings, never the decision to notify.
 use super::*;
-use crate::integrated::{Event, MessageSender, MessageState};
+use crate::integrated::{CommandState, Event, MessageSender, MessageState};
+use crate::needs_user;
 use crate::sessions_held::HeldRow;
+use chord_link::wait_line::WaitLine;
 use std::time::SystemTime;
 
 enum Author {
@@ -106,6 +108,7 @@ impl Host {
             title: title.unwrap_or_default().into(),
             starter,
         };
+        needs_user::discard(&self.home, token);
         self.idle_stops.lock().unwrap().remove(token);
         runs.insert(
             id.into(),
@@ -142,18 +145,62 @@ impl Host {
         }
     }
 
-    /// Release the run without completing a turn or resolving a kept question.
-    pub(crate) fn stopped(&self, id: &str, idle: bool) {
+    /// The turn visible at a snapshot's position in the event stream.
+    pub(crate) fn turn_question(&self, id: &str) -> Option<WaitLine> {
+        let runs = self.runs.lock().unwrap();
+        self.question_for(&runs.get(id)?.session.token)
+    }
+
+    fn question_for(&self, token: &str) -> Option<WaitLine> {
+        let line: String = self
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT question FROM waits WHERE session=? AND question IS NOT NULL",
+                [token],
+                |row| row.get(0),
+            )
+            .ok()?;
+        WaitLine::of(&line)
+    }
+
+    /// A line can be a terminal command for which no prompt hook fires.
+    pub(crate) fn terminal_input(&self, id: &str) -> Result<()> {
+        let runs = self.runs.lock().unwrap();
+        if let Some(run) = runs.get(id).filter(|r| r.terminal) {
+            self.wrote(&run.session.token)?;
+        }
+        Ok(())
+    }
+
+    fn wrote(&self, token: &str) -> Result<()> {
+        needs_user::discard(&self.home, token);
+        if self.question_for(token).is_some() {
+            self.resolve(token, Some(""))?;
+        }
+        Ok(())
+    }
+
+    /// An explicit stop settles a turn question. An idle shutdown keeps it.
+    pub(crate) fn stopped(&self, id: &str, idle: bool, requested: bool) {
         let mut runs = self.runs.lock().unwrap();
-        if let Some(run) = runs.remove(id).filter(|_| idle) {
-            self.idle_stops.lock().unwrap().insert(run.session.token);
+        if let Some(run) = runs.remove(id) {
+            let token = run.session.token;
+            needs_user::discard(&self.home, &token);
+            if requested {
+                let _ = self.resolve(&token, Some(""));
+            }
+            if idle {
+                self.idle_stops.lock().unwrap().insert(token);
+            }
         }
     }
 
-    pub(crate) fn integrated(&self, id: &str, event: &Event) -> Result<()> {
+    pub(crate) fn integrated(&self, id: &str, event: &Event) -> Result<Option<WaitLine>> {
         let mut runs = self.runs.lock().unwrap();
         let Some(run) = runs.get_mut(id) else {
-            return Ok(());
+            return Ok(None);
         };
         let token = &run.session.token;
         match event {
@@ -169,6 +216,7 @@ impl Host {
                         run.messages
                             .insert(message.clone(), Author::Session(token.clone()));
                     } else if !matches!(sender, Some(Some(_))) {
+                        self.wrote(token)?;
                         if run.since.is_some() {
                             run.since = Some(SystemTime::now());
                         }
@@ -180,12 +228,20 @@ impl Host {
                     run.messages.remove(message);
                 }
             },
+            Event::Command {
+                state: CommandState::Queued | CommandState::Running,
+                ..
+            } => self.wrote(token)?,
             Event::TurnStarted { messages } => {
                 run.since = Some(SystemTime::now());
                 run.closing = None;
-                self.resolve(token, Some(""))?;
                 for message in messages {
                     run.taken(message);
+                }
+                // A background task can start a turn without an answer.
+                let token = &run.session.token;
+                if run.user || self.question_for(token).is_none() {
+                    self.resolve(token, Some(""))?;
                 }
             }
             Event::Text {
@@ -215,7 +271,7 @@ impl Host {
             } if !request.is_empty() => {
                 let kind = if matches!(event, Event::QuestionAsked { .. }) {
                     if run.session.starter.is_some() || run.owner.is_some() {
-                        return Ok(());
+                        return Ok(None);
                     }
                     NotificationKind::Question
                 } else {
@@ -255,18 +311,16 @@ impl Host {
                 self.resolve(token, Some(request))?;
             }
             Event::TurnEnded { outcome, .. } => {
-                if !matches!(outcome, crate::integrated::Outcome::Done) {
-                    run.since = None;
-                }
-                self.finish(run)?
+                return self.finish(run, matches!(outcome, crate::integrated::Outcome::Done));
             }
             Event::Ended { .. } => {
+                needs_user::discard(&self.home, token);
                 self.resolve(token, None)?;
                 runs.remove(id);
             }
             _ => (),
         }
-        Ok(())
+        Ok(None)
     }
 
     fn approval(&self, session: &Session, text: String) -> Result<()> {
@@ -331,21 +385,31 @@ impl Host {
         Ok(())
     }
 
-    fn finish(&self, run: &mut Run) -> Result<()> {
+    fn finish(&self, run: &mut Run, done: bool) -> Result<Option<WaitLine>> {
+        let statement = needs_user::take(&self.home, &run.session.token);
+        // A stop can follow a background task without a prompt, or repeat
+        // a turn end already reported by the harness.
+        if run.terminal && !run.user && run.terminal_request.is_none() && statement.is_none() {
+            return Ok(None);
+        }
+        let cancelled = !done && statement.is_some();
+        let question = statement.filter(|_| done);
         run.terminal_request = None;
-        let since = run.since.take();
+        let since = run.since.take().filter(|_| done);
         let delegated = run.owner.take().is_some() || run.session.starter.is_some();
-        if std::mem::take(&mut run.user) && !delegated {
-            if self.enabled() {
+        let user = std::mem::take(&mut run.user);
+        if (user || question.is_some()) && !delegated && !cancelled {
+            if self.enabled() || question.is_some() {
                 if let Ok(Some(state)) = crate::run::state_at_once(&self.home, &run.session.token) {
                     if let Some(line) = state.approval_wait().filter(|_| {
                         crate::settings::agents_on(&crate::adapter::Registry::default(), &self.home)
                     }) {
-                        return self.approval(&run.session, line);
+                        self.approval(&run.session, line)?;
+                        return Ok(None);
                     }
                 }
             }
-            let presentation = since.and_then(|since| {
+            let presentation = since.filter(|_| question.is_none()).and_then(|since| {
                 let (presented, mut shown) = crate::presentations::recent(
                     &self.home,
                     &run.session.token,
@@ -364,40 +428,51 @@ impl Host {
             self.wait(Wait {
                 presentation,
                 session: run.session.clone(),
-                kind: NotificationKind::Finished,
+                kind: if question.is_some() {
+                    NotificationKind::Question
+                } else {
+                    NotificationKind::Finished
+                },
                 request: String::new(),
-                text: None,
-            })
-        } else {
-            self.write(|tx| Self::end_turn(tx, &run.session.token))
+                text: question.as_ref().map(|line| line.as_str().to_owned()),
+            })?;
+        } else if self.question_for(&run.session.token).is_none() {
+            self.write(|tx| Self::end_turn(tx, &run.session.token))?;
         }
+        Ok(question)
     }
 
-    pub(crate) fn terminal(&self, event: &str, payload: &serde_json::Value) -> Result<()> {
+    pub(crate) fn terminal(
+        &self,
+        event: &str,
+        payload: &serde_json::Value,
+    ) -> Result<Option<WaitLine>> {
         let mut runs = self.runs.lock().unwrap();
         if event == crate::pty::SESSION_ENDED {
             if let Some(run) = payload["id"].as_str().and_then(|id| runs.remove(id)) {
+                needs_user::discard(&self.home, &run.session.token);
                 self.resolve(&run.session.token, None)?;
             }
-            return Ok(());
+            return Ok(None);
         }
         if event == crate::api::SESSION_IDENTIFIED {
             if let Some(run) = payload["ptyId"].as_str().and_then(|id| runs.get_mut(id)) {
                 run.conversation = payload["sessionId"].as_str().map(str::to_owned);
             }
-            return Ok(());
+            return Ok(None);
         }
         let Some(session) = payload["sessionId"].as_str() else {
-            return Ok(());
+            return Ok(None);
         };
         let Some(run) = runs
             .values_mut()
             .find(|r| r.terminal && r.conversation.as_deref() == Some(session))
         else {
-            return Ok(());
+            return Ok(None);
         };
         match payload["kind"].as_str() {
             Some("prompt") => {
+                needs_user::discard(&self.home, &run.session.token);
                 self.resolve(&run.session.token, None)?;
                 run.terminal_request = None;
                 run.user = true;
@@ -413,16 +488,17 @@ impl Host {
                 })?;
                 run.terminal_request = Some(request);
             }
-            Some("stop" | "failed" | "idle") if run.user || run.terminal_request.is_some() => {
-                self.finish(run)?
+            Some("stop" | "failed" | "idle") => {
+                return self.finish(run, payload["kind"] == "stop" && payload["cut"] != true);
             }
             Some("delegated") => {
                 run.user = false;
+                needs_user::discard(&self.home, &run.session.token);
                 self.resolve(&run.session.token, None)?;
             }
             _ => (),
         }
-        Ok(())
+        Ok(None)
     }
 
     /// The window supplies its complete inventory. Runs can start before
@@ -481,8 +557,9 @@ impl Host {
             .collect();
         let gone = {
             let db = self.db.lock().unwrap();
-            let mut query =
-                db.prepare("SELECT token,0 FROM turns UNION SELECT session,1 FROM waits")?;
+            let mut query = db.prepare(
+                "SELECT token,0 FROM turns UNION SELECT session,question IS NULL FROM waits",
+            )?;
             let tokens = query
                 .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?
                 .collect::<Result<Vec<_>>>()?;
@@ -519,7 +596,10 @@ impl Host {
 
     pub(crate) fn annotate(&self, rows: &mut [HeldRow]) -> Result<()> {
         let db = self.db.lock().unwrap();
-        let mut turns = db.prepare("SELECT last,seen FROM turns WHERE token=?")?;
+        let mut turns = db.prepare(
+            "SELECT last,turns.seen,question FROM turns LEFT JOIN waits
+              ON waits.session=turns.token AND waits.turn=turns.last WHERE token=?",
+        )?;
         let mut asks = db.prepare(
             "SELECT request,seen FROM waits
              WHERE (conversation=?1 OR session=?1) AND turn IS NULL ORDER BY rowid",
@@ -529,13 +609,23 @@ impl Host {
             row.seen_requests.clear();
             row.event_turn = None;
             row.seen_event_turn = None;
-            if let Some((last, seen)) = turns
+            if let Some((last, seen, question)) = turns
                 .query_map([&row.token], |r| {
-                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                    ))
                 })?
                 .next()
                 .transpose()?
             {
+                if row.waits.is_none() {
+                    if let Some(line) = question.as_deref().and_then(WaitLine::of) {
+                        row.waits = Some(crate::sessions_held::Waits::Question);
+                        row.waits_for = Some(line);
+                    }
+                }
                 row.event_turn = Some(last as u64);
                 row.seen_event_turn = (seen > 0).then_some(seen as u64);
             }

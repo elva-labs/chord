@@ -146,6 +146,7 @@ mod mcp_apps;
 pub mod media_copies;
 mod message_authors;
 pub mod migrate;
+mod needs_user;
 pub mod network;
 mod newer_keys;
 pub mod notes;

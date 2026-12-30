@@ -42,7 +42,7 @@ macro_rules! instructions_head {
 /// last call, written again there when a call had to follow it.
 macro_rules! turn_in_a_terminal {
     () => {
-        "Each time you hand the turn back, done, stuck or waiting on an answer, call the notify tool with one line saying which, just before your final message, once per turn and never for progress: the user reads it on this session's row from another session. Text written before a tool call is folded into one line on screen, whatever the call; only the message after the turn's last call shows in full. So write the answer whole in that final message, opening with the line that matters, never above a call with a pointer below it, and if a call is needed after you have answered, write the answer again in full after it. "
+        "Just before your final message, call needs_user only if the requested work is blocked on the user's answer, approval or action, never for a follow-up offer. Otherwise call the notify tool with one line for the session's row. Call one, once, never for progress. Text written before a tool call is folded into one line on screen, whatever the call; only the message after the turn's last call shows in full. So write the answer whole in that final message, opening with the line that matters, never above a call with a pointer below it, and if a call is needed after you have answered, write the answer again in full after it. "
     };
 }
 
@@ -53,7 +53,7 @@ macro_rules! turn_in_a_terminal {
 /// or, where its first turn makes none, with a call of its own.
 macro_rules! turn_in_a_conversation {
     () => {
-        "Name this conversation once with the name tool, alongside your first call or alone if the first turn makes none. Chord sees each of your turns end: it puts the first line of the turn's final message on this session's row. So open that message with the line that matters, what is done, why you stopped or what you need; there is no call to make for it. Your thinking is never shown to the user, so whatever they should read goes in a message's text. Write an answer whole in the turn's final message, after the work it reports, never above more work with a line below pointing at it, and with no call after it or just before it: the answer follows your thinking straight away. "
+        "Name this conversation once with the name tool, alongside your first call or alone if the first turn makes none. Chord sees each of your turns end: it puts the first line of the turn's final message on this session's row. So open that message with the line that matters, what is done or why you stopped. Your thinking is never shown to the user. Write the whole answer in that final message, with no call after it. Only needs_user belongs just before it, and only if the requested work is blocked on the user's answer, approval or action. Never for a follow-up offer. "
     };
 }
 
@@ -81,14 +81,14 @@ macro_rules! instructions_rest {
 
 /// What a session the workbench can wake is told of the sessions it
 /// started: a conversation, or a terminal whose turns the workbench hears
-/// end through the hooks. An answer to the user ends the turn, with notify
+/// end through the hooks. An answer ends the turn, with notify or needs_user
 /// before it in a terminal, and the workbench writes to the agent when one
 /// of its sessions stops or asks.
 macro_rules! sessions_when_woken {
     (terminal) => {
         concat!(
             woken_started!(),
-            ", with notify just before it, ",
+            ", with needs_user or notify just before it, ",
             woken_after!()
         )
     };
@@ -289,6 +289,15 @@ pub fn tools(registry: &crate::adapter::Registry) -> Vec<Value> {
         selection_tool(),
         terminal_tool(),
         notify_tool(),
+        json!({
+            "name": "needs_user",
+            "description": "Alerts the user at turn end. Use only if their answer, approval or action is required to finish the current task. Never for progress or completed work, even when ending with a question or offering more help.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "text": { "type": "string", "description": "The question or action in one short line. No secrets." } },
+                "required": ["text"]
+            }
+        }),
         note_tool(),
         notes_tool(),
     ];
@@ -314,6 +323,7 @@ pub fn tools(registry: &crate::adapter::Registry) -> Vec<Value> {
 pub const RUN_UNASKED: &[&str] = &[
     // Puts one line of text on the caller's row in the sessions list.
     "notify",
+    "needs_user",
     // Names the caller's row in the sessions list, where it has no name
     // yet.
     "name",
@@ -734,7 +744,7 @@ pub fn notify_tool() -> Value {
 /// row's line from the final message itself, or as a terminal sees it.
 pub fn notify_tool_for(conversation: bool) -> Value {
     let when = if conversation {
-        "Chord does this itself from the first line of your final message, so there is no need to call it at a turn's end. Called, its words stand on the row in place of that line until your next turn. The row shows about forty characters, so write it like a commit subject: 'Tests green, ready to merge', 'Need the API key'. Not for progress."
+        "Chord does this itself from the first line of your final message, so there is no need to call it at a turn's end. Called, its words stand on the row in place of that line until your next turn. The row shows about forty characters, so write it like a commit subject: 'Tests green, ready to merge', 'Build failed'. Not for progress."
     } else {
         NOTIFY_IN_A_TERMINAL
     };
@@ -775,7 +785,7 @@ pub fn name_tool() -> Value {
 }
 
 /// When a terminal session calls notify.
-const NOTIFY_IN_A_TERMINAL: &str = "Call it in every turn that ends with you handing back to the user, whether or not they are watching, once, just before your final message and never after it: what is done, why you stopped, or what you need. The row shows about forty characters, so write it like a commit subject: 'Tests green, ready to merge', 'Need the API key'. Not for progress.";
+const NOTIFY_IN_A_TERMINAL: &str = "Call it when handing back to the user unless you call needs_user, whether or not they are watching, once, just before your final message and never after it: what is done, why you stopped, or what you need. The row shows about forty characters, so write it like a commit subject: 'Tests green, ready to merge', 'Build failed'. Not for progress.";
 
 /// The note tool as the agent sees it, told as the session it serves is
 /// drawn as a conversation or not.
@@ -1672,6 +1682,14 @@ fn call(
         ),
         "selection" => selection_call(home, cwd),
         "terminal" => terminal_call(home, cwd, session, &arguments),
+        "needs_user" => {
+            let token = session.ok_or("This call needs a Chord session.")?;
+            let text = arguments["text"].as_str().ok_or("needs_user needs text")?;
+            crate::needs_user::say(home, token, text)?;
+            Ok(
+                json!({ "content": [{ "type": "text", "text": "Recorded for the end of this turn." }] }),
+            )
+        }
         "notify" => notify_call(home, cwd, session, &arguments),
         "name" => name_call(home, cwd, session, conversation_here(), &arguments),
         "note" => note_call(home, session, &arguments),
@@ -4682,7 +4700,7 @@ mod tests {
             ORCHESTRATOR_CONVERSATION_INSTRUCTIONS,
         ] {
             assert!(told.contains("Your thinking is never shown to the user"));
-            assert!(told.contains("with no call after it or just before it: the answer follows your thinking straight away"));
+            assert!(told.contains("with no call after it. Only needs_user belongs just before it"));
             assert!(!told.contains("folded into one line"));
         }
         // In a terminal Claude Code's own view folds what comes before a
@@ -4710,7 +4728,7 @@ mod tests {
             assert!(told.contains("Chord writes to you when one of your sessions stops or asks, in a message that begins From Chord, not the user"));
         }
         for told in [WOKEN_INSTRUCTIONS, ORCHESTRATOR_WOKEN_INSTRUCTIONS] {
-            assert!(told.contains("or the user wrote to you: answer or ask them in the turn's final message, with notify just before it, and end the turn there rather than calling wait after it."));
+            assert!(told.contains("or the user wrote to you: answer or ask them in the turn's final message, with needs_user or notify just before it, and end the turn there rather than calling wait after it."));
         }
         for told in [
             CONVERSATION_INSTRUCTIONS,
@@ -4769,7 +4787,7 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(
-            terminal.contains("Call it in every turn that ends with you handing back to the user")
+            terminal.contains("Call it when handing back to the user unless you call needs_user")
         );
         let conversation = notify_tool_for(true)["description"]
             .as_str()
@@ -4842,7 +4860,7 @@ mod tests {
             .unwrap();
             listed["result"]["tools"].as_array().unwrap().clone()
         };
-        assert_eq!(ask(&home).len(), 33);
+        assert_eq!(ask(&home).len(), 34);
         publish_a_tool(&home);
         let listed = ask(&home);
         let names: Vec<&str> = listed
@@ -4858,6 +4876,7 @@ mod tests {
                 "selection",
                 "terminal",
                 "notify",
+                "needs_user",
                 "note",
                 "notes",
                 "browser_open",
@@ -4888,12 +4907,12 @@ mod tests {
                 "github_pr"
             ]
         );
-        assert_eq!(listed[33]["description"], "The branch's pull request.");
+        assert_eq!(listed[34]["description"], "The branch's pull request.");
         assert_eq!(
-            listed[33]["inputSchema"]["properties"]["state"]["type"],
+            listed[34]["inputSchema"]["properties"]["state"]["type"],
             "string"
         );
-        assert!(listed[33].get("annotations").is_none());
+        assert!(listed[34].get("annotations").is_none());
     }
 
     /// A plugin's tool the plugin said only reads is listed read-only, as
@@ -5197,6 +5216,7 @@ mod tests {
                 "selection",
                 "terminal",
                 "notify",
+                "needs_user",
                 "note",
                 "notes",
                 "browser_open",
@@ -5330,7 +5350,7 @@ mod tests {
         )
         .unwrap();
         let listed = listed["result"]["tools"].as_array().unwrap().clone();
-        assert_eq!(listed.len(), 33);
+        assert_eq!(listed.len(), 34);
         let named = |name: &str| {
             listed
                 .iter()
@@ -5783,6 +5803,37 @@ mod tests {
     }
 
     #[test]
+    fn only_a_statement_records_a_question_for_the_turn() {
+        let home = home("needs-user");
+        let call = |name: &str, text: &str, session| {
+            test_handle(
+                &home,
+                Path::new("/p"),
+                session,
+                &json!({"jsonrpc":"2.0","id":1,
+                "method":"tools/call","params":{"name":name,"arguments":{"text":text}}})
+                .to_string(),
+            )
+            .unwrap()["result"]
+                .clone()
+        };
+        let session = Some("session");
+        assert_ne!(call("notify", "Which region?", session)["isError"], true);
+        assert!(crate::needs_user::take(&home, "session").is_none());
+        assert_eq!(call("needs_user", "  ", session)["isError"], true);
+        assert_eq!(call("needs_user", "Which region?", None)["isError"], true);
+        assert_ne!(
+            call("needs_user", "Which region?", session)["isError"],
+            true
+        );
+        call("notify", "Tests passed", session);
+        assert_eq!(
+            crate::needs_user::take(&home, "session").unwrap().as_str(),
+            "Which region?"
+        );
+    }
+
+    #[test]
     fn a_terminal_call_and_a_notify_call_land_in_the_log() {
         let home = home("workbench-mcp-terminal");
         let cwd = home.join("project");
@@ -5830,7 +5881,7 @@ mod tests {
             assert!(
                 told.contains("alongside your first call or alone if the first turn makes none")
             );
-            assert!(told.contains("there is no call to make for it"));
+            assert!(told.contains("Only needs_user belongs just before it"));
         }
         for told in [
             INSTRUCTIONS,
@@ -6990,7 +7041,7 @@ mod tests {
             "no gate of the Developer's"
         );
         assert!(run_tools_of(Some("other")).is_empty());
-        assert_eq!(listed_names(&home, Some("other")).len(), 33);
+        assert_eq!(listed_names(&home, Some("other")).len(), 34);
 
         assert_eq!(journal_mode(), "wal");
         assert_eq!(
