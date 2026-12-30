@@ -14,6 +14,7 @@ pub struct Journal(PathBuf);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     DirectReady,
+    DirectJoined,
     DirectEnded,
     Connected,
     Dropped,
@@ -93,6 +94,7 @@ impl Event {
     fn words(self) -> &'static str {
         match self {
             Self::DirectReady => "direct-ready",
+            Self::DirectJoined => "direct-joined",
             Self::DirectEnded => "direct-ended",
             Self::Connected => "connected",
             Self::Dropped => "dropped",

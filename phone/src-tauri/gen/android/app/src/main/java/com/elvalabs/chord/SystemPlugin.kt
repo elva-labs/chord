@@ -31,6 +31,7 @@ import app.tauri.plugin.Plugin
 @InvokeArg
 class FollowArgs {
   lateinit var channel: Channel
+  var direct = false
 }
 
 @InvokeArg
@@ -126,24 +127,29 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
     }
   }
 
+  @Volatile private var direct = false
   private var lastLocal: LocalNetwork? = null
+  private var lastDefault: Network? = null
 
-  private fun localChanged() {
-    val current = localNetwork(connectivity)
-    if (current != lastLocal) {
-      lastLocal = current
+  /** A change of default already reaches the runner through sendNetwork. */
+  @Synchronized private fun localChanged(network: Network?) {
+    if (!direct) return
+    val current = network?.let { localNetwork(connectivity) }
+    if (current != lastLocal && (network == lastDefault || current == null)) {
       send(JSObject().put("kind", "localNetwork"))
     }
+    lastLocal = current
+    lastDefault = network
   }
 
   private val networks = object : ConnectivityManager.NetworkCallback() {
     override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-      localChanged()
+      localChanged(network)
       sendNetwork(network)
     }
-    override fun onLinkPropertiesChanged(network: Network, properties: android.net.LinkProperties) = localChanged()
+    override fun onLinkPropertiesChanged(network: Network, properties: android.net.LinkProperties) = localChanged(network)
     override fun onLost(network: Network) {
-      localChanged()
+      localChanged(null)
       sendNetwork()
     }
   }
@@ -164,6 +170,7 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
 
   private fun attach(activity: MainActivity) {
     shown = activity
+    activity.directEnabled = direct
     activity.viewing = { device -> send(JSObject().put("kind", "viewing").put("device", device)) }
     activity.localGrant = { send(JSObject().put("kind", "localGrant")) }
     activity.window.decorView.viewTreeObserver.addOnWindowFocusChangeListener(focus)
@@ -240,7 +247,7 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
   @Command
   fun localNetwork(invoke: Invoke) {
     val activity = shown
-    if (activity == null || lockedSince || !activity.inFront()) return invoke.reject("Not in front")
+    if (!direct || activity == null || lockedSince || !activity.inFront()) return invoke.reject("Not in front")
     val permission = activity.localState()
     if (permission != LocalPermission.ALLOWED && permission != LocalPermission.FIRST) return invoke.reject("Denied")
     val local = localNetwork(connectivity) ?: return invoke.reject("No local network")
@@ -250,7 +257,7 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
   @Command
   fun requestLocal(invoke: Invoke) {
     val device = invoke.parseArgs(LocalArgs::class.java).device
-    if (!lockedSince && localNetwork(connectivity) != null) shown?.askLocal(device)
+    if (direct && !lockedSince && localNetwork(connectivity) != null) shown?.askLocal(device)
     invoke.resolve()
   }
 
@@ -303,7 +310,11 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
 
   @Command
   fun follow(invoke: Invoke) {
-    channel = invoke.parseArgs(FollowArgs::class.java).channel
+    val args = invoke.parseArgs(FollowArgs::class.java)
+    channel = args.channel
+    direct = args.direct
+    shown?.directEnabled = direct
+    localChanged(connectivity.activeNetwork)
     secured = keyguard.isDeviceSecure
     invoke.resolve()
   }

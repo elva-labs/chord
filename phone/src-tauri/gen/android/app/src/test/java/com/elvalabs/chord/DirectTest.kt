@@ -9,6 +9,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DirectTest {
+  @Test fun onlyAnOfferForTheFreeConversationCanUseItsOneQuestion() {
+    val question = LocalQuestion()
+    val changes = mutableListOf<String>()
+    fun view(value: String) = question.view(value) { changes += it }
+    view("+a")
+    assertFalse(question.take("b", true))
+    assertFalse(question.take("a", false))
+    assertFalse(question.take("a", true))
+    view("+b")
+    view("-b")
+    view("+b")
+    assertFalse(question.take("b", true))
+    view("")
+    view("+b")
+    assertTrue(question.take("b", true))
+    assertFalse(question.take("b", true))
+    assertEquals(listOf("a", "b", "", "b"), changes)
+  }
+
   @Test fun onlyAndroid17CanAskAndOnlyOnceByItself() {
     for (sdk in 30..36) assertEquals(LocalPermission.ALLOWED, localPermission(sdk, false, false, false))
     assertEquals(LocalPermission.FIRST, localPermission(37, false, false, false))

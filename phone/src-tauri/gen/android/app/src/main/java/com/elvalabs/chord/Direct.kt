@@ -11,6 +11,27 @@ internal const val LOCAL = "android.permission.ACCESS_LOCAL_NETWORK"
 
 internal enum class LocalPermission { ALLOWED, FIRST, RETRY, SETTINGS }
 
+/** The page sends + for a free conversation, - for a busy one, and an empty string on close. */
+internal class LocalQuestion {
+  private var device = ""
+  private var free = false
+
+  fun view(view: String, changed: (String) -> Unit) {
+    val next = view.drop(1)
+    if (device != next) {
+      device = next
+      free = view.startsWith("+")
+      changed(device)
+    } else if (!view.startsWith("+")) free = false
+  }
+
+  fun take(offer: String, keyboardHidden: Boolean): Boolean {
+    if (offer.isEmpty() || device != offer || !free) return false
+    free = false
+    return keyboardHidden
+  }
+}
+
 internal fun localPermission(sdk: Int, granted: Boolean, asked: Boolean, rationale: Boolean) = when {
   sdk < 37 || granted -> LocalPermission.ALLOWED
   !asked -> LocalPermission.FIRST
@@ -55,6 +76,7 @@ internal fun localNetwork(manager: ConnectivityManager): LocalNetwork? = runCatc
   }) ?: return null
   val others = NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
     .filterIsInstance<Inet4Address>().map { it.hostAddress ?: return null }.sorted()
-  if (address.ip.hostAddress !in others || manager.activeNetwork != network) return null
+  val ip = address.ip.hostAddress ?: return null
+  if (ip !in others || manager.activeNetwork != network) return null
   LocalNetwork(network.networkHandle, iface.index, address, others)
 }.getOrNull()

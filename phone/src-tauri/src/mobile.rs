@@ -19,6 +19,8 @@ use crate::reports::{kept_name, prompted, Report, Reported, Unheard};
 #[derive(Serialize)]
 struct Follow {
     channel: Channel<serde_json::Value>,
+    #[cfg(target_os = "android")]
+    direct: bool,
 }
 
 #[derive(Serialize)]
@@ -84,7 +86,6 @@ pub(crate) fn follow(
             #[cfg(target_os = "android")]
             if let Some(handle) = direct {
                 use chord_link::relay_client::Event;
-                use tauri::Manager;
                 #[derive(serde::Deserialize)]
                 #[serde(tag = "kind", rename_all = "camelCase")]
                 enum DirectReport {
@@ -115,7 +116,14 @@ pub(crate) fn follow(
         Ok(())
     });
     system
-        .run_mobile_plugin::<()>("follow", Follow { channel })
+        .run_mobile_plugin::<()>(
+            "follow",
+            Follow {
+                channel,
+                #[cfg(target_os = "android")]
+                direct: chord_link::relay::direct::driver::ENABLED,
+            },
+        )
         .map_err(|error| PlatformError::Refused(error.to_string()))
 }
 

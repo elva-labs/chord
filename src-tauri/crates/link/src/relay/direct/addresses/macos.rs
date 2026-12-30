@@ -6,6 +6,47 @@ use std::ptr;
 
 use libc::{rt_msghdr2, RTF_HOST, RTF_IFSCOPE};
 
+// kNotifySCNetworkChange also covers moves that keep the same IPv4 address.
+extern "C" {
+    fn notify_register_check(name: *const libc::c_char, token: *mut i32) -> u32;
+    fn notify_check(token: i32, changed: *mut i32) -> u32;
+    fn notify_cancel(token: i32) -> u32;
+}
+
+pub(crate) struct Changes(i32);
+
+impl Changes {
+    pub(crate) fn watch() -> Option<Self> {
+        let mut token = 0;
+        // SAFETY: the name is static and Darwin writes one int.
+        let name = c"com.apple.system.config.network_change";
+        if unsafe { notify_register_check(name.as_ptr(), &mut token) } != 0 {
+            return None;
+        }
+        let changes = Self(token);
+        // The first check establishes the baseline.
+        changes.check()?;
+        Some(changes)
+    }
+
+    fn check(&self) -> Option<i32> {
+        let mut changed = 0;
+        // SAFETY: this registration lives through the call.
+        (unsafe { notify_check(self.0, &mut changed) } == 0).then_some(changed)
+    }
+
+    pub(crate) fn unchanged(&self) -> bool {
+        self.check() == Some(0)
+    }
+}
+
+impl Drop for Changes {
+    fn drop(&mut self) {
+        // SAFETY: this token has one owner and is cancelled exactly once.
+        unsafe { notify_cancel(self.0) };
+    }
+}
+
 /// A directly connected interface, for use as the lookup in `mac_address`.
 /// A failed or changing snapshot leaves the session on the relay.
 pub fn route_interface(peer: Ipv4Addr) -> Option<u32> {

@@ -2198,7 +2198,7 @@ impl<H: Hosts> Running<H> {
         }
         let Some(me) = self.me.as_ref() else { return };
         let log = self.peers.removals().clone();
-        if self.drivers.installed.iter().any(Option::is_some) {
+        if self.reading || self.drivers.installed.iter().any(Option::is_some) {
             if !self.wanted.is_empty() {
                 self.keep_removals(me, &log);
             }

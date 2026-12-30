@@ -106,6 +106,7 @@ impl Wake for Signal {
 struct Live {
     link: Link,
     since: Instant,
+    joined: bool,
     write: Option<oneshot::Receiver<()>>,
     tail: VecDeque<Message>,
 }
@@ -315,9 +316,9 @@ impl Driver {
         }
         self.client = true;
         self.selected = Some(id);
-        if self.foreground && !self.sleeping {
-            self.request = Some(self.retry.unwrap_or(now));
-        }
+        self.request =
+            (self.foreground && !self.sleeping && self.current.is_none_or(|s| s.session != id))
+                .then_some(self.retry.unwrap_or(now));
     }
 
     pub fn change(&mut self, change: Change, now: Instant) {
@@ -330,7 +331,11 @@ impl Driver {
             return;
         }
         self.generation = generation;
-        self.sleeping = matches!(change, Change::Sleep);
+        match change {
+            Change::Sleep => self.sleeping = true,
+            Change::Network => self.sleeping = false,
+            Change::Background | Change::Foreground => {}
+        }
         self.request = None;
         if matches!(change, Change::Background) {
             self.foreground = false;
@@ -359,11 +364,11 @@ impl Driver {
         if let Some(test) = &self.endpoint.testing {
             test.linked.store(false, SeqCst);
         }
+        self.endpoint.cancel();
         if let Some(journal) = self.journal.as_ref().filter(|_| self.live.is_some()) {
             journal.record(crate::relay::journal::Event::DirectEnded);
         }
         self.current = None;
-        self.endpoint.cancel();
         self.offer = None;
         self.ready = None;
         self.live = None;
@@ -464,6 +469,7 @@ impl Driver {
             Record::Offer { .. } if self.current == Some(ends) && self.endpoint.ask.is_some() => {
                 self.ready = self.network.dial(&mut self.endpoint, ends, record);
                 if self.ready.is_none() && self.endpoint.ask.is_none() {
+                    self.asked_at = Some(now);
                     self.failed(now);
                 }
             }
@@ -569,6 +575,7 @@ impl Driver {
             self.live = Some(Live {
                 link,
                 since: now,
+                joined: false,
                 write: None,
                 tail: VecDeque::new(),
             });
@@ -587,6 +594,12 @@ impl Driver {
         let Some(live) = &mut self.live else {
             return Ok(None);
         };
+        if !live.joined && paths.direct() {
+            live.joined = true;
+            if let Some(journal) = &self.journal {
+                journal.record(crate::relay::journal::Event::DirectJoined);
+            }
+        }
         if !paths.linked() {
             if paths.failure_pending() {
                 self.failed(now);

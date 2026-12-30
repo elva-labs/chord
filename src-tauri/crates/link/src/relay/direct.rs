@@ -92,10 +92,10 @@ impl Reader {
     }
 }
 
-type Select = fn(&[Interface<'_>], Ipv4Addr) -> Option<Bind>;
+type Select = fn(&mut Endpoint, &[Interface<'_>], Ipv4Addr) -> Option<Bind>;
 type Bind = Box<dyn FnOnce() -> Option<(TcpSocket, Ipv4Addr)> + Send>;
 
-fn select(interfaces: &[Interface<'_>], phone: Ipv4Addr) -> Option<Bind> {
+fn select(_: &mut Endpoint, interfaces: &[Interface<'_>], phone: Ipv4Addr) -> Option<Bind> {
     let binding = mac_address(interfaces, phone, route)?;
     Some(Box::new(move || {
         Some((transport::bound(binding, transport::bind_interface)?, phone))
@@ -251,7 +251,7 @@ impl Endpoint {
             return None;
         }
         self.next_ask = Some(now + ASK_INTERVAL);
-        let bind = (self.select)(interfaces, address)?;
+        let bind = (self.select)(self, interfaces, address)?;
         let (send_offer, offer) = oneshot::channel();
         let (send, counts) = oneshot::channel();
         let ready = self.start(ends, ask_id, now + LIFETIME, move |attempt| async move {
@@ -337,10 +337,16 @@ impl Endpoint {
                     let future = run(ends, stop, until, connect(attempt), ready);
                     if let Some(lease) = lease {
                         worker_runtime.block_on(async {
-                            let Some(valid) = valid else {return lease.guard(future).await};
+                            let Some(valid) = valid else {
+                                return lease.guard(future).await;
+                            };
                             tokio::select! {
                                 biased;
-                                _ = async { while valid() { tokio::time::sleep(Duration::from_secs(1)).await; } } => (),
+                                _ = async {
+                                    while valid() {
+                                        tokio::time::sleep(Duration::from_secs(1)).await;
+                                    }
+                                } => (),
                                 _ = lease.guard(future) => (),
                             }
                         });

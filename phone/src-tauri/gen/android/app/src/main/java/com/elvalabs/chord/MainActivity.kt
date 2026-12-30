@@ -88,9 +88,9 @@ class MainActivity : TauriActivity() {
     changed()
   }
   private var foreground = false
+  @Volatile internal var directEnabled = false
   private var requestingLocal = false
-  private var directDevice = ""
-  private var free = false
+  private val localQuestion = LocalQuestion()
   internal var viewing: ((String) -> Unit)? = null
   internal var localGrant: (() -> Unit)? = null
   private var lastAllowed = false
@@ -101,6 +101,7 @@ class MainActivity : TauriActivity() {
   }
 
   private fun refreshLocal() {
+    if (!directEnabled) return
     val allowed = localState() == LocalPermission.ALLOWED
     if (allowed && !lastAllowed) localGrant?.invoke()
     lastAllowed = allowed
@@ -111,16 +112,15 @@ class MainActivity : TauriActivity() {
     Build.VERSION.SDK_INT, granted(LOCAL), asks.getBoolean(LOCAL, false), shouldShowRequestPermissionRationale(LOCAL)
   )
 
-  internal fun inFront() = foreground && !shielded && !covered && !deviceLocked(this)
+  internal fun inFront() = foreground && !shielded && !deviceLocked(this)
 
   /** The automatic question needs a current offer and a free conversation. */
   internal fun askLocal(device: String?) {
-    if (!inFront() || requestingLocal || !hasWindowFocus()) return
+    if (!directEnabled || !inFront() || covered || requestingLocal || !hasWindowFocus()) return
     val state = localState()
     if (device != null) {
-      if (!free || device != directDevice || state != LocalPermission.FIRST) return
-      if (ViewCompat.getRootWindowInsets(window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) != false) return
-      free = false
+      val hidden = ViewCompat.getRootWindowInsets(window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == false
+      if (state != LocalPermission.FIRST || !localQuestion.take(device, hidden)) return
     } else if (state == LocalPermission.SETTINGS) {
       startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName")))
       return
@@ -154,10 +154,10 @@ class MainActivity : TauriActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     accept(intent)
-    lastAllowed = localState() == LocalPermission.ALLOWED
     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    lastAllowed = localState() == LocalPermission.ALLOWED
     Notifications.start(applicationContext)
     // On the window itself, since the page replaces the content view.
     cover = Cover(this)
@@ -312,18 +312,12 @@ class MainActivity : TauriActivity() {
 
     @JavascriptInterface
     fun directView(view: String) {
-      runOnUiThread {
-        val device = view.drop(1)
-        free = view.startsWith("+")
-        if (directDevice != device) {
-          directDevice = device
-          viewing?.invoke(device)
-        }
-      }
+      if (!directEnabled) return
+      runOnUiThread { localQuestion.view(view) { viewing?.invoke(it) } }
     }
 
     @JavascriptInterface
-    fun directDenied() = Build.VERSION.SDK_INT >= 37 && asks.getBoolean(LOCAL, false) && !granted(LOCAL)
+    fun directDenied() = directEnabled && Build.VERSION.SDK_INT >= 37 && asks.getBoolean(LOCAL, false) && !granted(LOCAL)
 
     @JavascriptInterface
     fun allowDirect() { runOnUiThread { askLocal(null) } }

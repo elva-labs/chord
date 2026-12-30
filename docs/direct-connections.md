@@ -1,11 +1,9 @@
 # Direct connections on a local network
 
-This is a design for issue #1167, which holds the parts it is built in. Chord
-does not advertise or use direct connections. The design describes how a
-phone and a Mac on the same local network move one session's traffic from
-the relay to a connection between themselves, and how it returns to the
-relay. "Today" means what Chord does with the send limit of issue #1166
-in place. The rest says what is to be built.
+Direct connections are switched off in the app. Neither greeting offers
+`directPath`. This page describes how builds with the feature enabled move
+one session between the relay and a local connection. "Today" means the
+behaviour over the relay alone.
 
 Words used here:
 
@@ -24,7 +22,7 @@ Words used here:
 
 One Android phone, one Mac running the desktop app, one session.
 
-- The phone is in front, and the person has that Mac's content open.
+- The phone is unlocked and in front with a conversation on that Mac open.
 - It is the phone's regular session to that Mac. Watches, checks, updates, its
   other computers and the daemon without a window stay on the relay.
 - A phone and a Mac have one link each at most, used by one session in both
@@ -59,20 +57,27 @@ The devices use the session itself, and announce nothing on the network.
 
 Each end judges by its own network interfaces. No prefix length is sent.
 
-- **The phone** uses its default network if that is Wi-Fi or Ethernet, is not
-  a VPN, and has exactly one private IPv4 address. It ties the socket to that
-  network and address.
+- **The phone** uses its default Wi-Fi or Ethernet network. Android must
+  report it as trusted, unrestricted and validated, with no captive portal,
+  VPN or mobile transport. It needs exactly one private IPv4 address. The
+  phone checks the network again before binding the socket to its handle
+  and that address.
 - **The Mac** looks up in its routing table which interface reaches the
   phone's address, without opening a socket towards it. That interface must
   not be a tunnel or point to point, and must have a private IPv4 address in
   one subnet with the phone's. A Mac with both cable and Wi-Fi gets one
   answer this way. The listener is bound to that address and interface.
+  The Mac checks for network changes and checks the address and route
+  again before listening and every second while the socket is open.
 
 Both ends accept only a literal address in `10/8`, `172.16/12` or
 `192.168/16`, inside their own subnet, with a prefix length from 16 to 30.
 They refuse their own address and the subnet's network and broadcast
 addresses, and the phone a port below 1024. An end that cannot bind as
 described makes no attempt.
+
+A private subnet and Android's trust flag cannot distinguish guest Wi-Fi
+from a home network. A guest network can have all the same properties.
 
 A match does not prove that the two are in the same place, since many homes
 use the same range. An unrelated device then gets the start of a TLS handshake
@@ -254,7 +259,7 @@ depends on the phone being given time for it.
 An end leaves the link at once when:
 
 - the socket reports an error or its end;
-- the network it is on changes, or the computer is about to sleep;
+- the phone locks, the network or address changes, or the computer is about to sleep;
 - 2 seconds pass with something submitted and no receipt that advances,
   whatever else arrives;
 - one write takes 2 seconds;
@@ -364,7 +369,8 @@ gap counts when it is delivered in order.
   relay for three minutes, as today.
 - **Return:** the phone first changes the numbers of its attempt and link, and
   only then handles events that were waiting. It closes the old link, probes
-  the session and asks again.
+  the session and asks again. A repeated foreground check while the app
+  is already in front keeps a working link.
 - **Relay loss:** when either end loses its relay connection without a renewed
   one in its place, it closes the link, and today's recovery runs. The Mac
   must do this itself, since the sessions it hosts outlive its connection.
@@ -451,20 +457,25 @@ the system cannot be called back.
 
 ## Permission
 
-**Android 17 and later** require `ACCESS_LOCAL_NETWORK`, declared and granted.
-The phone asks when it holds an offer and is in front, so nobody is asked who
-never shares a network with their Mac, apart from homes with the same range.
-Chord shows nothing of its own. The offer is dropped while the question is up,
-and a yes starts one new attempt. After a no, Chord does not ask again. It
-reads the permission before each ask, so allowing it later in the system's
-settings works. Earlier versions ask nothing.
+**Android 17 and later** require `ACCESS_LOCAL_NETWORK`. The first valid
+offer for the open conversation can bring up Android's own question while
+the phone is unlocked and Chord is in front. Chord shows nothing before or
+after it. A keyboard, a sheet or an agent's request puts the question off
+until another conversation opens. The phone discards the offer. A grant
+starts one fresh attempt, subject to the Mac's limit of one ask in ten
+seconds.
+
+Closing the question counts as declining. Chord remembers asking and
+checks the grant on return and before another attempt. The only way to
+ask again in Chord is through [Direct connection in Settings](reference/phone.md#direct-connection).
+Earlier Android versions have neither the question nor the row.
 
 **The Mac** asks nothing for accepting TCP. Its firewall is a separate setting
 that normally lets signed apps through. If it is on and set otherwise, it may
 ask, or block the dial.
 
-After a refusal or a block everything works through the relay, and Chord says
-nothing about it. There is no setting and no mark on a session.
+After a refusal or a block everything works through the relay. There is
+no mark on a session.
 
 **iPhone, later,** adds a sentence for the system's question, which comes at
 the first dial and only in front. No call tells the answer, so the phone dials

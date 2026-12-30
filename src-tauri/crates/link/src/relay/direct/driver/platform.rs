@@ -64,22 +64,18 @@ impl Network for Mac {
 
     fn listen(&self, endpoint: &mut Endpoint, ends: SessionEnds, ask: Record) -> Option<Listening> {
         use crate::relay::direct::{addresses, transport};
-        endpoint.select = |_, phone| {
+        endpoint.select = |endpoint, _, phone| {
+            let changes = addresses::Changes::watch()?;
             let binding = addresses::listener(phone)?;
+            let valid = Arc::new(move || {
+                changes.unchanged() && addresses::listener(phone) == Some(binding)
+            });
+            endpoint.valid = Some(valid.clone());
             Some(Box::new(move || {
-                if addresses::listener(phone)? != binding {
-                    return None;
-                }
-                Some((transport::bound(binding, transport::bind_interface)?, phone))
+                let socket = transport::bound(binding, transport::bind_interface)?;
+                valid().then_some((socket, phone))
             }))
         };
-        let Record::Ask { address, .. } = ask else {
-            return None;
-        };
-        let binding = addresses::listener(address)?;
-        endpoint.valid = Some(Arc::new(move || {
-            addresses::listener(address) == Some(binding)
-        }));
         endpoint.listen(ends, &[], ask)
     }
 }

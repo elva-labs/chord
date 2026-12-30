@@ -308,7 +308,7 @@ fn sleep_offline_and_a_check_with_both_drivers_allow_new_links() {
     pair.linked();
     away(&pair, true, |c| {
         c.going_to_sleep(PATIENCE);
-        c.look();
+        c.woke();
     });
     pair.empty();
     pair.advance();

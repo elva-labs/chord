@@ -101,7 +101,7 @@ impl Driver {
     ) -> Self {
         let mut endpoint = Endpoint::default();
         endpoint.testing = Some(network.clone());
-        endpoint.select = |interfaces, ip| {
+        endpoint.select = |_, interfaces, ip| {
             if let Some(local) = interfaces.first() {
                 use crate::relay::direct::{addresses::Binding, transport};
                 // Darwin delivers traffic to the machine's own private IP
