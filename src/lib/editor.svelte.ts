@@ -50,19 +50,23 @@ import { core } from "$lib/core";
 import {
   canDiff,
   canRender,
+  chosenView,
   deselect,
   files,
+  holdViewerReturn,
   listed,
   pick,
   select,
   setScope,
   treeSettled,
+  viewerGone,
   type FileEntry,
   type Scope,
   type View,
 } from "$lib/files.svelte";
 import { say } from "$lib/flash.svelte";
 import {
+  agentVisible,
   editTreeVisible,
   enterReview,
   focusPane,
@@ -1512,6 +1516,8 @@ async function showInViewer() {
   }
   files.view = VIEWER[tab.view];
   files.renderedFor = tab.view === "preview" ? tab.path : null;
+  // The tab says the view, whatever the place in the viewer was asked for in.
+  if (files.target?.view) files.target.view = null;
   // The change a diff tool asked for goes to the viewer as its target,
   // which is what it reads the diff for and says there is none by.
   const change = tab.view === "diff" ? (tab.change ?? null) : null;
@@ -1577,7 +1583,7 @@ export function enterEditor(then?: () => void) {
       ? {
           path: files.selected,
           line: target?.line,
-          view: files.view === "diff" ? ("diff" as const) : ("edit" as const),
+          view: chosenView() === "diff" ? ("diff" as const) : ("edit" as const),
           change: target?.diff ? { rev: target.rev ?? null } : null,
         }
       : null;
@@ -1606,6 +1612,8 @@ export function leaveEditor() {
   editingScope = files.scope;
   const other = otherKindShown();
   if (!other) deselect();
+  // The tabs' views are the editor's: the viewer opens on the diff.
+  viewerGone();
   setEditing(false);
   if (agentScope !== null && files.scope !== agentScope) void setScope(agentScope);
   agentScope = null;
@@ -1615,7 +1623,14 @@ export function leaveEditor() {
 /** The right pane's button, or its chord: shows or hides the right pane,
     and says so when the window is too narrow to show it at all. */
 export function toggleRight() {
-  if (toggleRightPane() !== "no room") return;
+  const back = agentVisible() ? null : holdViewerReturn();
+  const now = toggleRightPane();
+  // The viewer goes with the changes pane.
+  if (now === "hidden" && layout.mode !== "editing") {
+    viewerGone();
+    back?.focus();
+  }
+  if (now !== "no room") return;
   say(
     layout.mode === "editing"
       ? "The window is too narrow for the agent beside the editor"

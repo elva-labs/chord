@@ -64,8 +64,7 @@ async function chooseAll(page: Page) {
 }
 
 async function chooseView(page: Page, view: "diff" | "content" | "rendered") {
-  await page.getByTestId("changes-menu").click();
-  await page.getByTestId(`menu-view-${view}`).click();
+  await page.getByTestId(`view-${view}`).click();
 }
 
 function rowNames(page: Page) {
@@ -2039,9 +2038,7 @@ test.describe("the file viewer", () => {
     await chooseView(page, "rendered");
     await expect(viewer).toHaveAttribute("data-view", "rendered");
     await expect(viewer.getByTestId("media-document").locator("h1")).toHaveText("Draft");
-    await page.getByTestId("changes-menu").click();
-    await expect(page.getByTestId("menu-view-rendered")).toHaveAttribute("aria-checked", "true");
-    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("view-rendered")).toHaveAttribute("aria-checked", "true");
 
     // The chord walks on round: rendered, diff, whole file, rendered.
     await page.keyboard.press(`${MOD}+e`);
@@ -2051,12 +2048,11 @@ test.describe("the file viewer", () => {
     await page.keyboard.press(`${MOD}+e`);
     await expect(viewer).toHaveAttribute("data-view", "rendered");
 
-    // A file with no rendered view has the entry greyed.
+    // A file with no rendered view has no such choice.
     await row(page, "mod.rs").click();
     await expect(viewer).toHaveAttribute("data-view", "diff");
-    await page.getByTestId("changes-menu").click();
-    await expect(page.getByTestId("menu-view-rendered")).toBeDisabled();
-    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("view-content")).toBeVisible();
+    await expect(page.getByTestId("view-rendered")).toHaveCount(0);
   });
 
   test("opens by clicking a file, and the changes pane grows", async ({
@@ -2248,9 +2244,7 @@ test.describe("the file viewer", () => {
       "data-view",
       "content",
     );
-    await page.getByTestId("changes-menu").click();
-    await expect(page.getByTestId("menu-view-diff")).toBeDisabled();
-    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("view-diff")).toBeDisabled();
   });
 
   test("closes on Escape and restores the sessions pane", async ({ page }) => {

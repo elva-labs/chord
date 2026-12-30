@@ -2,8 +2,9 @@
   import { core } from "$lib/core";
   import { runnable } from "$lib/bang";
   import { arrived, saidBlocks, settled } from "$lib/markdown";
-  import { getContext, mount, tick, unmount, untrack } from "svelte";
+  import { fileLinks, type FileLinks, type NamedFile } from "$lib/fileLinks";
   import { linkOpened } from "$lib/linkOpened";
+  import { getContext, mount, tick, unmount, untrack } from "svelte";
   import Copy from "./Copy.svelte";
   import Run from "./Run.svelte";
 
@@ -21,6 +22,8 @@
    * Given `onrun`, a code span or a line of a code block that is a command
    * for the user to run, `!` and a space and then the command, has a Run
    * after it once the text is whole.
+   * Given `row`, a code span that names a file of the session's folder is
+   * a link that opens it, once the text is whole.
    */
   interface Props {
     text: string;
@@ -29,12 +32,14 @@
     flat?: boolean;
     /** Runs a command the text holds, without its `!`. */
     onrun?: (command: string) => void;
+    /** The run the text is an answer in, whose names of files are links. */
+    row?: string;
     /** The commands that may be run, where not every one may: any other has
         no Run. They can change with the text whole. */
     runs?: ReadonlySet<string>;
   }
 
-  let { text, streaming = false, flat = false, onrun, runs: only }: Props = $props();
+  let { text, streaming = false, flat = false, onrun, row = "", runs: only }: Props = $props();
   const opened = getContext<((href: string) => void) | undefined>(linkOpened);
 
   // Drawn with its text from the first render, so the row it is in has its
@@ -147,6 +152,48 @@
     });
   });
 
+  const links = getContext<FileLinks | undefined>(fileLinks);
+  /** The files the text names, by the code span that names each. */
+  let named = new Map<HTMLElement, NamedFile>();
+
+  // Marked on the span itself, which stays the code it is: in a link or a
+  // fold's summary a click is that one's own.
+  $effect(() => {
+    blocks;
+    const node = box;
+    if (links === undefined || row === "" || streaming || node === null) return;
+    const now = new Map<HTMLElement, NamedFile>();
+    for (const code of node.querySelectorAll<HTMLElement>("code:not([data-run])")) {
+      if (code.closest("pre, a, summary") !== null) continue;
+      const file = links.find(code.textContent ?? "");
+      if (file !== null) now.set(code, file);
+    }
+    for (const code of named.keys())
+      if (!now.has(code)) for (const name of ["role", "tabindex", "title", "data-file-link"]) code.removeAttribute(name);
+    for (const [code, { path }] of now) {
+      code.setAttribute("role", "link");
+      code.tabIndex = -1;
+      code.title = `Open ${path}`;
+      code.dataset.fileLink = path;
+    }
+    named = now;
+  });
+
+  /** The file link an event is on, with its file. */
+  function linkAt(target: HTMLElement | null): [HTMLElement, NamedFile] | null {
+    const code = target?.closest<HTMLElement>("[data-file-link]") ?? null;
+    const file = code === null ? undefined : named.get(code);
+    return code === null || file === undefined ? null : [code, file];
+  }
+
+  function onkeydown(e: KeyboardEvent) {
+    if (e.key !== "Enter" || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    const link = linkAt(e.target as HTMLElement | null);
+    if (link === null) return;
+    e.preventDefault();
+    links?.open(link[1], row, link[0]);
+  }
+
   $effect(() => () => {
     gone = true;
     for (const copy of copies.values()) void unmount(copy);
@@ -157,6 +204,12 @@
 
   function onclick(e: MouseEvent) {
     const target = e.target as HTMLElement | null;
+    const link = linkAt(target);
+    if (link !== null) {
+      // A name selected to be copied is not a click on it.
+      if (document.getSelection()?.isCollapsed !== false) links?.open(link[1], row, link[0]);
+      return;
+    }
     const anchor = target?.closest("a");
     if (anchor === null || anchor === undefined) return;
     e.preventDefault();
@@ -170,9 +223,8 @@
   }
 </script>
 
-<!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class={["md", { streaming }]} {onclick} bind:this={box} data-testid="markdown">
+<div class={["md", { streaming }]} {onclick} {onkeydown} bind:this={box} data-testid="markdown">
   {#each blocks as block, at (at)}
     {@html block}
   {/each}
@@ -236,6 +288,20 @@
     padding: 1px 5px;
     border-radius: var(--radius-sm);
     background: var(--surface-2);
+  }
+
+  /* A file the answer names: code as any other, with a thin line under it
+     that darkens under the pointer. */
+  .md :global(code[data-file-link]) {
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: var(--ink-3);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+  }
+
+  .md :global(code[data-file-link]:hover) {
+    text-decoration-color: currentColor;
   }
 
   .md :global(pre) {

@@ -259,7 +259,7 @@ export function workSummary(
   now: number,
   review = false,
   waits: Wait[] = [],
-): { running: boolean; waiting: boolean; head: string; detail: string } {
+): { running: boolean; waiting: boolean; head: string; detail: string; files: string[] } {
   const running = parts.some((part) => !part.done);
   const from = Math.min(...parts.map((part) => part.at));
   const to = running ? now : Math.max(...parts.map((part) => part.until));
@@ -324,7 +324,7 @@ export function workSummary(
     : running
       ? `${review ? "Reviewing" : "Working"} for ${span(worked)}`
       : `${review ? "Reviewed" : "Worked"} for ${span(worked)}`;
-  return { running, waiting, head, detail: said.join(", ") };
+  return { running, waiting, head, detail: said.join(", "), files: [...files] };
 }
 
 /** The path a tool's input names: a field of its own, or the first of the

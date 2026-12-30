@@ -91,7 +91,7 @@
       {@render segment.render(segment.id)}
     {:else if segment.kind === "text"}
       <div class="text" data-testid="agent-text" data-find={segment.part.block}>
-        <Markdown text={segment.part.text} streaming={!segment.part.done} onrun={nested || onrun === undefined ? undefined : (command) => onrun(command, segment.part.block)} runs={offered?.(segment.part.block)} />
+        <Markdown text={segment.part.text} streaming={!segment.part.done} onrun={nested || onrun === undefined ? undefined : (command) => onrun(command, segment.part.block)} runs={offered?.(segment.part.block)} row={nested ? "" : row} />
         {#if segment.part.gap && segment.part.done}
           <p class="gap" data-find-skip>Some of this did not reach the window.</p>
         {/if}
@@ -102,7 +102,7 @@
         <Markdown text={segment.part.text} />
       </div>
     {:else if segment.kind === "work"}
-      <WorkFold parts={segment.parts} fold={segment.key} {root} {review} />
+      <WorkFold parts={segment.parts} fold={segment.key} {root} {review} row={nested ? "" : row} />
     {:else if segment.kind === "app"}
       <McpApp app={segment.app} {row} result={stepOutput(segment.part)} />
     {:else if segment.kind === "plan"}

@@ -5,7 +5,7 @@ The window has three panes: projects and sessions on the left, the agent in the 
 ## The three shapes
 
 - **Working**: the three panes. The agent takes whatever room the side panes leave. With no project open the changes pane stays away, and the agent pane says `Open a project to start.` over Open project. With a project and no session on screen, it offers New session.
-- **Reviewing**: the changes pane grows into a file viewer and the sessions pane folds. Open a file or press <kbd>Cmd</kbd><kbd>D</kbd> to enter it, and <kbd>Esc</kbd> to leave.
+- **Reviewing**: the changes pane grows into a file viewer and the sessions pane folds. Open a file or press <kbd>Cmd</kbd><kbd>D</kbd> to enter it, and <kbd>Esc</kbd> to leave. In a narrow window the viewer takes the agent's place. Hiding the changes pane brings the agent back.
 - **Editing**: the file tree and an editor take the middle, and the agent moves to the right pane, still running. Switch with Agent and Editor in the top right corner, or <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>E</kbd>.
 
 ## Showing and hiding panes
@@ -45,7 +45,7 @@ Folds at the foot of the tree's column hold what the agent has presented (Media)
 
 ## The viewer
 
-The viewer shows a file's diff or its source, and renders Markdown, HTML, Mermaid and SVG, images and PDFs. <kbd>Cmd</kbd><kbd>E</kbd> switches between the views. See [inside the viewer](reference/layout.md#inside-the-viewer).
+The viewer shows a file's diff or its source, and renders Markdown, HTML, Mermaid and SVG, images and PDFs. The switch in its bar, or <kbd>Cmd</kbd><kbd>E</kbd>, goes between the views. A file an agent's answer names [opens here](reference/sessions.md#files-an-answer-names) with a click on its name. See [inside the viewer](reference/layout.md#inside-the-viewer).
 
 ## Editor mode
 

@@ -17,7 +17,7 @@ import {
   returnFocus,
   togglePane,
 } from "$lib/layout.svelte";
-import { files, refresh, select as selectFile, setView, treeSettled, clear as clearFiles } from "$lib/files.svelte";
+import { files, refresh, select as selectFile, treeSettled, clear as clearFiles } from "$lib/files.svelte";
 
 /** Stands in for git. Reassigned per test rather than mocked per call. */
 const fake = {
@@ -2272,22 +2272,18 @@ describe("the changes toolbar", () => {
     expect(screen.queryByTestId("changes-menu-items")).not.toBeInTheDocument();
   });
 
-  it("names each key once in the menu, on what it goes to", async () => {
+  it("names the scope's key once in the menu, on what it goes to", async () => {
     files.scope = "changed";
     render(ChangesPane);
     await waitFor(() => expect(screen.getAllByRole("treeitem").length).toBeGreaterThan(0));
-    await selectFile("src/lib.rs");
-    setView("diff");
     await fireEvent.click(screen.getByTestId("changes-menu"));
     const named = () =>
       [...screen.getByTestId("changes-menu-items").querySelectorAll("kbd")].map((key) =>
         key.closest("button")?.getAttribute("data-testid"),
       );
-    expect(named()).toEqual(["menu-scope-all", "menu-view-content"]);
-    setView("content");
-    await waitFor(() => expect(named()).toEqual(["menu-scope-all", "menu-view-diff"]));
+    expect(named()).toEqual(["menu-scope-all"]);
     files.scope = "all";
-    await waitFor(() => expect(named()[0]).toBe("menu-scope-changed"));
+    await waitFor(() => expect(named()).toEqual(["menu-scope-changed"]));
   });
 
   // Lines mode: the hits stand in for the tree, and one opens the file there.
@@ -2314,8 +2310,7 @@ describe("the changes toolbar", () => {
 
     await fireEvent.click(screen.getByTestId("search-hit"));
     expect(files.selected).toBe("src/lib.rs");
-    expect(files.target).toEqual({ path: "src/lib.rs", line: 4 });
-    expect(files.view).toBe("content");
+    expect(files.target).toEqual({ path: "src/lib.rs", line: 4, view: "content" });
     expect(layout.mode).toBe("reviewing");
   });
 
@@ -2328,7 +2323,7 @@ describe("the changes toolbar", () => {
   });
 });
 
-/** Scope and view live in the pane's menu now: open it, pick, it closes. */
+/** The scope is in the pane's menu: open it, pick, it closes. */
 async function chooseAll() {
   await fireEvent.click(screen.getByTestId("changes-menu"));
   await fireEvent.click(screen.getByTestId("menu-scope-all"));
@@ -2338,8 +2333,7 @@ async function chooseAll() {
 }
 
 async function chooseContent() {
-  await fireEvent.click(screen.getByTestId("changes-menu"));
-  await fireEvent.click(screen.getByTestId("menu-view-content"));
+  await fireEvent.click(screen.getByTestId("view-content"));
 }
 
 describe("the file tree", () => {
@@ -2585,11 +2579,15 @@ describe("ChangesPane head", () => {
     expect(screen.getByTestId("changes-menu")).toBeInTheDocument();
   });
 
-  it("leaves the view items disabled until a file is picked", async () => {
+  it("has the ways a file is shown in the viewer and not in the menu", async () => {
     await renderChanges();
+    expect(screen.queryByTestId("viewer-views")).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByText("mod.rs"));
+    expect(screen.getByTestId("view-diff")).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("view-content")).toHaveAttribute("aria-checked", "false");
+    expect(screen.queryByTestId("view-rendered")).not.toBeInTheDocument();
     await fireEvent.click(screen.getByTestId("changes-menu"));
-    expect(screen.getByTestId("menu-view-diff")).toBeDisabled();
-    expect(screen.getByTestId("menu-view-content")).toBeDisabled();
+    expect(screen.queryAllByRole("menuitemradio", { name: /diff|whole file|rendered/i })).toEqual([]);
   });
 
   // The connection between the two controls: no changes means no diff.
@@ -2597,9 +2595,9 @@ describe("ChangesPane head", () => {
     await renderChanges();
     await chooseAll();
     await fireEvent.click(screen.getByText("Cargo.toml"));
-    await fireEvent.click(screen.getByTestId("changes-menu"));
-    expect(screen.getByTestId("menu-view-diff")).toBeDisabled();
-    expect(screen.getByTestId("menu-view-content")).toHaveAttribute(
+    expect(screen.getByTestId("view-diff")).toBeDisabled();
+    expect(screen.getByTestId("view-diff")).toHaveAttribute("title", "No uncommitted changes");
+    expect(screen.getByTestId("view-content")).toHaveAttribute(
       "aria-checked",
       "true",
     );
@@ -2655,10 +2653,11 @@ describe("FileViewer", () => {
     );
   });
 
-  it("says so when a deleted file has no content to show", async () => {
+  it("shows a deleted file by its diff, with the whole file dimmed", async () => {
     await renderChanges();
     await fireEvent.click(screen.getByText("token_cache.rs"));
-    await chooseContent();
-    expect(screen.getByText(/deleted/i)).toBeInTheDocument();
+    expect(screen.getByTestId("viewer")).toHaveAttribute("data-view", "diff");
+    expect(screen.getByTestId("view-content")).toBeDisabled();
+    expect(screen.getByTestId("view-content")).toHaveAttribute("title", "Deleted");
   });
 });
