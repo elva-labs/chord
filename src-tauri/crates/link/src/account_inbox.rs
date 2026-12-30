@@ -78,7 +78,9 @@ impl Delivery {
             {
                 Alert::Request(id.into())
             }
-            (NotificationKind::Finished, None, Some(_)) => Alert::Finished,
+            (NotificationKind::Finished | NotificationKind::Question, None, Some(_)) => {
+                Alert::Finished
+            }
             _ => return,
         };
         self.alert = Some((body.host, body.session.clone(), alert));
@@ -131,12 +133,26 @@ impl Choices {
                 .get(&host)
                 .is_some_and(|off| project.is_some_and(|id| off.contains(id)))
     }
+    // A turn question has no answer card. Phones sharing the same event
+    // can choose different channels for it.
+    fn channel(&self, body: &NotificationContent) -> NotificationKind {
+        if body.kind == NotificationKind::Question
+            && body.turn.is_some()
+            && body.request.is_none()
+            && self.question == Some(false)
+        {
+            NotificationKind::Finished
+        } else {
+            body.kind
+        }
+    }
+
     fn takes(&self, body: &NotificationContent) -> bool {
         let host = body.host.to_string();
         if !self.on || self.machines.contains(&host) {
             return false;
         }
-        let kind = match body.kind {
+        let kind = match self.channel(body) {
             NotificationKind::Question => self.question,
             NotificationKind::Permission => self.permission,
             NotificationKind::Finished => self.finished,
@@ -439,6 +455,7 @@ impl Cache {
                     b.version == NOTIFICATION_CONTENT_VERSION && b.kind != NotificationKind::Unknown
                 }) {
                     out.identify(&b);
+                    let channel = choices.channel(&b);
                     let name = devices.devices.iter().find(|d| d.id == host).and_then(|d| {
                         open_label(held.epoch_keys()?, &self.account, &host, d.label.as_slice())
                             .ok()
@@ -457,7 +474,7 @@ impl Cache {
                             NotificationKind::Question | NotificationKind::Finished
                         );
                     out.details = Some(serde_json::json!({
-                        "kind": b.kind, "title": (!private).then_some(&b.title), "text": b.text.filter(|_| !hidden),
+                        "kind": channel, "title": (!private).then_some(&b.title), "text": b.text.filter(|_| !hidden && channel == b.kind),
                         "about": presentation.as_ref().filter(|_| !hidden).map(|p| &p["about"]),
                         "hidden": hidden,
                         "harness": harness, "name": (!private).then_some(&name), "project": (!private).then_some(&project), "remaining": expires-now
@@ -825,7 +842,8 @@ fn receive_inner(
                             {
                                 expires = expires.min(body.expires);
                                 out.identify(&body);
-                                out.cached_kind = Some(body.kind);
+                                out.cached_kind =
+                                    cache.choices(&record).map(|choices| choices.channel(&body));
                             }
                         }
                         cache.show(id, now, expires, &mut out)
