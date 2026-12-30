@@ -23,6 +23,7 @@ pub mod order;
 pub mod pace;
 pub mod records;
 mod repair;
+pub use repair::paths;
 pub mod resend;
 pub mod session;
 

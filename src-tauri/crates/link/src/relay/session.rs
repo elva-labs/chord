@@ -80,7 +80,7 @@ pub struct Session {
     started: Instant,
     /// The counter of the last frame sent.
     sent: u64,
-    repair: Repair,
+    pub(super) repair: Repair,
     batcher: Batcher,
     reorder: Reorder<(FrameKind, Zeroizing<Vec<u8>>)>,
     unpacker: Unpacker,
@@ -170,16 +170,32 @@ impl Session {
         now: Instant,
         drained: Instant,
     ) -> Result<Vec<Vec<u8>>, End> {
+        let mut frames = self.poll_data(now, drained)?;
+        if let Some((counter, body)) = self.repair.poll(self.reorder.next(), now) {
+            frames.push(self.seal_at(FrameKind::Data, counter, &body));
+        }
+        Ok(frames)
+    }
+
+    pub(super) fn poll_data(
+        &mut self,
+        now: Instant,
+        drained: Instant,
+    ) -> Result<Vec<Vec<u8>>, End> {
         self.expire(now)?;
         self.reorder
             .check(drained)
             .map_err(|_| End::Close(CloseReason::Gap))?;
         let records = self.batcher.poll(now);
-        let mut frames = self.frames(records)?;
-        if let Some((counter, body)) = self.repair.poll(self.reorder.next(), now) {
-            frames.push(self.seal_at(FrameKind::Data, counter, &body));
-        }
-        Ok(frames)
+        self.frames(records)
+    }
+
+    pub(super) fn next(&self) -> u64 {
+        self.reorder.next()
+    }
+
+    pub(super) fn seen(&self, counter: u64) -> bool {
+        self.reorder.seen(counter)
     }
 
     pub(crate) fn has_gap(&self) -> bool {
@@ -188,22 +204,28 @@ impl Session {
 
     /// When [`Session::poll`] next has something to do.
     pub fn deadline(&self) -> Option<Instant> {
+        let deadline = self.data_deadline();
+        Some(
+            self.repair
+                .deadline()
+                .map_or(deadline, |at| deadline.min(at)),
+        )
+    }
+
+    pub(super) fn data_deadline(&self) -> Instant {
         let mut deadline = self.started + SESSION_LIFETIME;
-        if let Some(at) = self.repair.deadline() {
-            deadline = deadline.min(at);
-        }
         if let Some(gap) = self.reorder.deadline() {
             deadline = deadline.min(gap);
         }
         if self.may_send() {
             if !self.held_back.is_empty() {
-                return Some(self.started);
+                return self.started;
             }
             if let Some(batch) = self.batcher.deadline() {
                 deadline = deadline.min(batch);
             }
         }
-        Some(deadline)
+        deadline
     }
 
     /// Reads a `data` or `close` frame of this session. A frame that does
@@ -364,7 +386,7 @@ impl Session {
         self.seal_at(kind, self.sent, plaintext)
     }
 
-    fn seal_at(&self, kind: FrameKind, counter: u64, plaintext: &[u8]) -> Vec<u8> {
+    pub(super) fn seal_at(&self, kind: FrameKind, counter: u64, plaintext: &[u8]) -> Vec<u8> {
         let header = FrameHeader {
             kind,
             session: self.id(),

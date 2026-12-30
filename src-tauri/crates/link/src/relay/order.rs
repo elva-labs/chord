@@ -42,7 +42,7 @@ impl<T> Reorder<T> {
     /// Takes the frame of `counter` and returns the frames now due, in
     /// order: none when it is early or one already seen.
     pub fn receive(&mut self, counter: u64, frame: T, now: Instant) -> Result<Vec<T>, Gap> {
-        if counter < self.next || self.held.contains_key(&counter) {
+        if self.seen(counter) {
             return Ok(Vec::new());
         }
         if counter > self.next {
@@ -77,6 +77,10 @@ impl<T> Reorder<T> {
         let oldest = self.held.values().map(|(at, _)| *at).min()?;
         let progress = self.advanced.unwrap_or(oldest).max(oldest);
         Some((progress + HOLD_TIME).min(oldest + 2 * HOLD_TIME))
+    }
+
+    pub(super) fn seen(&self, counter: u64) -> bool {
+        counter < self.next || self.held.contains_key(&counter)
     }
 
     /// The counter of the next frame to deliver.
