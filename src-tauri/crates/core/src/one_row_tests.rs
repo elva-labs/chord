@@ -299,8 +299,9 @@ fn a_conversation_of_a_harness_that_is_not_here_is_unread() {
         fs::write(home.join(".one/a"), "1").unwrap();
         let settled = core.settle_row("one", &project, "a", false);
         assert_eq!(settled.is_ok(), reads, "{name}");
-        // The machine offers it on the same answer.
-        assert_eq!(core.sessions_held().len(), usize::from(reads), "{name}");
+        let rows = core.sessions_held();
+        assert_eq!(rows.len(), 1, "{name}");
+        assert_eq!(rows[0].waits_for.is_none(), reads, "{name}");
     }
     let (core, home, project) = core_with("row-login", &["a", "b"], json!({}));
     fs::write(home.join(".one/a"), "1").unwrap();
@@ -381,7 +382,7 @@ fn a_session_whose_later_conversation_was_archived_starts_on_the_one_offered() {
 }
 
 #[test]
-fn a_session_whose_latest_cannot_be_read_is_not_offered_until_it_can() {
+fn a_session_whose_latest_cannot_be_read_says_so_until_it_can() {
     for links in [json!({}), json!({"b": {"from": "a", "took": "a"}})] {
         let more = json!({ "continuations": links });
         let (core, home, _) = core_with("row-offered", &["a", "b"], more);
@@ -389,7 +390,10 @@ fn a_session_whose_latest_cannot_be_read_is_not_offered_until_it_can() {
         fs::write(home.join(".two/b"), "2").unwrap();
         fs::write(home.join(".two/broken"), "").unwrap();
         named(&core, "b", &login(&home, "two", ".two"));
-        assert!(core.sessions_held().is_empty());
+        let rows = core.sessions_held();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].waits_for.is_some());
+        assert!(resumed(&core).is_err());
         fs::remove_file(home.join(".two/broken")).unwrap();
         // The store is written, so it is read again at once.
         let adopt = Change::Adopt {
@@ -784,4 +788,35 @@ fn phone_resume_keeps_the_policy_on_the_same_or_a_later_conversation() {
         assert_eq!(policy["selected"], "plan", "{name}");
         assert_eq!(fs::read_to_string(project.join("mode")).unwrap(), "");
     }
+}
+
+#[test]
+fn an_unreadable_latest_conversation_leaves_one_row_with_a_reason_and_cannot_start() {
+    let (core, home, _) = core_with("row-unreadable", &["a", "b"], json!({}));
+    fs::write(home.join(".one/a"), "1").unwrap();
+    named(&core, "b", &login(&home, "gone", ".gone"));
+    let rows = core.sessions_held();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].conversation.as_deref(), Some("a"));
+    assert!(rows[0].waits.is_none());
+    assert!(rows[0]
+        .waits_for
+        .as_ref()
+        .unwrap()
+        .as_str()
+        .contains("could not be read"));
+    assert!(resumed(&core).is_err());
+}
+
+#[test]
+fn the_row_remains_when_the_login_folder_of_both_conversations_is_away() {
+    let (core, home, _) = core_with("row-folder-away", &["a", "b"], json!({}));
+    for id in ["a", "b"] {
+        named(&core, id, &login(&home, "two", ".two"));
+    }
+    fs::rename(home.join(".two"), home.join("away")).unwrap();
+    let rows = core.sessions_held();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].waits_for.is_some());
+    assert!(resumed(&core).is_err());
 }

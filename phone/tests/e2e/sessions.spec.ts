@@ -25,6 +25,18 @@ const rowNamed = (page: Page, name: string) => page.getByTestId("session-row").f
 const project = (page: Page, name: string) =>
   page.getByTestId("project").filter({ has: page.getByRole("heading", { name, exact: false }) });
 
+test("an idle session says why it cannot start on its computer", async ({ page }) => {
+  const waitsFor = "A conversation could not be read.";
+  await open(page, {
+    inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio")],
+    sessions: [session("idle", "Checkout", { live: false, waitsFor })],
+  });
+  const row = rowNamed(page, "Checkout");
+  await expect(row.locator("em")).toHaveText(waitsFor);
+  await expect(row.locator("em")).toBeVisible();
+  await expect(page.getByTestId("needs-you")).toHaveCount(0);
+});
+
 test("what a session waits for is cut within its row, and an older machine's says only on what", async ({ page }) => {
   const list = mockupList();
   list.sessions = list.sessions.map((s) =>

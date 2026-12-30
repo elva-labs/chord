@@ -484,8 +484,9 @@ and starts on the conversation it has now, with the same limits. A machine
 with no window starts a session reading only where nothing says whether it
 does. That is a precaution of that start alone: it is not kept, and later
 starts do not go by it unless reading only is turned on during the run. A
-machine with no window does not offer a session while the one that may be the
-latest cannot be read.
+machine with no window lists the session with a reason while a conversation
+that may be the latest cannot be read. It refuses to start the session
+until it can tell which conversation to resume.
 
 A session on this machine that was running when the app quit or stopped
 unexpectedly starts again by itself as the app starts, as Resume would,

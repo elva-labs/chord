@@ -56,6 +56,8 @@ pub enum Waits {
     Unknown,
 }
 
+pub(crate) const UNREADABLE: &str = "A conversation could not be read.";
+
 pub const PROJECTS_HELD: &str = "projects_held";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,6 +207,10 @@ pub struct HeldRow {
     /// keeps a member of a team's run that reads only reading only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reads_only: Option<bool>,
+    /// The history on this row may be read, but its latest conversation
+    /// could not be established for a start.
+    #[serde(skip)]
+    pub(crate) unsettled: bool,
     /// It reads only because nothing kept says whether it does.
     #[serde(skip)]
     pub precaution: bool,
@@ -270,11 +276,10 @@ pub fn here(rows: &[HeldRow]) -> Vec<HeldRow> {
 /// token, project and title from the session store where its start did
 /// not say them, then each conversation the store keeps for a project that
 /// no run holds, with no run. A run whose token or project is known from
-/// neither is left out, as no device could follow it, and so is a kept
-/// conversation whose harness is not in `found`, or whose session is
-/// unsettled there, as none could start it again. A token kept with more
-/// than one conversation is listed with the one its session has now. A kept conversation starts again reading only as the store says
-/// it ran, and reading only where the store does not say.
+/// neither is left out, as no device could follow it. A token kept with
+/// more than one conversation is listed once, with the reason where the
+/// latest could not be read. A kept conversation starts again reading only
+/// as the store says it ran, and reading only where the store does not say.
 pub fn headless(
     runs: Vec<RunHere>,
     store: &SessionData,
@@ -332,6 +337,7 @@ pub fn headless(
                 effort: run.effort,
                 profile: run.profile,
                 reads_only: run.reads_only,
+                unsettled: false,
                 precaution: run.precaution,
             })
         })
@@ -347,9 +353,6 @@ pub fn headless(
             let (Some(kept), Some(conversation)) = (store.tokens.get(id), found.get(id)) else {
                 continue;
             };
-            if conversation.unsettled {
-                continue;
-            }
             let held = rows.iter().any(|row| {
                 row.token == kept.token || row.conversation.as_deref() == Some(id.as_str())
             });
@@ -405,7 +408,12 @@ pub fn headless(
                 inactive: None,
                 terminal: false,
                 waits: None,
-                waits_for: None,
+                unsettled: conversation.unsettled,
+                waits_for: if conversation.unsettled {
+                    WaitLine::of(UNREADABLE)
+                } else {
+                    None
+                },
                 effort: None,
                 profile: None,
                 reads_only: Some(store.reads_only.get(id).copied().unwrap_or(true)),
@@ -895,6 +903,7 @@ mod tests {
             effort: None,
             profile: None,
             reads_only: None,
+            unsettled: false,
             precaution: false,
         }
     }
