@@ -404,10 +404,15 @@ hidden until asked for.
 
 ## Hiding is free, resizing is not
 
-Below 986px of content, reviewing hides the agent rather than squeezing it;
-on macOS, where the folded column is wider, below 1022 in the modern look and
-1010 in the terminal look.
-The pane keeps its width while hidden, so no pty resize is sent and the
+Below 986px of content, the viewer takes the agent's place while it is
+visible. On macOS the folded column is wider, so the threshold is 1022 in
+the modern look and 1010 in the terminal look. Hiding the changes pane
+brings the agent back. The viewer hands the keyboard back to the
+[file name in the answer](sessions.md#files-an-answer-names) that opened
+it, when still in view, or to the agent pane. Showing the changes pane
+again brings back the tree and viewer.
+
+The agent pane keeps its width while hidden, so no pty resize is sent and the
 terminal comes back as it was, with nothing redrawn or rewrapped. The agent
 pane is hidden rather than unmounted for the same reason; unmounting would
 destroy the terminal.
