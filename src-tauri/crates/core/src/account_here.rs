@@ -2469,7 +2469,7 @@ pub use continuing::{
 pub use elsewhere::SessionRow;
 pub use export::{ExportProgress, ExportStage, Exported};
 pub use leaving::{Deleted, Everywhere, FRESH_FOR_MS};
-pub use phones::{PhoneStatus, PhoneView, Qr, PHONE_EVERY_MS};
+pub use phones::{qr, PhoneStatus, PhoneView, Qr, PHONE_EVERY_MS};
 pub use setup::{
     AnswerState, AnswerView, Code, JoiningStatus, JoiningView, KeyJoin, KeyRefused, LeftOutWhy,
     NewKeyMade, PlanMachineView, RequestView, JOINING_TRIES, PAIRS_EVERY_MS,

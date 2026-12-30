@@ -3995,6 +3995,13 @@ export type AccountPhoneStatus =
   | "failed"
   | "unsupported";
 
+/** A QR code to draw: `path` is its dark modules in a square of `size` units
+    with no quiet zone. */
+export interface QrCode {
+  size: number;
+  path: string;
+}
+
 /** The phone this machine adds to the account, until how it ended is
     dismissed. Times are seconds since the Unix epoch by this machine's
     clock. */
@@ -4002,11 +4009,9 @@ export interface AccountPhone {
   status: AccountPhoneStatus;
   /** What Add, Not me and Hide name. */
   pairing: string;
-  /** The code to type, `HX4F 9KQ2`, and the QR code to scan, while open:
-      `path` draws its dark modules in a square of `size` units with no
-      quiet zone. */
+  /** The code to type, `HX4F 9KQ2`, and the QR code to scan, while open. */
   code: string | null;
-  qr: { size: number; path: string } | null;
+  qr: QrCode | null;
   expires: number;
   name: string | null;
   platform: string | null;
@@ -5469,6 +5474,8 @@ export interface Core {
   accountRequestNotMe(pairing: string): Promise<AccountOverview>;
   /** Forgets an answer given here once the user has read how it ended. */
   accountAnswerDismiss(pairing: string): Promise<AccountOverview>;
+  /** The QR code of `text`, or null where it is too long for one. */
+  qrCode(text: string): Promise<QrCode | null>;
   /** Shows a code for a phone to join with; one shown already goes on. */
   accountPhoneStart(): Promise<AccountOverview>;
   /** Hides the code, or forgets how adding a phone ended. */

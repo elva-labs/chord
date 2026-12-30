@@ -72,6 +72,10 @@ vi.mock("$lib/core", async (original) => ({
     },
     hostingSet: async (open: boolean | null) => { fake.calls.push(["host", open]); },
     hostingState: async () => ({ open: false, answered: true, attached: [], keepAwake: false, heldAwake: false }),
+    qrCode: async (text: string) => {
+      fake.calls.push(["qrCode", text]);
+      return { size: 21, path: "M0 0h1v1h-1z" };
+    },
     accountPhoneStart: async () => {
       fake.calls.push(["phoneStart"]);
       if (fake.phoneStartFails) throw new Error("too many codes were made in an hour; try again later");
