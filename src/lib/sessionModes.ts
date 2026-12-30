@@ -109,9 +109,9 @@ export function takeRunModes(incoming: SessionStoreData["runModes"], previous: S
     if (seen?.mode === run.mode && seen.harness === run.harness && seen.window === run.window && seen.most === run.most) continue;
     const local = modes.get(id);
     if (local?.held) continue;
-    // Another machine can only narrow what is kept here, on the harness
-    // this window saw the conversation run in.
-    if (remote && local && (harnessSeen(id) !== run.harness || !knownWithin(run.harness, run.mode, local.mode))) continue;
+    // Another machine can only narrow what is kept here, and not by a
+    // harness other than the one this window saw the conversation run in.
+    if (remote && local && ((harnessSeen(id) ?? run.harness) !== run.harness || !knownWithin(run.harness, run.mode, local.mode))) continue;
     const limit = local && local.mode !== (local.most ? run.most : run.window) ? local.mode : null;
     const { mode } = modeGoesOn(run.harness, limit, run.harness, run.mode);
     if (!mode || (mode === local?.mode && !local.most)) continue;

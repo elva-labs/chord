@@ -581,7 +581,9 @@ describe("core-backed session store", () => {
       // It may only narrow what is kept here already.
       expect(modeOf("claimed")).toBe("plan");
       expect(modeOf("narrowed")).toBe("plan");
-      for (const id of ["unlisted", "misnamed", "unseen"]) expect(modeOf(id)).toBe("bypassPermissions");
+      for (const id of ["unlisted", "misnamed"]) expect(modeOf(id)).toBe("bypassPermissions");
+      // A run on its default model leaves no record of its harness.
+      expect(modeOf("unseen")).toBe("plan");
       expect(modeOf("off-scale")).toBe("someMode");
     } finally {
       stop();
