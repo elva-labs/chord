@@ -22,11 +22,15 @@ Where no harness is found on the machine and no session is open, the pane is
 headed `Chord needs a coding agent`. Under the heading it says which programs
 Chord looked for on the login shell's PATH, or that the shell could not be
 read, and lists each harness with the command that installs it and its install
-guide. Check again reads the login shell and looks once more. The list stays
-as it is while it looks, and once a harness is found the pane is as above, with
-the keyboard on its button. With a session open, one sentence at the foot of
-the pane says what was not found, with the same Check again, so nothing covers
-the conversation.
+guide. Where the check itself could not be made, it says that Chord could not
+check this machine, so an agent may be here all the same. Check again reads the
+login shell and looks once more. The list stays as it is while it looks, and
+once a harness is found the pane is as above, with the keyboard on its button.
+With a session open, one sentence in a row of its own under the session says
+what was not found, with the same Check again, so nothing covers the
+conversation or its composer. Once a harness is found the row goes, and the
+keyboard goes from its button to the composer or the terminal. Until one is
+found, Chord also looks again each time the window is shown or comes forward.
 
 **Reviewing** is the changes pane grown into a file viewer, with the sessions
 pane folded. Inside the pane the tree keeps the left column and the

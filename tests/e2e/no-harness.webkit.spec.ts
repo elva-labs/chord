@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PROJECT, installFakeCore, startNew } from "./fake";
+import { NO_WORKFLOW, PROJECT, installFakeCore, startNew } from "./fake";
 
 // What the agent pane says where no harness is found on the machine.
 
@@ -97,4 +97,86 @@ test.describe("with no harness on the machine", () => {
     await again(page).click();
     await expect(page.getByText("None of claude, codex or agy")).toHaveCount(0);
   });
+
+  test("goes on by itself once one is found and the window comes forward", async ({ page }) => {
+    await lose(page);
+    await installFakeCore(page, { open: [PROJECT] });
+    await page.goto("/");
+    await expect(again(page)).toBeVisible();
+    // The welcome found one while this window was hidden behind it.
+    await again(page).focus();
+    await set(page, false);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(pane(page)).toContainText("No session open in demo.");
+    await expect(page.getByTestId("start-agent")).toBeFocused();
+    await expect(page.locator(`[data-row="project:${PROJECT}"]`).getByTestId("project-new-session")).toBeEnabled();
+    // The login shell was not read for it.
+    expect(await reads(page)).toEqual([false]);
+  });
+
+  test("says so where the check could not be made", async ({ page }) => {
+    const unchecked = "Chord could not check this machine, so an agent may be here all the same.";
+    const fail = (fails: boolean) =>
+      page.evaluate((fails) => {
+        (window as unknown as { __setupFails: boolean }).__setupFails = fails;
+      }, fails);
+    await lose(page);
+    await page.addInitScript(() => {
+      (window as unknown as { __setupFails: boolean }).__setupFails = true;
+    });
+    await installFakeCore(page, { open: [PROJECT] });
+    await page.goto("/");
+    await expect(pane(page)).toContainText(unchecked);
+    await expect(pane(page)).not.toContainText("found none");
+
+    await fail(false);
+    await again(page).click();
+    await expect(pane(page)).toContainText("and found none.");
+    await expect(pane(page).locator("[data-check]")).toHaveCount(3);
+
+    // The list it has stays when a later check cannot be made.
+    await fail(true);
+    await again(page).click();
+    await expect(pane(page)).toContainText(unchecked);
+    await expect(pane(page)).not.toContainText("found none");
+    await expect(pane(page).locator("[data-check]")).toHaveCount(3);
+  });
+
+  for (const kind of ["conversation", "terminal"] as const) {
+    test(`leaves the ${kind} on screen its room, and gives it the keyboard back`, async ({ page }) => {
+      await installFakeCore(page, {
+        open: [PROJECT],
+        keepWorkspace: true,
+        settings: { ...NO_WORKFLOW, integrated: kind === "conversation" ? ["claude-code"] : [] },
+      });
+      await page.goto("/");
+      await page.getByTestId("start-agent").click();
+      await startNew(page);
+      await expect(page.getByTestId("session-row")).toHaveCount(1);
+      await lose(page);
+      await page.reload();
+      await page.getByTestId("session-row").click();
+      await expect(again(page)).toHaveText("Check again");
+
+      const under = kind === "conversation" ? page.locator("[data-foot]:visible") : page.locator("[data-terminal]:visible").first();
+      await expect(under).toBeVisible();
+      await expect
+        .poll(async () => {
+          const above = (await under.boundingBox())!;
+          const bar = (await pane(page).boundingBox())!;
+          return above.y + above.height <= bar.y + 0.5;
+        })
+        .toBe(true);
+      const card = (await page.locator("section[data-pane='agent']").boundingBox())!;
+      const bar = (await pane(page).boundingBox())!;
+      expect(bar.y + bar.height).toBeLessThanOrEqual(card.y + card.height + 0.5);
+
+      await set(page, false);
+      await again(page).focus();
+      await page.keyboard.press("Enter");
+      await expect(again(page)).toHaveCount(0);
+      if (kind === "conversation") await expect(page.locator("[data-testid='composer-input']:visible")).toBeFocused();
+      else await expect(page.locator("[data-terminal]:visible .xterm-helper-textarea")).toBeFocused();
+    });
+  }
 });

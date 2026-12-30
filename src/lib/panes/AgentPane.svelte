@@ -20,6 +20,7 @@
   import { core } from "$lib/core";
   import { manifests, readManifests } from "$lib/manifests.svelte";
   import { checkSetup, setup } from "$lib/setup.svelte";
+  import { unsure } from "$lib/setupRows";
   import SetupChecks from "$lib/components/SetupChecks.svelte";
   import {
     HARNESSES,
@@ -249,11 +250,13 @@
   $effect(() => {
     if (lost && setup.found === null) untrack(() => void checkSetup());
   });
+  /** The machine could not be checked, so that no harness was found does
+      not say there is none. */
+  let unchecked = $derived(harnesses.availability === "missing" ? unsure(null, setup.error) : null);
 
   /** Check again was pressed and the answer is on its way. */
   let checking = $state(false);
-  /** Reads the machine and its login shell again. What is found takes the
-      pane, and the keyboard goes on to its first button from Check again. */
+  /** Reads the machine and its login shell again. */
   async function checkAgain() {
     if (checking) return;
     checking = true;
@@ -263,16 +266,61 @@
     } finally {
       checking = false;
     }
+    await passKeyboard();
+  }
+
+  /** Check again goes once a harness is found. The keyboard it had goes on
+      to the session on screen, or to the first button of the empty pane. */
+  async function passKeyboard() {
     if (blocked !== null) return;
     const on = document.activeElement;
-    const mine = on === document.body || (on?.matches("[data-testid='retry-detect']") ?? false);
+    const had = on?.matches("[data-testid='retry-detect']") ?? false;
+    if (!had && (on !== document.body || layout.focus !== "agent")) return;
     await tick();
-    if (mine && !overlayHoldsKeyboard()) wrap?.querySelector<HTMLElement>(".empty button")?.focus({ preventScroll: true });
+    if (overlayHoldsKeyboard()) return;
+    if (current !== null) focusPane("agent");
+    else wrap?.querySelector<HTMLElement>(".empty button")?.focus({ preventScroll: true });
   }
+
+  // While no harness is found, the machine is asked again as the window is
+  // shown or comes forward: one may have been found in the welcome, or
+  // installed in another app.
+  $effect(() => {
+    if (harnesses.availability !== "missing") return;
+    let asking = false;
+    const look = async () => {
+      if (asking || checking || document.visibilityState !== "visible") return;
+      asking = true;
+      try {
+        await detect();
+      } finally {
+        asking = false;
+      }
+      await passKeyboard();
+    };
+    const back = () => void look();
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", back);
+    };
+  });
 
   /** A subagent's own conversation open over the session on screen. */
   let subThread = $derived(
     current !== null && current.kind === "integrated" && away === null && !covered ? openThreadOf(current.key) : null,
+  );
+  /** Why nothing can be started, for the foot of a session on screen. While
+      the harnesses are still looked for it takes no room there. */
+  let footed = $derived(
+    current !== null &&
+      away === null &&
+      subThread === null &&
+      !covered &&
+      (harnesses.availability !== "unknown" || HARNESSES.length === 0)
+      ? blocked
+      : null,
   );
   /** What that subagent was asked, and its kind, as its step says them. */
   let subAsked = $derived.by(() => {
@@ -299,7 +347,7 @@
     blocked === null && workspace.active !== null && current === null
       ? `No session open in ${projectLabel(workspace.active)}.`
       : lostReady && !checking
-        ? `Chord needs a coding agent. ${whereLooked()}`
+        ? `Chord needs a coding agent. ${unchecked ?? whereLooked()}`
         : "",
   );
 
@@ -692,14 +740,15 @@
     {:else if lostReady}
       <div class="lost" data-testid="agent-status">
         <h2>Chord needs a coding agent</h2>
-        <p class="path">{whereLooked()}</p>
+        <p class="path">{unchecked ?? whereLooked()}</p>
         {#if setup.found !== null}<SetupChecks lost />{/if}
         <p>Installed it? {@render again()}</p>
       </div>
+    {:else if footed !== null}
+      <!-- Said under the session, below. -->
     {:else if blocked !== null}
       <div class="overlay" data-testid="agent-status">
         <p class="message">{lost ? lookingFor() : blocked}</p>
-        {#if harnesses.availability === "missing" && !lost}{@render again()}{/if}
       </div>
     {:else if workspace.active === null}
       <div class="empty" data-testid="agent-status">
@@ -774,6 +823,12 @@
       </div>
     {/if}
   </div>
+  {#if footed !== null}
+    <div class="overlay under" data-testid="agent-status">
+      <p class="message">{unchecked ?? footed}</p>
+      {#if harnesses.availability === "missing"}{@render again()}{/if}
+    </div>
+  {/if}
   {#if away !== null || !current || !integrated || current.status === "dormant" || covered || (quickChats.open && quickChats.key === current.key)}
     <HostingOffer />
   {/if}
@@ -864,6 +919,13 @@
     padding: 10px var(--pane-pad);
     border-top: 1px solid var(--rule);
     background: var(--surface-2);
+  }
+
+  /* With a session on screen it has room of its own under it, so it lies
+     over neither the composer nor the terminal. */
+  .overlay.under {
+    position: static;
+    flex: none;
   }
 
   /* One line over the top of the terminal, cut short. */
