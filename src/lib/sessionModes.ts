@@ -108,7 +108,9 @@ export function takeRunModes(incoming: SessionStoreData["runModes"], previous: S
     if (seen?.mode === run.mode && seen.harness === run.harness && seen.window === run.window && seen.most === run.most) continue;
     const local = modes.get(id);
     if (local?.held) continue;
-    const limit = local && local.mode !== (local.most ? run.most : run.window) ? local.mode : null;
+    // What another machine says of this window's record is not taken for
+    // true: it can only narrow what is kept here.
+    const limit = local && (remote || local.mode !== (local.most ? run.most : run.window)) ? local.mode : null;
     const { mode } = modeGoesOn(run.harness, limit, run.harness, run.mode);
     if (!mode || (mode === local?.mode && !local.most)) continue;
     if (!local && (!previous || remote)) {

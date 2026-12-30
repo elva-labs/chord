@@ -557,6 +557,8 @@ describe("core-backed session store", () => {
     resetModes();
     localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:chord://lab"]));
     keepMode("mine", "plan", true);
+    keepMode("claimed", "plan", true);
+    keepMode("narrowed", "bypassPermissions", true);
     const here = { ...empty(), revision: 1, mine: { [LOCAL]: ["mine"] } };
     state.byHost.set(null, here);
     loadRemembered();
@@ -564,13 +566,16 @@ describe("core-backed session store", () => {
     try {
       await flushSessionStore();
       const run = { harness: "claude-code" as const, mode: "bypassPermissions", window: "plan", most: null };
-      state.byHost.set("chord://lab", { ...empty(), revision: 1, mine: { "/srv/api": ["theirs", "mine"] },
-        runModes: { mine: run, unheard: run, theirs: run } });
+      state.byHost.set("chord://lab", { ...empty(), revision: 1, mine: { "/srv/api": ["theirs", "mine", "claimed", "narrowed"] },
+        runModes: { mine: run, unheard: run, theirs: run, claimed: run, narrowed: { ...run, mode: "plan" } } });
       await ensureSessionStore(REMOTE);
       await flushSessionStore();
       expect(modeOf("mine")).toBe("plan");
       expect(modeOf("unheard")).toBeNull();
       expect(modeOf("theirs")).toBe("bypassPermissions");
+      // It may only narrow what is kept here already.
+      expect(modeOf("claimed")).toBe("plan");
+      expect(modeOf("narrowed")).toBe("plan");
     } finally {
       stop();
       resetModes();
