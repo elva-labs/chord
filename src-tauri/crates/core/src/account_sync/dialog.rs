@@ -182,13 +182,13 @@ fn team(rest: &mut Map<String, Value>) -> Vec<String> {
                     if !touches.is_empty() && touches.iter().all(Value::is_string) =>
                 {
                     let words: Vec<&str> = touches.iter().filter_map(Value::as_str).collect();
-                    let words = format!(" touching {}", words.join(", "));
+                    let words = format!(", touching {}", words.join(", "));
                     gate.remove("touches");
                     words
                 }
                 _ => String::new(),
             };
-            lines.push(format!("Gate: {who} approves the {when}{touches}"));
+            lines.push(format!("Approves the {when}: {who}{touches}"));
         }
     }
     lines

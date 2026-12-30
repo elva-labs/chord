@@ -529,10 +529,10 @@ pub struct SeenChange {
 
 /// Why a waiver is refused when the run moved on from what the user was
 /// shown.
-pub const WORK_CHANGED: &str = "The work changed since the gates were read, so the gate is not waived. Look at it again, and waive it again if it still should pass.";
+pub const WORK_CHANGED: &str = "The work changed since the approvals were read, so the approval is not waived. Look at it again, and waive it again if the work still should pass.";
 
 /// Why a waiver is refused when the window says nothing of what it showed.
-pub const NOT_SHOWN: &str = "The window did not say what it showed of the run, so the gate is not waived. Update Chord, read the gates again and waive it again.";
+pub const NOT_SHOWN: &str = "The window did not say what it showed of the run, so the approval is not waived. Update Chord, look at the approvals again and waive it again.";
 
 /// One thing a waiver was given for: the plan by its hash, none while no
 /// plan was written, or with a folder, the change there by its hash,
@@ -3471,7 +3471,7 @@ pub(crate) fn waive_in(
         .gates
         .iter()
         .find(|known| known.gate.id == gate)
-        .ok_or_else(|| format!("The run has no gate {gate}."))?
+        .ok_or("The run has no such approval.")?
         .gate
         .when;
     let carried = now_state
@@ -3499,7 +3499,7 @@ pub(crate) fn waive_in(
             for place in now_state.judged() {
                 let change = place.change.clone().map_err(|_| {
                     format!(
-                        "The change in {} cannot be read, so the gate is not waived: a waiver covers only a change it can name. Waive it again once the change there can be read.",
+                        "The change in {} cannot be read, so the approval is not waived: a waiver covers only a change it can name. Waive it again once the change there can be read.",
                         place.folder.display()
                     )
                 })?;
@@ -3586,11 +3586,11 @@ pub(crate) fn waive_in(
 
 /// Why another round is refused when the run moved on from what the user
 /// was shown.
-pub const ROUND_WORK_CHANGED: &str = "The work changed since the gates were read, so no round is allowed. Look at the gate again, and allow the round again if it still should go ahead.";
+pub const ROUND_WORK_CHANGED: &str = "The work changed since the approvals were read, so no round is allowed. Look at the approval again, and allow the round again if it still should go ahead.";
 
 /// Why another round is refused when the window says nothing of what it
 /// showed.
-pub const ROUND_NOT_SHOWN: &str = "The window did not say what it showed of the run, so no round is allowed. Update Chord, read the gates again and allow the round again.";
+pub const ROUND_NOT_SHOWN: &str = "The window did not say what it showed of the run, so no round is allowed. Update Chord, look at the approvals again and allow the round again.";
 
 /// The user's allowance of another round of one of the run's gates that
 /// waits for them: on the plan, or in every place a gate on the change
@@ -3671,17 +3671,21 @@ fn to_allow(now_state: &State, gate: i64, seen: &Seen) -> Result<Vec<Covered>, S
         .gates
         .iter()
         .find(|known| known.gate.id == gate)
-        .ok_or_else(|| format!("The run has no gate {gate}."))?;
+        .ok_or("The run has no such approval.")?;
     let who = &held.gate.who;
     if held.standing == Standing::Waived {
         return Err(format!(
-            "The user waived {who}'s gate, so it needs no other round."
+            "The user waived {who}'s approval, so it needs no other round."
         ));
     }
     let not_waiting = || {
         format!(
-            "{who}'s gate does not wait for the user, so it needs no other round: {}.",
-            held.reason
+            "{who}'s approval does not wait for the user, so it needs no other round: {}.",
+            held.reason.replacen(
+                &format!("the user waived {who}'s gate for"),
+                &format!("the user waived {who}'s approval for"),
+                1
+            )
         )
     };
     match held.gate.when {

@@ -9,6 +9,7 @@ import {
   isReady,
   resetHarnesses,
   unavailableReason,
+  whereLooked,
 } from "$lib/harness.svelte";
 
 const claude = {
@@ -85,6 +86,21 @@ describe("detection", () => {
     applyDetect(noAntigravity, true);
     expect(unavailableReason()).toContain("None of claude, codex or agy was found on your PATH");
     expect(unavailableReason()).not.toContain("could not be read");
+  });
+
+  it("says where it looked, and what makes that unsure", () => {
+    applyDetect({ ...noClaude, fromLoginShell: false }, true);
+    applyDetect({ ...noCodex, fromLoginShell: false }, true);
+    applyDetect({ ...noAntigravity, fromLoginShell: false }, true);
+    expect(whereLooked()).toBe(
+      "Chord looked for claude, codex and agy and found none, but your login shell could not be read, so the PATH searched may be incomplete.",
+    );
+    applyDetect(noClaude, true);
+    expect(whereLooked()).toBe(
+      "Chord looked for claude, codex and agy on the PATH that your login shell sets up, and found none.",
+    );
+    detectFailed("the core went away");
+    expect(whereLooked()).toBe("the core went away");
   });
 
   it("reports the error when the lookup itself failed", () => {

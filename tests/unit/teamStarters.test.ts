@@ -11,9 +11,9 @@ describe("the starters", () => {
 
   it("each read as one line", () => {
     expect(STARTERS.map(teamSummary)).toEqual([
-      "Lead plans · Lead builds · 1 gate",
-      "Lead plans · Developer builds · 1 gate",
-      "Lead plans · Developer builds · 4 gates",
+      "Lead builds, Reviewer approves",
+      "Developer builds, Reviewer approves",
+      "Developer builds, up to 3 agents approve",
     ]);
   });
 });

@@ -566,3 +566,70 @@ test("opens once for a held Enter, and not for a name that is selected", async (
   await name.press("Enter");
   await expect(path(page)).toHaveText("src/lib.rs");
 });
+
+const scale = (page: Page) => page.evaluate(() => document.documentElement.style.getPropertyValue("--text-scale") || "1");
+/** Presses a size key, and waits for the conversation at that size. */
+async function resize(page: Page, key: "=" | "-" | "0", to: string) {
+  await page.keyboard.press(`ControlOrMeta+${key}`);
+  await expect.poll(() => scale(page)).toBe(to);
+}
+
+for (const turns of [1, 100])
+  for (const width of [1400, 760])
+    test(`keeps the name at its height as the text changes size, ${turns} turns at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await open(page);
+      await agent(
+        page,
+        `for (let n = 1; n < ${turns}; n++) { f.send("${H}", crypto.randomUUID(), "again"); f.startTurn("${H}");
+           f.emit("${H}", { type: "text", block: crypto.randomUUID(), parent: null, text: "Answer " + n + " to it.", done: true }); f.endTurn("${H}"); }`,
+      );
+      await answers(page, NAMED);
+      const name = link(page, "src/cache/mod.rs:5");
+      const before = await placed(page, name);
+      const holds = async (when: string) => {
+        await still(page, name);
+        expect(Math.abs((await top(name)) - before), when).toBeLessThan(2);
+      };
+      await name.click();
+      await expect(path(page)).toHaveText("src/cache/mod.rs");
+      for (const to of ["1.1", "1.25", "1.5"]) {
+        await resize(page, "=", to);
+        if (width > 1000) await holds(`viewer open at ${to}`);
+        else await expect(name).toBeHidden();
+      }
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("viewer")).toHaveCount(0);
+      await expect(name).toBeFocused();
+      await holds("back at the name");
+      // From the name itself, the size keys leave it held.
+      await resize(page, "=", "1.75");
+      await holds("larger from the name");
+      await resize(page, "0", "1");
+      await holds("the usual size from the name");
+      // A press in the thread lets it go: the line at the top is kept.
+      await page.getByTestId("thread").click({ position: { x: 4, y: 300 } });
+      await resize(page, "=", "1.1");
+      await resize(page, "=", "1.25");
+      await resize(page, "=", "1.5");
+      await still(page, name);
+      expect((await top(name)) - before).toBeGreaterThan(20);
+    });
+
+test("keeps the name at its height at the foot of the thread as the text changes size", async ({ page }) => {
+  await open(page);
+  await answers(page, `${LONG}\n\n${LONG}\n\n\`src/cache/mod.rs\` holds the cache.`);
+  const name = link(page, "src/cache/mod.rs");
+  await still(page, name);
+  const before = await top(name);
+  await name.click();
+  await expect(path(page)).toHaveText("src/cache/mod.rs");
+  await resize(page, "=", "1.1");
+  await resize(page, "=", "1.25");
+  await still(page, name);
+  expect(Math.abs((await top(name)) - before)).toBeLessThan(2);
+  await page.keyboard.press("Escape");
+  await expect(name).toBeFocused();
+  await still(page, name);
+  expect(Math.abs((await top(name)) - before)).toBeLessThan(2);
+});

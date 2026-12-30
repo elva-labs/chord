@@ -1,5 +1,6 @@
 <script lang="ts">
   import InfoTip from "$lib/components/InfoTip.svelte";
+  import { aroundTextSize } from "$lib/textSize.svelte";
   import { setContext, tick, untrack } from "svelte";
   import { windowFrames, appFrames } from "$lib/mcpApp";
   import { waitsForTurn, waitsLine, type Command, type CommandLine, type Conversation, type Entry, type Message } from "$lib/conversation.svelte";
@@ -87,6 +88,8 @@
     root: string | null;
     /** What stands above a thread with nothing in it yet. */
     intro: string | null;
+    /** A quieter line under it. */
+    introMore?: string | null;
     /** The agent's own name, for a run on its default model. */
     agent: string;
     /** Whether each run goes under the model its turn ran on; else under
@@ -107,6 +110,10 @@
     /** Room kept at the top for what stands over it, such as the find
         bar, in pixels. */
     room?: number;
+    /** Whether the thread is on screen, where it draws its text at the
+        size chosen for conversations and keeps the reader's place as that
+        changes. Absent where the text has no such size. */
+    inView?: boolean;
     /** What the messages that wait can do: be sent now, all of them, or
         each of the user's own be taken back. Absent where a thread offers
         neither. */
@@ -204,6 +211,7 @@
     root,
     reviewerNotice,
     intro,
+    introMore = null,
     agent,
     models = true,
     onPutBack,
@@ -212,6 +220,7 @@
     opener,
     onImage,
     room = 0,
+    inView,
     waiting,
     marked = null,
     onGoBack = null,
@@ -416,10 +425,15 @@
   /** When the user last pressed or clicked in the thread: the thread
       growing then is a fold they opened, not something new to follow. */
   let touched = Number.NEGATIVE_INFINITY;
+  /** The user opened a fold at the foot, and the thread has not gone on to
+      its foot since. */
+  let foldOpened = false;
 
   /** The name of a file the user opened or came back from, kept at the
       height it stands at as the viewer beside the thread changes the
-      thread's width, until they scroll or anything else moves the thread.
+      thread's width or the text changes size, until they scroll or
+      anything else moves the thread. While there is one, it is the place
+      kept, and not the line at the top of the view.
       `away` once the thread has gone out of view with it, where the viewer
       took its place or another session came to the front. */
   let holding: { node: HTMLElement; top: number; away: boolean } | null = null;
@@ -441,10 +455,15 @@
   }
 
   /** Puts the name held back at its height once the thread has another
-      width, or is back in view. The thread follows its foot from there
-      only if that is where the view then stands. */
-  function settle(held: { node: HTMLElement; top: number }) {
-    if (scroller === null || !scroller.contains(held.node)) return;
+      width or text size, or is back in view. The thread follows its foot
+      from there only if that is where the view then stands. False, and
+      nothing is held, where the name is no longer drawn. */
+  function settle(held: NonNullable<typeof holding>): boolean {
+    if (scroller === null || !scroller.contains(held.node)) {
+      holding = null;
+      return false;
+    }
+    held.away = false;
     scroller.scrollTop += held.node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - held.top;
     ownTop = scroller.scrollTop;
     lastTop = scroller.scrollTop;
@@ -452,6 +471,7 @@
     footTop = pinned ? scroller.scrollTop : Number.NEGATIVE_INFINITY;
     if (pinned) behind = false;
     if (windowed) mark();
+    return true;
   }
 
   // Marks new content as come while the user is scrolled up.
@@ -489,19 +509,22 @@
         if (holding !== null) holding.away = true;
         return;
       }
-      if (holding !== null && (holding.away || scrolled.clientWidth !== across)) {
-        holding.away = false;
+      const back = resized;
+      resized = false;
+      if (holding !== null && (holding.away || scrolled.clientWidth !== across) && settle(holding)) {
         across = scrolled.clientWidth;
-        settle(holding);
         if (windowed) requestAnimationFrame(look);
         return;
+      }
+      if (back) {
+        if (!following()) putBack();
       }
       reflowed();
       heard();
       // Which rows to draw is worked out again a frame on: drawing them
       // now would change the size this has just been told of.
       if (windowed) requestAnimationFrame(look);
-      if (!pinned || (windowed && !atFoot())) {
+      if (!following()) {
         // The place is kept, and what stands at the top of the view then is
         // the line read from here on: the block kept can have moved wholly
         // above the view, and a change that comes before the thread looks
@@ -581,6 +604,7 @@
     node.scrollTop = node.scrollHeight;
     ownTop = node.scrollTop;
     footTop = node.scrollTop;
+    foldOpened = false;
     // The thread has the view now: a scroll that comes after this is the
     // user's only once they scroll again.
     scrolledBy = Number.NEGATIVE_INFINITY;
@@ -619,6 +643,11 @@
     if (!pinned || scroller === null) return false;
     if (anchor === null || scroller.scrollTop === footTop) return true;
     return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < Math.max(800, 2 * scroller.clientHeight);
+  }
+
+  /** Whether the thread goes on to its foot as it grows. */
+  function following(): boolean {
+    return pinned && (!windowed || atFoot());
   }
 
   /** When the user last scrolled the thread themselves: the wheel, a
@@ -683,6 +712,7 @@
       return;
     }
     pinned = false;
+    foldOpened = false;
   }
 
   /** What the arrows walk in the thread: its folds, steps and links, and
@@ -709,8 +739,11 @@
       last, and Escape goes back to the composer. The other keys that
       scroll scroll it. What is not drawn is drawn as the walk comes to it. */
   async function onThreadKey(e: KeyboardEvent) {
-    touched = performance.now();
-    holding = null;
+    // A shortcut of the app's opens no fold, and leaves a name held.
+    if (!e.metaKey && !e.ctrlKey) {
+      touched = performance.now();
+      holding = null;
+    }
     if (scroller === null) return;
     // Escape gives the keyboard back to the composer, as it does from the
     // palette, when there is one to type in.
@@ -1227,6 +1260,134 @@
     lookedTop += scroller.scrollTop - was;
   }
 
+  /** The line that stood at the top of the view, by a character of it, and
+      how far below the top, when the text size last changed or the thread
+      last went out of view. */
+  let line: { text: Text; at: number; offset: number } | null = null;
+  /** The text size changed while the thread was out of view. */
+  let resized = false;
+
+  /** How far below the top of the view a character's line stands, or null
+      where it is not drawn. */
+  function lineOffset(text: Text, at: number): number | null {
+    if (scroller === null || !scroller.contains(text) || at >= text.length) return null;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, at + 1);
+    const last = [...range.getClientRects()].at(-1);
+    return last === undefined ? null : last.top - scroller.getBoundingClientRect().top;
+  }
+
+  /** Takes in the line at the top of the view. The character noted last
+      stays while it stands where it did, so stepping the size up and down
+      again ends at the line it began at. */
+  function noteLine() {
+    if (scroller === null) return;
+    mark();
+    const now = line === null ? null : lineOffset(line.text, line.at);
+    if (line !== null && now !== null && Math.abs(now - line.offset) < 1) return;
+    line = null;
+    const row = anchor === null ? null : box?.querySelector<HTMLElement>(`:scope > [data-row="${CSS.escape(anchor.key)}"]`);
+    if (!row) return;
+    const top = scroller.getBoundingClientRect().top + 2;
+    const range = document.createRange();
+    const reaches = (text: Text, end: number) => {
+      range.setStart(text, 0);
+      range.setEnd(text, end);
+      const drawnAt = range.getBoundingClientRect();
+      return drawnAt.height > 0 && drawnAt.bottom > top;
+    };
+    const texts = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    for (let next = texts.nextNode(); next !== null; next = texts.nextNode()) {
+      const text = next as Text;
+      if (text.data.trim() === "" || !reaches(text, text.length)) continue;
+      let low = 0;
+      let high = text.length - 1;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (reaches(text, middle + 1)) high = middle;
+        else low = middle + 1;
+      }
+      const offset = lineOffset(text, low);
+      if (offset !== null) line = { text, at: low, offset };
+      return;
+    }
+  }
+
+  /** Puts the line noted back where it stood, or where it is gone, what
+      `keep` holds. */
+  function putBack() {
+    if (scroller === null) return;
+    const now = line === null ? null : lineOffset(line.text, line.at);
+    if (line === null || now === null) {
+      lookedTop = scroller.scrollTop;
+      keep();
+    } else {
+      scroller.scrollTop += now - line.offset;
+      ownTop = scroller.scrollTop;
+    }
+    mark();
+  }
+
+  // Out of layout nothing can be measured, so the line read is noted right
+  // before the thread leaves the screen.
+  $effect.pre(() => {
+    if (inView !== false) return;
+    untrack(() => {
+      if (!shown()) return;
+      heard();
+      if (!following()) noteLine();
+    });
+  });
+
+  // A change of the conversations' text size leaves the reader where they
+  // were: at the name held, at the foot, at the very top, or at the line
+  // they read.
+  const sized = $derived(inView !== undefined);
+  $effect(() => {
+    const view = scroller;
+    if (!sized || view === null) return;
+    // Whether what is pressed is a fold that stands closed.
+    const pressed = (e: MouseEvent) => {
+      const fold = (e.target as Element).closest("summary, [aria-expanded]:not([aria-haspopup])");
+      if (fold === null) return;
+      const open = fold.matches("summary")
+        ? (fold.parentElement as HTMLDetailsElement).open
+        : fold.getAttribute("aria-expanded") === "true";
+      foldOpened = pinned && !open;
+    };
+    view.addEventListener("click", pressed, true);
+    const stop = aroundTextSize(() => {
+      if (!shown()) {
+        resized = true;
+        return () => {};
+      }
+      heard();
+      const held = holding;
+      if (held !== null && view.contains(held.node)) return () => void settle(held);
+      const away = view.scrollHeight - view.scrollTop - view.clientHeight >= 32;
+      if (following() && !(foldOpened && away)) {
+        // What was pressed before opened no fold: the thread follows its
+        // foot as the text and the field under it take their size.
+        touched = Number.NEGATIVE_INFINITY;
+        return () => toEnd(view);
+      }
+      if (foldOpened) pinned = false;
+      if (view.scrollTop <= 0)
+        return () => {
+          view.scrollTop = 0;
+          ownTop = 0;
+          mark();
+        };
+      noteLine();
+      return putBack;
+    });
+    return () => {
+      view.removeEventListener("click", pressed, true);
+      stop();
+    };
+  });
+
   // Once the rows drawn or the entries change: the foot while the thread
   // follows, what the reader looked at otherwise; then the rows for where
   // that leaves the view.
@@ -1633,7 +1794,7 @@
          as long as the thread is drawn, above whatever comes after. -->
     {#if (conversation.late && conversation.earlier !== "loading") || (intro !== null && (conversation.earlier === "unread" || (conversation.entries.length === 0 && conversation.below.length === 0 && conversation.began === null && conversation.earlier !== "loading")))}
       <p class="intro" data-testid="thread-intro">
-        {conversation.late ? `Earlier messages of this session ${notRead(conversation.earlierWhy)}` : intro}
+        {conversation.late ? `Earlier messages of this session ${notRead(conversation.earlierWhy)}` : intro}{#if introMore !== null && !conversation.late}<span class="can" data-testid="thread-intro-more">{introMore}</span>{/if}
       </p>
     {/if}
     {#if conversation.earlier === "loading"}
@@ -2417,6 +2578,12 @@
     text-align: center;
   }
 
+  .can {
+    display: block;
+    margin-top: 4px;
+    color: var(--ink-3);
+  }
+
   .msg {
     display: flex;
     flex-direction: column;
@@ -2889,7 +3056,7 @@
   /* The way to sign in again, on the note that says it is needed. */
   .note .act {
     flex: none;
-    height: 24px;
+    height: calc(24px * max(1, var(--text-scale, 1)));
     margin-left: 2px;
     padding: 0 9px;
     border: 0;
@@ -3155,7 +3322,7 @@
      ends at the bubble's edge whether or not it is offered. */
   .goback {
     flex: none;
-    height: 20px;
+    height: calc(20px * max(1, var(--text-scale, 1)));
     margin: -3px -4px;
     padding: 0 7px;
     border: 0;

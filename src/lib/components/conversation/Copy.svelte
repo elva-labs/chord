@@ -80,7 +80,7 @@
     flex: none;
     display: inline-grid;
     align-items: center;
-    height: 22px;
+    height: calc(22px * max(1, var(--text-scale, 1)));
     padding: 0 7px;
     border: 0;
     border-radius: var(--radius-sm);
@@ -146,7 +146,7 @@
   .end {
     position: relative;
     z-index: 1;
-    height: 20px;
+    height: calc(20px * max(1, var(--text-scale, 1)));
     margin: -3px -4px;
   }
 

@@ -2,7 +2,8 @@
 //!
 //! On macOS a menu bar: Settings under the app menu with the standard
 //! accelerator, a File menu, an Edit menu, without which copy
-//! and paste have no key equivalents in the webview, and a Window menu. On
+//! and paste have no key equivalents in the webview, a Window menu, and a
+//! Help menu whose Chord Help opens the docs in the browser. On
 //! Windows and Linux the window is undecorated and a bar would sit in the row
 //! the app took, so there is a native popup instead, opened from a button at
 //! the top left of the window: the File menu's items, Settings, About, and
@@ -42,13 +43,14 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use tauri::menu::{ContextMenu, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{ContextMenu, Menu, MenuItem, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID};
 use tauri::{App, AppHandle, Emitter, Manager, State, Window, Wry};
 
 use crate::browser_keys::Chord;
 use crate::welcome;
 use chord_core::Core;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_opener::OpenerExt;
 
 pub const OPEN_SETTINGS: &str = "open_settings";
 pub const MENU_ACTION: &str = "menu_action";
@@ -57,6 +59,10 @@ const STYLES_OFF_ID: &str = "styles-off";
 const QUIT_ID: &str = "quit";
 const CLOSE_WINDOW_ID: &str = "close-window";
 const ABOUT_ID: &str = "about";
+const HELP_ID: &str = "help";
+
+/// The list of the docs, on the project's front page.
+const DOCS: &str = "https://github.com/elva-labs/chord#docs";
 
 /// The File menu's items: the action of the chord table each does, and its
 /// name in the menu until the window names it. The id of each item is its
@@ -208,6 +214,11 @@ pub fn install(app: &App) -> tauri::Result<()> {
             STYLES_OFF_ID => styles_off(app),
             QUIT_ID => crate::leaving::quit(app),
             ABOUT_ID => welcome::open_about(app),
+            HELP_ID => {
+                if let Err(error) = app.opener().open_url(DOCS, None::<&str>) {
+                    eprintln!("help: {error}");
+                }
+            }
             SETTINGS_ID if welcome::main_shown(app) => {
                 if let Some(main) = welcome::main_window(app) {
                     let _ = main.set_focus();
@@ -403,6 +414,21 @@ fn menu_bar(app: &App) -> tauri::Result<Menu<Wry>> {
     // The items name the product outright: left to the system they name the
     // process, which in a dev build is the crate.
     let name = handle.package_info().name.clone();
+    // Under its own id the system knows it as the Help menu, and puts its
+    // search field in it.
+    let help = Submenu::with_id_and_items(
+        handle,
+        HELP_SUBMENU_ID,
+        "Help",
+        true,
+        &[&MenuItem::with_id(
+            handle,
+            HELP_ID,
+            format!("{name} Help"),
+            true,
+            None::<&str>,
+        )?],
+    )?;
     let application = Submenu::with_items(
         handle,
         &name,
@@ -422,7 +448,7 @@ fn menu_bar(app: &App) -> tauri::Result<Menu<Wry>> {
             &quit_item(handle, &format!("Quit {name}"), true)?,
         ],
     )?;
-    Menu::with_items(handle, &[&application, &file, &edit, &window])
+    Menu::with_items(handle, &[&application, &file, &edit, &window, &help])
 }
 
 #[cfg(test)]

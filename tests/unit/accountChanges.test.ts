@@ -188,10 +188,10 @@ describe("what a row opens to", () => {
     expect(change.lines.every((line) => line.kind === "add")).toBe(true);
   });
 
-  it("lays a team out as members and gates", () => {
+  it("lays a team out as members and approvals", () => {
     expect(
       teamLines({ name: "T", members: [{ agent: "Reviewer" }], gates: [{ who: "Reviewer", when: "plan", touches: ["src"] }] }),
-    ).toEqual(["Member: Reviewer", "Gate: Reviewer approves the plan touching src"]);
+    ).toEqual(["Member: Reviewer", "Approves the plan: Reviewer, touching src"]);
   });
 
   it("names a team's lead, who plans and who builds, and a change of builder alone", () => {

@@ -53,6 +53,6 @@ In editor mode the tree keeps a column on the left and the editor takes the rest
 
 ## Zoom
 
-<kbd>Cmd</kbd><kbd>=</kbd> and <kbd>Cmd</kbd><kbd>-</kbd> zoom the terminal or editor that has focus, and <kbd>Cmd</kbd><kbd>0</kbd> puts it back. See [zoom](reference/layout.md#zoom).
+<kbd>Cmd</kbd><kbd>=</kbd> and <kbd>Cmd</kbd><kbd>-</kbd> make the text larger or smaller, in the terminal or the editor that has focus and otherwise in the session on screen, and <kbd>Cmd</kbd><kbd>0</kbd> puts it back. See [zoom](reference/layout.md#zoom).
 
 On Windows and Linux, read <kbd>Ctrl</kbd> for <kbd>Cmd</kbd> throughout. A few shortcuts differ there; [focus](focus-model.md) has the full table.

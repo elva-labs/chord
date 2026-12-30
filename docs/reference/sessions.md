@@ -1709,7 +1709,8 @@ The plus on the composer offers Agent while the session works as none:
 one of the [agents](settings.md#agents) for it to work as. Once one is
 picked, its chip comes first after Attach and names it. Its menu lists the
 agents by title, with a lock on each that reads only, and typing narrows
-it; a long list shows its first rows and how many more there are. Before
+it; a long list shows its first rows and how many more there are. Under
+each title is the first line of the agent's description. Before
 the first message the list starts with No agent and ends with New agent,
 which opens the settings on a new agent's form. After it, the heading says
 the agent works from the next message, and the agents are offered with
@@ -1723,7 +1724,7 @@ set it. Its description goes ahead of the next message once, behind a fold
 that reads As, the agent's title and what it set, and the run that answers
 is headed by the title. An installed agent that [runs as
 itself](settings.md#agents) on the session's harness, which the menu says
-under its title, sets none of these and is told nothing: the session's run
+under its title in place of the description, sets none of these and is told nothing: the session's run
 is started as it. Picked before the first message, the run starts again as
 it at once; after, the run starts again on the same conversation before
 the next message goes, and the thread says so. A session started as such
@@ -1748,7 +1749,7 @@ reading only refuses and what it asks.
 In Codex's Full access, reading only keeps the read-only sandbox and asks
 the user before a command goes outside it. The chip and its menu describe
 that combination; the thread adds no notice that repeats them. A refused
-file change or a push held by a gate is explained to the agent and in the
+file change or a push held by an approval is explained to the agent and in the
 thread. See [permissions](../integrated.md#permissions).
 
 While the session reads only, the mode chip has a lock and says Reads only
@@ -2396,6 +2397,24 @@ ignore drops. Elsewhere, including the status bar, a drop goes to the
 active shell when the terminal panel has focus or to the active session
 otherwise.
 
+## What a new conversation says
+
+Before anything is said, a conversation's first line names the harness and
+the project, and says that the session has your own login and settings. A
+[chat](#a-chat-on-screen) and a session that follows a workflow say what they
+are instead. The line goes with the first message.
+
+On a machine that is new to Chord, the first five conversations have a second,
+quieter line under it: "Ask it to show you a file, open the app it builds
+beside you, or start another session." In a chat it reads "Ask it anything, or
+to start a session in one of your projects." It is text alone, with nothing to
+press. A conversation counts at its first message, so opening and closing one
+uses none of the five. A machine that already has sessions when Chord first
+counts never shows the line, and neither does a session on an [added
+harness](../manifests.md), which has none of Chord's tools. A [hint](#hints)
+can come from the fifth conversation's first message on, when the line has
+gone, so the two never show together.
+
 ## Hints
 
 Now and then a conversation shows one line about something Chord can do,
@@ -2436,7 +2455,7 @@ dismissal; one that left sooner can come again. The machine keeps the names
 of the hints that are over beside the settings too, so one stays over when
 the settings could not be written. A device shows at most one a day. Whoever has led or set up a team never sees the first, and
 whoever has had a tab in Chord's browser never sees the second. Somebody new
-to Chord sees none in the first five conversations. A session in a terminal
+to Chord sees none before the first message of the fifth conversation. A session in a terminal
 shows none. The phone has [one of its own](phone.md#phone-notifications).
 [Settings](settings.md#notifications) turns them all off.
 
@@ -3159,7 +3178,7 @@ turn that ended done, of a goal that is active and not paused, is judged
 where it is still the session's last turn, no message of the user's came
 after it, and the session waits on nothing: a question or a permission it
 asked, a message of the user's queued for the next turn, a session it
-started that is still at work, or a gate of its team's run that is open.
+started that is still at work, or an open approval in its team's run.
 A turn the user stopped, or one that failed, is not judged.
 
 A turn that fails, or a line of Chord's the session refuses, which drops
@@ -3182,8 +3201,8 @@ turn as it starts, and a turn's end says the count it ended at; the turn
 is still the last while the count is still that, whether or not Chord
 has yet heard of what moved it on.
 
-A turn, or a goal's start, held back by a session still at work, a gate
-open or a team's run that cannot be read is kept and taken up once that
+A turn, or a goal's start, held back by a session still at work, an
+open approval or a team's run that cannot be read is kept and taken up once that
 clears: when another session's turn
 or session ends, and every fifteen seconds besides. It is not judged
 while it is held. A message of the user's or a turn that starts drops
@@ -3299,8 +3318,8 @@ Chord's does not.
 ### The goal line
 
 A conversation of a harness that runs goals is offered one once it has
-begun, from Goal under the composer's plus, which lists it while the
-conversation has none, and from `/goal`, which the slash menu lists for
+begun, from Goal under the composer's plus, which lists it with what a goal
+does while the conversation has none, and from `/goal`, which the slash menu lists for
 every such harness in place of any `/goal` of the harness's own. Either
 opens a form above the composer: the objective, a token budget where the
 harness keeps one for a goal, the words of who will check it, Cancel and
@@ -3562,7 +3581,7 @@ phone sees.
 
 The sessions pane has a 34 pixel round bubble over its lower left corner, with a quiet chat icon, a surface fill and a hairline. It stays there when the pane is folded. In compact mode it sits at the start of the status bar. There is no chat count. A chat asking has an accent ring and its name beside the bubble. An unread answer has an accent dot. Background sessions and compaction do not mark the bubble.
 
-A click opens a chat asking first, then one unread, then the chat used last, or the most recently active one. With no open chats it resumes the latest past one, or starts a new chat. The tooltip names the chat and the shortcut. A terminal chat opens in the middle.
+A click opens a chat asking first, then one unread, then the chat used last, or the most recently active one. With no open chats it resumes the latest past one, or starts a new chat. The tooltip names the chat and the shortcut, or says New chat, outside any project where a click starts one. A terminal chat opens in the middle.
 
 The window is 400 by 520 pixels, 8 pixels above the bubble in every pane width, or above the status bar in compact mode. It can cover the session's composer. It becomes shorter to stay inside the app. Its composer takes focus on open; putting it away restores the previous focus. Clicking outside leaves it open. Drafts remain per chat when it is put away. Drag the header to move it and any edge to resize it. The geometry is saved at the end of the gesture and restored when the app opens again; a double click on the header puts it back above the bubble. Opening the bubble while that chat is in the middle restores the session or project that was behind it. The bubble's tooltip stays away while the window is open.
 

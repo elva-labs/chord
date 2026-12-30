@@ -172,7 +172,7 @@ test("picking a workflow makes the session its orchestrator, as New session unde
   await expect(input).toBeFocused();
   await expect(chip(page)).toHaveText("Build and review");
   await expect(chip(page)).toHaveAccessibleName("Workflow: Build and review");
-  await expect(page.getByTestId("thread-intro")).toHaveText(
+  await expect(page.getByTestId("thread-intro")).toContainText(
     "A new Claude Code session in demo, following Build and review. It directs; Sonnet works and Opus reviews.",
   );
   // The workflow sets the model: shown, held, and saying why.
@@ -218,7 +218,7 @@ test("going back to no workflow starts the agent alone, on its own default model
   expect(last.model).toBeUndefined();
   await expect(page.getByTestId("model-chip")).toHaveText("Sonnet");
   await expect(page.getByTestId("model-chip")).toBeEnabled();
-  await expect(page.getByTestId("thread-intro")).toContainText("with your login, settings, hooks and tools");
+  await expect(page.getByTestId("thread-intro")).toContainText("with your own login and settings");
 });
 
 test("a message sent while the session starts again waits for the new run", async ({ page }) => {

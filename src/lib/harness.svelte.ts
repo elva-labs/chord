@@ -381,8 +381,27 @@ function either(names: string[]): string {
 }
 
 /** The programs looked for, named as a list. */
-function programs(): string {
-  return either(HARNESSES.map((id) => harnessDescriptor(id)?.binary ?? id));
+function programs(list = either): string {
+  return list(HARNESSES.map((id) => harnessDescriptor(id)?.binary ?? id));
+}
+
+/** Names in a sentence: "a", "a and b", "a, b and c". */
+function both(names: string[]): string {
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** What is said while the harnesses are looked for. */
+export function lookingFor(): string {
+  return `Looking for ${either(HARNESSES.map((id) => harnessProfile(id).product))}…`;
+}
+
+/** Where the harnesses were looked for, under a heading that says one is
+    needed. */
+export function whereLooked(): string {
+  if (harnesses.error !== null) return harnesses.error;
+  return harnesses.fromLoginShell
+    ? `Chord looked for ${programs(both)} on the PATH that your login shell sets up, and found none.`
+    : `Chord looked for ${programs(both)} and found none, but your login shell could not be read, so the PATH searched may be incomplete.`;
 }
 
 /** Why no harness can be started, or null when one can. */
@@ -390,7 +409,7 @@ export function unavailableReason(): string | null {
   if (HARNESSES.length === 0) return harnessLoad.error ?? "No agents are described by Chord's core.";
   switch (harnesses.availability) {
     case "unknown":
-      return `Looking for ${either(HARNESSES.map((id) => harnessProfile(id).product))}…`;
+      return lookingFor();
     case "detached":
       return "Not connected to Chord's core.";
     case "missing":

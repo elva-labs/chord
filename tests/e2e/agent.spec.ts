@@ -218,6 +218,19 @@ async function installFakeCore(page: Page, options: FakeOptions = {}) {
           caps: null,
           fromLoginShell: true,
         }),
+        setupChecks: async () => ({
+          checks: harnesses.map((harness) => ({
+            id: harness.id,
+            name: harness.product,
+            binary: harness.binary,
+            agent: true,
+            path: harness.id === "codex" ? fake.codex : harness.id === "claude-code" ? fake.binary : null,
+            version: null,
+            signedIn: null,
+            install: { command: `install ${harness.binary}`, link: `https://example.com/${harness.binary}` },
+          })),
+          fromLoginShell: true,
+        }),
         pickProject: async () => fake.picked,
         projectInfo: async (path: string) => ({
           path,
@@ -1920,7 +1933,7 @@ test.describe("when things are missing", () => {
   test("explains a missing binary and starts nothing", async ({ page }) => {
     await open(page, { open: [ONE], binary: null });
     await expect(page.getByTestId("agent-status")).toContainText(
-      "None of claude, codex or agy was found on your PATH",
+      "Chord looked for claude, codex and agy on the PATH that your login shell sets up, and found none.",
     );
     expect(await spawnCount(page)).toBe(0);
   });
@@ -2595,9 +2608,9 @@ test.describe("the palettes", () => {
       await expect(field(page)).toHaveValue("");
       await expect(field(page)).toBeFocused();
       await expect(kind(page, "session")).toHaveCount(0);
-      await page.keyboard.type("reset zoom");
+      await page.keyboard.type("usual size");
       await expect(entries(page)).toHaveCount(1);
-      await expect(entries(page).first()).toContainText("Reset the terminal's zoom");
+      await expect(entries(page).first()).toContainText("Text at its usual size");
     });
 
     test("and the commands chord switch between each other, and the same one closes", async ({ page }) => {

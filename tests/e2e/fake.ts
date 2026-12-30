@@ -1540,20 +1540,21 @@ export async function installFakeCore(
           const base = integrated().harnesses().map(harness => accountHomes && harness.id === "antigravity" ? { ...harness, dirVar: "HOME" } : harness);
           const rows = (window as unknown as { __manifests?: { id?: string; product?: string; binary?: string; running?: boolean; pending?: boolean; integrated?: boolean; heard?: boolean }[] }).__manifests ?? [];
           return [...base, ...rows.filter(row => row.pending != null && row.running && row.id).map(row => ({
-            ...base[0], id: row.id!, product: row.product ?? row.id!, name: row.product ?? row.id!, binary: row.binary ?? row.id!,
+            ...base[0], added: true, id: row.id!, product: row.product ?? row.id!, name: row.product ?? row.id!, binary: row.binary ?? row.id!,
             caps: { ...base[0].caps, integrated: row.integrated ?? false, heard: row.heard ?? false },
           }))];
         },
         detect: async (agent: string) => ({
           id: agent,
-          path: agents.includes(agent) || ((window as unknown as { __manifests?: { id?: string; running?: boolean; pending?: boolean }[] }).__manifests ?? []).some(row => row.id === agent && row.running && row.pending != null) ? `/usr/local/bin/${agent}` : null,
+          path: (agents.includes(agent) && !(window as unknown as { __noAgents?: boolean }).__noAgents) || ((window as unknown as { __manifests?: { id?: string; running?: boolean; pending?: boolean }[] }).__manifests ?? []).some(row => row.id === agent && row.running && row.pending != null) ? `/usr/local/bin/${agent}` : null,
           caps: { resumable: true, titles: true, acp: false, integrated: integrable.includes(agent) },
           fromLoginShell: true,
         }),
         // What the machine holds: what a test put in `__setup`, or Claude
         // Code, Codex and git found and Antigravity CLI not. Each read is counted
         // in `__setupReads` and whether it was fresh kept in `__setupFresh`;
-        // `__setupFails` makes the read fail. Another machine, asked for by
+        // `__setupFails` makes the read fail, and `__noAgents` takes every
+        // agent off the machine for as long as it is set. Another machine, asked for by
         // a project there, holds the agents the test has.
         setupChecks: async (fresh?: boolean, project?: string) => {
           const w = window as unknown as {
@@ -1561,6 +1562,7 @@ export async function installFakeCore(
             __setupReads?: number;
             __setupFresh?: boolean[];
             __setupFails?: boolean;
+            __noAgents?: boolean;
           };
           w.__setupReads = (w.__setupReads ?? 0) + 1;
           (w.__setupFresh ??= []).push(fresh ?? false);
@@ -1570,7 +1572,7 @@ export async function installFakeCore(
             name,
             binary,
             agent,
-            path: project !== undefined && agent && !agents.includes(id) ? null : `/usr/local/bin/${binary}`,
+            path: agent && (w.__noAgents || ((project !== undefined || agents.length === 0) && !agents.includes(id))) ? null : `/usr/local/bin/${binary}`,
             version,
             signedIn: agent ? true : null,
             install: { command: `install ${binary}`, link: `https://example.com/${binary}` },
@@ -2904,7 +2906,7 @@ export async function installFakeCore(
           }
           for (const gate of draft.gates)
             if (!hasMember(gate.who))
-              refused(`A gate of ${called} waits for "${gate.who}", which is not one of its agents.`);
+              refused(`An approval in ${called} waits for "${gate.who}", which is not one of its agents.`);
           const fits = (glob: string) =>
             glob.trim() !== "" &&
             !/[`\u0000-\u001f]/.test(glob) &&
@@ -2912,7 +2914,7 @@ export async function installFakeCore(
           for (const gate of draft.gates)
             for (const bad of (gate.touches ?? []).filter((glob) => !fits(glob)))
               refused(
-                `The gate of ${gate.who} in ${called} holds for paths in the project, such as infra/**, not "${bad}".`,
+                `${gate.who}'s approval in ${called} holds for paths in the project, such as infra/**, not "${bad}".`,
               );
           const leadAgent = draft.lead?.agent?.trim() || undefined;
           const planner = draft.plan?.trim() || leadAgent;
@@ -3035,7 +3037,7 @@ export async function installFakeCore(
           };
           if (JSON.stringify(showing) !== JSON.stringify(seen))
             throw new Error(
-              "The work changed since the gates were read, so the gate is not waived. Look at it again, and waive it again if it still should pass.",
+              "The work changed since the approvals were read, so the approval is not waived. Look at it again, and waive it again if the work still should pass.",
             );
           (w.__waivers ??= []).push({ token, gate, reason: reason.trim() });
           const waiver = { gate, reason: reason.trim(), at: Math.floor(Date.now() / 1000) };
@@ -3078,7 +3080,7 @@ export async function installFakeCore(
           };
           if (JSON.stringify(showing) !== JSON.stringify(seen))
             throw new Error(
-              "The work changed since the gates were read, so no round is allowed. Look at the gate again, and allow the round again if it still should go ahead.",
+              "The work changed since the approvals were read, so no round is allowed. Look at the approval again, and allow the round again if it still should go ahead.",
             );
           // The gate stands as the core would have it: its limit raised by
           // one, so it takes a verdict again.
@@ -3092,8 +3094,8 @@ export async function installFakeCore(
           };
           const run = w.__runs[token] as { gates: Held[]; waitsForTheUser: boolean };
           const held = run.gates.find((one) => one.gate.id === gate);
-          if (held === undefined) throw new Error(`The run has no gate ${gate}.`);
-          if (!held.atLimit) throw new Error(`${held.gate.who}'s gate does not wait for the user, so it needs no other round: ${held.reason}.`);
+          if (held === undefined) throw new Error("The run has no such approval.");
+          if (!held.atLimit) throw new Error(`${held.gate.who}'s approval does not wait for the user, so it needs no other round: ${held.reason}.`);
           (w.__allowed ??= []).push({ token, gate });
           const allowance = { gate, folder: held.gate.when === "plan" ? null : now.places[0]?.folder ?? null, at: Math.floor(Date.now() / 1000) };
           const next = held.asks + 1;

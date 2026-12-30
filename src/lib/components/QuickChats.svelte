@@ -316,7 +316,7 @@
       <Icon name="chat" size={16}/>{#if target === null}<span class="new-plus"><Icon name="plus" size={8}/></span>{/if}
       {#if target?.unread && !asking}<span class="dot" data-testid="quick-chats-unread"></span>{:else if target?.working && !linkFor(target.key).conversation.compacting && !asking}<span class="dot working"></span>{/if}
     </button>
-    <span class="tip" id="quick-chats-tip" role="tooltip">{title}<small>{asking ? "Asking · " : target?.unread ? "Unread answer · " : ""}{describe(chordFor("chat.new"))}</small></span>
+    <span class="tip" id="quick-chats-tip" role="tooltip">{target === null ? "New chat, outside any project" : title}<small>{asking ? "Asking · " : target?.unread ? "Unread answer · " : ""}{describe(chordFor("chat.new"))}</small></span>
     {#if asking}<span class="asks" data-testid="quick-chats-asking">{title}</span>{/if}
   </div>
 {/if}
@@ -390,7 +390,7 @@
   .ne, .nw { top: 0; } .se, .sw { bottom: 0; }
   .ne, .se { right: 0; } .nw, .sw { left: 0; }
   .ne, .sw { cursor: nesw-resize; } .nw, .se { cursor: nwse-resize; }
-  .tip { display: none; position: absolute; bottom: calc(100% + 8px); left: 0; min-width: 180px; padding: 8px 10px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--ground); color: var(--ink); font-size: 12px; box-shadow: 0 4px 12px #0003; }
+  .tip { display: none; position: absolute; bottom: calc(100% + 8px); left: 0; width: max-content; min-width: 180px; max-width: 260px; padding: 8px 10px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--ground); color: var(--ink); font-size: 12px; box-shadow: 0 4px 12px #0003; }
   .tip small { display: block; color: var(--ink-3); padding-top: 4px; }
   .launcher:not(.window-open):has(.bubble:hover) .tip, .launcher:not(.window-open):has(.bubble:focus-visible) .tip { display: block; }
   .launcher { position: fixed; left: 12px; z-index: 25; display: flex; align-items: center; gap: 8px; max-width: 260px; }
