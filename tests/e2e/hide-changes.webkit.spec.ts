@@ -20,17 +20,17 @@ async function conversation(page: Page) {
   await expect(toggle(page)).toHaveAttribute("aria-pressed", "false");
 }
 
-for (const width of [560, 760, 1000, 1200]) {
+for (const width of [560, 760, 970, 1200]) {
   test(`hiding changes returns to the conversation at ${width} px`, async ({ page }) => {
     // At the two smallest widths the tree alone would already be folded.
-    const look = width === 1000 || width === 760 ? "terminal" : "modern";
+    const look = width === 970 || width === 760 ? "terminal" : "modern";
     await open(page, Math.max(width, 1000), look);
     await file(page).click();
     const viewer = page.getByTestId("viewer");
     await expect(viewer).toContainText("src/lib.rs");
     await page.setViewportSize({ width, height: 720 });
     const composer = page.getByTestId("composer-input");
-    if (width <= 1000) await expect(composer).toBeHidden();
+    if (width <= 970) await expect(composer).toBeHidden();
     else await expect(composer).toBeVisible();
     await expect(viewer).toBeInViewport();
     await columnsAtRest(page);
