@@ -444,6 +444,31 @@ fn round11_failed_wake_reconnects_only_if_the_old_socket_ended() {
 }
 
 #[test]
+fn switching_before_the_first_offer_waits_then_links_without_another_view() {
+    let pair = Pair::new();
+    pair.mac.hold_offer.store(true, SeqCst);
+    let (connection, events) = pair.world.open();
+    until("the first listener", || pair.mac.sockets.load(SeqCst) == 1);
+    for _ in 0..3 {
+        pair.world.opening.tell(Event::Viewing(None));
+        pair.world.opening.tell(Event::Viewing(Some(pair.world.here.id)));
+    }
+    pair.round(&connection, &events, 1);
+    assert_eq!(pair.phone.asks.load(SeqCst), 1);
+    pair.mac.hold_offer.store(false, SeqCst);
+    pair.world.hosting.tell(Event::Direct);
+    until("the stale offer", || pair.mac.offers.load(SeqCst) == 1);
+    pair.round(&connection, &events, 2);
+    assert_eq!(pair.phone.dials.load(SeqCst), 0);
+
+    pair.advance();
+    pair.linked();
+    assert_eq!(pair.phone.asks.load(SeqCst), 2);
+    pair.round(&connection, &events, 3);
+    connection.close();
+}
+
+#[test]
 fn round11_another_conversation_on_the_same_mac_gets_a_link() {
     let pair = Pair::new();
     let (connection, events) = pair.world.open();

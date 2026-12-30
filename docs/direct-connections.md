@@ -95,6 +95,11 @@ who is allowed. The phone's has the ask id and the same two numbers.
 - A new ask from the same phone replaces the Mac's attempt or link. While
   another phone has an attempt or a link, an ask is not answered. Replacing
   an attempt leaves the Mac's limit of one ask in ten seconds in force.
+- Leaving a conversation cancels even an unanswered ask. When another
+  conversation opens, the phone waits until 10 seconds after the last ask
+  or matching offer, plus 250 ms for delivery. It keeps one pending ask
+  for the open conversation. Leaving the conversation list on screen
+  schedules nothing.
 - Going to the background, a network change, the session's end, a change in
   who is allowed, and the deadline each cancel the attempt. The attempt is
   replaced first, so a dial or callback that finishes late closes its socket.

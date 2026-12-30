@@ -221,9 +221,9 @@ impl Driver {
     pub(crate) fn deselect(&mut self) {
         self.selected = None;
         self.request = None;
+        self.retry = self.retry.max(self.next_ask());
         if let Some(live) = &mut self.live {
             live.leaving = true;
-            self.retry = self.retry.max(self.next_ask());
         } else {
             self.cancel();
         }
