@@ -64,6 +64,7 @@ export const noopCore = (): Core => {
     integratedConfigure: nothing,
     integratedSnapshot: nothing,
     historyLineage: async () => [],
+    settleRow: nothing,
     integratedHistory: nothing,
     historyImages: nothing,
     installedAgents: nothing,

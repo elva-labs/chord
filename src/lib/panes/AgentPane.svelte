@@ -56,6 +56,7 @@
     statusMessage,
     titled,
     waitingForMachine,
+    restsUndecided,
     wake,
   } from "$lib/sessions.svelte";
   import { referenced } from "$lib/show.svelte";
@@ -466,7 +467,8 @@
       !source &&
       !movingHere(current.token) &&
       linkOf(current.key)?.busy !== true &&
-      !waitingForMachine(current.key)
+      !waitingForMachine(current.key) &&
+      !restsUndecided(current.key)
     )
       wake(current.key);
   });
@@ -786,6 +788,11 @@
     {:else if leaving(current)}
       <div class="overlay" data-testid="agent-status">
         <p class="message">Reopening as a conversation…</p>
+      </div>
+    {:else if restsUndecided(current.key)}
+      <div class="overlay" data-testid="agent-status">
+        <p class="message">{statusMessage(current)}</p>
+        <button class="without" onclick={() => wake(current!.key)} data-testid="start-undecided">Try again</button>
       </div>
     {:else if current.kind === "integrated"}
       <!-- The conversation says itself how it stands. -->

@@ -1553,6 +1553,31 @@ async fn history_lineage(
     }).await
 }
 
+/// Which conversation the row at `session` has now, told where its project
+/// is.
+#[tauri::command]
+async fn settle_row(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    agent: String,
+    project: String,
+    session: String,
+    by_hand: bool,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    let remotes = Arc::clone(&remotes);
+    blocking(move || match route(&project) {
+        Route::Local(project) => {
+            value(core.settle_row(&agent, Path::new(&project), &session, by_hand)?)
+        }
+        Route::Remote { host, rest } => remotes.connection(&host)?.call(
+            "settle_row",
+            json!({ "agent": agent, "project": rest, "session": session, "byHand": by_hand }),
+        ),
+    })
+    .await
+}
+
 /// How a session's conversation is taken up again, judged where its
 /// project is: whole, or fresh from the briefing the answer holds.
 #[allow(clippy::too_many_arguments)]
@@ -6116,6 +6141,7 @@ pub fn run() {
             integrated_snapshot,
             integrated_history,
             history_lineage,
+            settle_row,
             history_images,
             reviewer_status,
             reviewer_configure,

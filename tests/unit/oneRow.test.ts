@@ -7,6 +7,7 @@ interface Case {
   ids: string[];
   links: Record<string, RowLink>;
   times: Record<string, number>;
+  began?: Record<string, number>;
   mine: string[];
   detached: string[];
   forks: string[];
@@ -14,14 +15,14 @@ interface Case {
   chain: Record<string, string[]>;
 }
 
-const group = (one: Case, last?: string): RowGroup => ({
+const group = (one: Case): RowGroup => ({
   ids: one.ids,
   link: (id) => one.links[id],
   time: (id) => one.times[id] ?? null,
   place: (id) => one.mine.indexOf(id),
-  detached: (id) => one.detached.includes(id),
+  began: (id) => one.began?.[id] ?? null,
+  detached: (id) => (one.detached.includes(id) ? "closed" : null),
   forked: (id) => one.forks.includes(id),
-  last,
 });
 
 describe("the conversations of one token in one project", () => {
@@ -33,7 +34,7 @@ describe("the conversations of one token in one project", () => {
         if (typeof earlier === "string") behind.add(earlier);
     expect(one.ids.filter((id) => !behind.has(id))).toEqual(one.rows);
     for (const [head, expected] of Object.entries(one.chain)) {
-      const joined = joinRow(group(one, head)).from;
+      const joined = from;
       const chain = [head];
       for (;;) {
         const next = joined.get(chain[0]) ?? one.links[chain[0]]?.from;

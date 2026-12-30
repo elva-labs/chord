@@ -100,7 +100,12 @@ import {
   wholeLineageOf,
   wentOnFromConversation,
   spoke,
+  broughtForward,
   hiddenConversations,
+  settleOrder,
+  standingApart,
+  unsettled,
+  type Marks,
   leftBy,
   takeUp as takeUpAgain,
   takeListedTranscripts,
@@ -759,7 +764,8 @@ export async function loadHistories(projects: string[]) {
             if (!newest.has(entry.id)) newest.set(entry.id, entry);
           }
           const next = [...newest.values()];
-          takeListedTranscripts(project, next.map((entry) => entry.id), Object.fromEntries(next.map((entry) => [entry.id, entry.modified])));
+          takeListedTranscripts(project, next.map((entry) => entry.id), Object.fromEntries(next.map((entry) => [entry.id, turnAt(entry) / 1000])),
+            Object.fromEntries(next.flatMap((entry) => (entry.began == null ? [] : [[entry.id, entry.began]]))));
           // A reading that found nothing new leaves the list as it is, so
           // nothing that shows it is drawn again.
           if (!sameHistory(sessions.history[project], next))
@@ -1735,16 +1741,14 @@ function closed(project: string): HistoryEntry[] {
   // A conversation another went on from is that one's, which lists it,
   // from the moment its row decides to go on.
   const leaving = leftBy(forProject(project).map(row => row.key));
-  const detached = detachedIn(project);
   const visible = new Set([...known.map(entry => entry.id), ...open]);
-  // A row of the user's own takes no part in joining its session's others.
-  const apart = new Set([...(detached ?? []), ...forProject(project).flatMap((row) => row.detached === true && row.id !== null ? [row.id] : [])]);
-  const hidden = hiddenConversations(project, visible, open, visible, apart);
-  if (detached?.size) {
-    // A detached row stands apart from the child, but its own fresh
-    // runs still take the place of their earlier conversations.
-    const marked = new Set([...visible].filter(id => detached.has(id)));
-    const replaced = marked.size > 1 ? hiddenConversations(project, visible, open, marked, apart) : null;
+  const marks = marksIn(project);
+  const hidden = hiddenConversations(project, visible, open, visible, marks);
+  // A row opened by hand stands apart from what its conversation went on
+  // to, but its own fresh runs still take the place of the earlier ones.
+  const marked = new Set([...standingApart(project, marks)].filter(id => visible.has(id)));
+  if (marked.size > 0) {
+    const replaced = marked.size > 1 ? hiddenConversations(project, visible, open, marked, marks) : null;
     for (const id of marked) if (!replaced?.has(id)) hidden.delete(id);
   }
   const writing = unnamedRows(project);
@@ -1755,6 +1759,15 @@ function closed(project: string): HistoryEntry[] {
       !leaving.has(transcript.id) &&
       !writing.some((session) => mayBeWriting(session, project, transcript)),
   );
+}
+
+/** Which conversations of a project were opened by hand as sessions of
+    their own, open as such a row or closed. */
+function marksIn(project: string): Marks {
+  const marks = new Map<string, "open" | "closed" | null>();
+  for (const id of detachedIn(project) ?? []) marks.set(id, "closed");
+  for (const row of forProject(project)) if (row.id !== null && (row.detached !== undefined || marks.has(row.id))) marks.set(row.id, isDetached(row) ? "open" : null);
+  return marks;
 }
 
 /** The running rows of a project whose agent makes its own id and has not
@@ -3415,6 +3428,7 @@ async function tookUp(
 export function wake(key: string) {
   const session = byKey(key);
   if (session?.status !== "dormant") return;
+  undecided.delete(key);
   const kept = takingUp.get(key);
   if (kept !== undefined) {
     kept.woken = true;
@@ -3432,6 +3446,45 @@ export function wake(key: string) {
   renewToken(session);
   session.status = "starting";
   changed(session);
+}
+
+/** The rows left at rest because nothing said which conversation their
+    session has now, until they are woken again. */
+const undecided = new SvelteSet<string>();
+
+/** Whether a row stays at rest until the user starts it. */
+export function restsUndecided(key: string): boolean {
+  return undecided.has(key) && byKey(key)?.status === "dormant";
+}
+
+/** Whether a start has to wait for `onCurrent`. */
+export function startUnsettled(session: Session): boolean {
+  return session.resumedFrom !== null && session.resumedFrom === session.id && unsettled(session.project, session.id, isDetached(session));
+}
+
+/** Puts a row about to start on the conversation its session has now, so
+    none is started on an earlier one while the session has gone on. True
+    once it is there. Where nothing says which that is, or another row has
+    it, the row goes back to rest. */
+export async function onCurrent(key: string): Promise<boolean> {
+  const session = byKey(key);
+  if (session === null) return false;
+  const { id, project, status } = session;
+  if (id === null) return true;
+  const settled = await settleOrder(session.agent, project, id, isDetached(session));
+  if (byKey(key) !== session || session.status !== status || session.id !== id) return false;
+  if (settled?.current === id) return true;
+  const to = settled?.current ?? null;
+  if (to === null || sessions.all.some((row) => row.id === to)) {
+    undecided.add(key);
+    session.status = "dormant";
+    changed(session);
+    return false;
+  }
+  const known = settled!.conversations[to] ?? sessions.history[project]?.find((entry) => entry.id === to);
+  movedForward(session, { id: to, agent: known?.agent ?? session.agent, account: known === undefined ? session.account : known.account });
+  broughtForward(key, id, to);
+  return true;
 }
 
 function row(
@@ -3627,7 +3680,7 @@ export function keptGoesOn(from: string, to: string) {
 }
 
 /** Moves a row at rest to the conversation its session went on to. */
-export function movedForward(session: Session, to: HistoryEntry) {
+export function movedForward(session: Session, to: Pick<HistoryEntry, "id" | "agent" | "account">) {
   if (session.id !== null) keptGoesOn(session.id, to.id);
   earlierIdChanged(session.key, session.id, to.id);
   session.id = session.resumedFrom = to.id;
@@ -3807,6 +3860,7 @@ export async function launch(
     if (shown !== null) return shown;
   }
   await heldStarts.get(key);
+  if (starting !== null && startUnsettled(starting) && !(await onCurrent(key))) return false;
   const told = await toldAtStart(key);
   const session = byKey(key);
   // A row refused before it started has no process to start.
@@ -4662,6 +4716,8 @@ export function statusMessage(session: Session): string {
     return `Stopped from ${session.stoppedFrom}.`;
   switch (session.status) {
     case "dormant":
+      if (undecided.has(session.key))
+        return "Chord could not tell which of its conversations this session was last in, so it was not started.";
       return unprompted(session)
         ? "It was never prompted, so it has no conversation to resume: a new one starts when selected."
         : "Starts when selected.";
@@ -4697,7 +4753,7 @@ export function statusLabel(session: Session | null): string {
   if (session.workflowLost !== null) return "waiting for your choice";
   switch (session.status) {
     case "dormant":
-      return "was open, starts when selected";
+      return undecided.has(session.key) ? "was open, not started" : "was open, starts when selected";
     case "starting":
       return "starting";
     case "running":
@@ -5632,6 +5688,7 @@ export function nextNeedingYou(): Session | null {
 /** Test seam: the counter is module state and rows outlive a component. */
 export function reset() {
   resetLogins();
+  undecided.clear();
   ambiguous.clear();
   takingUp.clear();
   pendingActivity.clear();

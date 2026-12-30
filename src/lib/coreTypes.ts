@@ -2781,12 +2781,23 @@ export interface Transcript {
       not, since a resume or a quit writes to it too. Absent when the core
       does not say, which reads as `modified`. */
   active?: number | null;
+  /** Seconds since the epoch of its first entry. Absent when the core does
+      not say. */
+  began?: number | null;
   size: number;
   /** Absent when the transcript format moved: a missing title, not an error. */
   title: string | null;
   /** Where the session ran when that is not the project itself: a worktree
       under it, which is where it resumes. */
   cwd?: string | null;
+}
+
+/** Which conversation a session's row has now, and what is stored of each
+    the session had, by id, with its last turn and its first entry in
+    seconds since the epoch. */
+export interface SettledRow {
+  current: string;
+  conversations: Record<string, { agent: HarnessId; account: string | null; last: number; began: number | null }>;
 }
 
 export interface HookStatus {
@@ -4807,6 +4818,10 @@ export interface Core {
       history the core does not read. Rejects where the agent could not
       read it, as for a thread Codex does not know. */
   historyLineage(options: HistoryOf): Promise<string[]>;
+  /** Says which conversation the row at `session` has now, where the links
+      between its session's do not. `byHand` is whether the row was opened
+      by hand as a session of its own. Rejects where it cannot be told. */
+  settleRow(agent: HarnessId, project: string, session: string, byHand: boolean): Promise<SettledRow>;
   integratedHistory(options: IntegratedHistoryOptions): Promise<IntegratedHistory | null>;
   /** The images of a history read with its images apart, by their refs,
       in the order asked, each with its data; null for one the history no

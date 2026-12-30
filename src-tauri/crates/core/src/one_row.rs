@@ -7,23 +7,60 @@
 use crate::session_store::{Continuation, SessionData};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+/// When a conversation had its last turn and its first, in one unit, each
+/// where it is known.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Turns {
+    pub last: Option<u64>,
+    pub began: Option<u64>,
+}
+
+impl Turns {
+    /// Of a record at `path`, in seconds since the epoch, with the `last`
+    /// turn found in it. One that holds none was last used as it was
+    /// written.
+    pub(crate) fn read(path: &std::path::Path, last: Option<u64>) -> Option<Self> {
+        let written = || {
+            let at = std::fs::metadata(path).ok()?.modified().ok()?;
+            Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs())
+        };
+        let head = crate::transcripts::read_head(path)?;
+        Some(Turns {
+            last: Some(last.or_else(written)?),
+            began: crate::transcripts::first_at(&head),
+        })
+    }
+}
+
+pub(crate) type Times<'a> = dyn Fn(&str) -> Turns + 'a;
+
 struct Group<'a> {
     ids: Vec<&'a str>,
     data: &'a SessionData,
-    /// When each last had a turn, where that is known.
-    time: &'a dyn Fn(&str) -> Option<u64>,
+    times: &'a Times<'a>,
     /// Where each stands among those the project took up, oldest first.
     place: HashMap<&'a str, usize>,
-    /// The conversation the others are to lead up to, where one is asked for.
-    last: Option<&'a str>,
+    /// The one whose row is asked for and whether that row was opened by
+    /// hand, whatever mark is kept of it.
+    asked: Option<(&'a str, bool)>,
+}
+
+/// The conversations of a row that nothing went on from, oldest first: the
+/// last is the one the row has now.
+#[derive(Default)]
+struct Line<'a> {
+    heads: Vec<&'a str>,
+    /// Whether their order is by their last turns, all of them known.
+    timed: bool,
 }
 
 #[derive(Default)]
 struct Joined<'a> {
     /// What a conversation goes on from in place of what its link says.
     from: BTreeMap<&'a str, &'a str>,
-    /// The one the row has now, where any of them is.
-    current: Option<&'a str>,
+    /// Those of the session's own row, and of the one opened by hand.
+    own: Line<'a>,
+    by_hand: Line<'a>,
 }
 
 fn link<'a>(data: &'a SessionData, id: &str) -> Option<&'a Continuation> {
@@ -47,32 +84,13 @@ fn reach<'a>(data: &'a SessionData, id: &'a str, into: &mut BTreeSet<&'a str>) {
     }
 }
 
-/// The conversations of the row `id` belongs to, none where it is alone in
-/// it or its token cannot be trusted.
 fn group<'a>(
-    data: &'a SessionData,
-    id: &str,
-    time: &'a dyn Fn(&str) -> Option<u64>,
-) -> Option<Group<'a>> {
-    let kept = data.tokens.get(id)?;
-    of_token(data, &kept.token, &kept.project, time)
-        .filter(|group| group.ids.len() > 1 && group.ids.contains(&id))
-}
-
-fn of_token<'a>(
     data: &'a SessionData,
     token: &str,
     project: &str,
-    time: &'a dyn Fn(&str) -> Option<u64>,
+    times: &'a Times<'a>,
 ) -> Option<Group<'a>> {
-    let ids: Vec<_> = data
-        .tokens
-        .iter()
-        .filter(|(id, kept)| {
-            kept.token == token && kept.project == project && !data.quarantined.contains(*id)
-        })
-        .map(|(id, _)| id.as_str())
-        .collect();
+    let ids = of_token(data, token, project);
     let place = data
         .mine
         .get(project)
@@ -84,10 +102,60 @@ fn of_token<'a>(
     (!ids.is_empty()).then_some(Group {
         ids,
         data,
-        time,
+        times,
         place,
-        last: None,
+        asked: None,
     })
+}
+
+/// The conversations of one token in one project whose token can be trusted.
+fn of_token<'a>(data: &'a SessionData, token: &str, project: &str) -> Vec<&'a str> {
+    data.tokens
+        .iter()
+        .filter(|(id, kept)| {
+            kept.token == token && kept.project == project && !data.quarantined.contains(*id)
+        })
+        .map(|(id, _)| id.as_str())
+        .collect()
+}
+
+/// The conversations that share the row or rows of `id`, itself among them.
+pub(crate) fn of_session<'a>(data: &'a SessionData, id: &str) -> Vec<&'a str> {
+    data.tokens
+        .get(id)
+        .map(|kept| of_token(data, &kept.token, &kept.project))
+        .filter(|ids| ids.contains(&id))
+        .unwrap_or_default()
+}
+
+/// The conversations that belong to the row opened by hand. A mark alone
+/// does not say so: an end without warning can leave one on a conversation
+/// the session had already gone on from. Such a one had no turn after the
+/// session's next conversation began, and goes with that.
+fn marked<'a>(group: &Group<'a>) -> BTreeSet<&'a str> {
+    let asked = |id: &str| group.asked.filter(|(asked, _)| *asked == id);
+    let by_hand = |id: &str| asked(id).map_or_else(|| group.data.detached(id), |(_, hand)| hand);
+    let mut marked: BTreeSet<_> = group.ids.iter().copied().filter(|id| by_hand(id)).collect();
+    if marked.is_empty() {
+        return marked;
+    }
+    let mut listed = Vec::new();
+    for &id in &group.ids {
+        let turns = (group.times)(id);
+        match (turns.last, turns.began) {
+            (Some(last), Some(began)) => listed.push((began, last, id)),
+            (Some(_), None) => return marked,
+            (None, _) => {}
+        }
+    }
+    listed.sort();
+    for pair in listed.windows(2).rev() {
+        let ((_, last, id), (next_began, _, next)) = (pair[0], pair[1]);
+        if asked(id).is_none() && !marked.contains(next) && last <= next_began {
+            marked.remove(id);
+        }
+    }
+    marked
 }
 
 fn join<'a>(group: &Group<'a>) -> Joined<'a> {
@@ -120,20 +188,45 @@ fn join<'a>(group: &Group<'a>) -> Joined<'a> {
     }
     // A going back that was undone holds nothing the one it went back to
     // does not.
+    let mut folded = BTreeSet::new();
     for &id in &group.ids {
         if let Some(took) = link(data, id).and_then(|l| l.took.as_deref()) {
             if empty.contains(took) && behind.insert(took) {
+                folded.insert(took);
                 left.remove(took);
             }
         }
     }
+    // The row opened by hand and the session's own are each a line of their
+    // own, so what one went on from says nothing of the other.
+    let marked = marked(group);
+    let (by_hand, own): (Vec<_>, Vec<_>) = group.ids.iter().partition(|id| marked.contains(*id));
+    let mut from = BTreeMap::new();
+    let mut line = |side: &[&'a str]| join_line(group, side, &left, &folded, &mut from);
+    let (own, by_hand) = (line(&own), line(&by_hand));
+    Joined { from, own, by_hand }
+}
+
+fn join_line<'a>(
+    group: &Group<'a>,
+    side: &[&'a str],
+    left: &BTreeSet<&'a str>,
+    folded: &BTreeSet<&'a str>,
+    from: &mut BTreeMap<&'a str, &'a str>,
+) -> Line<'a> {
+    let data = group.data;
+    let mut behind = folded.clone();
+    for id in side {
+        for at in earlier(data, id) {
+            reach(data, at, &mut behind);
+        }
+    }
     // A fork, and a conversation the row says it left without going on from
     // it, stand apart with all that went on from them.
-    let mut heads: Vec<_> = group
-        .ids
+    let mut heads: Vec<_> = side
         .iter()
         .copied()
-        .filter(|id| !behind.contains(id) && !data.detached(id))
+        .filter(|id| !behind.contains(id))
         .filter(|id| {
             let mut own = BTreeSet::new();
             reach(data, id, &mut own);
@@ -141,19 +234,14 @@ fn join<'a>(group: &Group<'a>) -> Joined<'a> {
                 .any(|at| left.contains(at) || data.forks.contains_key(*at))
         })
         .collect();
-    let timed = heads.iter().all(|id| (group.time)(id).is_some());
+    let timed = heads.iter().all(|id| (group.times)(id).last.is_some());
     heads.sort_by_key(|id| {
         (
-            Some(*id) == group.last,
-            timed.then(|| (group.time)(id)).flatten(),
+            timed.then(|| (group.times)(id).last).flatten(),
             group.place.get(id).copied(),
             *id,
         )
     });
-    let mut joined = Joined {
-        from: BTreeMap::new(),
-        current: heads.last().copied(),
-    };
     let mut before = BTreeSet::new();
     for (at, &head) in heads.iter().enumerate() {
         if at > 0 {
@@ -161,27 +249,47 @@ fn join<'a>(group: &Group<'a>) -> Joined<'a> {
             // not hold.
             let mut first = head;
             let mut line = BTreeSet::from([first]);
+            let mut apart = false;
             while let Some(next) = link(data, first).and_then(|l| l.from.as_deref()) {
-                if before.contains(next) || !line.insert(next) {
+                if before.contains(next) || line.contains(next) {
                     break;
                 }
+                // What it went on from is the other row's, and stays there.
+                if group.ids.contains(&next) && !side.contains(&next) {
+                    apart = true;
+                    break;
+                }
+                line.insert(next);
                 first = next;
             }
-            joined.from.insert(first, heads[at - 1]);
+            if !apart {
+                from.insert(first, heads[at - 1]);
+            }
         }
         reach(data, head, &mut before);
     }
-    joined
+    Line { heads, timed }
+}
+
+/// Whether the links alone say how the conversations of `id`'s session
+/// follow one another. A mark of a row opened by hand is judged by times.
+pub(crate) fn whole(data: &SessionData, id: &str) -> bool {
+    let Some(kept) = data.tokens.get(id) else {
+        return true;
+    };
+    group(data, &kept.token, &kept.project, &|_| Turns::default()).is_none_or(|group| {
+        !group.ids.iter().any(|id| data.detached(id)) && join(&group).own.heads.len() < 2
+    })
 }
 
 /// The conversations whose messages the row at `head` shows, newest first.
-pub(crate) fn chain(data: &SessionData, head: &str) -> Vec<String> {
-    let unknown = |_: &str| None;
-    let joined = group(data, head, &unknown)
-        .map(|mut group| {
-            group.last = group.ids.iter().copied().find(|id| *id == head);
-            join(&group).from
-        })
+pub(crate) fn chain(data: &SessionData, head: &str, times: &Times) -> Vec<String> {
+    let joined = data
+        .tokens
+        .get(head)
+        .filter(|_| !data.quarantined.contains(head))
+        .and_then(|kept| group(data, &kept.token, &kept.project, times))
+        .map(|group| join(&group).from)
         .unwrap_or_default();
     let mut chain: Vec<String> = Vec::new();
     let mut seen = BTreeSet::new();
@@ -201,42 +309,99 @@ pub(crate) fn chain(data: &SessionData, head: &str) -> Vec<String> {
 }
 
 /// The conversation the row of `token` in `project` has now, among those
-/// `listed`: the newest listed one its line leads to.
+/// `listed`: the newest listed one its line leads to. The session's own row
+/// comes before one opened by hand.
 pub(crate) fn current(
     data: &SessionData,
     token: &str,
     project: &str,
     listed: &dyn Fn(&str) -> bool,
-    time: &dyn Fn(&str) -> Option<u64>,
+    times: &Times,
 ) -> Option<String> {
-    let group = of_token(data, token, project, time)?;
+    let group = group(data, token, project, times)?;
     let joined = join(&group);
-    let mut next = joined.current;
+    [&joined.own, &joined.by_hand]
+        .into_iter()
+        .find_map(|line| newest_listed(data, &joined.from, line.heads.last().copied()?, listed))
+        .or_else(|| {
+            group
+                .ids
+                .iter()
+                .filter(|id| listed(id))
+                .max_by_key(|id| group.place.get(**id))
+                .copied()
+        })
+        .map(str::to_owned)
+}
+
+fn newest_listed<'a>(
+    data: &'a SessionData,
+    from: &BTreeMap<&'a str, &'a str>,
+    end: &'a str,
+    listed: &dyn Fn(&str) -> bool,
+) -> Option<&'a str> {
     let mut seen = BTreeSet::new();
+    let mut next = Some(end);
     while let Some(id) = next.filter(|id| seen.insert(*id)) {
         if listed(id) {
-            return Some(id.to_owned());
+            return Some(id);
         }
-        next = joined
-            .from
+        next = from
             .get(id)
             .copied()
             .or_else(|| link(data, id)?.from.as_deref());
     }
-    group
-        .ids
-        .iter()
-        .filter(|id| listed(id))
-        .max_by_key(|id| group.place.get(**id))
-        .map(|id| (*id).to_owned())
+    None
+}
+
+/// The conversation the row at `id` has now, `id` itself where none of its
+/// line came after. `by_hand` is whether that row was opened by hand. Only
+/// those `stored` count, so where `id` is not, it is the newest that is. An
+/// error where several came last and nothing says which.
+pub(crate) fn current_from(
+    data: &SessionData,
+    id: &str,
+    by_hand: bool,
+    stored: &dyn Fn(&str) -> bool,
+    times: &Times,
+) -> Result<String, String> {
+    let itself = || Ok(id.to_owned());
+    let Some((id, kept)) = data.tokens.get_key_value(id) else {
+        return itself();
+    };
+    let id = id.as_str();
+    let Some(mut group) = group(data, &kept.token, &kept.project, times) else {
+        return itself();
+    };
+    group.ids.retain(|one| stored(one));
+    group.asked = Some((id, by_hand));
+    let joined = join(&group);
+    let line = if by_hand { &joined.by_hand } else { &joined.own };
+    let Some(&end) = line.heads.last() else {
+        return itself();
+    };
+    let mut held = BTreeSet::new();
+    let mut pending = vec![end];
+    while let Some(at) = pending.pop() {
+        if held.insert(at) {
+            pending.extend(joined.from.get(at).copied());
+            pending.extend(earlier(data, at));
+        }
+    }
+    if stored(id) && !held.contains(id) {
+        return itself();
+    }
+    if line.heads.len() > 1 && !line.timed {
+        return Err("nothing says which conversation the session was last in".into());
+    }
+    Ok(end.to_owned())
 }
 
 /// The conversations whose place in their row is in doubt, each with what
 /// its link says it went on from, newest first: those with nothing after
 /// them where their row has several such, and those that share the one they
 /// went on from. A link that says what a row left or went back to is the
-/// user's own doing and is none of them, and neither is a fork or one
-/// opened by hand.
+/// user's own doing and is none of them, and neither is a fork.
 pub(crate) fn doubtful(data: &SessionData) -> Vec<(String, Option<String>)> {
     let mut rows = BTreeMap::<(&str, &str), Vec<&str>>::new();
     for (id, kept) in &data.tokens {
@@ -260,7 +425,7 @@ pub(crate) fn doubtful(data: &SessionData) -> Vec<(String, Option<String>)> {
         for id in ids {
             // A fork begins with a copy of what it was forked from, the
             // briefing too.
-            if data.forks.contains_key(id) || data.detached(id) {
+            if data.forks.contains_key(id) {
                 continue;
             }
             match data.continuations.get(id) {
@@ -311,8 +476,11 @@ mod tests {
                 "desktop": {"detached": each(&case["detached"], json!("t"))},
             }))
             .unwrap();
-            let time = |id: &str| case["times"][id].as_u64();
-            let group = of_token(&data, "t", "/p", &time).unwrap();
+            let times = |id: &str| Turns {
+                last: case["times"][id].as_u64(),
+                began: case["began"][id].as_u64(),
+            };
+            let group = group(&data, "t", "/p", &times).unwrap();
             let joined = join(&group);
             let mut behind: BTreeSet<&str> = joined.from.values().copied().collect();
             for id in &group.ids {
@@ -331,7 +499,7 @@ mod tests {
                 .collect();
             assert_eq!(json!(rows), case["rows"], "{name}");
             for (head, expected) in case["chain"].as_object().unwrap() {
-                let mut read = chain(&data, head);
+                let mut read = chain(&data, head, &times);
                 read.reverse();
                 assert_eq!(json!(read), *expected, "{name}");
             }
@@ -346,7 +514,7 @@ mod tests {
             "continuations": {"b":{"from":"a","took":"a"}},
         }))
         .unwrap();
-        let none = |_: &str| None;
+        let none = |_: &str| Turns::default();
         let of = |listed: &dyn Fn(&str) -> bool| current(&data, "t", "/p", listed, &none);
         assert_eq!(of(&|_| true).as_deref(), Some("c"));
         assert_eq!(of(&|id| id != "c").as_deref(), Some("b"));

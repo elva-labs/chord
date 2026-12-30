@@ -238,6 +238,8 @@ pub struct StoredConversation {
     pub harness: String,
     pub account: Option<String>,
     pub last_turn: Option<u64>,
+    /// When it had its first, in milliseconds as the last.
+    pub began: Option<u64>,
     pub cwd: Option<String>,
 }
 
@@ -347,7 +349,12 @@ pub fn headless(
                     &kept.token,
                     project,
                     &|id| ids.iter().any(|mine| mine == id) && found.contains_key(id),
-                    &|id| found.get(id)?.last_turn,
+                    &|id| {
+                        found.get(id).map_or_else(Default::default, |kept| Turns {
+                            last: kept.last_turn,
+                            began: kept.began,
+                        })
+                    },
                 );
                 if current.is_some_and(|current| current != *id) {
                     continue;
@@ -506,7 +513,7 @@ fn newest_with_token(store: &SessionData, token: &str) -> Option<String> {
                 .and_then(|ids| ids.iter().position(|mine| mine == *id))
         })
         .map(|(_, kept)| kept.project.as_str())?;
-    crate::one_row::current(store, token, project, &|_| true, &|_| None)
+    crate::one_row::current(store, token, project, &|_| true, &|_| Turns::default())
 }
 
 /// One row for each session: other devices know a row by its token, so of

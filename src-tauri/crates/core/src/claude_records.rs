@@ -106,6 +106,17 @@ impl Records for ClaudeCodeRecords {
         crate::claude_history::find(&ctx.dir, project, cwd, session)
     }
 
+    fn turns(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+    ) -> Option<Turns> {
+        let path = crate::claude_history::find(&ctx.dir, project, cwd, session)?;
+        Turns::read(&path, last_in_tail(&path, last_turn_at))
+    }
+
     /// Read from the session's transcript in the project, or in the folder
     /// under it the session ran in. A conversation held at the point it
     /// went back to reads as far as that point.
@@ -700,6 +711,7 @@ pub fn list_many(claude_dir: &Path, projects: &[PathBuf]) -> Vec<Vec<Transcript>
                     id: item.id.clone(),
                     modified: item.modified,
                     active: item.details.active,
+                    began: item.details.began,
                     size: item.size,
                     title: item.details.title(&item.path, item.size),
                     cwd: item
@@ -836,8 +848,10 @@ fn scan_directory(directory: &Path) -> Vec<Found> {
 /// Where the session ran, from one read of the head of the file.
 fn read_details(path: &Path) -> Details {
     OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let head = read_head(path);
     Details {
-        cwd: read_head(path).as_deref().and_then(cwd_in),
+        cwd: head.as_deref().and_then(cwd_in),
+        began: head.as_deref().and_then(first_at),
         active: last_in_tail(path, last_turn_at),
         title: OnceLock::new(),
     }

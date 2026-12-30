@@ -121,6 +121,9 @@ pub struct Transcript {
     /// to on a resume or a quit with no turn in it. Absent when the end of
     /// the file holds no such entry, which reads as `modified`.
     pub active: Option<u64>,
+    /// Seconds since the epoch of its first entry, where the record says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub began: Option<u64>,
     pub size: u64,
     /// Absent when the format moved, which is a missing title rather than a
     /// broken pane.
@@ -128,6 +131,15 @@ pub struct Transcript {
     /// Where the session ran when that is not the project itself: a worktree
     /// under it, which is where it resumes.
     pub cwd: Option<String>,
+}
+
+/// When the first entry of a record's head was written, in seconds since the
+/// epoch.
+pub(crate) fn first_at(head: &str) -> Option<u64> {
+    head.lines().find_map(|line| {
+        let value: serde_json::Value = serde_json::from_str(line).ok()?;
+        epoch_seconds(value.get("timestamp")?.as_str()?)
+    })
 }
 
 /// What `find` reads out of the end of the file, from a window that grows

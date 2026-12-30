@@ -29,6 +29,7 @@ import {
   activeSession,
   byKey,
   forProject,
+  isDetached,
   keptGoesOn,
   knownActive,
   midTurn,
@@ -803,16 +804,16 @@ export function reopen(
   // conversation a session has since gone on from. Its row comes back on
   // the one the session has now, so the session has one row.
   const saysDetached = recovery !== null || (was !== null && compareVersions(was, SAYS_DETACHED) >= 0);
-  const aheadOf = (project: string, id: string, at: number | null, waiting: readonly Open[]): string | null => {
-    const to = currentOf(project, id, at);
+  const aheadOf = (project: string, id: string, at: number | null, byHand: boolean, waiting: readonly Open[]): string | null => {
+    const to = currentOf(project, id, at, byHand);
     return to === null || waiting.some((entry) => entry.id === to) || sessions.all.some((row) => row.id === to) ? null : to;
   };
   // The conversation each was saved on, by the one it comes back on.
   const cameFrom = new Map<string, string>();
   const forward = (entry: Open): Open => {
-    if (recovery || !saysDetached || entry.id === null || entry.detached === true || entry.removedHere !== undefined || isFork(entry.fork)) return entry;
+    if (recovery || !saysDetached || entry.id === null || entry.removedHere !== undefined || isFork(entry.fork)) return entry;
     if (entry.token && hostOf(entry.project) === null && movedAwayOf(entry.token)) return entry;
-    const to = aheadOf(entry.project, entry.id, entry.active ?? null, open);
+    const to = aheadOf(entry.project, entry.id, entry.active ?? null, entry.detached === true, open);
     if (to === null) return entry;
     const known = sessions.history[entry.project]?.find((row) => row.id === to);
     if (active === entry.id) active = to;
@@ -1033,9 +1034,9 @@ export function reopen(
     $effect(() => {
       const stale = [...returned].flatMap((key) => {
         const row = byKey(key);
-        if (row === null || row.id === null || row.status !== "dormant" || row.detached === true || row.removedHere !== undefined || heldHere(row) !== null) return [];
+        if (row === null || row.id === null || row.status !== "dormant" || row.removedHere !== undefined || heldHere(row) !== null) return [];
         const known = sessions.history[row.project];
-        const to = known === undefined ? null : aheadOf(row.project, row.id, knownActive(row), held);
+        const to = known === undefined ? null : aheadOf(row.project, row.id, knownActive(row), isDetached(row), held);
         const entry = known?.find((one) => one.id === to);
         return entry === undefined ? [] : [{ key, from: row.id, entry }];
       });

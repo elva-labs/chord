@@ -6020,6 +6020,13 @@ impl Core {
             .conversation
             .clone()
             .ok_or_else(|| format!("the session {token} has no conversation to go on from"))?;
+        // The window may not have moved its row on yet after an unexpected
+        // end. Its older conversation is not started meanwhile.
+        let by_hand = row.detached == Some(true);
+        let project = Path::new(&row.project);
+        if self.current_of(&row.harness, project, &conversation, by_hand)? != conversation {
+            return Err(format!("the session {token} has gone on since; try again in a moment"));
+        }
         let account = match row.harness_account.as_deref() {
             Some(name) => Some(self.account_directories(name)?),
             None => None,
@@ -6313,6 +6320,7 @@ impl Core {
                                 last_turn: Some(
                                     transcript.active.unwrap_or(transcript.modified) * 1000,
                                 ),
+                                began: transcript.began.map(|at| at * 1000),
                                 cwd: transcript.cwd,
                             }
                         });

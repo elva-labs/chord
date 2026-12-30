@@ -85,6 +85,16 @@ impl Records for CodexRecords {
         crate::codex::rollout_path(&ctx.dir, session)
     }
 
+    fn turns(
+        &self,
+        ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        session: &str,
+    ) -> Option<crate::one_row::Turns> {
+        crate::codex::turns_of(&ctx.dir, session)
+    }
+
     /// Read through a Codex started under the account's home, or with no
     /// home named, so that Codex finds its own as it would anywhere.
     fn history(

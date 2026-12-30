@@ -152,6 +152,7 @@ import {
   type Team,
   type TeamProblem,
   type TerminalRequest,
+  type SettledRow,
   type Transcript,
   type TranscriptListing,
   type TreeRead,
@@ -339,6 +340,7 @@ const tauriCore: Core = {
     }),
   integratedSnapshot: (id) => invoke<IntegratedSnapshot>("integrated_snapshot", { id }),
   historyLineage: (options) => invoke<string[]>("history_lineage", { ...options }),
+  settleRow: (agent, project, session, byHand) => invoke<SettledRow>("settle_row", { agent, project, session, byHand }),
   integratedHistory: (options) =>
     invoke<IntegratedHistory | null>("integrated_history", { ...options }),
   historyImages: (of, refs) => invoke<(IntegratedImage | null)[]>("history_images", { ...of, refs }),
@@ -1283,6 +1285,7 @@ const detachedCore: Core = {
   async usageTokens() { return {}; },
   async usageLog() {},
   async historyLineage() { return []; },
+  async settleRow() { throw new Error("no core"); },
   async goingOn() {
     return { context: null, idle: null, goesOn: false, briefing: null, missing: false };
   },

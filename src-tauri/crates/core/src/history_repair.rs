@@ -1,8 +1,11 @@
 //! History reads can verify an existing split in the continuation graph.
 //! A transcript alone cannot establish that a conversation went on.
 use crate::going_on::{END, HEAD, RECORDS};
+use crate::records::{Records, RecordsCtx};
 use serde_json::Value;
-use std::collections::{HashSet, VecDeque};
+use crate::one_row::Turns;
+use crate::session_store::{SessionData, SessionStore};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::sync::Mutex;
@@ -73,11 +76,22 @@ pub(crate) struct Repaired {
 /// How long the look into the rows rests between its passes.
 const REST: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// The conversations the row at `head` shows, oldest first.
-fn shown(data: &crate::session_store::SessionData, head: &str) -> Vec<String> {
-    let mut chain = crate::one_row::chain(data, head);
-    chain.reverse();
-    chain
+/// What is stored of one of a session's conversations, its times in seconds
+/// since the epoch.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Kept {
+    pub agent: String,
+    pub account: Option<String>,
+    #[serde(flatten)]
+    pub turns: Turns,
+}
+
+/// Which conversation a session's row has now, and what is stored of each
+/// it had.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Settled {
+    pub current: String,
+    pub conversations: BTreeMap<String, Kept>,
 }
 
 /// An unreadable row ends the search. Later messages can quote a briefing.
@@ -140,49 +154,208 @@ impl crate::Core {
         if due.is_empty() {
             return Ok(0);
         }
+        for (id, from) in &due {
+            self.prove(&store, &data, id, from.as_deref())?;
+        }
+        Ok(due.len())
+    }
+
+    /// Links `id` to the conversation its briefing proves it went on from,
+    /// where its link says `from`. Looked for once in a run of the core.
+    fn prove(
+        &self,
+        store: &SessionStore,
+        data: &SessionData,
+        id: &str,
+        from: Option<&str>,
+    ) -> Result<(), String> {
+        let kept = &data.tokens[id];
+        let project = Path::new(&kept.project);
+        let state = self
+            .home()
+            .and_then(|home| crate::briefings::load(home, &kept.token, id));
+        let proof = match state {
+            Some(state) => (!state.alone && !state.lost).then_some(state.from),
+            None => self.found_in(|records, ctx| records.briefing_source(ctx, project, None, id)),
+        };
+        // A pasted briefing can name any conversation. Only one of the same
+        // session can be the one it went on from.
+        let proof = proof.filter(|parent| {
+            from != Some(parent.as_str())
+                && data
+                    .tokens
+                    .get(parent)
+                    .is_some_and(|p| p.token == kept.token && p.project == kept.project)
+        });
+        if let Some(parent) = proof {
+            store.link_briefing(id, &parent, from, None)?;
+        }
+        self.repaired
+            .checked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_owned());
+        Ok(())
+    }
+
+    /// What `look` finds first among the records of each harness, under the
+    /// harness's own directory and then each account's.
+    fn found_in<T>(&self, mut look: impl FnMut(&dyn Records, &RecordsCtx) -> Option<T>) -> Option<T> {
+        self.each_records(|_, _, records, ctx| look(records, ctx))
+    }
+
+    fn each_records<T>(
+        &self,
+        mut look: impl FnMut(&str, Option<&str>, &dyn Records, &RecordsCtx) -> Option<T>,
+    ) -> Option<T> {
         let registry = self.registry();
         let accounts = self
             .settings_get()
             .map(|stored| stored.settings.accounts.list)
             .unwrap_or_default();
-        for (id, from) in &due {
-            let kept = &data.tokens[id];
-            let state = self
-                .home()
-                .and_then(|home| crate::briefings::load(home, &kept.token, id));
-            let proof = match state {
-                Some(state) => (!state.alone && !state.lost).then_some(state.from),
-                None => registry.agent_ids().into_iter().find_map(|agent| {
-                    let named = accounts
-                        .values()
-                        .filter_map(|account| account.directories.of(agent));
-                    std::iter::once(None)
-                        .chain(named.map(Some))
-                        .find_map(|dir| {
-                            let (records, ctx) = self.records(&registry, agent, dir)?;
-                            records.briefing_source(&ctx, Path::new(&kept.project), None, id)
-                        })
-                }),
-            };
-            // A pasted briefing can name any conversation. Only one of the
-            // same session can be the one it went on from.
-            let proof = proof.filter(|parent| {
-                from.as_ref() != Some(parent)
-                    && data
-                        .tokens
-                        .get(parent)
-                        .is_some_and(|p| p.token == kept.token && p.project == kept.project)
+        registry.agent_ids().into_iter().find_map(|agent| {
+            let named = accounts.iter().filter_map(|(name, account)| {
+                Some((Some(name.as_str()), Some(account.directories.of(agent)?)))
             });
-            if let Some(parent) = proof {
-                store.link_briefing(id, &parent, from.as_deref(), None)?;
+            std::iter::once((None, None))
+                .chain(named)
+                .find_map(|(name, dir)| {
+                    let (records, ctx) = self.records(&registry, agent, dir)?;
+                    look(agent, name, records, &ctx)
+                })
+        })
+    }
+
+    /// What is stored of a conversation, from its own record alone.
+    fn kept_of(&self, project: &Path, id: &str) -> Option<Kept> {
+        self.each_records(|agent, account, records, ctx| {
+            Some(Kept {
+                agent: agent.to_owned(),
+                account: account.map(str::to_owned),
+                turns: records.turns(ctx, project, None, id)?,
+            })
+        })
+    }
+
+    /// The conversations whose messages the row at `head` shows, newest
+    /// first. Only where the links do not say how the session's follow one
+    /// another are the records of those read for their times.
+    pub(crate) fn row_chain(&self, data: &SessionData, head: &str) -> Vec<String> {
+        let mut known = BTreeMap::new();
+        if !crate::one_row::whole(data, head) {
+            let project = Path::new(&data.tokens[head].project);
+            for id in crate::one_row::of_session(data, head) {
+                if let Some(kept) = self.kept_of(project, id) {
+                    known.insert(id, kept.turns);
+                }
             }
-            self.repaired
+        }
+        crate::one_row::chain(data, head, &|id| known.get(id).copied().unwrap_or_default())
+    }
+
+    /// The conversations the row at `head` shows, oldest first.
+    fn shown(&self, data: &SessionData, head: &str) -> Vec<String> {
+        let mut chain = self.row_chain(data, head);
+        chain.reverse();
+        chain
+    }
+
+    /// The conversation the row at `id` has now. The links say it alone
+    /// where they are whole, and nothing is read.
+    pub(crate) fn current_of(
+        &self,
+        agent: &str,
+        project: &Path,
+        id: &str,
+        by_hand: bool,
+    ) -> Result<String, String> {
+        let data = self.session_store()?.get()?.data;
+        if crate::one_row::whole(&data, id) {
+            return Ok(id.to_owned());
+        }
+        Ok(self.settle_row(agent, project, id, by_hand)?.current)
+    }
+
+    /// Settles which conversation the row at `id` has now: by the briefings
+    /// that name the one before, and where several still came last, by the
+    /// times of that session's conversations alone. `by_hand` is whether the
+    /// row was opened by hand as a session of its own. An error where one of
+    /// them cannot be read, since it may be the latest.
+    pub fn settle_row(
+        &self,
+        agent: &str,
+        project: &Path,
+        id: &str,
+        by_hand: bool,
+    ) -> Result<Settled, String> {
+        let store = self.session_store()?;
+        let mut data = store.get()?.data;
+        let named: HashSet<String> = crate::one_row::of_session(&data, id)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let doubtful: Vec<_> = {
+            let checked = self
+                .repaired
                 .checked
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(id.clone());
+                .unwrap_or_else(|e| e.into_inner());
+            crate::one_row::doubtful(&data)
+                .into_iter()
+                .filter(|(one, _)| named.contains(one) && !checked.contains(one))
+                .collect()
+        };
+        for (one, from) in &doubtful {
+            self.prove(&store, &data, one, from.as_deref())?;
         }
-        Ok(due.len())
+        if !doubtful.is_empty() {
+            data = store.get()?.data;
+        }
+        // A session another one started and the user's own are two rows,
+        // though they can share a token.
+        let starts = store.held_starters(&data);
+        let mut conversations = BTreeMap::new();
+        for one in &named {
+            if starts.contains_key(one) != starts.contains_key(id) {
+                continue;
+            }
+            match self.kept_of(project, one) {
+                Some(kept) => {
+                    conversations.insert(one.clone(), kept);
+                }
+                None if self.surely_gone(agent, project, one) => {}
+                None => return Err(format!("the conversation {one} could not be read")),
+            }
+        }
+        let current = if conversations.is_empty() {
+            id.to_owned()
+        } else {
+            crate::one_row::current_from(
+                &data,
+                id,
+                by_hand,
+                &|one| conversations.contains_key(one),
+                &|one| {
+                    conversations
+                        .get(one)
+                        .map(|kept| kept.turns)
+                        .unwrap_or_default()
+                },
+            )?
+        };
+        Ok(Settled {
+            current,
+            conversations,
+        })
+    }
+
+    /// Whether the harness of the row says that nothing is stored of a
+    /// conversation, rather than that it could not look.
+    fn surely_gone(&self, agent: &str, project: &Path, id: &str) -> bool {
+        self.each_records(|of, _, records, ctx| {
+            (of == agent && records.missing(ctx, project, None, id)).then_some(())
+        })
+        .is_some()
     }
 
     /// Oldest first, as the window lays the thread. Only the requested
@@ -258,7 +431,7 @@ impl crate::Core {
                     }
                     if checked.len() == CHECKS {
                         self.history_checks.resume_at(head, id);
-                        return Ok(shown(&data, head));
+                        return Ok(self.shown(&data, head));
                     }
                     checked.insert(id.clone());
                     let state = data.tokens.get(id).and_then(|binding| {
@@ -302,7 +475,7 @@ impl crate::Core {
                 }
             }
             if !changed {
-                return Ok(shown(&data, head));
+                return Ok(self.shown(&data, head));
             }
             data = store.get()?.data;
         }

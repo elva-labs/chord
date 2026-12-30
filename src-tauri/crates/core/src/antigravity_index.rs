@@ -268,6 +268,7 @@ pub fn list_many(dir: &Path, projects: &[PathBuf]) -> Vec<Vec<Transcript>> {
                         id: row.id.clone(),
                         modified: row.modified.unwrap_or(0),
                         active: row.active,
+                        began: None,
                         size: transcript_path(dir, &row.id)
                             .and_then(|path| std::fs::metadata(path).ok())
                             .map_or(0, |meta| meta.len()),

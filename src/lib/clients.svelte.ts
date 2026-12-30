@@ -21,7 +21,7 @@ import { clients, heardSized, here, resetSizes } from "$lib/computers.svelte";
 import { followElsewhere, handleOf, reattach } from "$lib/integrated.svelte";
 import { touch } from "$lib/projects.svelte";
 import { hostOf } from "$lib/remote.svelte";
-import { reopened, sessions, takeUpTerminal, takingUpPty } from "$lib/sessions.svelte";
+import { isDetached, reopened, sessions, takeUpTerminal, takingUpPty, type Session } from "$lib/sessions.svelte";
 import { takeUp as takeUpShell, takingUpShell, terminals } from "$lib/terminals.svelte";
 import { isOpen, openProject, workspace } from "$lib/workspace.svelte";
 
@@ -52,6 +52,20 @@ export function adopt(entry: RunningEntry): "adopted" | "relinked" | null {
   return null;
 }
 
+/** The row a run belongs to. Two rows can have one token, the session's own
+    and one opened by hand, so a run that names its conversation is the row's
+    that has it. A conversation no row has is one the session's own went on
+    to. Only a run that names none goes by its token alone, to the session's
+    own row first, as the core has it. */
+function holderOf(handle: string, project: string, token: string, id: string | null): Session | undefined {
+  const rows = sessions.all.filter((session) => session.token === token && session.project === project);
+  const own = rows.find((session) => !isDetached(session));
+  return rows.find((session) => handleOf(session.key) === handle)
+    ?? (id === null ? undefined : rows.find((session) => session.id === id))
+    ?? own
+    ?? (id === null || rows[0]?.id === null ? rows[0] : undefined);
+}
+
 function adoptSession(
   handle: string,
   project: string,
@@ -59,7 +73,8 @@ function adoptSession(
   conversation: string | null,
 ): "adopted" | "relinked" | null {
   if (about.agent === undefined || about.token === undefined) return null;
-  const holding = sessions.all.find((session) => session.token === about.token && session.project === project);
+  const id = conversation ?? about.id ?? null;
+  const holding = holderOf(handle, project, about.token, id);
   if (holding !== undefined) {
     const was = handleOf(holding.key);
     if (was === handle) return null;
@@ -71,7 +86,6 @@ function adoptSession(
     void followElsewhere(holding.key, handle);
     return "relinked";
   }
-  const id = conversation ?? about.id ?? null;
   // A phone start has a fresh token even before the agent names the conversation.
   if (id === null ? !about.phoneStart : sessions.all.some((session) => session.id === id)) return null;
   const row = reopened(

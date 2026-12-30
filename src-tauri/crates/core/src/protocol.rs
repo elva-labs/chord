@@ -414,6 +414,15 @@ struct SwitchesParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SettleRowParams {
+    agent: String,
+    project: PathBuf,
+    session: String,
+    by_hand: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct GoingOnParams {
     agent: String,
     project: PathBuf,
@@ -1696,6 +1705,10 @@ fn run(
                 &p.token,
                 p.always,
             )?)
+        }
+        "settle_row" => {
+            let p: SettleRowParams = parse(params)?;
+            value(core.settle_row(&p.agent, &p.project, &p.session, p.by_hand)?)
         }
         "history_lineage" => {
             let p: IntegratedHistoryParams = parse(params)?;

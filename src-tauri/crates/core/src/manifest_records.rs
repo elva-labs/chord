@@ -259,6 +259,7 @@ impl AcpRecords {
                     id: id.to_string(),
                     modified,
                     active: None,
+                    began: None,
                     size: 0,
                     title: session["title"]
                         .as_str()

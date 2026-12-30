@@ -14,7 +14,8 @@ struct Conversation {
 
 fn chain(core: &Core, head: &str) -> Result<Vec<Conversation>, String> {
     let store = core.session_store_get()?;
-    Ok(crate::one_row::chain(&store.data, head)
+    Ok(core
+        .row_chain(&store.data, head)
         .into_iter()
         .map(|id| Conversation {
             recorded: store.data.continuations.contains_key(&id),

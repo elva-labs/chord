@@ -182,6 +182,8 @@ import {
   reopeningRow,
   runEnded,
   runUp,
+  onCurrent,
+  startUnsettled,
   toldAtStart,
   toldFor,
   compactsAt,
@@ -1151,6 +1153,10 @@ export async function launch(key: string): Promise<void> {
   // What a resumed session said before goes above what this run says; a
   // fork nothing was said in yet shows what it goes on from.
   const again = forks.again(key);
+  if (again === null && startUnsettled(session) && !(await onCurrent(key))) {
+    link.busy = false;
+    return;
+  }
   if (again === null) earlierAtStart(session, link.conversation, !link.unspoken);
   else earlierOfFork(session, link.conversation, again);
   try {
