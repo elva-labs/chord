@@ -3736,6 +3736,19 @@ describe("telling a starter as the user writes to it", () => {
   const prompt = (extra: Partial<ConductRequest> = {}, own: string | null = "caller-1") =>
     handle(ask(extra, own));
 
+  it("reports a child's question with a server running", async () => {
+    const row = own(A, "pty-1", "sid-1", "caller-1");
+    exact("sid-1", "prompt");
+    flushSync();
+    exact("sid-1", "stop", null, false, { needsUser: "East or west?", background: ["dev server"] });
+    flushSync();
+    await prompt();
+    expect(last().content).toContain('asks you: "East or west?"');
+    expect(last().content).toContain("dev server");
+    expect(row.needsUser).toBeUndefined();
+    expect(row.unread).toBe(false);
+  });
+
   it("reports a child's turn question only to its starter", async () => {
     const row = own(A, "pty-1", "sid-1", "caller-1");
     exact("sid-1", "prompt");

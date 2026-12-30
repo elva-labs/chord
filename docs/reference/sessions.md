@@ -686,11 +686,15 @@ bar spells the state out.
 An agent that needs your answer, approval or action to go on can leave
 a question at the end of its turn with [`needs_user`](../hooks.md).
 The row shows the question with a ring and counts once under **Needs you**.
-Opening it marks it read. The ring, line and count stay, even after a
-restart. Write in the conversation or terminal to settle it on all devices.
-Stopping or closing the session also settles it. There are no choices to
-pick. A team approval takes precedence. A session another agent started
-asks its starter instead.
+Opening it marks it read. The ring, line and count stay through background
+work, a remote machine's idle shutdown and a restart. Another question
+can replace the line. Chord alerts you only once until you write again.
+Writing in the conversation or terminal, answering a card or having a
+queued reply taken settles the question on all devices. Stopping or closing
+the session also settles it. There are no choices to pick. A team approval
+takes precedence. A session another agent started asks its starter instead.
+When another session's message wakes a session you started, that turn
+leaves no question for you.
 
 A session that goes quiet, ends on its own, crashes or
 rings for attention while nobody is looking at it is **unread**: the accent dot, the

@@ -4,8 +4,8 @@
    * One session in the list: its dot, its name and when it was last active
    * on the first line, and under it what the row needs to say. A row that
    * needs the person, pinned in Needs you, carries its project and machine
-   * as tags and says what it waits on. A terminal session is dimmed: it is
-   * read on the desktop.
+   * as tags and says what it waits on. A terminal session is dimmed
+   * unless it has a question to read here.
    */
   import { onDestroy } from "svelte";
   import SessionDot from "./SessionDot.svelte";
@@ -52,7 +52,7 @@
 <div class="session-item">
 <button
   bind:this={element}
-  class={["row", { held: menu, muted: session.terminal, dim }]}
+  class={["row", { held: menu, muted: session.terminal && session.waits !== "question", dim }]}
   data-testid="session-row"
   data-token={session.token}
   aria-haspopup="dialog"

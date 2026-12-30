@@ -304,6 +304,7 @@
     core()
       .onSessionEvent((event) =>
         exact(event.sessionId, event.kind, event.note ?? null, event.cut === true, {
+          automatic: event.automatic,
           needsUser: event.needsUser,
           error: event.error ?? null,
           background: Array.isArray(event.background) ? event.background : [],

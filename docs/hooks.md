@@ -580,17 +580,21 @@ run its own commands itself.
 `needs_user` takes one line in `text`. An agent calls it when the requested
 work depends on the user's answer, approval or action. Progress, completed
 work and offers of more help need no such call. The session must belong
-to Chord. A terminal needs its turn reports so Chord can tell how it ended.
+to Chord. In a terminal without turn reports, the agent is told to use
+`notify`. Calling `needs_user` there does the same thing immediately and
+tells the agent that no phone alert was sent.
 
 The last `needs_user` call supplies the [question on the row](reference/sessions.md#what-a-row-says)
-when the turn finishes successfully. Further work in the same turn leaves
-the question standing. An interruption or failure discards it. A question
+when the turn finishes successfully. Answering a permission or question
+card or having a queued message taken clears any earlier statement. A call
+made after that still counts. An interruption or failure discards the
+statement. A failed turn can still send its usual finished alert. A question
 mark in the answer has no effect. A [phone alert](reference/phone.md#phone-notifications)
 follows the settings for questions.
 
 `notify` leaves one line under the session's name in the sessions pane and
 marks the row as wanting attention, unless the user is already looking at
-that session: why the agent stopped, what it needs, what is done. The row
+that session. The line says what is done or why the agent stopped. The row
 has room for a few words on one line and cuts the rest off, which the agent
 is told. Looking at the session clears it. A line from an agent run by
 hand in the project's directory, which has the same tools but no row of
@@ -599,7 +603,7 @@ it, which Chord puts in the agent's environment for the tool server
 to read. A `notify` call never sends a phone alert or changes a question
 left with `needs_user`.
 
-In a terminal the agent is told to call `needs_user` or `notify` once,
+In a terminal with turn reports the agent is told to call `needs_user` or `notify` once,
 just before its final message. What an agent writes
 there before a tool call is folded into one line on screen, whatever the
 call is, and only the message after the last call of the turn shows in

@@ -922,7 +922,8 @@ of its context could go on from: what it did and where, what state the
 files and the branch are in, and what is left or open. In a terminal the
 agent usually calls `notify` with that line. In a conversation Chord
 takes the first line of the report. A question left with `needs_user`
-goes to the starter when the turn ends. Only the starter hears it.
+goes only to the starter when the turn ends, alongside any report of
+work still running or a scheduled wake.
 The tools' own words
 say that a new task is a new session, and that resuming a session or
 sending it a line is for the task it already has, since either carries its

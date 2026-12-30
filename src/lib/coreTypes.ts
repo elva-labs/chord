@@ -1738,9 +1738,11 @@ export interface RefreshLimitsOptions {
 }
 
 /** A transition reported by an agent hook or session log, by session id:
-    `prompt` (the user sent one), `stop` (the turn ended), `permission` (it
+    `prompt` (a turn began), `stop` (the turn ended), `permission` (it
     is asking), `idle` (it has been waiting a while). */
 export interface SessionEvent {
+  /** A task completion started this turn. */
+  automatic?: boolean;
   needsUser?: string;
   sessionId: string;
   kind: "prompt" | "stop" | "delegated" | "failed" | "permission" | "idle";

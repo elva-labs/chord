@@ -31,6 +31,12 @@ for (const look of ["modern", "terminal"]) {
       await expect(first.locator(".dot")).not.toHaveClass(/unread/);
       await expect(line).toBeVisible();
       await second.click();
+      await page.evaluate(() => {
+        const f = (window as unknown as { __integrated: FakeIntegrated }).__integrated;
+        f.startTurn("int-1", []);
+        f.emit("int-1", { type: "turnEnded", outcome: "done", needsUser: "Which region?", error: null, usage: null, durationMs: null, totalCostUsd: null });
+      });
+      await expect(line).toHaveText("Which region?");
       await page.keyboard.press("Meta+.");
       await expect(composer).toBeFocused();
       await expect(first.locator("..")).toHaveClass(/\bon\b/);

@@ -36,6 +36,7 @@ for (const look of ["modern", "terminal"] as const) for (const appearance of ["l
     await page.goto("/");
     const row = page.getByTestId("needs-you").getByTestId("session-row");
     await expect(row.locator("em")).toHaveText("East or west?");
+    await expect(row).toHaveCSS("opacity", "1");
     if (process.env.CHORD_SHOTS && info.project.name === "phone")
       await page.getByTestId("needs-you").screenshot({ path: `${process.env.CHORD_SHOTS}/phone-${look}-${appearance}.png` });
     await row.click();

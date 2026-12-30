@@ -3254,6 +3254,18 @@ it("tells a project's past sessions apart from the ones this app never ran, what
 });
 
 describe("the next session that needs you", () => {
+  it("keeps a terminal question when a task completion starts the next turn", () => {
+    const first = live(A, "pty-1");
+    exact("session-pty-1", "prompt");
+    exact("session-pty-1", "stop", null, false, { needsUser: "East?" });
+    viewed(first.key);
+    exact("session-pty-1", "prompt", null, false, { automatic: true });
+    exact("session-pty-1", "stop", "Build done");
+    expect(first.needsUser).toBe("East?");
+    exact("session-pty-1", "prompt");
+    expect(first.needsUser).toBeUndefined();
+  });
+
   it("counts a terminal question after reading and drops it on input", () => {
     const first = live(A, "pty-1");
     live(B, "pty-2");

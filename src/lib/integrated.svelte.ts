@@ -773,8 +773,8 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   heardAnswer(link, body);
   // A turn started by a notification can take a user's message midway.
   // Main-thread output also means the agent has gone on by itself.
+  const taken = body.type === "message" && body.state === "taken" && senderOf(link.conversation.messages[body.message]) === null;
   if (autoResume.limited[key] !== undefined) {
-    const taken = body.type === "message" && body.state === "taken" && senderOf(link.conversation.messages[body.message]) === null;
     const worked = (body.type === "text" || body.type === "thinking" || body.type === "toolStarted") && body.parent === null;
     if (taken || worked) turnMoved(key, true);
   }
@@ -854,7 +854,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   const session = byKey(key);
   if (session === null) return;
   if (usedElsewhere) usedOnScreen(session.token);
-  if (session.needsUser && ((usedElsewhere && body.type === "message") ||
+  if (session.needsUser && (usedElsewhere || taken || body.type === "answered" ||
       (body.type === "command" && (body.state === "queued" || body.state === "running"))))
     userWrote(key);
   if (body.type === "conversationPolicy" && body.policy.effective === "auto" && previousPolicy !== "auto")
@@ -943,14 +943,17 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       // A rest a subagent held is weighed once it is done.
       void weighFigure(key);
       break;
-    case "turnStarted":
+    case "turnStarted": {
       session.turnEnd = null;
       link.limitReached = null;
       // A reviewer taken up again after its limit answers for itself.
       reviewTakeovers.delete(session.token);
-      turnMoved(key, true, body.messages.every((id) => senderOf(link.conversation.messages[id]) !== null));
+      const automatic = body.messages.every((id) => senderOf(link.conversation.messages[id]) !== null);
+      if (!automatic && session.needsUser) userWrote(key);
+      turnMoved(key, true, automatic);
       beganTurn(session);
       break;
+    }
     case "turnEnded":
       // Interrupted is the user's stop; a turn that failed ended on an
       // error, a usage limit among them, which is said for what it is.
@@ -981,7 +984,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
     case "ended":
       link.limitReached = null;
       runOver(key);
-      ended(session, link, body.code, body.clean, body.stopped);
+      ended(session, link, body.code, body.clean, { stopped: body.stopped });
       break;
   }
 }
@@ -1119,19 +1122,19 @@ function lastSaid(parts: Part[]): string | null {
   return null;
 }
 
-function ended(session: Session, link: Link, code: number | null, clean: boolean, stopped = false) {
+function ended(session: Session, link: Link, code: number | null, clean: boolean, { stopped, away }: { stopped?: boolean; away?: boolean } = {}) {
   if (link.handle !== null) byHandle.delete(link.handle);
   link.handle = null;
   link.startedHere = null;
   // A run a reopen stopped goes on the other way, and its row never ends.
   if (runEnded(session.key)) return;
   session.status = clean && !link.conversation.notLoggedIn ? "exited" : "crashed";
-  session.needsUser = undefined;
+  if (!away || stopped) session.needsUser = undefined;
   session.exitCode = code;
   session.working = false;
   session.needs = null;
   session.changedAt = Date.now();
-  if (!stopped) rang(session.key);
+  if (!stopped && !session.needsUser) rang(session.key);
   // The transcript is complete now, so the history it belongs in moved.
   void loadHistory(session.project);
 }
@@ -2596,7 +2599,7 @@ function endedThere(session: Session, link: Link, stopped = false) {
   link.announced = null;
   link.conversation.apply({ type: "state", state: "idle" });
   link.conversation.endedUnheard();
-  ended(session, link, null, false, stopped);
+  ended(session, link, null, false, { stopped, away: true });
 }
 
 /** What goes ahead of the user's words in a message to a session, and

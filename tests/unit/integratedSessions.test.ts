@@ -1842,6 +1842,29 @@ describe("an integrated session behind its row", () => {
     expect(session.note).toBe("Done");
   });
 
+  it("settles the question when a new turn takes an earlier queued reply", async () => {
+    const { session, handle } = await started();
+    fake.startTurn(handle, []);
+    const reply = send(session.key, "West")!;
+    expect(conversationOf(session.key).messages[reply].state).toBe("queued");
+    fake.emit(handle, { type: "turnEnded", outcome: "done", needsUser: "East?", error: null, usage: null, durationMs: null, totalCostUsd: null });
+    expect(waitsOn(session)).toBe("question");
+    fake.startTurn(handle, [reply]);
+    expect(conversationOf(session.key).messages[reply].state).toBe("taken");
+    expect(waitsOn(session)).toBeNull();
+    fake.endTurn(handle);
+    expect(waitsFor(session)).toBeNull();
+  });
+
+  it.each([false, true])("keeps the question when the remote run goes away unless stopped (%s)", async stopped => {
+    const { session, handle } = await started();
+    fake.startTurn(handle, []);
+    fake.emit(handle, { type: "turnEnded", outcome: "done", needsUser: "East?", error: null, usage: null, durationMs: null, totalCostUsd: null });
+    viewed(session.key);
+    endedAway(session.key, stopped);
+    expect(waitsFor(session)).toBe(stopped ? null : "East?");
+  });
+
   it("keeps a turn question after a look and settles it on a message from another device", async () => {
     const { session, handle } = await started();
     send(session.key, "go");

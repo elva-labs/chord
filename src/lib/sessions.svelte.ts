@@ -3673,7 +3673,7 @@ export function checkRestoredWaiting(
 /** Whether a row is one that comes back after a restart: one whose
     process runs, or one left from the last quit. */
 function comesBack(session: Session): boolean {
-  return session.id !== null && (session.unread || session.status === "dormant" || session.status === "starting" || session.status === "running");
+  return session.id !== null && (session.unread || !!session.needsUser || session.status === "dormant" || session.status === "starting" || session.status === "running");
 }
 
 /** What is kept now: each row that comes back and waits on the user, and
@@ -5340,8 +5340,8 @@ export function turnQuestion(session: Session, text: string) {
     session.asksStarter = line;
     return;
   }
+  if (!session.needsUser) session.questionTurn = session.turns;
   session.needsUser = line;
-  session.questionTurn = session.turns;
   leaveLine(session, line);
 }
 
@@ -5389,6 +5389,7 @@ const pendingActivity = new Map<
 /** What a hook says beside a turn's end: the kind of error a failed turn
     ended on, and the tasks a stop left running in the background. */
 export interface TurnEnding {
+  automatic?: boolean;
   needsUser?: string;
   error?: string | null;
   background?: string[];
@@ -5474,7 +5475,7 @@ export function exact(
       // Only the input that sent a user's line reads the row.
       if (marks.has(session.key)) newsOverMark(session);
       // A new turn: whatever line the last one left is stale.
-      session.needsUser = undefined;
+      if (!more.automatic) session.needsUser = undefined;
       newTurnLine(session);
       tookLine(session.key);
       changed(session);
