@@ -104,7 +104,7 @@ fn units(frame: &[u8]) -> usize {
     frame.len().div_ceil(5120)
 }
 
-fn greeted(now: Instant) -> (Session, Session) {
+pub(super) fn greeted(now: Instant) -> (Session, Session) {
     let (client, host) = session_keys();
     let mut phone = Session::new(client, now);
     let mut host = Session::new(host, now);
@@ -288,7 +288,6 @@ impl World {
                         self.at(Duration::ZERO, Ev::Answer(i));
                     }
                 }
-                assert_ne!(received.end, Some(End::Closed(CloseReason::Done)));
                 if let Some(end) = received.end {
                     self.stop(i, Stop::Session(end));
                     return;
@@ -496,7 +495,8 @@ impl World {
                         Outgoing::Message(line)
                     };
                     match self.ends[i].p.send(&record, self.now) {
-                        Ok(()) => self.ends[i].said = n,
+                        Ok(true) => self.ends[i].said = n,
+                        Ok(false) => panic!("sent after close"),
                         Err(stop) => self.stop(i, stop),
                     }
                 }
@@ -617,7 +617,7 @@ impl World {
     }
 
     fn line(&mut self, i: usize, mark: &str) {
-        if self.ends[i].stopped.is_some() {
+        if self.ends[i].stopped.is_some() || self.ends.iter().any(|e| e.p.closing.is_some()) {
             return;
         }
         if self.now < self.ends[i].asleep {
@@ -629,7 +629,8 @@ impl World {
             .p
             .send(&Outgoing::Message(format!("{n}{mark}")), self.now)
         {
-            Ok(()) => self.ends[i].said = n,
+            Ok(true) => self.ends[i].said = n,
+            Ok(false) => panic!("sent after close"),
             Err(stop) => self.stop(i, stop),
         }
         self.drain(i);
@@ -697,9 +698,49 @@ impl World {
         }
     }
 
+    // After ordinary traffic settles, leave a final line in the batch.
+    // The same losses, link failures and pauses still apply while closing.
+    fn finish(&mut self, i: usize) {
+        let e = &mut self.ends[i];
+        for _ in 0..2 {
+            e.said += 1;
+            let record = Outgoing::Event(format!("{}|last", e.said));
+            assert!(e.p.send(&record, self.now).unwrap());
+        }
+        e.p.close(self.now).unwrap();
+        self.at(Duration::ZERO, Ev::Wake(i));
+        let d = self.rng.ms(0, 1_000);
+        self.at(d, Ev::Renew(1 - i));
+    }
+
+    // Reopen over a working relay and read from the last delivered position.
+    fn catch_up(&mut self) {
+        let (mut host, mut phone) = greeted(self.now);
+        for i in 0..2 {
+            let (from, to) = if i == 0 {
+                (&mut host, &mut phone)
+            } else {
+                (&mut phone, &mut host)
+            };
+            let last = self.ends[i].said;
+            let heard = &mut self.ends[1 - i].heard;
+            assert!(*heard <= last);
+            for n in *heard + 1..=last {
+                let line = Outgoing::Message(n.to_string());
+                let frame = from.send(&line, self.now).unwrap().pop().unwrap();
+                let (header, body) = FrameHeader::parse(&frame).unwrap();
+                let received = to.receive(&header, body, self.now);
+                assert_eq!(received.end, None);
+                *heard += 1;
+                assert_eq!(received.incoming, [Incoming::Line(heard.to_string())]);
+            }
+        }
+    }
+
     fn run(&mut self) -> Option<Stop> {
         let end = self.until + 60 * S;
         let mut steps = 0u32;
+        let mut closing = None;
         while let Some(((at, _), ev)) = self.events.pop_first() {
             assert!(at >= self.now);
             self.now = at;
@@ -714,40 +755,68 @@ impl World {
                     && a.p.session.repair.retained.is_empty()
                     && a.p.waiting.is_empty()
             };
-            if self.now > self.until
+            if closing.is_none()
+                && self.now > self.until
                 && settled(&self.ends[0], &self.ends[1])
                 && settled(&self.ends[1], &self.ends[0])
             {
-                break;
+                let i = self.rng.draw(2) as usize;
+                if !self.ends[i].p.had_link || self.ends.iter().any(|e| e.asleep > self.now) {
+                    break;
+                }
+                closing = Some((i, self.now));
+                self.finish(i);
             }
             assert!(self.now <= end, "traffic did not settle");
         }
         let stop = self.ends.iter().find_map(|e| e.stopped);
         let c = &self.conditions;
-        if c.loss + c.sleeps + c.pauses == 0 {
+        if c.loss + c.sleeps + c.pauses == 0 && closing.is_none() {
             assert_eq!(stop, None, "interrupted over a lossless relay");
         }
-        if stop.is_none() {
-            for i in 0..2 {
-                assert_eq!(self.ends[i].said, self.ends[1 - i].heard);
+        if let Some(Stop::Finished { interrupted }) = stop {
+            let (i, start) = closing.unwrap();
+            let (frame, link) = self.ends[i].p.take_close().unwrap();
+            let (header, _) = FrameHeader::parse(&frame).unwrap();
+            assert_eq!(header.kind, FrameKind::Close);
+            if let Some(message) = link {
+                assert!(message == Message::Frame(frame.clone()));
             }
+            if interrupted {
+                assert!(self.now >= start + S);
+            } else {
+                assert_eq!(header.counter, self.ends[i].highest + 1);
+                self.hear(1 - i, Path::Relay, Message::Frame(frame));
+                assert_eq!(
+                    self.ends[1 - i].stopped,
+                    Some(Stop::Session(End::Closed(CloseReason::Done)))
+                );
+            }
+        }
+        if !matches!(stop, None | Some(Stop::Finished { interrupted: false })) {
+            self.catch_up();
+        }
+        for i in 0..2 {
+            assert_eq!(self.ends[i].said, self.ends[1 - i].heard);
         }
         stop
     }
 }
 
 fn simulate(seeds: impl Iterator<Item = u64>) {
-    let (mut complete, mut silent, mut gaps) = (0, 0, 0);
+    let (mut complete, mut silent, mut gaps, mut closed, mut timed_out) = (0, 0, 0, 0, 0);
     for seed in seeds {
         eprintln!("seed {seed}");
         match World::new(seed).run() {
             None => complete += 1,
             Some(Stop::Silent) => silent += 1,
+            Some(Stop::Finished { interrupted: false }) => closed += 1,
+            Some(Stop::Finished { interrupted: true }) => timed_out += 1,
             Some(Stop::Session(End::Close(CloseReason::Gap))) => gaps += 1,
             other => panic!("unexpected stop {other:?}"),
         }
     }
-    eprintln!("{complete} complete, {silent} silent, {gaps} gaps");
+    eprintln!("{complete} settled, {closed} closed, {timed_out} close timeouts, {silent} silent, {gaps} gaps");
 }
 
 // Silent cuts before the first link delivery, with a working relay.

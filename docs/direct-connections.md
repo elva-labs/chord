@@ -365,10 +365,15 @@ again after anything that blocks.
 ## Ending a session
 
 **Normal end.** When a session that has had a link finishes, its last line may
-still be in the 100 ms batch. The end that closes stops taking input, sends
-the batch, waits for confirmation for at most 1 second, and then seals one
-close and sends it on each path that is up. If the wait runs out the close
-still goes, and the end is reported as an interruption.
+still be in the 100 ms batch. The end that closes stops accepting new
+records and flushes the batch. It allows 1 second in all for the waiting
+frames to leave and for everything submitted to be confirmed. It still
+handles incoming frames during this wait.
+
+It seals one close and sends the same bytes through the relay and on the
+link while that direction is open. Nothing follows a finish on the link.
+When the wait runs out, the close still goes and the sender reports an
+interruption. A close cannot skip a missing number at the receiver.
 
 **Forced end.** Removal, signing out, hosting turned off, a change of identity
 and silence discard queued session content without waiting. At a disconnect

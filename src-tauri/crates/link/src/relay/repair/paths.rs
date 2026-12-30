@@ -29,6 +29,10 @@ pub enum Path {
 pub enum Stop {
     Silent,
     Session(End),
+    /// Take the sealed close once, even on interruption.
+    Finished {
+        interrupted: bool,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -89,6 +93,8 @@ pub struct Paths {
     failed: bool,
     ping: u64,
     uncertain: Option<Instant>,
+    closing: Option<Instant>,
+    close: Option<(Vec<u8>, Option<Message>)>,
     stopped: Option<Stop>,
 }
 
@@ -110,6 +116,8 @@ impl Paths {
             failed: false,
             ping: 0,
             uncertain: None,
+            closing: None,
+            close: None,
             stopped: None,
         }
     }
@@ -160,6 +168,9 @@ impl Paths {
     pub fn deadline(&self, now: Instant) -> Option<Instant> {
         let r = &self.session.repair;
         let mut due = self.session.data_deadline();
+        if let Some(until) = self.closing {
+            due = due.min(if self.drained() { now } else { until });
+        }
         for at in [self.limit(), r.reply, r.check.filter(|at| *at > now)]
             .into_iter()
             .flatten()
@@ -196,15 +207,42 @@ impl Paths {
         Ok(())
     }
 
-    pub fn send(&mut self, record: &Outgoing, now: Instant) -> Result<(), Stop> {
+    /// False means the session is closing and did not accept the record.
+    pub fn send(&mut self, record: &Outgoing, now: Instant) -> Result<bool, Stop> {
         self.poll(now, now)?;
+        if self.closing.is_some() {
+            return Ok(false);
+        }
         // An accepted record can span many frames, including a final part
         // still in the batch. All of them must be allowed to drain.
         if self.waiting.len() > BEHIND_FRAMES || self.bytes > WAITING_BYTES {
             return Err(self.stop(Stop::Session(End::Close(CloseReason::TooLarge))));
         }
         let frames = self.session.send(record, now);
-        self.enqueue(frames)
+        self.enqueue(frames)?;
+        Ok(true)
+    }
+
+    /// Stop accepting records and flush the last batch. Keep draining
+    /// incoming frames and both writers until poll reports Finished.
+    pub fn close(&mut self, now: Instant) -> Result<(), Stop> {
+        self.poll(now, now)?;
+        if self.closing.is_none() {
+            let frames = self.session.flush(now);
+            self.enqueue(frames)?;
+            self.closing = Some(now + CUT);
+        }
+        Ok(())
+    }
+
+    fn drained(&self) -> bool {
+        self.waiting.is_empty() && self.confirmed()
+    }
+
+    /// The relay and link writers receive the same sealed close. It goes
+    /// behind any write in progress and never enters the replay store.
+    pub fn take_close(&mut self) -> Option<(Vec<u8>, Option<Message>)> {
+        self.close.take()
     }
 
     fn control(&mut self, kind: u8, number: u64) -> Vec<u8> {
@@ -230,6 +268,19 @@ impl Paths {
             .is_some_and(|at| drained >= at)
         {
             self.fail();
+        }
+        if let Some(until) = self.closing {
+            let interrupted = !self.drained();
+            if !interrupted || drained >= until {
+                let frame = self.session.close(CloseReason::Done);
+                let link = self
+                    .link
+                    .as_ref()
+                    .filter(|l| !matches!(l.phase, Phase::Finishing | Phase::Finished))
+                    .map(|_| Message::Frame(frame.clone()));
+                self.close = Some((frame, link));
+                return Err(self.stop(Stop::Finished { interrupted }));
+            }
         }
         let next = self.session.next();
         let held = self.session.has_gap();
@@ -258,7 +309,7 @@ impl Paths {
     /// the cut, including ones held back by a broker check.
     pub(in crate::relay) fn join(&mut self, now: Instant) -> Result<bool, Stop> {
         self.poll(now, now)?;
-        if self.linked() || self.failed || self.replay.is_some() {
+        if self.closing.is_some() || self.linked() || self.failed || self.replay.is_some() {
             return Ok(false);
         }
         self.had_link = true;
