@@ -56,6 +56,13 @@ impl Owner {
         Self::Negotiated(paths)
     }
 
+    pub fn unanswered_deadline(&self) -> Option<Instant> {
+        match self {
+            Self::Relay(session) => session.unanswered_deadline(),
+            Self::Negotiated(_) => None,
+        }
+    }
+
     pub fn deadline(&self, now: Instant) -> Option<Instant> {
         match self {
             Self::Relay(session) => session.deadline(),

@@ -1392,3 +1392,53 @@ fn the_relay_receipt_waiting_after_finish_also_precedes_close() {
     assert!(link.is_none());
     assert_eq!(FrameHeader::parse(&close).unwrap().0.kind, FrameKind::Close);
 }
+
+#[test]
+fn both_runner_owners_preserve_ordinary_frames_deadlines_and_relay_units() {
+    use crate::relay::owner::Owner;
+    let now = Instant::now();
+    let (a, b) = session_keys();
+    let mut plain = [Session::new(a.clone(), now), Session::new(b.clone(), now)];
+    let mut owners = [
+        Owner::from(Session::new(a, now)),
+        Owner::from(Session::new(b, now)),
+    ];
+    for (i, line) in [
+        r#"{"method":"hello","params":{"can":["frameRepair"]}}"#.to_string(),
+        r#"{"result":{"protocol":4,"can":["frameRepair"]}}"#.to_string(),
+        "a".repeat(5500),
+        "answer".into(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let n = i % 2;
+        let record = Outgoing::Message(line);
+        let frames = owners[n].send(&record, now).unwrap();
+        assert_eq!(frames, plain[n].send(&record, now).unwrap());
+        for frame in frames {
+            let (h, body) = FrameHeader::parse(&frame).unwrap();
+            owners[n].published(&h, &frame, now);
+            plain[n].published(&h, &frame, now);
+            assert_eq!(
+                owners[1 - n].receive(Relay, &h, body, now).unwrap(),
+                plain[1 - n].receive(&h, body, now)
+            );
+        }
+    }
+    for (owner, mut original) in owners.iter_mut().zip(plain) {
+        assert!(!owner.session().negotiated());
+        for at in [now + 250 * MS, now + S, now + 2 * S, now + 3 * S] {
+            assert_eq!(owner.deadline(at), original.deadline());
+            assert_eq!(owner.unanswered_deadline(), original.unanswered_deadline());
+            let frames = owner.poll(at, at).unwrap();
+            assert_eq!(frames, original.poll(at).unwrap());
+            for frame in frames {
+                let (h, _) = FrameHeader::parse(&frame).unwrap();
+                owner.published(&h, &frame, at);
+                original.published(&h, &frame, at);
+            }
+            assert_eq!(owner.session().repair.units, original.repair.units);
+        }
+    }
+}

@@ -335,6 +335,7 @@ fn accept_signing_bytes(open_signed: &[u8], fields: &[u8]) -> Vec<u8> {
 /// A session's two keys, one for each direction, and the ends they seal
 /// between. Both are zeroized when dropped.
 #[derive(Zeroize, ZeroizeOnDrop)]
+#[cfg_attr(test, derive(Clone))]
 pub struct SessionKeys {
     #[zeroize(skip)]
     role: Role,

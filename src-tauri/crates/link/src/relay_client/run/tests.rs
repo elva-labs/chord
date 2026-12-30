@@ -254,16 +254,17 @@ fn a_return_keeps_a_queued_foreground_ping_until_it_can_go() {
 mod life {
     use super::super::{
         pending_probe, submit, Authority, Duration, FrameHeader, FrameKind, HashMap, Held, Id,
-        Instant, Outgoing, Session,
+        Instant, Outgoing,
     };
 
+    use crate::relay::session::Session;
     const SECOND: Duration = Duration::from_secs(1);
 
     fn pair(now: Instant) -> (Held, Session, Vec<u8>) {
         let (client, host) = crate::relay::tests::session_keys();
         let mut held = Held {
             peer: client.ends().host,
-            session: Session::new(client, now),
+            session: Session::new(client, now).into(),
             lines: std::sync::mpsc::channel().0,
             why: Default::default(),
             probed: None,
@@ -273,7 +274,10 @@ mod life {
         };
         let mut host = Session::new(host, now);
         let hello = send(
-            &mut held.session,
+            match &mut held.session {
+                super::super::Owner::Relay(s) => s,
+                _ => unreachable!(),
+            },
             r#"{"method":"hello","params":{"can":["frameRepair"]}}"#,
             now,
         );
@@ -298,7 +302,10 @@ mod life {
 
     fn receive(held: &mut Held, frame: &[u8], now: Instant) -> bool {
         let (header, body) = FrameHeader::parse(frame).unwrap();
-        let received = held.session.receive(&header, body, now);
+        let received = held
+            .session
+            .receive(super::super::Path::Relay, &header, body, now)
+            .unwrap();
         assert!(received.end.is_none());
         held.answered(&received, now)
     }
@@ -344,7 +351,10 @@ mod life {
         let (header, body) = FrameHeader::parse(&check).unwrap();
         let due = start + 10 * SECOND;
         submit_ping(&mut held, start);
-        let received = held.session.receive(&header, body, due - SECOND);
+        let received = held
+            .session
+            .receive(super::super::Path::Relay, &header, body, due - SECOND)
+            .unwrap();
         assert!(received.fresh);
         assert!(!held.answered(&received, due - SECOND));
         assert_eq!(held.last_data, start);
@@ -390,7 +400,7 @@ mod life {
     fn unrelated_publications_cannot_start_or_extend_a_probe() {
         let start = Instant::now();
         let (mut held, _, _) = pair(start);
-        let session = held.session.id();
+        let session = held.session.session().id();
         let peer = held.peer;
         let other = Id::from([9; 16]);
         let due = start + 10 * SECOND;
