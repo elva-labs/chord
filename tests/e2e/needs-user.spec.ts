@@ -33,6 +33,13 @@ for (const look of ["modern", "terminal"]) {
       await second.click();
       await page.evaluate(() => {
         const f = (window as unknown as { __integrated: FakeIntegrated }).__integrated;
+        f.send("int-1", crypto.randomUUID(), "Background task finished", [], [], undefined, { kind: "chord" });
+        f.startTurn("int-1");
+        f.endTurn("int-1");
+      });
+      await expect(line).toHaveText("East or west?");
+      await page.evaluate(() => {
+        const f = (window as unknown as { __integrated: FakeIntegrated }).__integrated;
         f.startTurn("int-1", []);
         f.emit("int-1", { type: "turnEnded", outcome: "done", needsUser: "Which region?", error: null, usage: null, durationMs: null, totalCostUsd: null });
       });

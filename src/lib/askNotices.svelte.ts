@@ -2,7 +2,7 @@ import { attention } from "$lib/attention.svelte";
 import { conductor, startedFor, type Ask as ConductAsk } from "$lib/conductor.svelte";
 import type { Conversation, Request } from "$lib/conversation.svelte";
 import { linkOf } from "$lib/integrated.svelte";
-import { tell, titleFor, untell } from "$lib/notify.svelte";
+import { notify, tell, titleFor, untell } from "$lib/notify.svelte";
 import { byToken, runningByToken, sessions, type Session } from "$lib/sessions.svelte";
 import { settingsAsk, type Ask as SettingsAsk } from "$lib/settingsTools.svelte";
 import { ordinal } from "$lib/runSteps";
@@ -25,8 +25,8 @@ import { projectLabel } from "$lib/workspace.svelte";
  *
  * Each is told of once, when it comes while the window is in the
  * background, by which session asks and what for, and a click on it goes
- * to where it is answered. One that came while the window had focus is not
- * told of later. Once a question is answered, or goes, its notification is
+ * to where it is answered. A turn question held back by focus may be told of
+ * when the agent asks again. Once a question is answered, or goes, its notification is
  * taken away.
  */
 
@@ -39,6 +39,7 @@ export interface Waiting {
   /** The row a click goes to, where it is answered; null for one put over
       the whole window. */
   at: string | null;
+  turnQuestion?: Session;
 }
 
 /** How long a notification's line may run before it is cut. */
@@ -51,6 +52,7 @@ export function openAsks(): Waiting[] {
     if (row.needsUser && row.questionTurn !== undefined) {
       out.push({
         name: JSON.stringify(["turn", row.key, row.questionTurn]),
+        turnQuestion: row,
         title: titleFor(row),
         body: line(`Asks: ${row.needsUser}`),
         at: row.key,
@@ -80,6 +82,7 @@ export function heedAsks(now: Waiting[]) {
   for (const waiting of now) {
     if (open.has(waiting.name) || attention.focused) continue;
     tell(waiting.name, waiting.title, waiting.body, waiting.at);
+    if (waiting.turnQuestion && (notify.notifications || notify.chime)) waiting.turnQuestion.questionTold = true;
   }
   for (const name of open) if (!names.has(name)) untell(name);
   open = names;

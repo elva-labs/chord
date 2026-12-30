@@ -818,6 +818,14 @@ function back(news: Extract<RemoteState, { state: "connected" }>) {
     if (!sessionEnded({ id, code: null, clean: false, stopped: requested.has(id) })) shellEnded({ id, code: null, clean: false });
     if (goes) void goOnInTerminal(row.key, (going) => wentAfterUpdate(row.key, going));
   }
+  if (news.questions !== undefined) {
+    for (const session of sessions.all) {
+      if (!on(session.project)) continue;
+      const line = news.questions[session.token];
+      if (!session.needsUser || !line) session.questionTurn = undefined;
+      session.needsUser = line;
+    }
+  }
   if (restarted !== undefined) takeUpAfterRestart(host, restarted, news);
   else if (!news.resumed) {
     const running = new Map((news.sessions?.integrated ?? []).map((entry) => [entry.id, entry]));

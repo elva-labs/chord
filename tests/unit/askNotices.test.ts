@@ -180,6 +180,24 @@ describe("what is not told of", () => {
 });
 
 describe("the other questions that wait on the user", () => {
+  it("alerts on the next ask after the window held the first one back", async () => {
+    const session = await integrated("Choose a region");
+    const id = handleOf(session.key)!;
+    const ask = () => {
+      fake.startTurn(id, []);
+      fake.emit(id, { type: "turnEnded", outcome: "done", needsUser: "East?", error: null, usage: null, durationMs: null, totalCostUsd: null });
+      look();
+    };
+    attention.focused = true;
+    ask();
+    attention.focused = false;
+    look();
+    expect(told).toHaveLength(0);
+    ask();
+    ask();
+    expect(told).toHaveLength(1);
+  });
+
   it("announces repeated turn questions only once until the user writes", async () => {
     onWaiting(announce);
     const session = await integrated("Choose a region");

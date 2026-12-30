@@ -545,6 +545,7 @@ export interface SpawnOptions {
   token?: string;
   /** The first prompt, for a fresh session started with one. */
   prompt?: string;
+  promptAuthor?: PromptAuthor;
   /** The model to run on, by the name the agent takes on its command
       line. The agent's own default when left out. */
   model?: string;
@@ -1055,6 +1056,8 @@ export type MessageSender =
   | { kind: "chord" }
   | { kind: "session"; token: string; name: string };
 
+export type PromptAuthor = "user" | "chord" | "session" | "harness";
+
 /** A session's news, by `type`. Text, thinking, tool calls, plans and
     requests carry `parent`: the tool call that started the subagent they
     belong to, or null in the main conversation. */
@@ -1129,6 +1132,8 @@ export type IntegratedEventBody =
       window can draw it; the others carry neither. */
   | {
       type: "message";
+      author?: PromptAuthor;
+      settlesQuestion?: boolean;
       sender?: MessageSender | null;
       message: string;
       state: "sent" | "queued" | "taken" | "dropped" | "withdrawn";
@@ -1160,6 +1165,7 @@ export type IntegratedEventBody =
       why. */
   | {
       type: "command";
+      settlesQuestion?: boolean;
       command: string;
       state: IntegratedCommandState;
       text: string;
@@ -1174,7 +1180,7 @@ export type IntegratedEventBody =
   | { type: "commandOutput"; command: string; delta: string }
   /** The messages the turn answers, by the ids they were sent with; one
       turn may answer several. Empty for a turn the agent began itself. */
-  | { type: "turnStarted"; messages: string[] }
+  | { type: "turnStarted"; messages: string[]; settlesQuestion?: boolean }
   /** `totalCostUsd` is the agent's running total for its process, not the
       turn's cost; `durationMs` and `usage` are the turn's own. `activity`
       is the core's count of what the session took up, which its goal loop
@@ -1434,7 +1440,7 @@ export type IntegratedEventBody =
       message: string;
     }
   /** The process is gone; nothing follows. */
-  | { type: "ended"; stopped?: boolean; code: number | null; clean: boolean; by?: By }
+  | { type: "ended"; needsUser?: string; stopped?: boolean; code: number | null; clean: boolean; by?: By }
   /** The session went back to before `message`, a message of the user's:
       with `conversation`, the message and everything after it left the
       conversation; `files` are those put back as they were before it, none
@@ -1741,6 +1747,8 @@ export interface RefreshLimitsOptions {
     `prompt` (a turn began), `stop` (the turn ended), `permission` (it
     is asking), `idle` (it has been waiting a while). */
 export interface SessionEvent {
+  author?: PromptAuthor;
+  settlesQuestion?: boolean;
   /** A task completion started this turn. */
   automatic?: boolean;
   needsUser?: string;
@@ -2530,6 +2538,8 @@ export type RemoteState =
   | {
       host: string;
       state: "connected";
+      /** Standing questions by session token, including runs that have ended. */
+      questions?: Record<string, string>;
       /** Everything missed was sent. */
       resumed: boolean;
       /** What runs there, where everything missed could not be sent. */
@@ -4901,7 +4911,7 @@ export interface Core {
   ptyReattach(id: string, onOutput: (bytes: Uint8Array) => void): Promise<PtyEnd | null>;
   /** Release this window's output channel without stopping the agent. */
   ptyDetach(id: string): Promise<void>;
-  write(id: string, data: string): Promise<void>;
+  write(id: string, data: string, author?: PromptAuthor): Promise<void>;
   /** Tells a pty the size its terminal is drawn at. `active` says it was
       typed in or clicked here, which on a machine other computers reach
       makes this the window the pty is sized for; a size only measured is

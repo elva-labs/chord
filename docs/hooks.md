@@ -586,10 +586,13 @@ tells the agent that no phone alert was sent.
 
 The last `needs_user` call supplies the [question on the row](reference/sessions.md#what-a-row-says)
 when the turn finishes successfully. Answering a permission or question
-card or having a queued message taken clears any earlier statement. A call
-made after that still counts. An interruption or failure discards the
-statement. A failed turn can still send its usual finished alert. A question
-mark in the answer has no effect. A [phone alert](reference/phone.md#phone-notifications)
+card clears earlier statements in that turn. A call made after the
+answer still counts. An interruption or failure discards the statement.
+In a terminal a new prompt also ends any unfinished turn. Chord records
+who submitted each line, so its own reports, another session's messages
+and the harness's task completions leave a standing question alone.
+A failed turn can still send its usual finished alert. A question mark
+in the answer has no effect. A [phone alert](reference/phone.md#phone-notifications)
 follows the settings for questions.
 
 `notify` leaves one line under the session's name in the sessions pane and

@@ -58,7 +58,7 @@ async function deliver(key: string, held?: () => boolean) {
   try {
     if (row.kind === "integrated") {
       if (sendIntegrated(key, next) === null) return;
-    } else await typeLine(key, row.ptyId!, oneLine(next), held);
+    } else await typeLine(key, row.ptyId!, oneLine(next), held, "user");
     sent(key, next);
   } catch (error) {
     // The words stand on the terminal's line, for the user to send.

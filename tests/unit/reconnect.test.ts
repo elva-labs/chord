@@ -497,6 +497,19 @@ describe("a machine that is back", () => {
     expect(awayNote("a")).toBeNull();
   });
 
+  it("takes the host's questions after a replay gap, including an answer while away", () => {
+    sessions.all = [row("a", { token: "one", needsUser: "East?" }), row("b", { token: "two" })];
+    handles.a = `${HOST}#int-1`;
+    handles.b = `${HOST}#int-2`;
+    dropped();
+    heardState({
+      host: HOST, state: "connected", resumed: false, ended: [],
+      questions: { two: "West?" },
+      sessions: { integrated: [], stopped: [] },
+    });
+    expect(sessions.all.map(s => s.needsUser)).toEqual([undefined, "West?"]);
+  });
+
   it("keeps a requested stop distinct from an exit even after a replay gap", () => {
     sessions.all = [row("a"), row("b")];
     handles.a = `${HOST}#int-1`;

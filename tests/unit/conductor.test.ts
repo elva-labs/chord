@@ -183,6 +183,7 @@ const answers: {
   error: string | null;
 }[] = [];
 const written: [string, string][] = [];
+const submittedBy = new Map<string, string>();
 const killed: string[] = [];
 /** The notes let go of, by project, as the core was asked. */
 const notesForgotten: { project: string; tokens: string[] }[] = [];
@@ -287,9 +288,10 @@ vi.mock("$lib/core", () => ({
         dirty: false,
       }));
     },
-    async write(id: string, data: string) {
+    async write(id: string, data: string, author = "user") {
       if (id === writeFails) throw "the process has gone";
       written.push([id, data]);
+      if (data === "\r") submittedBy.set(id, author);
     },
     async kill(id: string) {
       killed.push(id);
@@ -499,6 +501,7 @@ beforeEach(() => {
   resetPluginStarts();
   answers.length = 0;
   written.length = 0;
+  submittedBy.clear();
   killed.length = 0;
   notesForgotten.length = 0;
   worktrees.length = 0;
@@ -4094,6 +4097,17 @@ describe("waking an idle starter", () => {
   /** The wake's time, and the time it takes to type a long line in pieces
       and send it. */
   const wakeGoes = () => vi.advanceTimersByTimeAsync(WAKE_AFTER + 2000);
+
+  it("attributes a wake to Chord and leaves the starter's question standing", async () => {
+    const starter = idleStarter();
+    const kid = atWork("pty-1", "sid-1");
+    exact("caller-1", "stop", null, false, { needsUser: "East?" });
+    stops(kid);
+    await wakeGoes();
+    expect(submittedBy.get("pty-0")).toBe("chord");
+    exact("caller-1", "prompt", null, false, { author: "chord", settlesQuestion: false });
+    expect(starter.needsUser).toBe("East?");
+  });
 
   it("types into an idle starter what a wait would have said, as Chord's, on one line", async () => {
     const starter = idleStarter();

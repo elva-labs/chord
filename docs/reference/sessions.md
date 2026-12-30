@@ -688,13 +688,20 @@ a question at the end of its turn with [`needs_user`](../hooks.md).
 The row shows the question with a ring and counts once under **Needs you**.
 Opening it marks it read. The ring, line and count stay through background
 work, a remote machine's idle shutdown and a restart. Another question
-can replace the line. Chord alerts you only once until you write again.
-Writing in the conversation or terminal, answering a card or having a
-queued reply taken settles the question on all devices. Stopping or closing
-the session also settles it. There are no choices to pick. A team approval
-takes precedence. A session another agent started asks its starter instead.
-When another session's message wakes a session you started, that turn
-leaves no question for you.
+can replace the line. Each device alerts you at most once until you write
+again. A question first asked with the window in front can alert you when
+the agent asks again with the window behind.
+
+Your message or command, including a queued reply the agent takes, settles
+the question on all devices. Stopping or closing the session settles it too.
+An answer on a card clears only what the agent asked earlier in that same
+turn. An earlier turn's question stays. There are no choices to pick for
+a question left at turn end.
+
+A team approval takes precedence. A session another agent started asks
+its starter instead. A session you started leaves no question for you
+when the turn came entirely from another session. A turn you took part
+in can ask you, whoever else sent a message.
 
 A session that goes quiet, ends on its own, crashes or
 rings for attention while nobody is looking at it is **unread**: the accent dot, the

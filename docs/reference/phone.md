@@ -2030,10 +2030,12 @@ Chord. Choose the kinds of alerts in Chord itself.
 An agent can [leave a question at turn end](sessions.md#what-a-row-says).
 With Questions on, that turn sends one question alert with the line when
 details are shown. With Questions off and Finished turns on, it sends a
-finished turn alert instead. Either opens the session. Until you write
-again, later turns can update the question on the row without sending
-another alert. A session another agent started asks its starter. Quick
-chats stay on the desktop.
+finished turn alert instead. Either opens the session. A question held
+back by quiet time can alert you when the agent asks again. Once sent,
+the alert counts until you write again, even when the question changes.
+A terminal reporting that background work finished can still send the
+usual finished alert. A session another agent started asks its starter.
+Quick chats stay on the desktop.
 
 Switching off a machine silences all its projects and keeps their settings.
 The phone lists projects by the folders each computer reports. Choices belong

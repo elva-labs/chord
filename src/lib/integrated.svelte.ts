@@ -854,9 +854,13 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   const session = byKey(key);
   if (session === null) return;
   if (usedElsewhere) usedOnScreen(session.token);
-  if (session.needsUser && (usedElsewhere || taken || body.type === "answered" ||
-      (body.type === "command" && (body.state === "queued" || body.state === "running"))))
-    userWrote(key);
+  if (session.needsUser && (body.type === "message" || body.type === "command")) {
+    // Older hosts report only the sender and delivery state.
+    const settles = body.settlesQuestion ?? (body.type === "command"
+      ? body.state === "queued" || body.state === "running"
+      : body.author ? body.author === "user" : usedElsewhere || taken);
+    if (settles) userWrote(key);
+  }
   if (body.type === "conversationPolicy" && body.policy.effective === "auto" && previousPolicy !== "auto")
     void restoreOutage(session.project, previousPolicy !== undefined);
   if (body.type === "notice" && body.reviewerOutage) void checkOutage(session.project);
@@ -949,7 +953,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       // A reviewer taken up again after its limit answers for itself.
       reviewTakeovers.delete(session.token);
       const automatic = body.messages.every((id) => senderOf(link.conversation.messages[id]) !== null);
-      if (!automatic && session.needsUser) userWrote(key);
+      if (session.needsUser && (body.settlesQuestion ?? !automatic)) userWrote(key);
       turnMoved(key, true, automatic);
       beganTurn(session);
       break;
@@ -984,7 +988,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
     case "ended":
       link.limitReached = null;
       runOver(key);
-      ended(session, link, body.code, body.clean, { stopped: body.stopped });
+      ended(session, link, body.code, body.clean, { stopped: body.stopped, question: body.needsUser });
       break;
   }
 }
@@ -1122,14 +1126,14 @@ function lastSaid(parts: Part[]): string | null {
   return null;
 }
 
-function ended(session: Session, link: Link, code: number | null, clean: boolean, { stopped, away }: { stopped?: boolean; away?: boolean } = {}) {
+function ended(session: Session, link: Link, code: number | null, clean: boolean, { stopped, question }: { stopped?: boolean; question?: string } = {}) {
   if (link.handle !== null) byHandle.delete(link.handle);
   link.handle = null;
   link.startedHere = null;
   // A run a reopen stopped goes on the other way, and its row never ends.
   if (runEnded(session.key)) return;
   session.status = clean && !link.conversation.notLoggedIn ? "exited" : "crashed";
-  if (!away || stopped) session.needsUser = undefined;
+  session.needsUser = stopped ? undefined : question;
   session.exitCode = code;
   session.working = false;
   session.needs = null;
@@ -2599,7 +2603,7 @@ function endedThere(session: Session, link: Link, stopped = false) {
   link.announced = null;
   link.conversation.apply({ type: "state", state: "idle" });
   link.conversation.endedUnheard();
-  ended(session, link, null, false, { stopped, away: true });
+  ended(session, link, null, false, { stopped, question: session.needsUser });
 }
 
 /** What goes ahead of the user's words in a message to a session, and

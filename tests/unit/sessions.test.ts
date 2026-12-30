@@ -1388,6 +1388,13 @@ describe("a terminal row whose conversation holds nothing", () => {
     expect(lineageOf("dead-1")).toEqual(["stored-1", "dead-1"]);
   });
 
+  it("attributes a terminal briefing with no user words to Chord", async () => {
+    takenUp["cold"] = { ...NOTHING, briefing: "NOTES" };
+    const session = create(A, "cold");
+    await launch(session.key, 80, 24, () => {});
+    expect(spawned.at(-1)).toMatchObject({ promptAuthor: "chord", prompt: `NOTES\n\n${GOING_ON_WAIT}` });
+  });
+
   it("starts fresh, briefed from its notes, where nothing of its chain is stored", async () => {
     going.lineage["dead-1"] = "dead-0";
     takenUp["dead-1"] = { ...NOTHING, briefing: "NOTES ALONE" };
@@ -3254,6 +3261,15 @@ it("tells a project's past sessions apart from the ones this app never ran, what
 });
 
 describe("the next session that needs you", () => {
+  it("preserves a terminal question through Chord and session prompts", () => {
+    const first = live(A, "pty-1");
+    exact("session-pty-1", "stop", null, false, { needsUser: "East?" });
+    for (const author of ["chord", "session"] as const) {
+      exact("session-pty-1", "prompt", null, false, { author });
+      expect(first.needsUser).toBe("East?");
+    }
+  });
+
   it("keeps a terminal question when a task completion starts the next turn", () => {
     const first = live(A, "pty-1");
     exact("session-pty-1", "prompt");

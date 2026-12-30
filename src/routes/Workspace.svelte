@@ -304,6 +304,8 @@
     core()
       .onSessionEvent((event) =>
         exact(event.sessionId, event.kind, event.note ?? null, event.cut === true, {
+          author: event.author,
+          settlesQuestion: event.settlesQuestion,
           automatic: event.automatic,
           needsUser: event.needsUser,
           error: event.error ?? null,

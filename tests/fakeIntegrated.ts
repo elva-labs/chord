@@ -30,6 +30,7 @@ import type {
   IntegratedToolKind,
   IntegratedTrustOptions,
   IntegratedWentBack,
+  MessageSender,
   PermissionChoice,
   PermissionOffer,
   SignInOptions,
@@ -202,6 +203,7 @@ export interface FakeIntegrated {
     images?: IntegratedImage[],
     answering?: string[],
     userRequest?: string,
+    sender?: MessageSender | null,
   ): void;
   interrupt(id: string): void;
   /** Asks the agent to compact: once no turn runs, it compacts in a turn
@@ -1200,7 +1202,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       else fake.untrusted.delete(folder);
     },
 
-    send(id, message, text, images = [], answering = [], userRequest) {
+    send(id, message, text, images = [], answering = [], userRequest, sender) {
       const session = live(id);
       if (!text.trim() && images.length === 0) throw new Error("there is nothing to send");
       if (!UUID.test(message)) throw new Error(`"${message}" is not a UUID`);
@@ -1225,6 +1227,11 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       }
       const told: Told = {
         type: "message",
+        ...(sender == null ? {} : {
+          sender,
+          author: sender.kind === "session" ? "session" as const : "chord" as const,
+          settlesQuestion: false,
+        }),
         message,
         state: queued ? "queued" : "sent",
         error: null,

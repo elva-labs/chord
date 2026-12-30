@@ -820,8 +820,12 @@ A client may ask for a longer limit in its hello, and the daemon keeps the
 longest any client asked for. A client that connects afterwards hears an
 `idle_stopped` event for each session and terminal the limit ended, or finds
 them listed in the hello's answer, and the window says on each row that it was
-stopped after the limit. With nothing running and nobody connected for ten
-minutes, a daemon the service did not start exits.
+stopped after the limit. On reconnect the window takes the standing
+questions from that machine. An idle stop keeps a conversation's question.
+An answer sent from a phone while the window was away clears it.
+
+With nothing running and nobody connected for ten minutes, a daemon the
+service did not start exits.
 
 ### Stopping it
 

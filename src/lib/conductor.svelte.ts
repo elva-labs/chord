@@ -141,7 +141,7 @@ import {
   type SessionStatus,
 } from "$lib/sessions.svelte";
 import { heldHere, heldWords, movedAwayOf } from "$lib/movedAway.svelte";
-import type { AccountDirs, ConductClaim, ConductAsking, ConductQuestion, PermissionChoice, HarnessId, ReviewStep, RunState, StartAnswer, Workflow, WorkflowStep, WorkStep } from "$lib/core";
+import type { PromptAuthor, AccountDirs, ConductClaim, ConductAsking, ConductQuestion, PermissionChoice, HarnessId, ReviewStep, RunState, StartAnswer, Workflow, WorkflowStep, WorkStep } from "$lib/core";
 import type { Command } from "$lib/conversation.svelte";
 import { HARNESS_DEFAULT } from "$lib/models";
 import { asSeenFrom, besideProject, hostOf, pathOn } from "$lib/remote.svelte";
@@ -291,20 +291,21 @@ export async function typeWhole(
   key: string,
   ptyId: string,
   text: string,
+  author: PromptAuthor = "chord",
 ): Promise<number> {
   const size = encoder.encode(text).length;
   if (size < PASTE_FROM) {
-    await core().write(ptyId, text);
+    await core().write(ptyId, text, author);
     return ENTER_AFTER;
   }
   if (takesPaste(key)) {
-    await core().write(ptyId, `\x1b[200~${text}\x1b[201~`);
+    await core().write(ptyId, `\x1b[200~${text}\x1b[201~`, author);
     return Math.min(ENTER_AFTER + size / 20, ENTER_AFTER_MAX);
   }
   const parts = pieces(text);
   for (const [index, part] of parts.entries()) {
     if (index > 0) await pause(PIECE_EVERY);
-    await core().write(ptyId, part);
+    await core().write(ptyId, part, author);
   }
   return ENTER_AFTER;
 }
@@ -330,6 +331,7 @@ export async function typeLine(
   ptyId: string,
   line: string,
   held?: () => boolean,
+  author: PromptAuthor = "chord",
 ): Promise<void> {
   const ahead = typing.get(key) ?? Promise.resolve();
   const mine = ahead
@@ -338,13 +340,13 @@ export async function typeLine(
       if (held?.() === true) throw new Error("held before the line");
       const row = byKey(key);
       if (row !== null && heldHere(row) !== null) throw new Error("held on another machine");
-      const wait = await typeWhole(key, ptyId, line);
+      const wait = await typeWhole(key, ptyId, line, author);
       await pause(wait);
       if (held?.() === true) {
         leftOnLine(key);
         throw new Error("held before Enter");
       }
-      await core().write(ptyId, "\r");
+      await core().write(ptyId, "\r", author);
       spokenTo(ptyId);
     });
   typing.set(key, mine);
@@ -4785,7 +4787,7 @@ async function sendText(request: Placed): Promise<Answered> {
         : `${sent}. Call wait to hear what it does next.`,
     );
   }
-  await typeLine(session.key, session.ptyId!, typed);
+  await typeLine(session.key, session.ptyId!, typed, undefined, "session");
   return said(`${sent}. Call wait to hear what it does next.`);
 }
 

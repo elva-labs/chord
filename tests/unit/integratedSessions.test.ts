@@ -1856,6 +1856,23 @@ describe("an integrated session behind its row", () => {
     expect(waitsFor(session)).toBeNull();
   });
 
+  it("takes the host question on a replayed idle end", async () => {
+    const { session, handle } = await started();
+    session.needsUser = "East?";
+    fake.emit(handle, { type: "ended", clean: false, code: null, needsUser: "West?" });
+    expect(waitsFor(session)).toBe("West?");
+  });
+
+  it("keeps an earlier question after a card answer", async () => {
+    const { session, handle } = await started();
+    session.needsUser = "East?";
+    fake.startTurn(handle, []);
+    const request = fake.ask(handle, "Bash", { command: "pwd" });
+    fake.answer(handle, request, "allow");
+    fake.endTurn(handle);
+    expect(waitsFor(session)).toBe("East?");
+  });
+
   it.each([false, true])("keeps the question when the remote run goes away unless stopped (%s)", async stopped => {
     const { session, handle } = await started();
     fake.startTurn(handle, []);

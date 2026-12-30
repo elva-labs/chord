@@ -16,6 +16,7 @@ import {
   type PtyEnd,
   type SessionEnded,
   type SessionEvent,
+  type SpawnOptions,
   type SessionStoreChange,
   type SessionStoreData,
   type PastSessions,
@@ -275,6 +276,7 @@ export interface Session {
   needsUser?: string;
   /** Only a question heard live makes a desktop notification. */
   questionTurn?: number;
+  questionTold?: boolean;
   /** A child addresses its question to its starter, even when the row is read. */
   asksStarter?: string;
   /** The agent ended its turn with subagents of its own still running,
@@ -387,6 +389,7 @@ const OPEN_KEY = "chord.open";
     made on it, and when the record last saw the row. A question at rest
     stays after the row is read. */
 export interface KeptWaiting {
+  questionTold?: boolean;
   needsUser?: string;
   project?: string;
   unread: boolean;
@@ -3608,6 +3611,7 @@ function backAsItWas(session: Session) {
   waitingBack.delete(session.id);
   restoredWaiting.set(session.key, { turn: kept.turn ?? kept.at, at: kept.at, version: kept.version ?? 0, manual: kept.mark !== undefined });
   session.needsUser = kept.needsUser;
+  session.questionTold = kept.questionTold === true;
   session.unread = kept.unread;
   session.note = kept.note;
   session.notice = kept.notice;
@@ -3690,7 +3694,7 @@ export function waitingRecord(): Record<string, KeptWaiting> {
     record.set(id, {
       project: session.project,
       unread: session.unread,
-      ...(session.needsUser ? { needsUser: session.needsUser } : {}),
+      ...(session.needsUser ? { needsUser: session.needsUser, questionTold: session.questionTold } : {}),
       note: session.note,
       notice: session.notice,
       at: session.changedAt,
@@ -3848,6 +3852,9 @@ export async function launch(
         session: resume ?? undefined,
         token: session.token,
         prompt,
+        promptAuthor: prompt === undefined ? undefined
+          : session.prompt === null || pluginStartOf(key) !== null ? "chord"
+          : starterOf(key) !== null ? "session" : "user",
         model: commandModel(session.agent, session.model) ?? undefined,
         mode: mode ?? undefined,
         ...(effort === null ? {} : { effort }),
@@ -3861,7 +3868,7 @@ export async function launch(
         ...aboutOf(session, "terminal", resume),
         cols,
         rows,
-      },
+      } satisfies SpawnOptions,
       (options) => core().spawn(options, (bytes) => {
         output(key, bytes.length, Date.now(), bullets?.(bytes) ?? false);
         onOutput(bytes);
@@ -5274,6 +5281,7 @@ export function userWrote(key: string) {
   if (session !== null) {
     session.needsUser = undefined;
     session.questionTurn = undefined;
+    session.questionTold = undefined;
     read(session);
   }
 }
@@ -5340,7 +5348,8 @@ export function turnQuestion(session: Session, text: string) {
     session.asksStarter = line;
     return;
   }
-  if (!session.needsUser) session.questionTurn = session.turns;
+  if (!session.needsUser) session.questionTold = false;
+  if (!session.questionTold) session.questionTurn = session.turns;
   session.needsUser = line;
   leaveLine(session, line);
 }
@@ -5389,6 +5398,8 @@ const pendingActivity = new Map<
 /** What a hook says beside a turn's end: the kind of error a failed turn
     ended on, and the tasks a stop left running in the background. */
 export interface TurnEnding {
+  author?: SessionEvent["author"];
+  settlesQuestion?: boolean;
   automatic?: boolean;
   needsUser?: string;
   error?: string | null;
@@ -5475,7 +5486,8 @@ export function exact(
       // Only the input that sent a user's line reads the row.
       if (marks.has(session.key)) newsOverMark(session);
       // A new turn: whatever line the last one left is stale.
-      if (!more.automatic) session.needsUser = undefined;
+      if (more.settlesQuestion ?? (more.author ? more.author === "user" : !more.automatic))
+        session.needsUser = undefined;
       newTurnLine(session);
       tookLine(session.key);
       changed(session);
