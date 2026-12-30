@@ -166,6 +166,13 @@ pub trait Records: Send + Sync {
         None
     }
 
+    /// Whether a conversation's own record says when it had its turns, and
+    /// that nothing is stored of it. Where not, only the list of a project
+    /// says anything of it.
+    fn answers_alone(&self) -> bool {
+        true
+    }
+
     /// When a conversation had its last turn and its first, in seconds since
     /// the epoch, read from its own record alone. None where nothing is
     /// stored of it or it has no record of its own to read.

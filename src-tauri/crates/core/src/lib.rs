@@ -152,6 +152,8 @@ pub mod notes;
 mod notifications;
 mod one_at_a_time;
 mod one_row;
+#[cfg(all(test, unix))]
+mod one_row_tests;
 pub mod page_files;
 pub mod plugins;
 mod presentations;

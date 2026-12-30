@@ -94,6 +94,57 @@ pub struct Settled {
     pub conversations: BTreeMap<String, Kept>,
 }
 
+/// Where the store says a conversation is kept.
+#[derive(Clone)]
+struct Place {
+    agent: String,
+    account: Option<String>,
+    directory: Option<String>,
+    /// Whether the folder it was kept in is not there now.
+    away: bool,
+}
+
+/// The harness the store names for a conversation: by the login it ran
+/// under, else by the model it last ran on. None where it names none.
+fn places(data: &SessionData, id: &str) -> Vec<Place> {
+    let logins = data.extra.get("sessionLogins").and_then(Value::as_object);
+    let logins: Vec<_> = logins
+        .into_iter()
+        .flatten()
+        .filter(|(key, login)| {
+            let named = key.split_once(':');
+            named.is_some_and(|(agent, of)| of == id && login["harness"] == agent)
+        })
+        .filter_map(|(_, login)| {
+            let login: crate::account_logins::Login = serde_json::from_value(login.clone()).ok()?;
+            Some(Place {
+                away: login.existed && !Path::new(&login.folder).is_dir(),
+                agent: login.harness,
+                account: login.account,
+                directory: login.directory,
+            })
+        })
+        .collect();
+    if !logins.is_empty() {
+        return logins;
+    }
+    let models = data.extra.get("desktop").map(|desktop| &desktop["models"]);
+    let ran = models
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|ran| ran[0] == id);
+    ran.and_then(|ran| ran[1].as_str())
+        .map(|agent| Place {
+            agent: agent.to_owned(),
+            account: None,
+            directory: None,
+            away: false,
+        })
+        .into_iter()
+        .collect()
+}
+
 /// An unreadable row ends the search. Later messages can quote a briefing.
 pub(crate) fn rows(path: &Path) -> Option<impl Iterator<Item = Option<Value>>> {
     if !path.is_file() {
@@ -204,11 +255,14 @@ impl crate::Core {
         &self,
         mut look: impl FnMut(&dyn Records, &RecordsCtx) -> Option<T>,
     ) -> Option<T> {
-        self.each_records(|_, _, records, ctx| look(records, ctx))
+        self.each_records(&[], |_, _, records, ctx| look(records, ctx))
     }
 
+    /// Asks the harnesses `places` name, each also in the directories they
+    /// name, or every harness where they name none.
     fn each_records<T>(
         &self,
+        places: &[Place],
         mut look: impl FnMut(&str, Option<&str>, &dyn Records, &RecordsCtx) -> Option<T>,
     ) -> Option<T> {
         let registry = self.registry();
@@ -216,28 +270,106 @@ impl crate::Core {
             .settings_get()
             .map(|stored| stored.settings.accounts.list)
             .unwrap_or_default();
-        registry.agent_ids().into_iter().find_map(|agent| {
-            let named = accounts.iter().filter_map(|(name, account)| {
+        let named = |agent: &str| places.is_empty() || places.iter().any(|at| at.agent == agent);
+        for agent in registry.agent_ids().into_iter().filter(|id| named(id)) {
+            let mut dirs = vec![(None, None)];
+            dirs.extend(accounts.iter().filter_map(|(name, account)| {
                 Some((Some(name.as_str()), Some(account.directories.of(agent)?)))
-            });
-            std::iter::once((None, None))
-                .chain(named)
-                .find_map(|(name, dir)| {
-                    let (records, ctx) = self.records(&registry, agent, dir)?;
-                    look(agent, name, records, &ctx)
-                })
-        })
+            }));
+            for at in places.iter().filter(|at| at.agent == agent) {
+                let dir = at.directory.as_deref();
+                if !dirs.iter().any(|(_, known)| *known == dir) {
+                    dirs.push((at.account.as_deref(), dir));
+                }
+            }
+            for (name, dir) in dirs {
+                let found = self
+                    .records(&registry, agent, dir)
+                    .and_then(|(records, ctx)| look(agent, name, records, &ctx));
+                if found.is_some() {
+                    return found;
+                }
+            }
+        }
+        None
     }
 
     /// What is stored of a conversation, from its own record alone.
-    fn kept_of(&self, project: &Path, id: &str) -> Option<Kept> {
-        self.each_records(|agent, account, records, ctx| {
+    fn kept_of(&self, project: &Path, id: &str, places: &[Place]) -> Option<Kept> {
+        self.each_records(places, |agent, account, records, ctx| {
             Some(Kept {
                 agent: agent.to_owned(),
                 account: account.map(str::to_owned),
                 turns: records.turns(ctx, project, None, id)?,
             })
         })
+    }
+
+    /// Adds to `into` what the lists of harnesses that keep no record of
+    /// their own to read say of `ids`.
+    fn kept_in_lists(
+        &self,
+        project: &Path,
+        ids: &[(&String, Vec<Place>)],
+        into: &mut BTreeMap<String, Kept>,
+    ) {
+        let places: Vec<_> = ids.iter().flat_map(|(_, places)| places.clone()).collect();
+        if places.is_empty() {
+            return;
+        }
+        self.each_records(&places, |agent, account, records, ctx| {
+            if records.answers_alone() {
+                return None::<()>;
+            }
+            for listed in records.list(ctx, project) {
+                let last = listed.active.unwrap_or(listed.modified);
+                if last > 0 && ids.iter().any(|(id, _)| **id == listed.id) {
+                    into.entry(listed.id).or_insert_with(|| Kept {
+                        agent: agent.to_owned(),
+                        account: account.map(str::to_owned),
+                        turns: Turns {
+                            last: Some(last),
+                            began: listed.began,
+                        },
+                    });
+                }
+            }
+            None
+        });
+    }
+
+    /// What is stored of each of a session's conversations `ids`, those
+    /// `known` first. One its harness says is gone is left out. An error
+    /// where one that nothing read here went on from cannot be read, since
+    /// it may be the latest.
+    pub(crate) fn read_session(
+        &self,
+        data: &SessionData,
+        project: &Path,
+        ids: &[String],
+        known: &dyn Fn(&str) -> Option<Kept>,
+    ) -> Result<BTreeMap<String, Kept>, String> {
+        let all: Vec<_> = ids.iter().map(|id| (id, places(data, id))).collect();
+        let mut kept = BTreeMap::new();
+        let mut unread = Vec::new();
+        for (id, at) in &all {
+            if let Some(found) = known(id).or_else(|| self.kept_of(project, id, at)) {
+                kept.insert((*id).clone(), found);
+            } else if !self.surely_gone(project, id, at, &all) {
+                unread.push((*id, at.clone()));
+            }
+        }
+        self.kept_in_lists(project, &unread, &mut kept);
+        // One that a conversation read here went on from is not the latest,
+        // whatever its record says.
+        let behind = crate::one_row::behind(data, kept.keys());
+        match unread
+            .iter()
+            .find(|(id, _)| !kept.contains_key(*id) && !behind.contains(id.as_str()))
+        {
+            Some((id, _)) => Err(format!("the conversation {id} could not be read")),
+            None => Ok(kept),
+        }
     }
 
     /// The conversations whose messages the row at `head` shows, newest
@@ -248,7 +380,7 @@ impl crate::Core {
         if !crate::one_row::whole(data, head) {
             let project = Path::new(&data.tokens[head].project);
             for id in crate::one_row::of_session(data, head) {
-                if let Some(kept) = self.kept_of(project, id) {
+                if let Some(kept) = self.kept_of(project, id, &places(data, id)) {
                     known.insert(id, kept.turns);
                 }
             }
@@ -263,30 +395,38 @@ impl crate::Core {
         chain
     }
 
-    /// The conversation the row at `id` has now. The links say it alone
-    /// where they are whole, and nothing is read.
+    /// The conversation the row at `id` has now with what is stored of it,
+    /// or None where that is `id`. The links say so alone where they are
+    /// whole, and nothing is read.
     pub(crate) fn current_of(
         &self,
         agent: &str,
         project: &Path,
         id: &str,
         by_hand: bool,
-    ) -> Result<String, String> {
+    ) -> Result<Option<(String, Kept)>, String> {
         let data = self.session_store()?.get()?.data;
-        if crate::one_row::whole(&data, id) {
-            return Ok(id.to_owned());
+        if crate::one_row::ends_at(&data, id, by_hand) {
+            return Ok(None);
         }
-        Ok(self.settle_row(agent, project, id, by_hand)?.current)
+        let mut settled = self.settle_row(agent, project, id, by_hand)?;
+        if settled.current == id {
+            return Ok(None);
+        }
+        let kept = settled.conversations.remove(&settled.current);
+        Ok(kept.map(|kept| (settled.current, kept)))
     }
 
     /// Settles which conversation the row at `id` has now: by the briefings
     /// that name the one before, and where several still came last, by the
     /// times of that session's conversations alone. `by_hand` is whether the
-    /// row was opened by hand as a session of its own. An error where one
-    /// that nothing went on from cannot be read, since it may be the latest.
+    /// row was opened by hand as a session of its own. One the project no
+    /// longer holds is left out, as the list leaves it out. An error where
+    /// one that nothing went on from cannot be read, since it may be the
+    /// latest.
     pub fn settle_row(
         &self,
-        agent: &str,
+        _agent: &str,
         project: &Path,
         id: &str,
         by_hand: bool,
@@ -317,26 +457,12 @@ impl crate::Core {
         // A session another one started and the user's own are two rows,
         // though they can share a token.
         let starts = store.held_starters(&data);
-        let mut conversations = BTreeMap::new();
-        let mut unread = Vec::new();
-        for one in &named {
-            if starts.contains_key(one) != starts.contains_key(id) {
-                continue;
-            }
-            match self.kept_of(project, one) {
-                Some(kept) => {
-                    conversations.insert(one.clone(), kept);
-                }
-                None if self.surely_gone(agent, project, one) => {}
-                None => unread.push(one),
-            }
-        }
-        // One that a conversation read here went on from is not the latest,
-        // whatever its record says.
-        let behind = crate::one_row::behind(&data, conversations.keys());
-        if let Some(one) = unread.iter().find(|one| !behind.contains(one.as_str())) {
-            return Err(format!("the conversation {one} could not be read"));
-        }
+        let ids: Vec<_> = named
+            .into_iter()
+            .filter(|one| one == id || crate::one_row::held(&data, one))
+            .filter(|one| starts.contains_key(one) == starts.contains_key(id))
+            .collect();
+        let conversations = self.read_session(&data, project, &ids, &|_| None)?;
         let current = if conversations.is_empty() {
             id.to_owned()
         } else {
@@ -359,13 +485,78 @@ impl crate::Core {
         })
     }
 
-    /// Whether the harness of the row says that nothing is stored of a
-    /// conversation, under each of its directories there are, rather than
-    /// that it could not look.
-    fn surely_gone(&self, agent: &str, project: &Path, id: &str) -> bool {
+    /// Settles what a machine with no window found of its sessions with
+    /// several conversations, by the rule a start of one is held to. One
+    /// `found` lacks that can be read is added, and where the latest cannot
+    /// be told the session is marked so.
+    pub(crate) fn settle_found(
+        &self,
+        data: &SessionData,
+        found: &mut BTreeMap<String, crate::sessions_held::StoredConversation>,
+    ) {
+        for ((project, _), ids) in crate::one_row::several(data) {
+            let known = |id: &str| {
+                let kept = found.get(id)?;
+                Some(Kept {
+                    agent: kept.harness.clone(),
+                    account: kept.account.clone(),
+                    turns: Turns {
+                        last: kept.last_turn.map(|at| at / 1000),
+                        began: kept.began.map(|at| at / 1000),
+                    },
+                })
+            };
+            match self.read_session(data, Path::new(project), &ids, &known) {
+                Ok(read) => {
+                    for (id, kept) in read {
+                        found.entry(id).or_insert_with(|| {
+                            crate::sessions_held::StoredConversation {
+                                harness: kept.agent,
+                                account: kept.account,
+                                last_turn: kept.turns.last.map(|at| at * 1000),
+                                began: kept.turns.began.map(|at| at * 1000),
+                                ..Default::default()
+                            }
+                        });
+                    }
+                }
+                Err(_) => {
+                    for id in &ids {
+                        if let Some(kept) = found.get_mut(id) {
+                            kept.unsettled = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether the harness of a conversation says that nothing is stored of
+    /// it, under each of its directories there are, rather than that it
+    /// could not look. One whose harness the store does not name is asked of
+    /// every harness that can say so, unless the session, `all`, has had one
+    /// that cannot.
+    fn surely_gone(
+        &self,
+        project: &Path,
+        id: &str,
+        at: &[Place],
+        all: &[(&String, Vec<Place>)],
+    ) -> bool {
+        let registry = self.registry();
+        let answers = |place: &Place| {
+            self.records(&registry, &place.agent, None)
+                .is_some_and(|(records, _)| records.answers_alone())
+        };
+        if at.iter().any(|place| !answers(place) || place.away) {
+            return false;
+        }
+        if at.is_empty() && !all.iter().flat_map(|(_, at)| at).all(answers) {
+            return false;
+        }
         let mut looked = false;
-        let doubt = self.each_records(|of, _, records, ctx| {
-            if of != agent || matches!(ctx.dir.try_exists(), Ok(false)) {
+        let doubt = self.each_records(at, |_, _, records, ctx| {
+            if !records.answers_alone() || matches!(ctx.dir.try_exists(), Ok(false)) {
                 return None;
             }
             looked = true;
@@ -891,29 +1082,7 @@ mod tests {
         ))
         .unwrap();
         let of = core.current_of("claude-code", &home.join("project"), "c", false);
-        assert_eq!(of.unwrap(), "c");
-    }
-
-    #[test]
-    fn another_device_starts_no_conversation_the_session_has_gone_on_from() {
-        for wrong in [
-            json!({}),
-            json!({"b":{"from":"a","took":"a"},"c":{"from":"a","took":"a"}}),
-        ] {
-            let home = Scratch::new("settle-phone");
-            let core = one_token(&home, &["a", "b", "c"], wrong, &[]);
-            said(&home, "a", None, &[1]);
-            said(&home, "b", None, &[10]);
-            said(&home, "c", None, &[20]);
-            core.sessions_held_here(vec![serde_json::from_value(json!({
-                "token":"row","project":home.join("project"),"title":"Fix the relay",
-                "harness":"claude-code","conversation":"b","harnessAccount":null,
-                "started":null,"lastTurn":null,"running":false,"cwd":null,"run":null
-            }))
-            .unwrap()]);
-            let refused = core.sessions_held_resume("row").unwrap_err();
-            assert!(refused.contains("has gone on since"), "{refused}");
-        }
+        assert!(of.unwrap().is_none());
     }
 
     #[test]

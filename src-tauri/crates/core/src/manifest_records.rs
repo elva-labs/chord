@@ -283,6 +283,10 @@ impl AcpRecords {
 }
 
 impl Records for AcpRecords {
+    fn answers_alone(&self) -> bool {
+        false
+    }
+
     fn list_many(&self, ctx: &RecordsCtx, projects: &[PathBuf]) -> Vec<Vec<Transcript>> {
         self.listings(ctx, projects)
             .into_iter()

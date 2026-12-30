@@ -5717,7 +5717,10 @@ impl Core {
     fn held_rows(&self) -> Vec<crate::sessions_held::HeldRow> {
         match self.sessions_held.told_by_window() {
             Some(mut rows) => {
-                crate::sessions_held::one_each(&mut rows);
+                crate::sessions_held::one_each(&mut rows, || {
+                    let stored = self.session_store_get().map(|stored| stored.data);
+                    stored.unwrap_or_default()
+                });
                 self.include_phone_projects(&mut rows);
                 rows
             }
@@ -5982,8 +5985,11 @@ impl Core {
     /// says, one with no conversation, one not held here, so it starts no
     /// new conversation and never two runs of one, and one that went on
     /// on another machine, which starts there until it is brought back.
+    /// Where the session went on from the conversation its row names, as a
+    /// window may not have seen after an unexpected end, it is the one the
+    /// session has now that starts.
     pub fn sessions_held_resume(&self, token: &str) -> Result<crate::integrated::Started, String> {
-        let row = self
+        let mut row = self
             .sessions_held()
             .into_iter()
             .find(|row| row.token == token)
@@ -6020,15 +6026,20 @@ impl Core {
             .conversation
             .clone()
             .ok_or_else(|| format!("the session {token} has no conversation to go on from"))?;
-        // The window may not have moved its row on yet after an unexpected
-        // end. Its older conversation is not started meanwhile.
         let by_hand = row.detached == Some(true);
         let project = Path::new(&row.project);
-        if self.current_of(&row.harness, project, &conversation, by_hand)? != conversation {
-            return Err(format!(
-                "the session {token} has gone on since; try again in a moment"
-            ));
-        }
+        let conversation = match self.current_of(&row.harness, project, &conversation, by_hand)? {
+            None => conversation,
+            Some((current, kept)) => {
+                if kept.agent != row.harness {
+                    (row.model, row.mode) = (None, None);
+                    (row.effort, row.profile) = (None, None);
+                    row.harness = kept.agent;
+                }
+                row.harness_account = kept.account;
+                current
+            }
+        };
         let account = match row.harness_account.as_deref() {
             Some(name) => Some(self.account_directories(name)?),
             None => None,
@@ -6249,6 +6260,7 @@ impl Core {
                 .map(|stored| stored.data)
                 .unwrap_or_default();
             let mut found = self.stored_conversations(&store);
+            self.settle_found(&store, &mut found);
             if let Ok(storage) = self.session_store() {
                 for (id, owner) in storage.held_starters(&store) {
                     if let Some(conversation) = found.get_mut(&id) {
@@ -6324,6 +6336,7 @@ impl Core {
                                 ),
                                 began: transcript.began.map(|at| at * 1000),
                                 cwd: transcript.cwd,
+                                unsettled: false,
                             }
                         });
                     }
@@ -11766,7 +11779,7 @@ pub(crate) mod tests {
     /// fixed title and a fixed history, and which sees the directory of the
     /// account the call names.
     struct Fixed;
-    pub(super) const FIXED_HARNESS: adapter::Description = adapter::Description {
+    pub(crate) const FIXED_HARNESS: adapter::Description = adapter::Description {
         id: Cow::Borrowed("fixed"),
         product: Cow::Borrowed("Fixed"),
         name: Cow::Borrowed("Fixed"),
@@ -13977,7 +13990,7 @@ pub(crate) mod tests {
 
     /// Writes how a session was launched in its folder, one line per start.
     #[cfg(unix)]
-    struct Launching;
+    pub(crate) struct Launching;
 
     #[cfg(unix)]
     impl crate::integrated::Protocol for Launching {

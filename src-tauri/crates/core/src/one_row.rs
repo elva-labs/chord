@@ -296,6 +296,38 @@ pub(crate) fn whole(data: &SessionData, id: &str) -> bool {
     })
 }
 
+/// Whether the project of a conversation still holds it.
+pub(crate) fn held(data: &SessionData, id: &str) -> bool {
+    data.tokens
+        .get(id)
+        .and_then(|kept| data.mine.get(&kept.project))
+        .is_some_and(|ids| ids.iter().any(|one| one == id))
+}
+
+/// Whether the links alone say that the row at `id` is on the conversation
+/// it has now.
+pub(crate) fn ends_at(data: &SessionData, id: &str, by_hand: bool) -> bool {
+    let stored = |one: &str| one == id || held(data, one);
+    whole(data, id)
+        && current_from(data, id, by_hand, &stored, &|_| Turns::default())
+            .is_ok_and(|current| current == id)
+}
+
+/// The conversations the projects hold of each session that has several.
+pub(crate) fn several(data: &SessionData) -> BTreeMap<(&str, &str), Vec<String>> {
+    let mut sessions = BTreeMap::<_, Vec<String>>::new();
+    for (id, kept) in &data.tokens {
+        if !data.quarantined.contains(id) && held(data, id) {
+            sessions
+                .entry((kept.project.as_str(), kept.token.as_str()))
+                .or_default()
+                .push(id.clone());
+        }
+    }
+    sessions.retain(|_, ids| ids.len() > 1);
+    sessions
+}
+
 /// The conversations whose messages the row at `head` shows, newest first.
 pub(crate) fn chain(data: &SessionData, head: &str, times: &Times) -> Vec<String> {
     let joined = data

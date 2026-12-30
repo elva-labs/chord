@@ -242,6 +242,9 @@ pub struct StoredConversation {
     /// When it had its first, in milliseconds as the last.
     pub began: Option<u64>,
     pub cwd: Option<String>,
+    /// Whether nothing says which conversation its session has now, as
+    /// while one that may be the latest cannot be read.
+    pub unsettled: bool,
 }
 
 /// The rows of this machine's own projects among those a window told:
@@ -263,9 +266,9 @@ pub fn here(rows: &[HeldRow]) -> Vec<HeldRow> {
 /// not say them, then each conversation the store keeps for a project that
 /// no run holds, with no run. A run whose token or project is known from
 /// neither is left out, as no device could follow it, and so is a kept
-/// conversation whose harness is not in `found`, as none could start it
-/// again. A token kept with more than one conversation is listed with the
-/// one its session has now. A kept conversation starts again reading only as the store says
+/// conversation whose harness is not in `found`, or whose session is
+/// unsettled there, as none could start it again. A token kept with more
+/// than one conversation is listed with the one its session has now. A kept conversation starts again reading only as the store says
 /// it ran, and reading only where the store does not say.
 pub fn headless(
     runs: Vec<RunHere>,
@@ -338,6 +341,9 @@ pub fn headless(
             let (Some(kept), Some(conversation)) = (store.tokens.get(id), found.get(id)) else {
                 continue;
             };
+            if conversation.unsettled {
+                continue;
+            }
             let held = rows.iter().any(|row| {
                 row.token == kept.token || row.conversation.as_deref() == Some(id.as_str())
             });
@@ -514,17 +520,41 @@ fn newest_with_token(store: &SessionData, token: &str) -> Option<String> {
                 .and_then(|ids| ids.iter().position(|mine| mine == *id))
         })
         .map(|(_, kept)| kept.project.as_str())?;
-    crate::one_row::current(store, token, project, &|_| true, &|_| Turns::default())
+    // One the project holds comes before one it no longer does, and one it
+    // does not hold still names the row where there is no other.
+    let current = |stored: &dyn Fn(&str) -> bool| {
+        crate::one_row::current(store, token, project, stored, &|_| Turns::default())
+    };
+    current(&|id| crate::one_row::held(store, id)).or_else(|| current(&|_| true))
 }
 
 /// One row for each session: other devices know a row by its token, so of
 /// rows with one token in one project they are told the one that runs, else
-/// one the user did not open by hand, else the one with the latest turn.
-pub(crate) fn one_each(rows: &mut Vec<HeldRow>) {
+/// one the user did not open by hand, else one no other of them went on
+/// from, else the one with the latest turn.
+pub(crate) fn one_each(rows: &mut Vec<HeldRow>, store: impl FnOnce() -> SessionData) {
+    let mut seen = std::collections::HashSet::new();
+    if rows
+        .iter()
+        .all(|row| seen.insert((&row.token, &row.project)))
+    {
+        return;
+    }
+    let store = store();
+    let ids: Vec<_> = rows
+        .iter()
+        .filter_map(|row| row.conversation.clone())
+        .collect();
+    let behind = crate::one_row::behind(&store, ids.iter());
+    let went_on = |row: &HeldRow| {
+        let id = row.conversation.as_deref();
+        id.is_some_and(|id| behind.contains(id))
+    };
     let rank = |row: &HeldRow| {
         (
             row.run.is_some(),
             row.detached != Some(true),
+            !went_on(row),
             row.last_turn.or(row.started),
         )
     };
@@ -575,6 +605,10 @@ impl Recheck {
 /// same runs run.
 type StoredRead = (SessionData, BTreeMap<String, StoredConversation>);
 
+/// How long a session whose latest conversation could not be read is left
+/// before it is looked for again.
+const UNSETTLED_FOR: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// What the core keeps of the sessions held: the rows the window last
 /// told, none where no window told any, the rows last sent to other
 /// devices, and the tokens of those another device is starting again,
@@ -588,7 +622,7 @@ pub struct Kept {
     /// machine has.
     closed: AtomicBool,
     told: Mutex<Option<Vec<HeldRow>>>,
-    stored: Mutex<Option<(StoredKey, StoredRead)>>,
+    stored: Mutex<Option<(StoredKey, StoredRead, std::time::Instant)>>,
     resuming: Mutex<BTreeMap<String, ThreadId>>,
 }
 
@@ -648,14 +682,21 @@ impl Kept {
     }
 
     /// The session store and the conversations found for it, read again
-    /// with `read` only where `key` differs from the last read's.
+    /// with `read` only where `key` differs from the last read's, or where
+    /// that left a session unsettled and [`UNSETTLED_FOR`] has passed.
     pub fn stored(&self, key: StoredKey, read: impl FnOnce() -> StoredRead) -> StoredRead {
         let mut stored = self.stored.lock().expect("held lock");
         match stored.as_ref() {
-            Some((kept, read)) if *kept == key => read.clone(),
+            Some((kept, read, at))
+                if *kept == key
+                    && (at.elapsed() < UNSETTLED_FOR
+                        || !read.1.values().any(|found| found.unsettled)) =>
+            {
+                read.clone()
+            }
             _ => {
                 let fresh = read();
-                *stored = Some((key, fresh.clone()));
+                *stored = Some((key, fresh.clone(), std::time::Instant::now()));
                 fresh
             }
         }
@@ -678,7 +719,7 @@ impl Kept {
         let Ok(stored) = self.stored.try_lock() else {
             return vec![];
         };
-        let Some((_, (store, found))) = stored.as_ref() else {
+        let Some((_, (store, found), _)) = stored.as_ref() else {
             return vec![];
         };
         store
@@ -985,6 +1026,7 @@ mod tests {
                     began: None,
                     last_turn: Some(9_000),
                     cwd: None,
+                    unsettled: false,
                 };
                 (id.to_string(), conversation)
             })
@@ -1111,7 +1153,7 @@ mod tests {
         let told = |mut rows: Vec<HeldRow>| {
             rows.push(row("other", "/p"));
             rows.push(row("t", "/q"));
-            one_each(&mut rows);
+            one_each(&mut rows, SessionData::default);
             assert_eq!(rows.len(), 3);
             rows.swap_remove(0).conversation.unwrap()
         };
