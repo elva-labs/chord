@@ -69,7 +69,7 @@
     align-items: center;
     gap: 9px;
     width: 100%;
-    height: 32px;
+    height: calc(32px * max(1, var(--text-scale, 1)));
     padding: 0 10px 0 11px;
     border: 0;
     border-radius: 12px;
@@ -99,7 +99,7 @@
   .quiet { color: var(--ink-2); }
   .fading { opacity: 0; }
   .go { display: flex; color: var(--ink-3); }
-  .compact { width: auto; flex: none; gap: 6px; height: 22px; padding: 0 7px; border-radius: 6px; }
+  .compact { width: auto; flex: none; gap: 6px; height: calc(22px * max(1, var(--text-scale, 1))); padding: 0 7px; border-radius: 6px; }
   .compact:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
   .compact svg { width: 12px; height: 12px; }
   .leaving { opacity: 0; transition: opacity .2s, height .18s .16s; }

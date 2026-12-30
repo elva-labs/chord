@@ -22,7 +22,7 @@
    *
    * A long list can show only its first few, the one in use among them,
    * with a line on how many more there are; with `filter`, typing narrows
-   * the whole list to the names that hold what is typed, Backspace widens
+   * the whole list to the choices what is typed finds, Backspace widens
    * it again, and Escape clears it before it puts the menu away. Actions
    * after the choices, under a rule, stay whatever is typed.
    *
@@ -92,6 +92,9 @@
     actions?: boolean;
     /** Typing narrows the choices by name. */
     filter?: boolean;
+    /** Whether what is typed, trimmed and in lower case, finds a choice,
+        where its name is not all it is found by. */
+    finds?: (choice: Choice, typed: string) => boolean;
     /** The most choices shown before typing narrows them. */
     most?: number | null;
     /** Actions under a rule after the choices, picked through `onpick`. */
@@ -122,6 +125,7 @@
     pointer = false,
     actions = false,
     filter = false,
+    finds = (choice, typed) => choice.name.toLowerCase().includes(typed),
     most = null,
     extra = [],
     foot = null,
@@ -156,7 +160,7 @@
   let query = $state("");
   let matching = $derived.by(() => {
     const words = query.trim().toLowerCase();
-    return words === "" ? choices : choices.filter((choice) => choice.name.toLowerCase().includes(words));
+    return words === "" ? choices : choices.filter((choice) => finds(choice, words));
   });
   /** The choices on screen: the first few until something is typed, with
       the one in use kept among them. The parts of the list under their own
@@ -346,7 +350,7 @@
     >
     {#if choice.about}<span class={["about", {
       under: choice.icon !== undefined,
-      loose: opensAside && asides(choice.value),
+      loose: opensAside,
       unseen: roomBeside && asides(choice.value),
     }]}><Plain text={choice.about} /></span>{/if}
     {#if choice.on}<span class="tick"><Icon name="check" size={12} /></span>{/if}
@@ -361,6 +365,7 @@
     leadingChecks,
     fitted: !below && at === null,
     placed: at !== null,
+    opensAside,
     end,
     below,
     pointing,
@@ -382,7 +387,7 @@
   {onkeydown}
   data-testid={testid}
 >
-  {#if heading !== null}<p class="heading" data-testid="{testid}-heading">{heading}</p>{/if}
+  {#if heading !== null && (query.trim() === "" || shown[0]?.section === undefined)}<p class="heading" data-testid="{testid}-heading">{heading}</p>{/if}
   {#each shown as choice, at (choice.value)}
     {const starts = $derived(choice.section !== undefined && shown[at - 1]?.section !== choice.section)}
     {#if at > 0 && (choice.rule || starts)}<div class="rule" role="separator" data-testid="{testid}-rule"></div>{/if}
@@ -494,6 +499,10 @@
   .menu.fitted {
     width: max-content;
     max-width: min(330px, calc(var(--conv-width, 100vw) - 32px));
+  }
+
+  .menu.fitted.opensAside {
+    min-width: min(240px, calc(var(--conv-width, 100vw) - 32px));
   }
 
   .highlightSelection .name { font-weight: 600; }
@@ -731,9 +740,9 @@
   }
 
   /* Said by what shows beside the menu, and still read aloud. */
-  /* The line of a choice that can show beside the menu instead wraps in the
-     width the rest of the menu takes, so it never takes the room of what
-     would replace it. */
+  /* Where a choice can show something beside the menu, the lines under the
+     names wrap in the menu's width and never widen it, so they do not take
+     the room beside it. */
   .about.loose {
     contain: inline-size;
   }

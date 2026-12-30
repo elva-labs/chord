@@ -3,6 +3,7 @@
   import HintLine from "./HintLine.svelte";
   import { linkOpened } from "$lib/linkOpened";
   import { open as openInBrowser } from "$lib/browser.svelte";
+  import { amongFirstConversations } from "$lib/firstConversations";
   import { hintSettled } from "$lib/hints.svelte";
   import { browserMoment, LocalPage, teamKnown, teamMoment } from "$lib/sessionHints.svelte";
   import MoveLine from "$lib/components/MoveLine.svelte";
@@ -16,7 +17,7 @@
   import { stoppedApps } from "$lib/pageWatch.svelte";
   import { appSession, appVisible } from "$lib/mcpApp";
   import TrustScope from "../TrustScope.svelte";
-  import { capsOf, harnessProfile } from "$lib/harness.svelte";
+  import { capsOf, harnessAt, harnessDescriptor, harnessProfile } from "$lib/harness.svelte";
   import { dirFor } from "$lib/accounts.svelte";
   import { core } from "$lib/core";
   import { elsewhere } from "$lib/computers.svelte";
@@ -112,7 +113,7 @@
   import Thread from "./Thread.svelte";
   import Plain from "./Plain.svelte";
   import { flushSync, tick, untrack, type Snippet } from "svelte";
-  import { agentHeld, enterReview, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
+  import { agentHeld, agentVisible, enterReview, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import { switches } from "$lib/switches.svelte";
   import { chats, isChat, isChatsFolder, lookAgain } from "$lib/chats.svelte";
   import { shareCaller } from "$lib/stepCaller";
@@ -658,11 +659,25 @@
         ? isChat(session)
           ? `A chat with ${agent}, outside any project${session.workflow === null ? "." : `, following ${session.workflow.name}. It directs; ${stepsGist(session.workflow)}.`}`
         : session.workflow === null
-          ? `A new ${agent} session in ${projectLabel(session.project)}, with your login, settings, hooks and tools.`
+          ? `A new ${agent} session in ${projectLabel(session.project)}, with your own login and settings.`
           : `A new ${agent} session in ${projectLabel(session.project)}, following ${session.workflow.name}. It directs; ${stepsGist(session.workflow)}.`
         : conversation.earlier === "read"
           ? "No earlier messages were found for this session."
           : `This session was resumed. Its earlier messages ${notRead(conversation.earlierWhy)}`,
+  );
+
+  /** What somebody new to Chord can ask for here, under the first line of
+      a new conversation. An added harness has none of Chord's tools, so it
+      could do none of it. */
+  let introMore = $derived(
+    session.status === "starting" ||
+      session.resumedFrom !== null ||
+      (harnessAt(session.project, session.agent) ?? harnessDescriptor(session.agent))?.added ||
+      !amongFirstConversations()
+      ? null
+      : isChat(session)
+        ? "Ask it anything, or to start a session in one of your projects."
+        : "Ask it to show you a file, open the app it builds beside you, or start another session.",
   );
 
   /** Nothing has been said in it yet, so its workflow can still be
@@ -924,10 +939,12 @@
         {chatCards}
         bind:this={thread}
         room={finding ? 28 : 0}
+        inView={active && (floating || agentVisible())}
         {conversation}
         stalled={offLine !== null}
         root={folder}
         {intro}
+        {introMore}
         agent={name}
         models={caps.turnModels}
         onPutBack={putBack}
@@ -1094,11 +1111,12 @@
     background: var(--clear-surface);
     font-family: var(--chrome);
     /* The conversation's type scale, from the look's own sizes: what is
-       said, what goes beside it, what notes it, and the finest print. */
-    --conv-size: 13.5px;
-    --conv-small: var(--row-size);
-    --conv-meta: var(--meta-size);
-    --conv-fine: calc(var(--meta-size) - 0.5px);
+       said, what goes beside it, what notes it, and the finest print,
+       all at the size chosen for conversations. */
+    --conv-size: calc(13.5px * var(--text-scale, 1));
+    --conv-small: calc(var(--row-size) * var(--text-scale, 1));
+    --conv-meta: calc(var(--meta-size) * var(--text-scale, 1));
+    --conv-fine: calc((var(--meta-size) - 0.5px) * var(--text-scale, 1));
     /* How long a line of words grows before it wraps. */
     --conv-measure: 140ch;
   }
@@ -1117,7 +1135,7 @@
   }
 
   :global(:root:not([data-look="modern"])) .conv {
-    --conv-size: 12.5px;
+    --conv-size: calc(12.5px * var(--text-scale, 1));
   }
 
   /* A conversation not in front is out of layout, so a window that holds
@@ -1128,8 +1146,26 @@
   }
 
   .foot {
-    flex: none;
+    flex: 0 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
     padding: 0 max(14px, min(var(--conv-gutter), var(--conv-wide))) 14px;
+  }
+
+  /* The thread is never shorter than its own room above and below, which
+     would else be drawn over what stands under it. */
+  .conv > :global(.frame) {
+    min-height: 44px;
+  }
+
+  /* Only the card on the dock gives way where the conversation is short. */
+  .foot > :global(*) {
+    flex: none;
+  }
+
+  .foot > .lead {
+    width: 100%;
   }
 
   /* A run, a goal and the agent's steps share at most two lines.
@@ -1231,7 +1267,7 @@
   }
 
   .fork-acts button {
-    height: 24px;
+    height: calc(24px * max(1, var(--text-scale, 1)));
     padding: 0 10px;
     font-weight: 400;
   }
@@ -1245,7 +1281,7 @@
     display: block;
     margin-top: 2px;
     color: var(--ink-3);
-    font-size: var(--label-size);
+    font-size: calc(var(--label-size) * var(--text-scale, 1));
   }
 
   .gate {
@@ -1322,7 +1358,7 @@
   }
 
   button {
-    height: 28px;
+    height: calc(28px * max(1, var(--text-scale, 1)));
     padding: 0 12px;
     border: 0;
     border-radius: var(--radius);
@@ -1372,7 +1408,7 @@
   .acct {
     display: inline-flex;
     align-items: center;
-    height: 19px;
+    height: calc(19px * max(1, var(--text-scale, 1)));
     padding: 0 7px;
     border-radius: 999px;
     background: var(--surface-2);

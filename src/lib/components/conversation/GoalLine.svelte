@@ -800,7 +800,7 @@
 
   .budget input {
     width: 84px;
-    height: 26px;
+    height: calc(26px * max(1, var(--text-scale, 1)));
     padding: 0 8px;
     border: 0;
     border-radius: var(--radius-sm);

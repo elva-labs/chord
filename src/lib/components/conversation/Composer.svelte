@@ -29,7 +29,7 @@
   } from "$lib/integrated.svelte";
   import { pickNotes, switchAsks, uncommittedIn, endAskWords } from "$lib/teamSwitch.svelte";
   import { agentByKey, agents, allAgents, loadInstalled } from "$lib/agents.svelte";
-  import { loadProjectTeams, teamByName, teams, teamsFor, teamSummary } from "$lib/teams.svelte";
+  import { loadProjectTeams, teamByName, teamMatches, teams, teamsFor, teamSummary } from "$lib/teams.svelte";
   import TeamFlow from "../TeamFlow.svelte";
   import { switches } from "$lib/switches.svelte";
   import { agentOfRow } from "$lib/sessionAgents.svelte";
@@ -138,6 +138,7 @@
   import { isMac } from "$lib/platform";
   import { byName, closedName, emojiWord, find as findEmoji, LEAST, type Found as EmojiFound } from "$lib/emoji";
   import { emojis, loadEmojis } from "$lib/emojiList.svelte";
+  import { textSize } from "$lib/textSize.svelte";
 
   /**
    * Where the user writes to the agent. It takes several lines, files and
@@ -1468,8 +1469,24 @@
     scrolled();
   }
 
+  /** What an empty field says, which can take more than one line in a
+      narrow pane or at a large size. */
+  let placeholder = $derived(
+    offLine !== null
+      ? offLine
+      : forking
+        ? "Forking…"
+        : answers
+          ? "↑ to answer, or write a message"
+          : leads
+            ? "Reply to the lead"
+            : `Message ${agent}`,
+  );
+
   $effect(() => {
     void link.draft;
+    void textSize.percent;
+    void placeholder;
     untrack(grow);
   });
 
@@ -1913,7 +1930,7 @@
     const listed = allAgents(projectPath).map((role) => ({
       value: role.key,
       name: role.title,
-      about: role.runsAs !== undefined && role.harness === harness ? "Runs as itself" : null,
+      about: role.runsAs !== undefined && role.harness === harness ? "Runs as itself" : role.firstLine || null,
       lock: role.readsOnly,
       on: leading === null && link.teamWaiting === null && role.key === working?.key,
     }));
@@ -2125,11 +2142,11 @@
     if (switches.agents && (workflow === null || kept.agent))
       list.push({
         key: "agent",
-        name: "Agent",
+        name: "Agent or team",
         value: chipTeam ?? working?.title ?? "None",
         text: chipTeam ?? working?.title ?? "No agent",
         icon: chipTeam === null ? "agent" : "team",
-        label: chipTeam === null ? `Agent: ${working?.title ?? "none"}` : `Team: ${chipTeam}`,
+        label: chipTeam === null ? `Agent or team: ${working?.title ?? "none"}` : `Team: ${chipTeam}`,
         title:
           chipTeam === null
             ? (workingAgent?.firstLine ?? "Who the session works as")
@@ -2350,7 +2367,7 @@
         .map((chip) => entry(chip, "Add")),
     ];
     const acts: Choice[] = [];
-    if (goal !== null && !goal.has) acts.push({ value: "goal", name: "Goal…", about: null });
+    if (goal !== null && !goal.has) acts.push({ value: "goal", name: "Goal…", about: "Keeps working until it is met" });
     if (capsOf(harness).reviews) acts.push({ value: "review", name: "Review…", about: null });
     return [...list, ...acts.map((act, at) => ({ ...act, rule: at === 0 }))];
   });
@@ -2480,7 +2497,7 @@
     />
   {:else if which === "agent"}
     <ChoiceMenu
-      label="Agent"
+      label="Agent or team"
       heading={fresh ? "Agents" : "Agent, from your next message"}
       choices={agentChoices}
       extra={fresh ? [{ value: NEW_AGENT, name: "New agent…", about: null, icon: "plus" }] : []}
@@ -2490,6 +2507,8 @@
       {end}
       within={box}
       filter
+      finds={(choice, typed) =>
+        choice.value.startsWith(TEAM) ? teamMatches(choice.name, typed) : choice.name.toLowerCase().includes(typed)}
       most={fresh || leading !== null ? 9 : 8}
       testid="agent-menu"
       optionTestid="agent-option"
@@ -2497,7 +2516,7 @@
     >
       {#snippet aside(value)}
         {const team = $derived(teamByName(value.slice(TEAM.length), teamsFor(projectPath)))}
-        {#if team !== undefined}<TeamFlow {team} self={!fresh} notes={notesFor(value)} testid="team-preview" />{/if}
+        {#if team !== undefined}<TeamFlow {team} notes={notesFor(value)} testid="team-preview" />{/if}
       {/snippet}
     </ChoiceMenu>
   {:else if which === "model"}
@@ -2872,15 +2891,7 @@
       onblur={() => (focused = false)}
       rows="1"
       readonly={(offLine !== null && !editingDraft) || forking}
-      placeholder={offLine !== null
-        ? offLine
-        : forking
-        ? "Forking…"
-        : answers
-        ? "↑ to answer, or write a message"
-        : leads
-          ? "Reply to the lead"
-          : `Message ${agent}`}
+      {placeholder}
       aria-label="Message to {agent}"
       aria-autocomplete={menus || root !== null ? "list" : undefined}
       aria-controls={back.phase !== null
@@ -3567,8 +3578,8 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    max-width: 280px;
-    height: 40px;
+    max-width: calc(280px * max(1, var(--text-scale, 1)));
+    height: calc(40px * max(1, var(--text-scale, 1)));
     padding: 0 14px 0 10px;
     border-radius: var(--radius);
     background: var(--clear-surface);
@@ -3611,6 +3622,15 @@
     min-width: 0;
   }
 
+  /* The controls under the field, and the copies their widths are read
+     from, keep their size whatever the conversation's text is drawn at. */
+  .bar,
+  .widths {
+    --text-scale: 1;
+    --conv-meta: var(--meta-size);
+    --conv-fine: calc(var(--meta-size) - 0.5px);
+  }
+
   /* The row's parts whole, for their widths alone. */
   .widths {
     position: absolute;
@@ -3634,7 +3654,7 @@
     flex: none;
     align-items: center;
     gap: 5px;
-    height: 26px;
+    height: calc(26px * max(1, var(--text-scale, 1)));
     padding: 0 9px;
     border: 0;
     border-radius: calc(var(--radius) * 4);

@@ -239,9 +239,9 @@ describe("the other questions that wait on the user", () => {
     conductor.asking = round(7);
     look();
     expect(told.map((each) => each.body)).toEqual([
-      "Wants a 6th round of Reviewer on the change; the gate allows 5",
-      "Wants a 7th round of Reviewer on the change; the gate allows 5",
-      "Wants an 8th round of Reviewer on the change; the gate allows 5",
+      "Wants a 6th round of Reviewer on the change; the team allows 5",
+      "Wants a 7th round of Reviewer on the change; the team allows 5",
+      "Wants an 8th round of Reviewer on the change; the team allows 5",
     ]);
   });
 

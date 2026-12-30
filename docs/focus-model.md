@@ -41,7 +41,7 @@ may hold <kbd>Ctrl</kbd> on macOS too. The default preset:
 | <kbd>Cmd</kbd><kbd>S</kbd>                                              | Save the file in front, in editor mode                      |
 | <kbd>Cmd</kbd><kbd>W</kbd>                                              | Close what is in front: see [closing](#closing-what-is-in-front) |
 | <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>T</kbd>                              | Cycle theme: light, dark, system                            |
-| <kbd>Cmd</kbd><kbd>=</kbd> / <kbd>-</kbd> / <kbd>0</kbd>                | Zoom the terminal, or the editor, that has focus in, out, or back |
+| <kbd>Cmd</kbd><kbd>=</kbd> / <kbd>-</kbd> / <kbd>0</kbd>                | Larger or smaller text, or its usual size: in the terminal or the editor that has focus, and otherwise in the session on screen, a terminal alone or all conversations at once. See [zoom](reference/layout.md#zoom) |
 | <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>C</kbd>                              | Show or hide quick chats; <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>M</kbd> off macOS, where <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>C</kbd> copies in a terminal |
 | <kbd>Cmd</kbd><kbd>P</kbd>                                              | Go to a session, chat or project                            |
 | <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>P</kbd>                              | Open the command palette                                    |
@@ -223,6 +223,13 @@ label the app's own commands use. Picking one puts the palette away and tells
 the plugin, which opens its page, an address or a new session's card; when
 the plugin is not running or does not answer, the status bar says so.
 
+From the second letter typed, the commands also find [settings by
+name](reference/settings.md#finding-a-setting), up to eight, under the heading
+Settings after the commands. When what is typed is part of a setting's name
+as it stands and of no command's, as "text size" is, the settings come first
+and the commands follow under a heading of their own. <kbd>Enter</kbd> opens the
+settings at the row and changes nothing.
+
 **A new session** is asked for in the same field. It is the one way a session
 is started: <kbd>Cmd</kbd><kbd>N</kbd> in agent mode, the + in the sessions
 pane, a project's New session, the agent pane's button and the commands all
@@ -257,7 +264,7 @@ team under Teams with its members. The cursor starts on the agent the row
 named, and <kbd>Enter</kbd> starts the session as the one picked, on the
 harness and the account the line named; <kbd>Backspace</kbd> on an empty
 field goes back to the line. Typing on the line lists the agents too, under
-`As which agent`, and the teams under `Leading which team`. Agents and teams
+`As which agent`, and the teams under `Leading which team`: a team by its name, and every team by the word `team`. Beside the list, the team under the cursor says whom you talk to, over its steps. Agents and teams
 do not run in a terminal. Where the line starts a terminal, As still offers
 them, and each says that it starts in Chord, this time only; the project's
 next session starts in a terminal again, as no agent. A session that follows

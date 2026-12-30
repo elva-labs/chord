@@ -18,6 +18,20 @@ project and no session in it on screen, it reads `No session open in` and the
 project's name, over New session, which asks for one in the palette as every
 new session does.
 
+Where no harness is found on the machine and no session is open, the pane is
+headed `Chord needs a coding agent`. Under the heading it says which programs
+Chord looked for on the login shell's PATH, or that the shell could not be
+read, and lists each harness with the command that installs it and its install
+guide. Where the check itself could not be made, it says that Chord could not
+check this machine, so an agent may be here all the same. Check again reads the
+login shell and looks once more. The list stays as it is while it looks, and
+once a harness is found the pane is as above, with the keyboard on its button.
+With a session open, one sentence in a row of its own under the session says
+what was not found, with the same Check again, so nothing covers the
+conversation or its composer. Once a harness is found the row goes, and the
+keyboard goes from its button to the composer or the terminal. Until one is
+found, Chord also looks again each time the window is shown or comes forward.
+
 **Reviewing** is the changes pane grown into a file viewer, with the sessions
 pane folded. Inside the pane the tree keeps the left column and the
 content takes the rest. You enter it by opening a file or with
@@ -319,7 +333,7 @@ with the pointer elsewhere, by a click or a shortcut, it goes back.
 
 ## Compact mode
 
-Compact mode, a setting under Appearance, takes the sessions pane out of
+Compact mode, the Compact window setting under Appearance, takes the sessions pane out of
 the layout: the other panes take the window's width, with the same gap of
 ground before the first card as after the last in the modern look, and
 only the frame's padding in the terminal look. The header that leads the
@@ -560,7 +574,9 @@ in the window's corner, as tall as the header band, and in the terminal look
 inside the rightmost box. The pane headers are drag regions there too, and
 the platform keeps the resize borders. A menu button at the start of the
 sessions pane's header, open or folded, pops the native menu with Settings,
-About and Quit in it, since a menu bar would sit in the row the app took.
+About and Quit in it, since a menu bar would sit in the row the app took. On
+macOS the menu bar has a Help menu too, whose Chord Help opens the list of
+these docs in the browser.
 
 ## On window resize
 
@@ -581,8 +597,13 @@ any other width garbles what it shows.
 the terminal the keyboard is in a pixel larger or smaller, from 8 to 24,
 and <kbd>Cmd</kbd><kbd>0</kbd> puts it back at 12. That terminal is the
 panel's shell when the panel has the keyboard, and the agent on screen
-otherwise. With an in-Chord conversation on screen they do nothing. On a keyboard where = needs Shift, or where + has a key of its
-own, <kbd>Cmd</kbd> with either zooms in as well.
+otherwise. On a keyboard where = needs Shift, or where + has a key of its
+own, <kbd>Cmd</kbd> with either makes the text larger as well.
+
+With an in-Chord conversation on screen, or the keyboard in a quick chat,
+the same shortcuts step the [conversation text
+size](settings.md#conversation-text-size), one size for every conversation,
+and the status bar says it in percent.
 
 While the editor has the keyboard the same shortcuts step its text, over the
 same range, and its size is kept in the window's storage.

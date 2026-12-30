@@ -271,7 +271,7 @@
   </div>
 {:else}
   <div class="s-grp">
-    <div class="s-head"><h3 class="s-title">Accounts</h3></div>
+    <div class="s-head"><h3 class="s-title" data-setting="accounts">Accounts</h3></div>
     <p class="s-lede">Choose a login for each harness. Accounts can share one.</p>
     <div class="s-card">
       <div class="s-row" data-testid="account-row" data-account="">

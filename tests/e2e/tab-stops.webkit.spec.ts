@@ -282,6 +282,8 @@ test("walks the settings, every section and its controls, and never leaves them"
     "palette-teal",
     "compact",
     "wrap",
+    "text-smaller",
+    "text-larger",
     "mono-system",
     "sans-system",
     "background-fold",

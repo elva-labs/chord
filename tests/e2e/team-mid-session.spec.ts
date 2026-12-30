@@ -192,7 +192,7 @@ test("while a run is on, another team is asked once in the run's line, and Cance
   await option(page, "Solo with a review").click();
   const ask = page.getByTestId("gate-end-ask");
   await expect(ask).toHaveText(
-    /End this run\? Reviewer has not approved the change, and its gates stop holding\. Solo with a review begins here\./,
+    /End this run\? Reviewer has not approved the change, and the run no longer waits for it\. Solo with a review begins here\./,
   );
   await expect(page.getByTestId("gate-end-confirm")).toHaveText("End and switch");
   await expect(page.getByTestId("gate-end-confirm")).toBeFocused();
