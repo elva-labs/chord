@@ -1759,7 +1759,10 @@ impl<H: Hosts> Running<H> {
             }
             if matches!(
                 reason,
-                ProbeReason::Liveness | ProbeReason::Renewal | ProbeReason::ForegroundRenewal
+                ProbeReason::Liveness
+                    | ProbeReason::Renewal
+                    | ProbeReason::ForegroundRenewal
+                    | ProbeReason::Foreground
             ) {
                 if let Some(held) = self.sessions.get_mut(&id) {
                     held.returned(now);

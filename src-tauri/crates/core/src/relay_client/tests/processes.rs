@@ -202,6 +202,21 @@ fn lost_process(kill_phone: bool) {
 }
 
 #[test]
+fn a_foreground_check_starts_the_reply_clock_when_the_mac_stays_gone() {
+    let broker = Broker::scoped();
+    let (mut mac, mut phone) = pair(&broker, true);
+    let before = phone.data().len();
+    mac.kill();
+    phone.ask("failed");
+    until("the failure ping reached the broker", || {
+        phone.data().len() > before
+    });
+    phone.ask("alive 50");
+    phone.ask("foreground");
+    phone.ask("expire 10");
+}
+
+#[test]
 fn direct_between_processes() {
     if let Ok(args) = std::env::var(CHILD) {
         let mut fields = args.split_whitespace();
@@ -384,6 +399,14 @@ fn child(port: u16, host: bool, direct: bool) {
                     && net.workers.load(SeqCst) == 0
                     && !net.linked.load(SeqCst)
             }),
+            "foreground" => {
+                client.check();
+                let journal = home.join("remote/relay-events.log");
+                until("the broker answered the foreground check", || {
+                    std::fs::read_to_string(&journal)
+                        .is_ok_and(|log| log.contains("check-answered"))
+                });
+            }
             "alive" | "expire" => {
                 if !host {
                     assert_eq!(net.probes.load(SeqCst), 1);

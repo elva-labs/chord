@@ -365,6 +365,10 @@ fresh interval and publication budget for replay, as on the relay alone.
 A failed attempt restores the original deadline. A new connection at the
 phone gives the Mac no extra time or credit.
 
+When the phone's old relay connection carries the ping after a link failure
+but drops before the reply arrives, the Mac can end even an idle session
+after 30 seconds without confirmation of that reply.
+
 **What the relay is made to carry.** The Mac's 800 units count every
 publication to the relay for the session in that interval: data, controls,
 frames sent again and copies made at a renewal. Frames on the link count
@@ -372,8 +376,8 @@ nothing. With fewer than 24 units left the session waits and others go on.
 
 The phone has no unit limit. For a session that has had a link, three
 checks without a receipt that advances start a 10-second wait for one.
-After a link failure this wait follows the longer interval below until
-a connection returns. Only advancing confirmation clears this deadline.
+After a link failure this wait follows the same limits as the ping below.
+Only advancing confirmation clears this deadline.
 
 ### Is the session still there?
 
@@ -389,9 +393,10 @@ gap counts when it is delivered in order.
   already in flight. Either end can still be waiting for relay credentials.
   The phone allows the quiet interval of 15 minutes for the ping and for
   missing receipts so that the ping itself cannot cut short that wait.
-- The ordinary 10 seconds start when the phone renews successfully or
-  hears the Mac on a new connection that calls for a probe. An uninterrupted
-  renewal announced by the Mac to all devices does not call for one.
+- The ordinary 10 seconds start when the broker answers the phone's
+  foreground check, the phone renews successfully or the Mac announces a
+  new connection that calls for a probe. An uninterrupted renewal
+  announced by the Mac to all devices does not call for one.
   A restarted Mac may have forgotten the session, so it gets the same
   short check as on the relay alone.
 - After a foreground check or a failed link only the answer to that ping
