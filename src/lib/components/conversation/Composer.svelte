@@ -1913,7 +1913,7 @@
     const listed = allAgents(projectPath).map((role) => ({
       value: role.key,
       name: role.title,
-      about: role.runsAs !== undefined && role.harness === harness ? "Runs as itself" : null,
+      about: role.runsAs !== undefined && role.harness === harness ? "Runs as itself" : role.firstLine || null,
       lock: role.readsOnly,
       on: leading === null && link.teamWaiting === null && role.key === working?.key,
     }));
@@ -2350,7 +2350,7 @@
         .map((chip) => entry(chip, "Add")),
     ];
     const acts: Choice[] = [];
-    if (goal !== null && !goal.has) acts.push({ value: "goal", name: "Goal…", about: null });
+    if (goal !== null && !goal.has) acts.push({ value: "goal", name: "Goal…", about: "Keeps working until it is met" });
     if (capsOf(harness).reviews) acts.push({ value: "review", name: "Review…", about: null });
     return [...list, ...acts.map((act, at) => ({ ...act, rule: at === 0 }))];
   });
