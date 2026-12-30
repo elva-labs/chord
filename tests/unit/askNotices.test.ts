@@ -4,7 +4,7 @@ import { bareAddress, heedAsks, openAsks, program, resetAskNotices, sayAsks } fr
 import { conductor, resetConductor, type Ask as ConductAsk } from "$lib/conductor.svelte";
 import { handleOf, launch, listenIntegrated, resetIntegrated } from "$lib/integrated.svelte";
 import { announce, clicked, notify, resetNotify } from "$lib/notify.svelte";
-import { byKey, create, onWaiting, reset as resetSessions, sessions, userWrote, type Session } from "$lib/sessions.svelte";
+import { byKey, create, hostQuestion, onWaiting, reset as resetSessions, sessions, userWrote, type Session } from "$lib/sessions.svelte";
 import { resetSettingsTools, settingsAsk, type Ask as SettingsAsk } from "$lib/settingsTools.svelte";
 import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
@@ -180,12 +180,30 @@ describe("what is not told of", () => {
 });
 
 describe("the other questions that wait on the user", () => {
+  it("alerts once for a host question asked after a reply on another device", async () => {
+    const session = await integrated("Choose a region");
+    const id = handleOf(session.key)!;
+    const ask = (question: number, line: string) => {
+      fake.startTurn(id, []);
+      fake.emit(id, { type: "turnEnded", outcome: "done", needsUser: { id: question, line }, error: null, usage: null, durationMs: null, totalCostUsd: null });
+      look();
+    };
+    ask(7, "East?");
+    hostQuestion(session, { id: 7, line: "Which region?" });
+    look();
+    hostQuestion(session, { id: 8, line: "West?" });
+    look();
+    ask(8, "West?");
+    expect(told.map(each => each.body)).toEqual(["Asks: East?", "Asks: West?"]);
+    expect(taken).toEqual([told[0].name]);
+  });
+
   it("alerts on the next ask after the window held the first one back", async () => {
     const session = await integrated("Choose a region");
     const id = handleOf(session.key)!;
     const ask = () => {
       fake.startTurn(id, []);
-      fake.emit(id, { type: "turnEnded", outcome: "done", needsUser: "East?", error: null, usage: null, durationMs: null, totalCostUsd: null });
+      fake.emit(id, { type: "turnEnded", outcome: "done", needsUser: { id: 7, line: "East?" }, error: null, usage: null, durationMs: null, totalCostUsd: null });
       look();
     };
     attention.focused = true;
@@ -204,7 +222,7 @@ describe("the other questions that wait on the user", () => {
     const id = handleOf(session.key)!;
     const ask = (needsUser: string) => {
       fake.startTurn(id, []);
-      fake.emit(id, { type: "turnEnded", outcome: "done", needsUser, error: null, usage: null, durationMs: null, totalCostUsd: null });
+      fake.emit(id, { type: "turnEnded", outcome: "done", needsUser: { id: 7, line: needsUser }, error: null, usage: null, durationMs: null, totalCostUsd: null });
       look();
     };
     ask("East?");
@@ -223,7 +241,7 @@ describe("the other questions that wait on the user", () => {
     const session = await integrated("Choose a region");
     const id = handleOf(session.key)!;
     fake.startTurn(id);
-    fake.emit(id, { type: "turnEnded", outcome: "done", needsUser: "East or west?", error: null, usage: null, durationMs: null, totalCostUsd: null });
+    fake.emit(id, { type: "turnEnded", outcome: "done", needsUser: { id: 7, line: "East or west?" }, error: null, usage: null, durationMs: null, totalCostUsd: null });
     look();
     fake.startTurn(id);
     look();

@@ -21,6 +21,7 @@ import {
   type PastSessions,
   type Settings,
   type Transcript,
+  type TurnQuestion,
   type Workflow,
 } from "$lib/core";
 import {
@@ -273,8 +274,9 @@ export interface Session {
   needs: "permission" | null;
   /** A question at rest, settled by writing, with no request to answer. */
   needsUser?: string;
-  /** Only a question heard live makes a desktop notification. */
+  /** A new notice key for each ask until a notification goes out. */
   questionTurn?: number;
+  questionId?: number;
   questionTold?: boolean;
   /** A child addresses its question to its starter, even when the row is read. */
   asksStarter?: string;
@@ -388,6 +390,7 @@ const OPEN_KEY = "chord.open";
     made on it, and when the record last saw the row. A question at rest
     stays after the row is read. */
 export interface KeptWaiting {
+  questionId?: number;
   questionTold?: boolean;
   needsUser?: string;
   project?: string;
@@ -3552,10 +3555,11 @@ function marksChanged() {
 
 function isKeptWaiting(value: unknown): value is KeptWaiting {
   if (typeof value !== "object" || value === null) return false;
-  const { unread, note, notice, at, mark, seen, turn, version, needsUser } = value as Record<string, unknown>;
+  const { unread, note, notice, at, mark, seen, turn, version, needsUser, questionId } = value as Record<string, unknown>;
   const line = (text: unknown) => text === null || typeof text === "string";
   return (
     typeof unread === "boolean" &&
+    (questionId === undefined || typeof questionId === "number") &&
     (needsUser === undefined || typeof needsUser === "string") &&
     (seen === undefined || typeof seen === "number") &&
     (turn === undefined || (typeof turn === "number" && Number.isFinite(turn))) &&
@@ -3612,6 +3616,7 @@ function backAsItWas(session: Session) {
   if (session.kind === "integrated") {
     session.needsUser = kept.needsUser;
     session.questionTold = kept.questionTold === true;
+    session.questionId = kept.questionId;
   }
   session.unread = kept.unread;
   session.note = kept.note;
@@ -3695,7 +3700,7 @@ export function waitingRecord(): Record<string, KeptWaiting> {
     record.set(id, {
       project: session.project,
       unread: session.unread,
-      ...(session.needsUser ? { needsUser: session.needsUser, questionTold: session.questionTold } : {}),
+      ...(session.needsUser ? { needsUser: session.needsUser, questionTold: session.questionTold, questionId: session.questionId } : {}),
       note: session.note,
       notice: session.notice,
       at: session.changedAt,
@@ -4033,7 +4038,6 @@ export function ended(event: SessionEnded): boolean {
   if (session.id !== null) terminalEnded(session.id, shutDown(event));
   // A run a reopen stopped goes on the other way, and its row never ends.
   if (runEnded(session.key)) return true;
-  session.needsUser = undefined;
   session.exitCode = event.code;
   session.stoppedFrom = elsewhere(event.by);
   session.status = event.clean ? "exited" : "crashed";
@@ -4344,7 +4348,11 @@ function swap(row: Session, to: SessionKind, bySetting: boolean) {
   // A conversation nothing was said in has no record of its agent's to
   // resume from, and starts afresh the other way.
   const spoken = row.kind === "integrated" ? saidIn(row) : saidInTerminal(row);
-  if (row.kind === "integrated") stopIntegrated(row);
+  if (row.kind === "integrated") {
+    stopIntegrated(row);
+    hostQuestion(row, undefined);
+    row.asksStarter = undefined;
+  }
   // The row keeps the name it showed.
   if (spoken) row.title ??= knownName(row);
   row.kind = to;
@@ -5277,9 +5285,7 @@ export function lineComing(key: string) {
 export function userWrote(key: string) {
   const session = byKey(key);
   if (session !== null) {
-    session.needsUser = undefined;
-    session.questionTurn = undefined;
-    session.questionTold = undefined;
+    if (session.needsUser) hostQuestion(session, undefined);
     read(session);
   }
 }
@@ -5338,18 +5344,32 @@ export function readForNow(key: string): () => void {
   };
 }
 
-/** A child leaves the line for its starter's next report. */
-export function turnQuestion(session: Session, text: string) {
-  if (reopening.has(session.key)) return;
-  const line = shown(text);
-  if (directed(session) || rowStarter(session) !== null) {
-    session.asksStarter = line;
+/** The host can have taken a reply and received a new question while
+    this window was away. Rewording an unanswered question keeps its id. */
+export function hostQuestion(session: Session, question: TurnQuestion | null | undefined, asked = false) {
+  if (!question) {
+    session.needsUser = undefined;
+    session.questionId = undefined;
+    session.questionTurn = undefined;
+    session.questionTold = undefined;
     return;
   }
-  if (!session.needsUser) session.questionTold = false;
-  if (!session.questionTold) session.questionTurn = session.turns;
-  session.needsUser = line;
-  leaveLine(session, line);
+  const fresh = !session.needsUser || session.questionId !== (question.id ?? undefined);
+  if (fresh) session.questionTold = false;
+  if (fresh || (asked && !session.questionTold)) session.questionTurn = (session.questionTurn ?? 0) + 1;
+  session.questionId = question.id ?? undefined;
+  session.needsUser = shown(question.line);
+}
+
+/** A child leaves the line for its starter's next report. */
+export function turnQuestion(session: Session, question: TurnQuestion) {
+  if (reopening.has(session.key)) return;
+  if (directed(session) || rowStarter(session) !== null) {
+    session.asksStarter = shown(question.line);
+    return;
+  }
+  hostQuestion(session, question, true);
+  leaveLine(session, shown(question.line));
 }
 
 /** The line the row shows under the name, kept as its notice too. */

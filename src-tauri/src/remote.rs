@@ -2539,7 +2539,7 @@ mod tests {
 
     #[test]
     fn a_reconnected_window_gets_questions_even_for_stopped_runs() {
-        let answer = json!({"questions":{"token":"West?"}});
+        let answer = json!({"questions":{"token":{"id":7,"line":"West?"}}});
         for resumed in [true, false] {
             let news = back("chord://lab", &answer, resumed, true, &[]);
             assert_eq!(news["questions"], answer["questions"]);

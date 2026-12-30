@@ -3757,7 +3757,7 @@ describe("telling a starter as the user writes to it", () => {
     row.kind = "integrated";
     row.working = true;
     flushSync();
-    turnQuestion(row, "East or west?");
+    turnQuestion(row, { id: null, line: "East or west?" });
     row.background = ["dev server"];
     row.turnEnd = "done";
     row.working = false;

@@ -28,7 +28,7 @@
 import { windowStorage } from "$lib/windowStorage";
 import { untrack } from "svelte";
 import { core, type IdleStopped, type RemoteState, type StopPreview } from "$lib/core";
-import { activeSession, byKey, ended as sessionEnded, retakeTerminals, sessions, type Session } from "$lib/sessions.svelte";
+import { activeSession, byKey, ended as sessionEnded, hostQuestion, retakeTerminals, sessions, type Session } from "$lib/sessions.svelte";
 import { ended as shellEnded, retakeShells, terminals } from "$lib/terminals.svelte";
 import {
   dropKept,
@@ -821,9 +821,7 @@ function back(news: Extract<RemoteState, { state: "connected" }>) {
   if (news.questions !== undefined) {
     for (const session of sessions.all) {
       if (session.kind !== "integrated" || !on(session.project)) continue;
-      const line = news.questions[session.token];
-      if (!session.needsUser || !line) session.questionTurn = undefined;
-      session.needsUser = line;
+      hostQuestion(session, news.questions[session.token]);
     }
   }
   if (restarted !== undefined) takeUpAfterRestart(host, restarted, news);

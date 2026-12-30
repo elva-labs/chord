@@ -1421,7 +1421,7 @@ fn the_last_statement_is_a_single_turn_question_seen_without_an_answer() {
     crate::needs_user::say(&home, "token", "Which\n  region?").unwrap();
     assert_eq!(count(&host), 0);
     assert_eq!(
-        emit(end_turn(Outcome::Done)).unwrap().as_str(),
+        emit(end_turn(Outcome::Done)).unwrap().line.as_str(),
         "Which region?"
     );
     assert_eq!(count(&host), 1);
@@ -1494,6 +1494,39 @@ fn a_statement_dies_with_a_cut_failed_or_delegated_turn() {
 }
 
 #[test]
+fn conversation_questions_follow_the_phones_choices() {
+    for (questions, finished, text, expected) in [
+        (true, true, true, Some(NotificationKind::Question)),
+        (false, true, true, Some(NotificationKind::Finished)),
+        (true, false, false, Some(NotificationKind::Question)),
+        (false, false, true, None),
+    ] {
+        let (home, host, _) = setup();
+        phones(
+            &host,
+            json!([{"on":true,"question":questions,"finished":finished,"text":text}]),
+        );
+        host.start(
+            "agent", "token", "/project", None, None, None, false, "codex",
+        );
+        crate::needs_user::say(&home, "token", "Choose a region").unwrap();
+        host.integrated("agent", &end_turn(crate::integrated::Outcome::Done))
+            .unwrap();
+        assert_eq!(count(&host), i64::from(expected.is_some()));
+        drain(&host, |op| {
+            let body = open(&host, &create(op));
+            assert_eq!(Some(body.kind), expected);
+            assert_eq!(
+                body.text.as_deref(),
+                (questions && text).then_some("Choose a region")
+            );
+            Answer::Ok
+        });
+        assert!(host.turn_question("agent").is_some());
+    }
+}
+
+#[test]
 fn a_turn_question_obeys_quiet_time_and_a_requested_stop_settles_it() {
     use crate::integrated::Outcome;
     for (idle, expected) in [(179_999, 0), (180_000, 1)] {
@@ -1527,8 +1560,8 @@ fn repeated_statements_replace_only_the_line_until_the_user_writes() {
     let ask = |text| {
         emit(Event::TurnStarted { messages: vec![] });
         crate::needs_user::say(&home, "token", text).unwrap();
-        assert_eq!(emit(end_turn(Outcome::Done)).unwrap().as_str(), text);
-        assert_eq!(host.turn_question("agent").unwrap().as_str(), text);
+        assert_eq!(emit(end_turn(Outcome::Done)).unwrap().line.as_str(), text);
+        assert_eq!(host.turn_question("agent").unwrap().line.as_str(), text);
     };
     ask("East?");
     drain(&host, |op| {
@@ -1537,6 +1570,7 @@ fn repeated_statements_replace_only_the_line_until_the_user_writes() {
     });
     ask("East?");
     ask("West?");
+    assert_eq!(host.questions().unwrap()["token"].id, Some(NOW as i64));
     assert_eq!(host.unseen("token").unwrap()["turn"], NOW);
     host.seen("token", Some(NOW), &[]).unwrap();
     ask("North?");
@@ -1547,6 +1581,7 @@ fn repeated_statements_replace_only_the_line_until_the_user_writes() {
     });
     emit(Event::message("reply", MessageState::Sent, None));
     ask("South?");
+    assert_eq!(host.questions().unwrap()["token"].id, Some(NOW as i64 + 1));
     assert_eq!(host.unseen("token").unwrap()["turn"], NOW + 1);
 }
 
@@ -1579,7 +1614,10 @@ fn an_answer_or_taken_message_settles_only_an_earlier_statement() {
                 crate::needs_user::say(&home, "token", "West?").unwrap();
             }
             let line = emit(end_turn(Outcome::Done));
-            assert_eq!(line.as_ref().map(|l| l.as_str()), after.then_some("West?"));
+            assert_eq!(
+                line.as_ref().map(|l| l.line.as_str()),
+                after.then_some("West?")
+            );
             assert_eq!(host.turn_question("agent"), line);
             drain(&host, |op| {
                 let body = open(&host, &create(op));
@@ -1681,6 +1719,7 @@ fn quiet_time_leaves_one_alert_for_a_later_ask() {
         host.integrated("agent", &end_turn(Outcome::Done)).unwrap();
         host.flush().unwrap();
         assert_eq!(count(&host), expected);
+        assert_eq!(host.questions().unwrap()["token"].id, Some(NOW as i64));
     }
     drain(&host, |op| {
         assert_eq!(open(&host, &create(op)).text.as_deref(), Some("West?"));
@@ -1709,7 +1748,7 @@ fn answering_a_card_preserves_a_question_from_an_earlier_turn() {
         by: None,
     });
     assert!(emit(end_turn(Outcome::Done)).is_none());
-    assert_eq!(host.turn_question("agent").unwrap().as_str(), "East?");
+    assert_eq!(host.turn_question("agent").unwrap().line.as_str(), "East?");
 }
 
 #[test]
@@ -1734,7 +1773,13 @@ fn the_host_reports_only_still_unanswered_questions_after_idle_shutdown() {
     }
     assert_eq!(
         host.questions().unwrap(),
-        BTreeMap::from([("left".into(), "East?".into())])
+        BTreeMap::from([(
+            "left".into(),
+            crate::integrated::TurnQuestion {
+                id: Some(NOW as i64),
+                line: chord_link::wait_line::WaitLine::of("East?").unwrap()
+            }
+        )])
     );
 }
 

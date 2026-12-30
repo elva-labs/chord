@@ -287,14 +287,15 @@ impl Host {
             let question = wait.kind == NotificationKind::Question && wait.request.is_empty();
             // A quiet-time decision can drop the pending delivery without
             // creating an event. Only an event consumes the one alert.
+            let mut question_since = None;
             if question {
                 let previous = tx.query_row(
                     "UPDATE waits SET question=? WHERE session=? AND question IS NOT NULL
-                     RETURNING turn,event IS NOT NULL",
+                     RETURNING turn,event IS NOT NULL,coalesce(question_since,turn)",
                     params![wait.text, token],
-                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?, row.get::<_, i64>(2)?)),
                 ).optional()?;
-                if let Some((turn, sent)) = previous {
+                if let Some((turn, sent, since)) = previous {
                     if sent {
                         return Ok(());
                     }
@@ -303,6 +304,9 @@ impl Host {
                         pending.wait.text.clone_from(&wait.text);
                         return Ok(());
                     }
+                    // A retry gets a fresh delivery turn, but still belongs
+                    // to the same unanswered question on every desktop.
+                    question_since = Some(since);
                     Self::end(tx, token, Some(""))?;
                 }
             } else if wait.kind == NotificationKind::Finished && tx.query_row(
@@ -324,8 +328,8 @@ impl Host {
                 None
             };
             let inserted = tx.execute(
-                "INSERT OR IGNORE INTO waits(session,conversation,request,turn,question) VALUES(?,?,?,?,?)",
-                params![token, conversation, wait.request, turn, wait.text.as_deref().filter(|_| question)],
+                "INSERT OR IGNORE INTO waits(session,conversation,request,turn,question,question_since) VALUES(?,?,?,?,?,?)",
+                params![token, conversation, wait.request, turn, wait.text.as_deref().filter(|_| question), question_since],
             )?;
             if inserted == 0
                 || [token.as_str(), &conversation, &wait.request]

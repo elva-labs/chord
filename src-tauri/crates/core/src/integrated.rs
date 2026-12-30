@@ -1363,6 +1363,14 @@ impl Event {
     }
 }
 
+/// The first turn that asked, even when a later turn changes the line.
+/// A question addressed to a starter has no user notification to track.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TurnQuestion {
+    pub id: Option<i64>,
+    pub line: chord_link::wait_line::WaitLine,
+}
+
 /// An event, with the session it belongs to and its place among that
 /// session's events, as it goes out.
 #[derive(Serialize)]
@@ -1370,7 +1378,7 @@ struct Payload<'a> {
     #[serde(rename = "settlesQuestion", skip_serializing_if = "Option::is_none")]
     settles: Option<bool>,
     #[serde(rename = "needsUser", skip_serializing_if = "Option::is_none")]
-    needs_user: Option<chord_link::wait_line::WaitLine>,
+    needs_user: Option<TurnQuestion>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     stopped: bool,
     id: &'a str,
@@ -2088,7 +2096,7 @@ pub struct Settings {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
-    pub needs_user: Option<chord_link::wait_line::WaitLine>,
+    pub needs_user: Option<TurnQuestion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub briefing: Option<crate::briefings::Briefing>,
     pub state: SessionState,
@@ -3451,7 +3459,7 @@ enum Out {
     Silent(Event),
     Event(Event),
     Reply(Sender<Result<Value, Unanswered>>, Result<Value, Unanswered>),
-    Mark(Sender<(u64, Option<chord_link::wait_line::WaitLine>)>),
+    Mark(Sender<(u64, Option<TurnQuestion>)>),
     Last(Box<dyn FnOnce() + Send>),
 }
 

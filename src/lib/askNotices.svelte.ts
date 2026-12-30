@@ -52,7 +52,7 @@ export function openAsks(): Waiting[] {
     if (row.kind !== "integrated") continue;
     if (row.needsUser && row.questionTurn !== undefined) {
       out.push({
-        name: JSON.stringify(["turn", row.key, row.questionTurn]),
+        name: JSON.stringify(["turn", row.key, row.questionId, row.questionTurn]),
         turnQuestion: row,
         title: titleFor(row),
         body: line(`Asks: ${row.needsUser}`),

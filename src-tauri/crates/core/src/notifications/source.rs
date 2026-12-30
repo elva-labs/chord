@@ -1,8 +1,9 @@
 //! Only a run launched here can introduce a wait. Window rows supply
 //! names and conversation bindings, never the decision to notify.
 use super::*;
-use crate::integrated::Author;
-use crate::integrated::{CommandState, Event, MessageSender, MessageState, Outcome};
+use crate::integrated::{
+    Author, CommandState, Event, MessageSender, MessageState, Outcome, TurnQuestion,
+};
 use crate::needs_user;
 use crate::sessions_held::HeldRow;
 use chord_link::wait_line::WaitLine;
@@ -194,34 +195,40 @@ impl Host {
     }
 
     /// The turn visible at a snapshot's position in the event stream.
-    pub(crate) fn turn_question(&self, id: &str) -> Option<WaitLine> {
+    pub(crate) fn turn_question(&self, id: &str) -> Option<TurnQuestion> {
         let runs = self.runs.lock().unwrap();
         self.question_for(&runs.get(id)?.session.token)
     }
 
     /// A reconnect can find a question after its run has stopped.
-    pub(crate) fn questions(&self) -> Result<BTreeMap<String, String>> {
+    pub(crate) fn questions(&self) -> Result<BTreeMap<String, TurnQuestion>> {
         let db = self.db.lock().unwrap();
         let mut query = db.prepare(
-            "SELECT session,question FROM waits WHERE question IS NOT NULL
+            "SELECT question,coalesce(question_since,turn),session FROM waits WHERE question IS NOT NULL
                         AND session NOT IN (SELECT token FROM chat_tokens)",
         )?;
-        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let rows = query.query_map([], |r| Ok((r.get(2)?, Self::read_question(r)?)))?;
         rows.collect()
     }
 
-    fn question_for(&self, token: &str) -> Option<WaitLine> {
-        let line: String = self
-            .db
+    fn read_question(row: &rusqlite::Row<'_>) -> Result<TurnQuestion> {
+        let text: String = row.get(0)?;
+        Ok(TurnQuestion {
+            id: row.get(1)?,
+            line: WaitLine::of(&text).ok_or(rusqlite::Error::InvalidQuery)?,
+        })
+    }
+
+    fn question_for(&self, token: &str) -> Option<TurnQuestion> {
+        self.db
             .lock()
             .unwrap()
             .query_row(
-                "SELECT question FROM waits WHERE session=? AND question IS NOT NULL",
+                "SELECT question,coalesce(question_since,turn) FROM waits WHERE session=? AND question IS NOT NULL",
                 [token],
-                |row| row.get(0),
+                Self::read_question,
             )
-            .ok()?;
-        WaitLine::of(&line)
+            .ok()
     }
 
     fn wrote(&self, token: &str) -> Result<()> {
@@ -248,7 +255,7 @@ impl Host {
     }
 
     #[cfg(test)]
-    pub(crate) fn integrated(&self, id: &str, event: &Event) -> Result<Option<WaitLine>> {
+    pub(crate) fn integrated(&self, id: &str, event: &Event) -> Result<Option<TurnQuestion>> {
         self.integrated_event(id, event, &mut None)
     }
 
@@ -257,7 +264,7 @@ impl Host {
         id: &str,
         event: &Event,
         settles: &mut Option<bool>,
-    ) -> Result<Option<WaitLine>> {
+    ) -> Result<Option<TurnQuestion>> {
         let mut runs = self.runs.lock().unwrap();
         let Some(run) = runs.get_mut(id) else {
             return Ok(None);
@@ -446,7 +453,7 @@ impl Host {
         Ok(())
     }
 
-    fn finish(&self, run: &mut Run, outcome: Option<Outcome>) -> Result<Option<WaitLine>> {
+    fn finish(&self, run: &mut Run, outcome: Option<Outcome>) -> Result<Option<TurnQuestion>> {
         let statement = outcome.and_then(|_| needs_user::take(&self.home, &run.session.token));
         let done = outcome == Some(Outcome::Done);
         let cancelled = outcome == Some(Outcome::Interrupted) && statement.is_some();
@@ -499,7 +506,10 @@ impl Host {
         } else if run.terminal || self.question_for(&run.session.token).is_none() {
             self.write(|tx| Self::end_turn(tx, &run.session.token))?;
         }
-        Ok(question)
+        if child {
+            return Ok(question.map(|line| TurnQuestion { line, id: None }));
+        }
+        Ok(question.and_then(|_| self.question_for(&run.session.token)))
     }
 
     pub(crate) fn terminal(&self, event: &str, payload: &serde_json::Value) -> Result<()> {
@@ -673,7 +683,7 @@ impl Host {
                 .next()
                 .transpose()?
             {
-                if row.waits.is_none() {
+                if !row.terminal && row.waits.is_none() {
                     if let Some(line) = question.as_deref().and_then(WaitLine::of) {
                         row.waits = Some(crate::sessions_held::Waits::Question);
                         row.waits_for = Some(line);

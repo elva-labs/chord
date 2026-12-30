@@ -23,7 +23,7 @@ for (const look of ["modern", "terminal"]) {
         const f = (window as unknown as { __integrated: FakeIntegrated }).__integrated;
         f.startTurn("int-1");
         f.emit("int-1", { type: "text", block: "a", parent: null, text: "East or west?", done: true });
-        f.emit("int-1", { type: "turnEnded", outcome: "done", needsUser: "East or west?", error: null, usage: null, durationMs: null, totalCostUsd: null });
+        f.emit("int-1", { type: "turnEnded", outcome: "done", needsUser: { id: 7, line: "East or west?" }, error: null, usage: null, durationMs: null, totalCostUsd: null });
       });
       const line = first.getByTestId("session-note");
       await expect(line).toHaveText("East or west?");
@@ -41,7 +41,7 @@ for (const look of ["modern", "terminal"]) {
       await page.evaluate(() => {
         const f = (window as unknown as { __integrated: FakeIntegrated }).__integrated;
         f.startTurn("int-1", []);
-        f.emit("int-1", { type: "turnEnded", outcome: "done", needsUser: "Which region?", error: null, usage: null, durationMs: null, totalCostUsd: null });
+        f.emit("int-1", { type: "turnEnded", outcome: "done", needsUser: { id: 7, line: "Which region?" }, error: null, usage: null, durationMs: null, totalCostUsd: null });
       });
       await expect(line).toHaveText("Which region?");
       await page.keyboard.press("Meta+.");

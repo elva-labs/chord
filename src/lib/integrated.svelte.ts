@@ -86,6 +86,7 @@ import {
   type IntegratedEventBody,
   type IntegratedImage,
   type IntegratedQuestion,
+  type TurnQuestion,
   type IntegratedState,
   type Joining,
   type LedNone,
@@ -160,6 +161,7 @@ import {
   titled,
   newTurnLine,
   turnQuestion,
+  hostQuestion,
   lineComing,
   userWrote,
   leaveRun,
@@ -1127,14 +1129,14 @@ function lastSaid(parts: Part[]): string | null {
   return null;
 }
 
-function ended(session: Session, link: Link, code: number | null, clean: boolean, { stopped, question }: { stopped?: boolean; question?: string } = {}) {
+function ended(session: Session, link: Link, code: number | null, clean: boolean, { stopped, question }: { stopped?: boolean; question?: TurnQuestion } = {}) {
   if (link.handle !== null) byHandle.delete(link.handle);
   link.handle = null;
   link.startedHere = null;
   // A run a reopen stopped goes on the other way, and its row never ends.
   if (runEnded(session.key)) return;
   session.status = clean && !link.conversation.notLoggedIn ? "exited" : "crashed";
-  session.needsUser = stopped ? undefined : question;
+  hostQuestion(session, stopped ? undefined : question);
   session.exitCode = code;
   session.working = false;
   session.needs = null;
@@ -2435,7 +2437,7 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
       session.status = "running";
       for (const body of before) deliver(key, link, body);
       const was = link.conversation.state;
-      if (snapshot.needsUser !== undefined) session.needsUser = snapshot.needsUser ?? undefined;
+      if (snapshot.needsUser !== undefined) hostQuestion(session, snapshot.needsUser);
       link.conversation.restore(snapshot, marked ? [] : heard.slice(unbrokenFrom));
       // The state as the snapshot, and the events heard with it, leave it.
       const state = link.conversation.state ?? snapshot.state;
@@ -2604,7 +2606,8 @@ function endedThere(session: Session, link: Link, stopped = false) {
   link.announced = null;
   link.conversation.apply({ type: "state", state: "idle" });
   link.conversation.endedUnheard();
-  ended(session, link, null, false, { stopped, question: session.needsUser });
+  const question = session.needsUser ? { line: session.needsUser, id: session.questionId ?? null } : undefined;
+  ended(session, link, null, false, { stopped, question });
 }
 
 /** What goes ahead of the user's words in a message to a session, and

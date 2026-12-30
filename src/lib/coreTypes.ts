@@ -1055,6 +1055,12 @@ export type MessageSender =
   | { kind: "chord" }
   | { kind: "session"; token: string; name: string };
 
+export interface TurnQuestion {
+  /** The first host turn that asked. A child reports only to its starter. */
+  id: number | null;
+  line: string;
+}
+
 export type MessageAuthor = "user" | "chord" | "session";
 
 /** A session's news, by `type`. Text, thinking, tool calls, plans and
@@ -1186,7 +1192,7 @@ export type IntegratedEventBody =
       uses and the window does not. */
   | {
       type: "turnEnded";
-      needsUser?: string;
+      needsUser?: TurnQuestion;
       outcome: "done" | "interrupted" | "failed";
       error: string | null;
       totalCostUsd: number | null;
@@ -1439,7 +1445,7 @@ export type IntegratedEventBody =
       message: string;
     }
   /** The process is gone; nothing follows. */
-  | { type: "ended"; needsUser?: string; stopped?: boolean; code: number | null; clean: boolean; by?: By }
+  | { type: "ended"; needsUser?: TurnQuestion; stopped?: boolean; code: number | null; clean: boolean; by?: By }
   /** The session went back to before `message`, a message of the user's:
       with `conversation`, the message and everything after it left the
       conversation; `files` are those put back as they were before it, none
@@ -1538,7 +1544,7 @@ export interface CurrentPlan {
     the order sent, a running one with its output so far, absent from a
     core that does not say. */
 export interface IntegratedSnapshot {
-  needsUser?: string | null;
+  needsUser?: TurnQuestion | null;
   /** Supplied on a phone connection for command offers in this run. */
   phoneFolder?: string | null;
   phoneRecords?: boolean;
@@ -2533,7 +2539,7 @@ export type RemoteState =
       host: string;
       state: "connected";
       /** Standing questions by session token, including runs that have ended. */
-      questions?: Record<string, string>;
+      questions?: Record<string, TurnQuestion>;
       /** Everything missed was sent. */
       resumed: boolean;
       /** What runs there, where everything missed could not be sent. */
