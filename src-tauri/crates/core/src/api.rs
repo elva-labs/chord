@@ -6141,15 +6141,14 @@ impl Core {
             mode: row.mode.as_deref(),
             reads_only: row.reads_only.filter(|_| !row.precaution),
         };
-        let mut kept_mode = None;
-        let (conversation, limits) = match moved {
+        let moving = moved.is_some();
+        let recorded = data.run_modes.contains_key(&conversation)
+            || moved
+                .as_ref()
+                .is_some_and(|(id, _)| data.run_modes.contains_key(id));
+        let (conversation, mut limits) = match moved {
             None => {
-                let mut limits = crate::row_limits::staying(&data, &from);
-                // What the agent recorded is as new as the run, wherever
-                // that was. The window's record may be older.
-                if row.mode.is_none() && !data.run_modes.contains_key(&conversation) {
-                    kept_mode = limits.mode.take();
-                }
+                let limits = crate::row_limits::staying(&data, &from);
                 (conversation, limits)
             }
             Some((current, kept)) => {
@@ -6163,6 +6162,17 @@ impl Core {
                 (current, limits)
             }
         };
+        // A terminal outside Chord can leave a narrower mode in the
+        // transcript. A run's record caps that mode. A window record
+        // alone is a fallback when resuming the same conversation.
+        let mut kept_mode = None;
+        if moving || row.mode.is_none() {
+            if recorded {
+                limits.most = limits.mode.take().or(limits.most);
+            } else if !moving {
+                kept_mode = limits.mode.take();
+            }
+        }
         row.precaution &= limits.reads_only != Some(true);
         if !row.precaution {
             row.reads_only = limits.reads_only;

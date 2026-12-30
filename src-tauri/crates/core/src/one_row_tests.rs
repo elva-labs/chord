@@ -1016,3 +1016,44 @@ fn a_later_ceiling_of_unknown_age_still_limits_the_run() {
     resumed(&core).unwrap();
     assert_eq!(fs::read_to_string(project.join("mode")).unwrap(), "asks");
 }
+
+#[test]
+fn the_core_mode_limits_the_transcript_without_overriding_a_narrower_one() {
+    for (run, transcript, expected) in [
+        ("free", "plan", "plan"),
+        ("free", "asks", "asks"),
+        ("plan", "edits", "plan"),
+    ] {
+        for window in [false, true] {
+            let more = json!({"runModes": {"a": {"harness": "one", "mode": run}}, "readsOnly": {"a": false}});
+            let (core, home, project) = core_with("mode-limit", &["a"], more);
+            fs::write(home.join(".one/a"), "1").unwrap();
+            fs::write(project.join("a.mode"), transcript).unwrap();
+            if window {
+                core.sessions_held_here(vec![held(&project, "a")]);
+            }
+            resumed(&core).unwrap();
+            assert_eq!(
+                fs::read_to_string(project.join("mode")).unwrap(),
+                expected,
+                "run {run}, transcript {transcript}, window {window}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_core_mode_also_limits_a_resume_on_a_later_conversation() {
+    for (id, mode) in [("a", "asks"), ("b", "free")] {
+        let more = json!({"runModes": {id: {"harness": "one", "mode": mode}}});
+        let (session, _, started) = started_on(
+            "later-mode-limit",
+            "one",
+            json!({"readsOnly": false}),
+            more,
+            Some("plan"),
+        );
+        assert_eq!(session.as_deref(), Some("b"));
+        assert_eq!(started.as_deref(), Some("plan"), "record on {id}");
+    }
+}
