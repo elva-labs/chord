@@ -356,6 +356,7 @@ async fn pty_spawn(
     prompt: Option<String>,
     model: Option<String>,
     mode: Option<String>,
+    most_mode: Option<String>,
     effort: Option<String>,
     config_dir: Option<String>,
     profile: Option<String>,
@@ -415,6 +416,10 @@ async fn pty_spawn(
                 name.as_deref(),
                 harness_agent.as_deref(),
                 &agent_settings.clone().unwrap_or_default(),
+                chord_core::api::StartHold {
+                    most: most_mode.clone(),
+                    precaution: false,
+                },
                 cols,
                 rows,
                 |id| to_window_and_hub(on_output, hub, id),
@@ -425,7 +430,7 @@ async fn pty_spawn(
             let connection = remotes.connection(&host)?;
             let spawned = connection.call(
                 "pty_spawn",
-                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "prompt": prompt, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "bringBack": bring_back.unwrap_or(false), "delegated": delegated.unwrap_or(false), "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "continues": continues, "name": name, "harnessAgent": harness_agent, "agentSettings": agent_settings.unwrap_or_default(), "cols": cols, "rows": rows, "about": remote::about_outward(about, &rest) }),
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "prompt": prompt, "model": model, "mode": mode, "mostMode": most_mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "bringBack": bring_back.unwrap_or(false), "delegated": delegated.unwrap_or(false), "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "continues": continues, "name": name, "harnessAgent": harness_agent, "agentSettings": agent_settings.unwrap_or_default(), "cols": cols, "rows": rows, "about": remote::about_outward(about, &rest) }),
             )?;
             let id = spawned["ptyId"].as_str().ok_or("no pty id")?.to_string();
             connection.attach_terminal(
@@ -433,7 +438,7 @@ async fn pty_spawn(
                 to_channel(on_output.clone()),
                 Some(remote::reset_to(app.clone(), &host, &id, on_output)),
             );
-            Ok(json!({ "ptyId": with_host_id(&host, &id), "sessionId": spawned["sessionId"] }))
+            Ok(json!({ "ptyId": with_host_id(&host, &id), "sessionId": spawned["sessionId"], "mostMode": spawned["mostMode"] }))
         }
     })
     .await
@@ -456,6 +461,7 @@ async fn integrated_start(
     token: Option<String>,
     model: Option<String>,
     mode: Option<String>,
+    most_mode: Option<String>,
     effort: Option<String>,
     config_dir: Option<String>,
     profile: Option<String>,
@@ -536,7 +542,8 @@ async fn integrated_start(
             harness_agent.as_deref(),
             agent_settings.clone(),
             policy,
-        )?),
+chord_core::api::StartHold { most: most_mode.clone(), precaution: false },
+)?),
         Route::Remote { host, rest } => {
             let connection = remotes.connection(&host)?;
             if policy.is_some() {
@@ -547,7 +554,7 @@ async fn integrated_start(
             }
             let started = connection.call(
                 "integrated_start",
-                json!({ "briefing": briefing, "policy": policy, "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "continues": continues, "name": name, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account, "fork": fork.as_ref().map(|fork| json!({ "run": fork.run, "message": fork.message })), "forked": forked, "harnessAgent": harness_agent, "agentSettings": agent_settings, "about": remote::about_outward(about, &rest) }),
+                json!({ "briefing": briefing, "policy": policy, "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "mostMode": most_mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "continues": continues, "name": name, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account, "fork": fork.as_ref().map(|fork| json!({ "run": fork.run, "message": fork.message })), "forked": forked, "harnessAgent": harness_agent, "agentSettings": agent_settings, "about": remote::about_outward(about, &rest) }),
             )?;
             let id = started["id"].as_str().ok_or("no session id")?;
             let id = with_host_id(&host, id);
@@ -1551,6 +1558,31 @@ async fn history_lineage(
             json!({"agent":agent,"project":rest,"cwd":cwd,"session":session,"configDir":config_dir}),
         ),
     }).await
+}
+
+/// Which conversation the row at `session` has now, told where its project
+/// is.
+#[tauri::command]
+async fn settle_row(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    agent: String,
+    project: String,
+    session: String,
+    by_hand: bool,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    let remotes = Arc::clone(&remotes);
+    blocking(move || match route(&project) {
+        Route::Local(project) => {
+            value(core.settle_row(&agent, Path::new(&project), &session, by_hand)?)
+        }
+        Route::Remote { host, rest } => remotes.connection(&host)?.call(
+            "settle_row",
+            json!({ "agent": agent, "project": rest, "session": session, "byHand": by_hand }),
+        ),
+    })
+    .await
 }
 
 /// How a session's conversation is taken up again, judged where its
@@ -2794,7 +2826,10 @@ async fn session_store_get(
     let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
     blocking(move || match route(&project) {
-        Route::Local(_) => core.session_store_get().and_then(value),
+        Route::Local(_) => {
+            core.repair_rows_soon();
+            core.session_store_get().and_then(value)
+        }
         Route::Remote { host, .. } => {
             let stored = remotes
                 .connection(&host)?
@@ -2819,7 +2854,9 @@ async fn session_store_hand_over(
         Route::Local(_) => {
             let data: chord_core::session_store::SessionData = serde_json::from_value(held)
                 .map_err(|e| format!("invalid session store handover: {e}"))?;
-            core.session_store_hand_over(data).and_then(value)
+            let stored = core.session_store_hand_over(data).and_then(value);
+            core.repair_rows_soon();
+            stored
         }
         Route::Remote { host, .. } => {
             let stripped = remote::session_store_data_remote(&host, held);
@@ -2849,8 +2886,17 @@ async fn session_store_update(
         Route::Local(_) => {
             let parsed: chord_core::session_store::Change = serde_json::from_value(change)
                 .map_err(|e| format!("invalid session store change: {e}"))?;
-            core.session_store_update(&parsed, base_version)
-                .and_then(value)
+            let links = matches!(
+                parsed,
+                chord_core::session_store::Change::Continuation { .. }
+            );
+            let outcome = core
+                .session_store_update(&parsed, base_version)
+                .and_then(value);
+            if links {
+                core.repair_rows_soon();
+            }
+            outcome
         }
         Route::Remote { host, .. } => {
             let conn = remotes
@@ -6102,6 +6148,7 @@ pub fn run() {
             integrated_snapshot,
             integrated_history,
             history_lineage,
+            settle_row,
             history_images,
             reviewer_status,
             reviewer_configure,

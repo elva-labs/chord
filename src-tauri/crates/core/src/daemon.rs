@@ -524,6 +524,7 @@ impl Served {
             runs || self.core.teams_held(),
             self.core.sessions_held_store_stamp(),
         ) {
+            self.core.repair_rows_soon();
             if connected {
                 self.core.tell_sessions_held();
             } else {

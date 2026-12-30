@@ -552,6 +552,9 @@ export interface SpawnOptions {
       offer it under: the one the conversation last ran in where the window
       knows it. The agent's own settings decide when left out. */
   mode?: string;
+  /** Where `mode` names none, the mode it goes no further than, as for
+      `integratedStart`. */
+  mostMode?: string;
   /** Where the agent keeps its configuration and login, when the session
       runs under an account of the user's own. The agent's own directory
       when left out. */
@@ -621,6 +624,9 @@ export interface SpawnOptions {
 export interface Spawned {
   ptyId: string;
   sessionId: string | null;
+  /** The `mostMode` the terminal was held to as it started. Left out by a
+      core that does not know of it, and where the start gave none. */
+  mostMode?: string | null;
 }
 
 /** The briefing a core keeps with a conversation. A message id marks
@@ -660,6 +666,9 @@ export interface IntegratedStartOptions {
   model?: string;
   /** The mode to start in, one of those `ready` lists. */
   mode?: string;
+  /** Where `mode` names none, the mode it goes no further than whatever
+      its agent recorded, and starts in where that recorded none. */
+  mostMode?: string;
   /** The effort to start at, one of those `ready` lists. */
   effort?: string;
   /** The account's configuration directory, as for `spawn`. */
@@ -1573,6 +1582,9 @@ export interface IntegratedSnapshot {
   /** Where the session was started to compact, as on its start. */
   compactAt?: number | null;
   compactsAsSet?: boolean;
+  /** It reads only because nothing said whether it does as it started, not
+      because that was chosen. */
+  precaution?: boolean;
   /** The `seq` of the last event that went out before it, 0 where none
       did; absent from a core that does not say. */
   seq?: number;
@@ -2796,12 +2808,23 @@ export interface Transcript {
       not, since a resume or a quit writes to it too. Absent when the core
       does not say, which reads as `modified`. */
   active?: number | null;
+  /** Seconds since the epoch of its first entry. Absent when the core does
+      not say. */
+  began?: number | null;
   size: number;
   /** Absent when the transcript format moved: a missing title, not an error. */
   title: string | null;
   /** Where the session ran when that is not the project itself: a worktree
       under it, which is where it resumes. */
   cwd?: string | null;
+}
+
+/** Which conversation a session's row has now, and what is stored of each
+    the session had, by id, with its last turn and its first entry in
+    seconds since the epoch. */
+export interface SettledRow {
+  current: string;
+  conversations: Record<string, { agent: HarnessId; account: string | null; last: number; began: number | null }>;
 }
 
 export interface HookStatus {
@@ -4331,7 +4354,7 @@ export interface SessionStoreData {
   /** Conversations identified by the serving core's usage logs. */
   usageStarters?: string[];
   usageOwners?: Record<string, string>;
-  desktop?: { rows: unknown; waiting: unknown; models?: unknown; starters?: Record<string, string>; links?: Record<string, boolean>; detached?: Record<string, string>; remoteDetached?: Record<string, Record<string, string>> };
+  desktop?: { rows: unknown; waiting: unknown; models?: unknown; limits?: Record<string, { readsOnly?: boolean; mode?: string; most?: string }>; starters?: Record<string, string>; links?: Record<string, boolean>; detached?: Record<string, string>; remoteDetached?: Record<string, Record<string, string>> };
   continuations?: Record<string, SessionContinuation>;
   sessionLogins?: Record<string, SessionLogin>;
   version?: number;
@@ -4354,6 +4377,8 @@ export interface SessionStoreData {
   /** Where each conversation forked in Chord was forked from, by its id.
       The core alone writes them, as a fork starts. */
   forks?: Record<string, SessionFork>;
+  /** Whether each conversation read only as the core last ran it. */
+  readsOnly?: Record<string, boolean>;
 }
 
 /** Where a conversation was forked from: the conversation it goes on
@@ -4822,6 +4847,10 @@ export interface Core {
       history the core does not read. Rejects where the agent could not
       read it, as for a thread Codex does not know. */
   historyLineage(options: HistoryOf): Promise<string[]>;
+  /** Says which conversation the row at `session` has now, where the links
+      between its session's do not. `byHand` is whether the row was opened
+      by hand as a session of its own. Rejects where it cannot be told. */
+  settleRow(agent: HarnessId, project: string, session: string, byHand: boolean): Promise<SettledRow>;
   integratedHistory(options: IntegratedHistoryOptions): Promise<IntegratedHistory | null>;
   /** The images of a history read with its images apart, by their refs,
       in the order asked, each with its data; null for one the history no

@@ -2113,7 +2113,7 @@ export async function installFakeCore(
           handler: Parameters<FakeIntegrated["subscribe"]>[0],
         ) => integrated().subscribe(handler),
         spawn: async (
-          spawnOptions: { delegated?: boolean; cwd?: string; agent?: string; project?: string; session?: string; token?: string; bringBack?: boolean },
+          spawnOptions: { delegated?: boolean; cwd?: string; agent?: string; project?: string; session?: string; token?: string; bringBack?: boolean; mode?: string; mostMode?: string },
           onOutput: (bytes: Uint8Array) => void,
         ) => {
           guardTerminal(spawnOptions.token);
@@ -2143,7 +2143,7 @@ export async function installFakeCore(
           (w.__outputs ??= {})[ptyId] = onOutput;
           w.__say ??= (id, text) =>
             w.__outputs?.[id]?.(new TextEncoder().encode(text));
-          return { ptyId, sessionId: minted ? null : sessionId };
+          return { ptyId, sessionId: minted ? null : sessionId, ...(spawnOptions.mode === undefined && spawnOptions.mostMode !== undefined ? { mostMode: spawnOptions.mostMode } : {}) };
         },
         ptyDetach: async (id: string) => {
           const w = window as unknown as { __outputs?: Record<string, unknown> };
@@ -2816,6 +2816,22 @@ export async function installFakeCore(
           return readSettings()?.notesOn === false
             ? { ...result, idle: null, goesOn: false, briefing: null }
             : result;
+        },
+        // Which conversation a session has now, by the last turns of those
+        // under its token. What was asked is in `__settles`; a test sets
+        // `__settleRow` to have it never answer.
+        settleRow: async (agent: string, project: string, session: string, byHand: boolean) => {
+          const w = window as unknown as { __settles?: unknown[]; __settleRow?: "never" };
+          (w.__settles ??= []).push({ session, byHand });
+          if (w.__settleRow === "never") return new Promise<never>(() => {});
+          const { data } = readSessionStore(project);
+          const found = pastIn(project)
+            .filter(({ id }) => id === session || (data.tokens[id] !== undefined && data.tokens[id].token === data.tokens[session]?.token))
+            .sort((a, b) => a.modified - b.modified);
+          return {
+            current: found.at(-1)?.id ?? session,
+            conversations: Object.fromEntries(found.map(({ id, modified }) => [id, { agent, account: null, last: modified, began: null }])),
+          };
         },
         usageTokens: async () => JSON.parse(localStorage.getItem("fake.usageTokens") ?? "{}"),
         usageLog: async () => {},

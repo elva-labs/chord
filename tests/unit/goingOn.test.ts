@@ -556,6 +556,45 @@ describe("taking a conversation up again", () => {
     expect(lostAt("row-1")).toMatchObject({ id: "new-id", to: null, earlier: true });
   });
 
+  describe("after several runs of one token were never answered", () => {
+    const joined = (ids: string[]) =>
+      takeStoredContinuations(null, { mine: { "/p": ids }, names: {}, ownNames: [], placeholderNames: [], tokens: Object.fromEntries(ids.map((id) => [id, { token: "token-1", project: "/p" }])), continuations: {} });
+
+    it("starts fresh, without a word, where the core cannot say they hold nothing", async () => {
+      joined(["first", "second"]);
+      expect(lineageOf("second", "/p")).toEqual(["first", "second"]);
+      neverAnswered("row-1", "first");
+      neverAnswered("row-1", "second");
+      expect(await takeUp(row({ resumedFrom: "second" }))).toBeNull();
+      expect(asked.map((one) => one.session)).not.toContain("first");
+      expect(lostAt("row-1")).toBeNull();
+    });
+
+    it("goes on, without a word, with the answered one before them", async () => {
+      joined(["answered", "first", "second"]);
+      neverAnswered("row-1", "first");
+      neverAnswered("row-1", "second");
+      expect(await takeUp(row({ resumedFrom: "second" }))).toBe("answered");
+      expect(lostAt("row-1")).toBeNull();
+    });
+
+    it("says so where an answered one before them is gone", async () => {
+      joined(["answered", "first", "second"]);
+      neverAnswered("row-1", "first");
+      neverAnswered("row-1", "second");
+      answers.answered = { context: null, idle: null, goesOn: false, briefing: null, missing: true };
+      expect(await takeUp(row({ resumedFrom: "second" }))).toBeNull();
+      expect(lostAt("row-1")).toMatchObject({ id: "second", to: null, earlier: true });
+    });
+
+    it("passes over none for a row whose own runs did not leave them", async () => {
+      joined(["first", "second"]);
+      neverAnswered("row-2", "first");
+      neverAnswered("row-1", "second");
+      expect(await takeUp(row({ resumedFrom: "second" }))).toBe("first");
+    });
+  });
+
   it("takes a core that does not say what is missing as finding it", async () => {
     expect(await takeUp(row())).toBe("old-id");
     expect(lostAt("row-1")).toBeNull();

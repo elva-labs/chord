@@ -3,8 +3,9 @@ import { tick } from "svelte";
 import { files, showMedia } from "$lib/files.svelte";
 import { viewerSettled } from "$lib/viewers.svelte";
 import { desktopWriter, installedWindow, type Snapshot } from "$lib/desktopSnapshot";
-import { modelRecords, restoreModels } from "$lib/sessionModels";
-import { hiddenConversations, wentOnFromConversation } from "$lib/goingOn.svelte";
+import { limitRecords, limitsGoOn } from "$lib/sessionLimits";
+import { modelRecords, recordedHarness, restoreModels } from "$lib/sessionModels";
+import { broughtForward, currentOf, hiddenConversations, wentOnFromConversation } from "$lib/goingOn.svelte";
 import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { rowsRecorded } from "$lib/continuing.svelte";
@@ -17,6 +18,7 @@ import { pendingMove, recordMove } from "$lib/sessionMoves.svelte";
 import { heldHere, movedAwayOf } from "$lib/movedAway.svelte";
 import { cameBackOver, carryOver, desktopLinks, desktopStarters, startedFor, workOver } from "$lib/conductor.svelte";
 import { linkFor, handleOf, keptHandle, reattach, type Link } from "$lib/integrated.svelte";
+import { earlierIdChanged } from "$lib/earlier.svelte";
 import { turnGoesOn } from "$lib/cutTurn.svelte";
 import { goOnAfterUpdate, stoppedForRestart } from "$lib/reconnect.svelte";
 import { holdWaiting, waitingFor } from "$lib/terminalWork.svelte";
@@ -27,9 +29,13 @@ import {
   checkWaitingStore,
   activeSession,
   byKey,
+  decidedSince,
   forProject,
+  isDetached,
+  keptGoesOn,
   knownActive,
   midTurn,
+  movedForward,
   reopened,
   restoredOnScreen,
   sessions,
@@ -38,6 +44,7 @@ import {
   takingUpPty,
   unprompted,
   wake,
+  type HistoryEntry,
   type Session,
 } from "$lib/sessions.svelte";
 import { takeUp as takeUpShell, takingUpShell, terminals } from "$lib/terminals.svelte";
@@ -573,7 +580,7 @@ function write(open: Open[], active: string | null, { version, run }: Writer): b
   if (saveDesktop) {
     // A record that did not change is not written again.
     const starters = desktopStarters();
-    saveDesktop({ rows, waiting: waitingRecord(), models: modelRecords(), starters, links: desktopLinks(starters) });
+    saveDesktop({ rows, waiting: waitingRecord(), models: modelRecords(), limits: limitRecords(), starters, links: desktopLinks(starters) });
     return mirrored;
   }
   try {
@@ -584,6 +591,10 @@ function write(open: Open[], active: string | null, { version, run }: Writer): b
     return false;
   }
 }
+
+/** The first version that says on the record which rows were opened by hand
+    as sessions of their own. */
+const SAYS_DETACHED = "1.0.0-beta.36";
 
 /** The app is ending: the sessions it stops end with it, and the record
     keeps them as they were. */
@@ -683,8 +694,8 @@ export function reopen(
   const ptys = new Map(recovery?.terminals);
   const ended = new Map(recovery?.ended);
   if (recovery) recovery.drafts = [];
-  const active = recovery ? frontRow?.id ?? recovery.waitingFor : last;
-  const open = recovery?.open ?? saved;
+  let active = recovery ? frontRow?.id ?? recovery.waitingFor : last;
+  let open = recovery?.open ?? saved;
   ending = false;
   owed.clear();
   deciding = [];
@@ -791,6 +802,35 @@ export function reopen(
     };
     void decision.then(settled, settled);
   };
+  // A record written before the app ended without warning can name the
+  // conversation a session has since gone on from. Its row comes back on
+  // the one the session has now, so the session has one row.
+  const saysDetached = recovery !== null || (was !== null && compareVersions(was, SAYS_DETACHED) >= 0);
+  const aheadOf = (project: string, id: string, at: number | null, byHand: boolean, waiting: readonly Open[]): string | null => {
+    const to = currentOf(project, id, at, byHand);
+    return to === null || waiting.some((entry) => entry.id === to) || sessions.all.some((row) => row.id === to) ? null : to;
+  };
+  // The conversation each was saved on, by the one it comes back on.
+  const cameFrom = new Map<string, string>();
+  const forward = (entry: Open): Open => {
+    if (recovery || !saysDetached || entry.id === null || entry.removedHere !== undefined || isFork(entry.fork)) return entry;
+    if (entry.token && hostOf(entry.project) === null && movedAwayOf(entry.token)) return entry;
+    const to = aheadOf(entry.project, entry.id, entry.active ?? null, entry.detached === true, open);
+    if (to === null) return entry;
+    const known = sessions.history[entry.project]?.find((row) => row.id === to);
+    if (active === entry.id) active = to;
+    cameFrom.set(to, cameFrom.get(entry.id) ?? entry.id);
+    keptGoesOn(entry.id, to);
+    const agent = known?.agent ?? recordedHarness(to, entry.project) ?? entry.agent;
+    limitsGoOn({ key: null, project: entry.project, from: { id: entry.id, agent: entry.agent }, to: { id: to, agent } });
+    return {
+      ...entry,
+      id: to,
+      agent,
+      account: known === undefined ? entry.account : known.account,
+    };
+  };
+  open = open.map(forward);
   // What an earlier version kept of an open session's starts under the
   // folder it called from is that session's from here.
   carryOver(open.filter((entry): entry is Open & { id: string } => entry.id !== null));
@@ -817,8 +857,11 @@ export function reopen(
     }
     hiddenByProject.set(project, hiddenConversations(project, visible, protectedIds));
   }
-  const bring = (entry: Open) => {
-    if (!here(entry.project)) return;
+  // The rows brought back, which may still be on a conversation gone on from.
+  const returned = new SvelteSet<string>();
+  const bring = (saved: Open) => {
+    if (!here(saved.project)) return;
+    const entry = forward(saved);
     if (!recovery && entry.id !== null && hiddenByProject.get(entry.project)?.has(entry.id)) return;
     if (entry.id !== null && sessions.all.some((session) => session.id === entry.id)) return;
     // A run the core may still be running is taken up under the token it
@@ -844,6 +887,12 @@ export function reopen(
       running,
       entry.own === true,
     );
+    const from = entry.id === null ? undefined : cameFrom.get(entry.id);
+    if (from !== undefined) {
+      earlierIdChanged(row.key, from, entry.id);
+      broughtForward(row.key, from, entry.id!);
+    }
+    if (saysDetached && !recovery) returned.add(row.key);
     if (removed) row.removedHere = entry.removedHere;
     if (entry.arrivedWhole === true) row.arrivedWhole = true;
     if (typeof entry.switchFromNotes === "boolean") row.switchFromNotes = entry.switchFromNotes;
@@ -857,7 +906,7 @@ export function reopen(
     if (typeof entry.detached === "boolean") {
       row.detached = entry.detached;
     } else if (
-      entry.detached === undefined &&
+      !saysDetached &&
       entry.id !== null &&
       startedFor(row.key) === null &&
       wentOnFromConversation(entry.project, entry.id)
@@ -969,12 +1018,39 @@ export function reopen(
     void arrived.then(settle, settle);
   }
 
+  const moveOn = ({ key, from, entry }: { key: string; from: string; entry: HistoryEntry }) => {
+    const row = byKey(key);
+    if (stopped || row === null || row.id !== from || row.status !== "dormant" || sessions.all.some((one) => one.id === entry.id)) return;
+    movedForward(row, entry);
+    if (active === from) active = entry.id;
+    broughtForward(key, from, entry.id);
+  };
+
   const stop = $effect.root(() => {
     // A session taken up is up once it no longer starts, and the next
     // starts in its place.
     $effect(() => {
       const settled = [...up].filter((key) => byKey(key)?.status !== "starting");
       if (settled.length > 0) queueMicrotask(() => settled.forEach(done));
+    });
+    // Which conversation a session has now can take its project's history,
+    // or another machine's session store, to tell. A row at rest moves to it.
+    $effect(() => {
+      const stale = [...returned].flatMap((key) => {
+        const row = byKey(key);
+        if (row === null || row.id === null || row.status !== "dormant" || row.removedHere !== undefined || heldHere(row) !== null) return [];
+        const known = sessions.history[row.project];
+        const to = known === undefined ? null : aheadOf(row.project, row.id, knownActive(row), isDetached(row), held);
+        const entry = known?.find((one) => one.id === to);
+        return entry === undefined ? [] : [{ key, from: row.id, entry }];
+      });
+      if (stale.length > 0) queueMicrotask(() => stale.forEach(moveOn));
+    });
+    // One left at rest as nothing said which conversation its session has
+    // now starts once that is known.
+    $effect(() => {
+      const decided = decidedSince();
+      if (decided.length > 0) queueMicrotask(() => { if (!stopped) decided.forEach(wake); });
     });
     $effect(() => {
       const woken = [...queued].filter((key) => byKey(key)?.status !== "dormant");

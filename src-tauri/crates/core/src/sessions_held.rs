@@ -29,6 +29,7 @@ use std::time::SystemTime;
 use chord_link::wait_line::{self, WaitLine};
 use serde::{Deserialize, Serialize};
 
+use crate::one_row::Turns;
 use crate::session_store::SessionData;
 
 /// Sent with [`Changes`] each time the sessions held change.
@@ -204,6 +205,9 @@ pub struct HeldRow {
     /// keeps a member of a team's run that reads only reading only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reads_only: Option<bool>,
+    /// It reads only because nothing kept says whether it does.
+    #[serde(skip)]
+    pub precaution: bool,
 }
 
 /// A run on a machine with no window, as the core knows it.
@@ -226,6 +230,8 @@ pub struct RunHere {
     pub effort: Option<String>,
     pub profile: Option<String>,
     pub reads_only: Option<bool>,
+    /// It reads only because nothing said whether it does as it started.
+    pub precaution: bool,
 }
 
 /// A conversation the session store keeps, as its harness's records say
@@ -238,7 +244,12 @@ pub struct StoredConversation {
     pub harness: String,
     pub account: Option<String>,
     pub last_turn: Option<u64>,
+    /// When it had its first, in milliseconds as the last.
+    pub began: Option<u64>,
     pub cwd: Option<String>,
+    /// Whether nothing says which conversation its session has now, as
+    /// while one that may be the latest cannot be read.
+    pub unsettled: bool,
 }
 
 /// The rows of this machine's own projects among those a window told:
@@ -260,9 +271,9 @@ pub fn here(rows: &[HeldRow]) -> Vec<HeldRow> {
 /// not say them, then each conversation the store keeps for a project that
 /// no run holds, with no run. A run whose token or project is known from
 /// neither is left out, as no device could follow it, and so is a kept
-/// conversation whose harness is not in `found`, as none could start it
-/// again. A token kept with more than one conversation is listed with its
-/// newest. A kept conversation starts again reading only as the store says
+/// conversation whose harness is not in `found`, or whose session is
+/// unsettled there, as none could start it again. A token kept with more
+/// than one conversation is listed with the one its session has now. A kept conversation starts again reading only as the store says
 /// it ran, and reading only where the store does not say.
 pub fn headless(
     runs: Vec<RunHere>,
@@ -321,22 +332,46 @@ pub fn headless(
                 effort: run.effort,
                 profile: run.profile,
                 reads_only: run.reads_only,
+                precaution: run.precaution,
             })
         })
         .collect();
+    let mut shared = std::collections::HashMap::<(&str, &str), usize>::new();
+    for kept in store.tokens.values() {
+        *shared.entry((&kept.token, &kept.project)).or_default() += 1;
+    }
     for (project, ids) in &store.mine {
-        // Newest first: the store adds a project's conversations at the
-        // end, and a session that went on in more than one is listed by
-        // the one it went on in last.
+        // A session that went on in more than one is listed by the one it
+        // has now.
         for id in ids.iter().rev() {
             let (Some(kept), Some(conversation)) = (store.tokens.get(id), found.get(id)) else {
                 continue;
             };
+            if conversation.unsettled {
+                continue;
+            }
             let held = rows.iter().any(|row| {
                 row.token == kept.token || row.conversation.as_deref() == Some(id.as_str())
             });
             if held {
                 continue;
+            }
+            if shared[&(kept.token.as_str(), kept.project.as_str())] > 1 {
+                let current = crate::one_row::current(
+                    store,
+                    &kept.token,
+                    project,
+                    &|id| ids.iter().any(|mine| mine == id) && found.contains_key(id),
+                    &|id| {
+                        found.get(id).map_or_else(Default::default, |kept| Turns {
+                            last: kept.last_turn,
+                            began: kept.began,
+                        })
+                    },
+                );
+                if current.is_some_and(|current| current != *id) {
+                    continue;
+                }
             }
             rows.push(HeldRow {
                 team_run: None,
@@ -374,6 +409,7 @@ pub fn headless(
                 effort: None,
                 profile: None,
                 reads_only: Some(store.reads_only.get(id).copied().unwrap_or(true)),
+                precaution: !store.reads_only.contains_key(id),
             });
         }
     }
@@ -391,10 +427,11 @@ pub fn headless(
 }
 
 /// Whether each integrated run reads only, by its conversation, where the
-/// store does not keep it so already.
+/// store does not keep it so already. One that does so as a precaution says
+/// nothing of its conversation.
 pub fn reads_only_unkept(runs: &[RunHere], store: &SessionData) -> Vec<(String, bool)> {
     runs.iter()
-        .filter(|run| !run.terminal)
+        .filter(|run| !run.terminal && !run.precaution)
         .filter_map(|run| Some((run.conversation.clone()?, run.reads_only?)))
         .filter(|(id, on)| store.reads_only.get(id) != Some(on))
         .collect()
@@ -478,11 +515,9 @@ impl Changes {
     }
 }
 
-/// The newest conversation the store keeps under the session `token`: the
-/// one added last to its project's list, where a session went on in more
-/// than one.
+/// The conversation the session `token` has now, as the store keeps it.
 fn newest_with_token(store: &SessionData, token: &str) -> Option<String> {
-    store
+    let project = store
         .tokens
         .iter()
         .filter(|(_, kept)| kept.token == token)
@@ -492,7 +527,63 @@ fn newest_with_token(store: &SessionData, token: &str) -> Option<String> {
                 .get(&kept.project)
                 .and_then(|ids| ids.iter().position(|mine| mine == *id))
         })
-        .map(|(id, _)| id.clone())
+        .map(|(_, kept)| kept.project.as_str())?;
+    // One the project holds comes before one it no longer does, and one it
+    // does not hold still names the row where there is no other.
+    let current = |stored: &dyn Fn(&str) -> bool| {
+        crate::one_row::current(store, token, project, stored, &|_| Turns::default())
+    };
+    current(&|id| crate::one_row::held(store, id)).or_else(|| current(&|_| true))
+}
+
+/// One row for each session: other devices know a row by its token, so of
+/// rows with one token in one project they are told the one that runs, else
+/// one the user did not open by hand, else one no other of them went on
+/// from, else the one with the latest turn.
+pub(crate) fn one_each(rows: &mut Vec<HeldRow>, store: impl FnOnce() -> SessionData) {
+    let mut seen = std::collections::HashSet::new();
+    if rows
+        .iter()
+        .all(|row| seen.insert((&row.token, &row.project)))
+    {
+        return;
+    }
+    let store = store();
+    let ids: Vec<_> = rows
+        .iter()
+        .filter_map(|row| row.conversation.clone())
+        .collect();
+    let behind = crate::one_row::behind(&store, ids.iter());
+    let went_on = |row: &HeldRow| {
+        let id = row.conversation.as_deref();
+        id.is_some_and(|id| behind.contains(id))
+    };
+    let rank = |row: &HeldRow| {
+        (
+            row.run.is_some(),
+            row.detached != Some(true),
+            !went_on(row),
+            row.last_turn.or(row.started),
+        )
+    };
+    let mut best = std::collections::HashMap::<(String, String), usize>::new();
+    for (at, row) in rows.iter().enumerate() {
+        best.entry((row.token.clone(), row.project.clone()))
+            .and_modify(|kept| {
+                if rank(row) > rank(&rows[*kept]) {
+                    *kept = at;
+                }
+            })
+            .or_insert(at);
+    }
+    if best.len() < rows.len() {
+        let kept: std::collections::HashSet<_> = best.into_values().collect();
+        let mut at = 0;
+        rows.retain(|_| {
+            at += 1;
+            kept.contains(&(at - 1))
+        });
+    }
 }
 
 /// What a machine with no window looks at to tell whether what it holds
@@ -522,6 +613,10 @@ impl Recheck {
 /// same runs run.
 type StoredRead = (SessionData, BTreeMap<String, StoredConversation>);
 
+/// How long a session whose latest conversation could not be read is left
+/// before it is looked for again.
+const UNSETTLED_FOR: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// What the core keeps of the sessions held: the rows the window last
 /// told, none where no window told any, the rows last sent to other
 /// devices, and the tokens of those another device is starting again,
@@ -535,7 +630,7 @@ pub struct Kept {
     /// machine has.
     closed: AtomicBool,
     told: Mutex<Option<Vec<HeldRow>>>,
-    stored: Mutex<Option<(StoredKey, StoredRead)>>,
+    stored: Mutex<Option<(StoredKey, StoredRead, std::time::Instant)>>,
     resuming: Mutex<BTreeMap<String, ThreadId>>,
 }
 
@@ -595,14 +690,21 @@ impl Kept {
     }
 
     /// The session store and the conversations found for it, read again
-    /// with `read` only where `key` differs from the last read's.
+    /// with `read` only where `key` differs from the last read's, or where
+    /// that left a session unsettled and [`UNSETTLED_FOR`] has passed.
     pub fn stored(&self, key: StoredKey, read: impl FnOnce() -> StoredRead) -> StoredRead {
         let mut stored = self.stored.lock().expect("held lock");
         match stored.as_ref() {
-            Some((kept, read)) if *kept == key => read.clone(),
+            Some((kept, read, at))
+                if *kept == key
+                    && (at.elapsed() < UNSETTLED_FOR
+                        || !read.1.values().any(|found| found.unsettled)) =>
+            {
+                read.clone()
+            }
             _ => {
                 let fresh = read();
-                *stored = Some((key, fresh.clone()));
+                *stored = Some((key, fresh.clone(), std::time::Instant::now()));
                 fresh
             }
         }
@@ -625,7 +727,7 @@ impl Kept {
         let Ok(stored) = self.stored.try_lock() else {
             return vec![];
         };
-        let Some((_, (store, found))) = stored.as_ref() else {
+        let Some((_, (store, found), _)) = stored.as_ref() else {
             return vec![];
         };
         store
@@ -793,6 +895,7 @@ mod tests {
             effort: None,
             profile: None,
             reads_only: None,
+            precaution: false,
         }
     }
 
@@ -929,8 +1032,10 @@ mod tests {
                     starter: None,
                     harness: "claude".into(),
                     account: (id == "conv-2").then(|| "Work".into()),
+                    began: None,
                     last_turn: Some(9_000),
                     cwd: None,
+                    unsettled: false,
                 };
                 (id.to_string(), conversation)
             })
@@ -991,6 +1096,83 @@ mod tests {
         let rows = headless(Vec::new(), &data, &found);
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].conversation.as_deref(), Some("conv-2"));
+    }
+
+    fn kept_under_one_token(ids: &[&str], links: serde_json::Value) -> SessionData {
+        let tokens: BTreeMap<_, _> = ids
+            .iter()
+            .map(|id| (*id, serde_json::json!({"token":"t","project":"/p"})))
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "mine": {"/p": ids}, "tokens": tokens, "continuations": links,
+        }))
+        .unwrap()
+    }
+
+    fn found(turns: &[(&str, u64)]) -> BTreeMap<String, StoredConversation> {
+        turns
+            .iter()
+            .map(|(id, turn)| {
+                let conversation = StoredConversation {
+                    harness: "claude".into(),
+                    last_turn: Some(*turn),
+                    ..Default::default()
+                };
+                (id.to_string(), conversation)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_session_resumed_whole_is_listed_with_the_conversation_it_went_back_to() {
+        let data = kept_under_one_token(
+            &["a", "b"],
+            serde_json::json!({"a":{"back":"b","took":"b"},"b":{"took":"a"}}),
+        );
+        let rows = headless(Vec::new(), &data, &found(&[("a", 1), ("b", 2)]));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].conversation.as_deref(), Some("a"));
+        assert_eq!(newest_with_token(&data, "t").as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_wrong_or_missing_link_lists_one_row_with_the_last_turn() {
+        for links in [
+            serde_json::json!({}),
+            serde_json::json!({"b":{"from":"a","took":"a"},"c":{"from":"a","took":"a"}}),
+        ] {
+            let data = kept_under_one_token(&["a", "b", "c"], links);
+            let rows = headless(Vec::new(), &data, &found(&[("a", 1), ("b", 2), ("c", 3)]));
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].conversation.as_deref(), Some("c"));
+            // One whose transcript has gone leaves the one before it.
+            let rows = headless(Vec::new(), &data, &found(&[("a", 1), ("b", 2)]));
+            assert_eq!(rows[0].conversation.as_deref(), Some("b"));
+        }
+    }
+
+    #[test]
+    fn other_devices_are_told_one_row_for_each_session() {
+        let of = |conversation: &str, turn: u64| {
+            let mut item = row("t", "/p");
+            item.conversation = Some(conversation.into());
+            item.last_turn = Some(turn);
+            item
+        };
+        let told = |mut rows: Vec<HeldRow>| {
+            rows.push(row("other", "/p"));
+            rows.push(row("t", "/q"));
+            one_each(&mut rows, SessionData::default);
+            assert_eq!(rows.len(), 3);
+            rows.swap_remove(0).conversation.unwrap()
+        };
+        assert_eq!(told(vec![of("a", 1), of("b", 2)]), "b");
+        assert_eq!(told(vec![of("b", 2), of("a", 1)]), "b");
+        let mut by_hand = of("a", 3);
+        by_hand.detached = Some(true);
+        assert_eq!(told(vec![by_hand.clone(), of("b", 2)]), "b");
+        by_hand.run = Some("run".into());
+        assert_eq!(told(vec![by_hand, of("b", 2)]), "a");
     }
 
     #[test]

@@ -61,7 +61,7 @@ import { machineLists } from "$lib/machineLists.svelte";
 import { hostFor } from "$lib/machineGroups";
 import { besideProject, hostOf } from "$lib/remotePath";
 import { canIntegrate } from "$lib/sessionKind.svelte";
-import { byKey, close, create, keepTokenFor, label, named, placeAt, sessions, toldName, type Session } from "$lib/sessions.svelte";
+import { byKey, close, create, keepTokenFor, label, named, placeAt, rowOfToken, sessions, toldName, type Session } from "$lib/sessions.svelte";
 import { cancelHold, checkSource, HoldFailure, holdSource, moveNow as interruptSource, releaseSource, sources } from "$lib/sourceHold.svelte";
 import { startup } from "$lib/startup.svelte";
 import { handOver } from "$lib/terminals.svelte";
@@ -185,7 +185,7 @@ export function thereOf(token: string): ElsewhereSession | null {
     };
   }
   if (elsewhere.listed?.session.token === token) return elsewhere.listed.session;
-  const live = sessions.all.find(row => row.token === token && hostOf(row.project) !== null);
+  const live = rowOfToken(token, row => hostOf(row.project) !== null);
   const machine = live && machineLists.machines.find(m => hostFor(m) === hostOf(live.project));
   if (live && machine && machine.machine !== null) return {
     token, project: live.project, title: live.title, harness: live.agent, harnessAccount: live.account,
@@ -300,7 +300,7 @@ export async function explainSwitch(question: Question, one: ElsewhereSession, n
   if (notes && !fromNotes) {
     const machine = machineLists.machines.find(m => m.machine === one.machineId);
     const listed = machine?.rows.find(r => r.token === one.token);
-    const live = local ?? sessions.all.find(r => r.token === one.token && hostOf(r.project) !== null);
+    const live = local ?? rowOfToken(one.token, r => hostOf(r.project) !== null);
     const row = live ?? (machine && listed && {
       agent, token: one.token, id: listed.conversation, account: listed.harnessAccount,
       project: besideProject(hostFor(machine), listed.project),
@@ -561,7 +561,7 @@ function resume(project: string, title: string | null, continued: Continued): Se
   // back or one opened live on its machine, gives its place to the resumed
   // one. The shells of a row opened on its machine are that machine's.
   // One sent from here and open live there has both.
-  const live = sessions.all.find((one) => one.token === token && hostOf(one.project) !== null);
+  const live = rowOfToken(token, (one) => hostOf(one.project) !== null);
   const held = rowHere(token) ?? live;
   const at = held === undefined || held === live ? -1 : sessions.all.indexOf(held);
   const unsent = [...new Set([held, live])].flatMap((row) => (row === undefined ? [] : [drafts.take(row.key)]));
@@ -726,7 +726,7 @@ export async function refreshArrived(rowsBack = false): Promise<void> {
 
 /** This machine's row of the session `token`. */
 export const rowHere = (token: string) =>
-  sessions.all.find((one) => one.token === token && hostOf(one.project) === null);
+  rowOfToken(token, (one) => hostOf(one.project) === null);
 
 /** Opens a row for a session that moved here while no window heard it, as
     one reloaded meanwhile or one another machine sent. The row it kept here

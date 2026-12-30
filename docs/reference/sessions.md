@@ -435,7 +435,50 @@ projects, in the order they had and under the names they had, with nothing
 running behind them. Their time and their dot are the ones they had: a quit and a start change neither. The session that was on screen
 starts at once, through the harness's resume command, and each of the others
 starts when it is selected, so bringing a project forward starts none. With
-no session on screen at the quit, none is put there.
+no session on screen at the quit, none is put there. After an unexpected
+end the record can name a conversation the session has since
+[gone on from](#going-on-from-the-notes). The row then comes back on the
+conversation the session has now, unless the user opened the earlier one by
+hand.
+
+A row starts only on the conversation its session has now. Where the links
+between the session's conversations do not say which that is, the start
+waits while the core settles it. The core first looks for the briefing at
+the head of each conversation, which names the one before, and then compares
+when each last had a message. It reads only that session's conversations,
+each from the harness and the login folder recorded for it. One the project
+no longer holds, such as an archived one, is left out. One whose harness is
+not there or cannot say counts as unread, not as gone. Where the core cannot
+say, the project's history can settle it. If neither has within five
+seconds, the row stays at rest, says so and offers Try again, and starts by
+itself once it is known. Where another row already has the session's
+conversation, the row stays at rest and says that instead, so a session never
+runs twice. A row whose links say that it is on the latest conversation
+starts without this.
+
+What limits a session goes with it to the conversation it has now, and is
+never less than what either of the two was held by. It reads only where the
+row or that conversation did. Where nothing is known of that conversation,
+it reads only if one the session had in between did. It starts in the
+narrower of the two permission modes. Where the mode of that conversation is
+not known, a row in a mode that cannot edit or asks before anything changes
+keeps it. Any other mode is the most the session starts in: it takes the mode
+its harness recorded for that conversation where that goes no further, and
+the row's own otherwise. On another harness the mode is the nearest that goes
+no further, and a session that could not edit reads only where that harness
+has no such mode. This holds in a terminal as in Chord. That limit lasts
+until a run in Chord says the mode it is in, or a terminal run started under
+it shuts down by itself, after which the harness's own record decides. One
+that was killed leaves the limit, and so does one on a machine whose Chord
+does not know of it.
+
+A session resumed from a phone or another computer is checked the same way,
+and starts on the conversation it has now, with the same limits. A machine
+with no window starts a session reading only where nothing says whether it
+does. That is a precaution of that start alone: it is not kept, and later
+starts do not go by it unless reading only is turned on during the run. A
+machine with no window does not offer a session while the one that may be the
+latest cannot be read.
 
 A session on this machine that was running when the app quit or stopped
 unexpectedly starts again by itself as the app starts, as Resume would,
@@ -2837,7 +2880,38 @@ records the source as soon as the conversation has an id, even without
 a window. A window following the run takes its briefing before applying
 the id. A past conversation is hidden only when a readable successor on
 the same machine leads back to it. Missing successors and real cycles stay
-visible. Back replacements fold under the conversation that replaced them. Clean saved rows fold too; a run,
+visible.
+
+A session's conversations share its token, and the token decides which row
+they are in. Where a link between them is missing or names the wrong
+conversation, the conversations of one token in one project that nothing
+went on from are joined, oldest first by their last turn, or by the order
+the project took them up in where a time is not known. The list then has one
+row for the session, on the newest of them, and its thread reads them all.
+What is joined this way is worked out each time and never stored. The window
+and the core use the same rule, so a phone and another machine show
+the same row. These stand apart: a fork, a conversation opened by hand as a
+session of its own, one the row was moved off without going on from it, and
+one that is open or running. In the list a session another one started is
+not joined with the user's own either, since the list leaves it out. A
+session that went back to a whole earlier conversation is on that one,
+whichever is newer. `/clear` in a terminal leaves no link, so the cleared
+conversation is under the row in the same way.
+
+A row opened by hand keeps its own conversations as it goes on, and they are
+joined the same way, apart from those of the session's other row. A closed
+conversation marked as opened by hand is joined with the session's others
+when its last message came before the session's next conversation began,
+since nothing was said in it after it was opened.
+
+A run started elsewhere goes to the row on the run's conversation, else to
+the row on the conversation the run was started from, which then moves to the
+new one, else to the session's own row. What another machine tells of its
+sessions finds its row the same way. Word that gives only the session's
+token, such as a read mark, goes to the row that runs, else to the session's
+own.
+
+Back replacements fold under the conversation that replaced them. Clean saved rows fold too; a run,
 cut turn, live handle or pty, draft, question, unread mark or later activity
 keeps its own row.
 When a row falls back to an earlier conversation, the missing successor
@@ -2861,8 +2935,16 @@ complete pass it starts again at the oldest split. The run’s saved briefing ca
 correct a link. Where that record is absent, Chord checks the start of
 the first message in the first MiB of the Claude Code transcript or Codex
 rollout. Only a complete Chord briefing naming a conversation already on
-a branch from that predecessor can correct the link. A missing or cleared
-link stays absent. Listing sessions does no recovery work.
+a branch from that predecessor can correct the link. A cleared link stays
+absent.
+
+The core also corrects links nobody has opened. After the session record is
+read or its links change, it looks in the background at the sessions with
+several conversations that nothing went on from. It reads eight at a time,
+newest first, by the same saved briefing or first message, and each
+conversation once while the app runs. A briefing adds a missing link or
+corrects a wrong one only where it names a conversation of the same session.
+Showing the list never waits for this and reads no transcript for it.
 
 Going on, the row starts a fresh conversation of the harness's, with the
 same row, name and token, on the same model and effort, so the notes and everything Chord

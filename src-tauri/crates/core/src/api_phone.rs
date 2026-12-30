@@ -525,6 +525,7 @@ impl Core {
                 None,
                 chosen.agent_settings,
                 policy,
+                Default::default(),
             )
             .inspect_err(|_| release())?;
         #[cfg(all(test, unix))]

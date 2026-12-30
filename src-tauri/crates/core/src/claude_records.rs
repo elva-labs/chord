@@ -19,9 +19,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::going_on::{decided, GoingOn, EXCHANGES};
 use crate::integrated::{Back, History, Point, Points};
+use crate::one_row::Turns;
 use crate::records::{GoingBack, Records, RecordsCtx, TakeUp, EMPTY, FIRST, UNSAID};
 use crate::transcripts::{
-    epoch_seconds, last_in_tail, read_head, read_tail, tidy, Transcript, TITLE_SCAN_BYTES,
+    epoch_seconds, first_at, last_in_tail, read_head, read_tail, tidy, Transcript, TITLE_SCAN_BYTES,
 };
 
 /// Why no message of a Claude Code conversation can be gone back to.
@@ -104,6 +105,17 @@ impl Records for ClaudeCodeRecords {
         session: &str,
     ) -> Option<std::path::PathBuf> {
         crate::claude_history::find(&ctx.dir, project, cwd, session)
+    }
+
+    fn turns(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+    ) -> Option<Turns> {
+        let path = crate::claude_history::find(&ctx.dir, project, cwd, session)?;
+        Turns::read(&path, last_in_tail(&path, last_turn_at))
     }
 
     /// Read from the session's transcript in the project, or in the folder
@@ -537,6 +549,7 @@ pub fn directory_for(claude_dir: &Path, project: &Path) -> PathBuf {
 struct Details {
     cwd: Option<String>,
     active: Option<u64>,
+    began: Option<u64>,
     title: OnceLock<Option<String>>,
 }
 
@@ -700,6 +713,7 @@ pub fn list_many(claude_dir: &Path, projects: &[PathBuf]) -> Vec<Vec<Transcript>
                     id: item.id.clone(),
                     modified: item.modified,
                     active: item.details.active,
+                    began: item.details.began,
                     size: item.size,
                     title: item.details.title(&item.path, item.size),
                     cwd: item
@@ -836,8 +850,10 @@ fn scan_directory(directory: &Path) -> Vec<Found> {
 /// Where the session ran, from one read of the head of the file.
 fn read_details(path: &Path) -> Details {
     OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let head = read_head(path);
     Details {
-        cwd: read_head(path).as_deref().and_then(cwd_in),
+        cwd: head.as_deref().and_then(cwd_in),
+        began: head.as_deref().and_then(first_at),
         active: last_in_tail(path, last_turn_at),
         title: OnceLock::new(),
     }

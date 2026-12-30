@@ -142,6 +142,9 @@ struct SpawnParams {
     model: Option<String>,
     #[serde(default)]
     mode: Option<String>,
+    /// The mode it goes no further than where it names none.
+    #[serde(default)]
+    most_mode: Option<String>,
     #[serde(default)]
     effort: Option<String>,
     #[serde(default)]
@@ -215,6 +218,9 @@ struct IntegratedStartParams {
     model: Option<String>,
     #[serde(default)]
     mode: Option<String>,
+    /// The mode it goes no further than where it names none.
+    #[serde(default)]
+    most_mode: Option<String>,
     #[serde(default)]
     effort: Option<String>,
     #[serde(default)]
@@ -410,6 +416,15 @@ struct InstalledAgentsParams {
 struct SwitchesParams {
     notes_on: bool,
     agents_on: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SettleRowParams {
+    agent: String,
+    project: PathBuf,
+    session: String,
+    by_hand: bool,
 }
 
 #[derive(Deserialize)]
@@ -1481,6 +1496,10 @@ fn run(
                 p.name.as_deref(),
                 p.harness_agent.as_deref(),
                 &p.agent_settings,
+                crate::api::StartHold {
+                    most: p.most_mode,
+                    precaution: false,
+                },
                 p.cols,
                 p.rows,
                 make_output,
@@ -1529,6 +1548,10 @@ fn run(
                 p.harness_agent.as_deref(),
                 p.agent_settings,
                 p.policy,
+                crate::api::StartHold {
+                    most: p.most_mode,
+                    precaution: false,
+                },
             )?;
             core.started("integrated", &started.id, p.about);
             value(started)
@@ -1696,6 +1719,10 @@ fn run(
                 &p.token,
                 p.always,
             )?)
+        }
+        "settle_row" => {
+            let p: SettleRowParams = parse(params)?;
+            value(core.settle_row(&p.agent, &p.project, &p.session, p.by_hand)?)
         }
         "history_lineage" => {
             let p: IntegratedHistoryParams = parse(params)?;

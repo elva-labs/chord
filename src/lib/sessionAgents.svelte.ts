@@ -19,6 +19,7 @@
  * which the next new session there starts as.
  */
 
+import { limitsChanged } from "$lib/limitsChange";
 import { windowStorage } from "$lib/windowStorage";
 import type { HarnessId } from "$lib/core";
 import { agentNote, agentNoteReadsOnly } from "$lib/instructions";
@@ -127,6 +128,7 @@ function keepById(id: string, agent: SessionAgent | null) {
   kept.delete(id);
   if (agent !== null) kept.set(id, agent);
   write(kept);
+  limitsChanged();
 }
 
 /** The agent the row's session works as, or null for none: the one picked
@@ -212,6 +214,20 @@ export function agentIdentified(key: string, id: string, before: string | null) 
     const kept = read().get(before);
     if (kept !== undefined) keepById(id, kept);
   }
+}
+
+/** The row at `from`, null for one still to be made, moves to the
+    conversation `to`: the agent picked on the row goes with it, else the one
+    `to` was kept with, else that of `from`. */
+export function agentGoesOn(key: string | null, from: string, to: string) {
+  const next = key !== null && key in byRow ? byRow[key] : (read().get(to) ?? read().get(from) ?? null);
+  if (key !== null && next !== null) byRow[key] = next;
+  if (next !== null || read().has(to)) keepById(to, next);
+}
+
+/** The conversations kept with an agent. */
+export function agentConversations(): Iterable<string> {
+  return read().keys();
 }
 
 /** The note to send ahead of the row's next message, given once. */

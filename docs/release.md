@@ -183,7 +183,10 @@ intentional removals. Each entry is read separately; an entry of an unknown
 shape is preserved without preventing other entries from being read. Unknown
 fields within known entries survive updates. Older versions preserve the table
 as an unknown top-level value. Recovery cache fields are preserved but unused.
-Legacy records fill missing entries and cannot undo a stored removal.
+Legacy records fill missing entries and cannot undo a stored removal. One
+is stored without what the row took over, and the link a fresh run records
+or its briefing proves replaces it. The rows joined by token alone are not
+stored, so an older version lists them as separate rows.
 
 Older versions preserve the optional desktop snapshot as an unknown
 top-level key in the session store. They read their usual window copies

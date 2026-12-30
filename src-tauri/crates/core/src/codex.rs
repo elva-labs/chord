@@ -95,6 +95,7 @@ pub fn list_many(codex_home: &Path, projects: &[PathBuf]) -> Vec<Vec<Transcript>
                         active: row
                             .get::<_, Option<String>>(7)?
                             .and_then(|path| last_message_at(Path::new(&path))),
+                        began: began_at(&row.get::<_, String>(0)?),
                         size: row.get::<_, i64>(5).map(|s| s.max(0) as u64)?,
                         cwd: cwd_forms.shown(project, &roots, &cwd),
                     })
@@ -109,6 +110,22 @@ pub fn list_many(codex_home: &Path, projects: &[PathBuf]) -> Vec<Vec<Transcript>
             found
         })
         .collect()
+}
+
+/// When a thread was made, in seconds since the epoch, which its id says.
+fn began_at(id: &str) -> Option<u64> {
+    let stamp = uuid::Uuid::parse_str(id).ok()?.get_timestamp()?;
+    Some(stamp.to_unix().0)
+}
+
+/// When a thread last had a message and when it was made.
+pub(crate) fn turns_of(codex_home: &Path, id: &str) -> Option<crate::one_row::Turns> {
+    let path = rollout_path(codex_home, id)?;
+    let read = crate::one_row::Turns::read(&path, last_message_at(&path))?;
+    Some(crate::one_row::Turns {
+        began: began_at(id).or(read.began),
+        ..read
+    })
 }
 
 /// When the last message of the user or the agent was written to a rollout,

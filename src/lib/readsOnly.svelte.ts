@@ -11,6 +11,7 @@
  * once; turned on and off again before one is sent, nothing is said.
  */
 
+import { limitsChanged } from "$lib/limitsChange";
 import { windowStorage } from "$lib/windowStorage";
 
 /** What is kept for a session: how it was turned by hand, or null where it
@@ -54,6 +55,7 @@ function keepById(id: string, kept: Kept | null) {
   all.delete(id);
   if (kept !== null) all.set(id, kept);
   while (all.size > MOST) all.delete(all.keys().next().value as string);
+  limitsChanged();
   try {
     windowStorage.setItem(KEY, JSON.stringify([...all]));
   } catch {
@@ -131,6 +133,28 @@ export function readsOnlyIdentified(key: string, id: string, before: string | nu
     const kept = read().get(before);
     if (kept !== undefined) keepById(id, kept);
   }
+}
+
+/** The row at `from`, null for one still to be made, moves to the
+    conversation `to`: what was turned on the row goes with it, else what is
+    kept for `to`, else for `from`. */
+export function readsOnlyGoesOn(key: string | null, from: string, to: string) {
+  const next = key !== null && key in byRow ? byRow[key] : (read().get(to) ?? read().get(from) ?? null);
+  if (key !== null && next !== null) byRow[key] = next;
+  keepById(to, next);
+}
+
+/** The session at `id` reads only from its next start, as if turned on by
+    hand. `told` is whether its agent knows. */
+export function holdReadsOnly(key: string | null, id: string, told: boolean) {
+  const next = { hand: true, told: told || (keptFor(key ?? "", id)?.told ?? false) };
+  if (key !== null) byRow[key] = next;
+  keepById(id, next);
+}
+
+/** The conversations something is kept for. */
+export function turnedConversations(): Iterable<string> {
+  return read().keys();
 }
 
 /** The row is closed: what was turned stays kept by its conversation. */

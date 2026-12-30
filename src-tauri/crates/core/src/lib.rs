@@ -152,6 +152,9 @@ mod newer_keys;
 pub mod notes;
 mod notifications;
 mod one_at_a_time;
+mod one_row;
+#[cfg(all(test, unix))]
+mod one_row_tests;
 pub mod page_files;
 pub mod plugins;
 mod presentations;
@@ -165,6 +168,7 @@ pub(crate) mod review_worker;
 pub mod reviewer;
 pub(crate) mod reviewer_here;
 pub(crate) mod reviewer_pool;
+mod row_limits;
 mod trust;
 pub use chord_link::relay;
 pub mod push_hook;

@@ -259,6 +259,7 @@ impl AcpRecords {
                     id: id.to_string(),
                     modified,
                     active: None,
+                    began: None,
                     size: 0,
                     title: session["title"]
                         .as_str()
@@ -282,6 +283,10 @@ impl AcpRecords {
 }
 
 impl Records for AcpRecords {
+    fn answers_alone(&self) -> bool {
+        false
+    }
+
     fn list_many(&self, ctx: &RecordsCtx, projects: &[PathBuf]) -> Vec<Vec<Transcript>> {
         self.listings(ctx, projects)
             .into_iter()

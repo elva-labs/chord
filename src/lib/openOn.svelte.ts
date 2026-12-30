@@ -10,12 +10,14 @@ import { movedAwayOf, movedHost, movedMachineId } from "$lib/movedAway.svelte";
 import { onItsWay, onReattach } from "$lib/continuing.svelte";
 import { core, type ElsewhereSession, type SessionHereRow } from "$lib/core";
 import { closeElsewhere, closeElsewhereIfMoved, elsewhere, host, leaveHosted, showElsewhere } from "$lib/elsewhere.svelte";
+import { broughtForward } from "$lib/goingOn.svelte";
 import { bringUnsent, dropKept, followHeldRun, handleOf } from "$lib/integrated.svelte";
 import { openOnOf } from "$lib/openable";
 import { atStart, readRelay } from "$lib/relay.svelte";
 import { keepSpot } from "$lib/spot";
 import { hostOf } from "$lib/remotePath";
-import { byKey, close, closeHere, followTerminal, reopened, sessions, type Session } from "$lib/sessions.svelte";
+import { holderOf } from "$lib/rowHolding";
+import { byKey, close, closeHere, followTerminal, isLive, movedForward, reopened, rowOfToken, sessions, type Session } from "$lib/sessions.svelte";
 import { waitForHeldRun } from "$lib/sessionsHeld.svelte";
 import { goTo, isOpen, openProject, workspace } from "$lib/workspace.svelte";
 
@@ -168,9 +170,8 @@ async function terminalReady(row: Session, run: string): Promise<boolean> {
     list of runs. Both paths use the same row and the same snapshot. */
 async function followHeld(path: string, held: SessionHereRow, run: string): Promise<Session> {
   const terminal = held.terminal;
-  const existing = sessions.all.find((row) =>
-    row.project === path && row.token === held.token && (terminal || row.kind === "integrated"),
-  );
+  const existing = holderOf({ ...held, run, project: path, from: held.briefingFrom, byHand: held.detached },
+    (row) => terminal || row.kind === "integrated");
   const row = existing ?? reopened(
     path, held.conversation, held.harness, held.cwd, held.model, held.harnessAccount,
     terminal ? "terminal" : "integrated", null, true, held.token,
@@ -182,13 +183,19 @@ async function followHeld(path: string, held: SessionHereRow, run: string): Prom
     row.unread = held.unread;
   }
   if (terminal) {
+    // Its terminal is on the conversation the session went on to.
+    if (existing && !isLive(row) && row.id !== null && held.conversation !== null && row.id !== held.conversation) {
+      const from = row.id;
+      movedForward(row, { id: held.conversation, agent: held.harness, account: held.harnessAccount });
+      broughtForward(row.key, from, held.conversation);
+    }
     if (!await terminalReady(row, run)) {
       if (!existing && row.ptyId === null) close(row.key, true);
       throw new Error("the terminal could not be opened");
     }
     return row;
   }
-  const how = await followHeldRun(row, run, held.conversation, held.run !== null);
+  const how = await followHeldRun(row, run, held.conversation, held.run !== null, { agent: held.harness, account: held.harnessAccount });
   if (how !== "up" || handleOf(row.key) !== run) {
     // A row made only for a failed attachment must never wake as a
     // separate run. Closing it must leave the host's run alone.
@@ -315,7 +322,7 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
 /** Picks up a session opened live on its machine again once a move of it
     here stopped, since the machine ended its run to let it go. */
 export async function reattach(one: ElsewhereSession): Promise<void> {
-  const row = sessions.all.find((session) => session.token === one.token && hostOf(session.project) !== null);
+  const row = rowOfToken(one.token, (session) => hostOf(session.project) !== null);
   const offered = openOnOf(one);
   if (row === undefined || offered?.kind !== "open") return;
   try {

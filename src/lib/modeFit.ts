@@ -1,4 +1,5 @@
 import type { HarnessId, HarnessMode } from "$lib/core";
+import type { Policy } from "$lib/coreTypes";
 import { harnessDescriptor } from "$lib/harness.svelte";
 
 /*
@@ -58,6 +59,56 @@ export function fitMode(from: HarnessId, mode: string, agent: HarnessId): string
   if (modes.length === 0) return null;
   if (from === agent && modes.some((each) => each.id === mode)) return mode;
   return (modes.find((each) => each.standing <= most) ?? modes[modes.length - 1]).id;
+}
+
+/** Where a mode that asks before anything changes stands. */
+const ASKS = 1;
+
+/** What a session of the agent is held by, widest first: its permission
+    modes, or for a harness Chord judges for, the policies. */
+function holds(agent: HarnessId): { id: string; standing: number }[] {
+  const policies = harnessDescriptor(agent)?.conversationPolicies;
+  return policies === undefined ? startedIn(agent) : [...policies].sort((one, other) => other.standing - one.standing);
+}
+
+function heldAt(agent: HarnessId, mode: string | null): number | null {
+  if (mode === null) return null;
+  return harnessDescriptor(agent)?.conversationPolicies?.find((each) => each.id === mode)?.standing ?? standing(agent, mode);
+}
+
+/** The policy a kept mode names, for a harness that goes by policies. */
+export function policyKept(agent: HarnessId, mode: string | null): Policy | null {
+  return harnessDescriptor(agent)?.conversationPolicies?.find((each) => each.id === mode)?.id ?? null;
+}
+
+/** A kept mode as the harness names it itself: none for a policy. */
+export function nativeMode(agent: HarnessId, mode: string | null): string | null {
+  return policyKept(agent, mode) === null ? mode : null;
+}
+
+/**
+ * What a session that ran in `mode` of `from` is held by on a conversation
+ * of `to`, for which `kept` is known: the narrower of the two. Where the
+ * mode for that one is not known, its agent decides, unless `mode` cannot
+ * edit or asks before anything changes, which is kept; `most` is how far
+ * the agent may then go, unless Chord judges for it. `readsOnly` is
+ * whether the session has to read only as well, since no mode of `to` is as
+ * narrow as one that cannot edit. The core has the same rule.
+ */
+export function modeGoesOn(
+  from: HarnessId, mode: string | null, to: HarnessId, kept: string | null,
+): { mode: string | null; readsOnly: boolean; most?: string } {
+  const at = heldAt(from, mode);
+  const own = heldAt(to, kept);
+  const offered = holds(to);
+  const within = (at: number) => (from === to ? mode : (offered.find((each) => each.standing <= at) ?? offered.at(-1))?.id) ?? null;
+  if (at === null || (own === null ? at > ASKS : own <= at)) {
+    const open = at !== null && kept === null && harnessDescriptor(to)?.conversationPolicies === undefined;
+    const most = open ? within(at) : null;
+    return { mode: kept, readsOnly: false, ...(most === null ? {} : { most }) };
+  }
+  const next = within(at);
+  return { mode: next ?? kept, readsOnly: at === 0 && heldAt(to, next) !== 0 };
 }
 
 /** Whether a mode of `from` can be fitted to `agent` at all: the modes of

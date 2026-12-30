@@ -48,7 +48,7 @@ import { harnessLabel } from "$lib/harness.svelte";
 import { forgetReturned, machineLists } from "$lib/machineLists.svelte";
 import { destinationHint, cloneHint, identityOf, prepareProject, projectAt } from "$lib/sessionProject.svelte";
 import { hostOf, pathOn } from "$lib/remotePath";
-import { byKey, closeHere, isLive, lastActive, leftToStart, sessions, wake, type Session } from "$lib/sessions.svelte";
+import { byKey, closeHere, isLive, lastActive, leftToStart, rowOfToken, wake, type Session } from "$lib/sessions.svelte";
 import { askedWhere, checkSource, endHold, HoldFailure, holdOn } from "$lib/sourceHold.svelte";
 import { goTo } from "$lib/workspace.svelte";
 
@@ -736,7 +736,7 @@ export async function undoSent(token: string): Promise<void> {
 }
 
 const liveThere = (token: string) =>
-  sessions.all.find((one) => one.token === token && hostOf(one.project) !== null);
+  rowOfToken(token, (one) => hostOf(one.project) !== null);
 
 /** Puts the row the session had here in place of the one open live there. */
 function comesBack(token: string) {

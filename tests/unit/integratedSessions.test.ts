@@ -18,6 +18,7 @@ import {
   conversationOf,
   follow,
   followHeldRun,
+  readsOnlyNext,
   goBack,
   undoGoBack,
   goOnAfterLimit,
@@ -91,7 +92,7 @@ import type { HarnessId, IntegratedImage } from "$lib/core";
 import { stateWord } from "$lib/orchestrator.svelte";
 import { beganHere, heldBefore, startsFromHere, takenUpOf } from "$lib/teamSwitch.svelte";
 import { setAgentsOn, switches } from "$lib/switches.svelte";
-import { readsOnlyByHand, resetReadsOnly } from "$lib/readsOnly.svelte";
+import { readsOnlyByHand, resetReadsOnly, turnedByHand } from "$lib/readsOnly.svelte";
 import { forgetAgentRow, keepLastAgent, lastAgent, resetSessionAgents, startAs } from "$lib/sessionAgents.svelte";
 import {
   userStarted,
@@ -134,7 +135,7 @@ import {
   goesOnAt,
   toldFor,
 } from "$lib/sessions.svelte";
-import { keepMode, modeOf, resetModes } from "$lib/sessionModes";
+import { holdMode, keepMode, keepMost, modeOf, mostOf, resetModes, terminalEnded } from "$lib/sessionModes";
 import { resetModels, ranOn } from "$lib/sessionModels";
 import { adoptLastChosen, anyChosen, chosenFor, lastChosen, resetLastChosen } from "$lib/lastChosen.svelte";
 import { choose } from "$lib/settingChoices";
@@ -551,6 +552,90 @@ describe("a row at rest whose conversation went cold and large", () => {
     expect(wentOn(key)).toMatchObject({ from: b, id: c });
     expect(lineage()).toMatchObject({ [b]: a, [c]: b });
     expect(going.took[c]).toBe(b);
+  });
+
+  it.each([
+    ["the row", true, false], ["the run", false, true], ["neither", false, false],
+  ])("a row that follows its session to another conversation reads only as %s did", async (_who, row, run) => {
+    // The fake gives each conversation the same id, by which it is kept.
+    onTestFinished(resetReadsOnly);
+    const { key, session, handle } = await large();
+    turnedByHand(key, session.id, row, false);
+    fake.end(handle, true);
+    await settled();
+    const next = fake.start({ project: PROJECT, agent: session.agent, token: session.token, readsOnly: run });
+    const attached = followHeldRun(session, next.id, next.sessionId!, true, { agent: session.agent, account: "Work" });
+    expect(await attached).toBe("up");
+    expect(session).toMatchObject({ id: next.sessionId, account: "Work" });
+    expect(readsOnlyNext(session)).toBe(row || run);
+    expect(readsOnlyByHand("another", next.sessionId!)).toBe(row || run);
+  });
+
+  it("keeps nothing of a run that reads only as a precaution, until it is turned to it", async () => {
+    // The fake gives each test the same ids, by which both are kept.
+    for (const kept of ["chord.readsOnly", "chord.sessionAgents"]) localStorage.removeItem(kept);
+    resetReadsOnly();
+    resetSessionAgents();
+    onTestFinished(resetReadsOnly);
+    onTestFinished(resetSessionAgents);
+    const { key, session, handle } = await large();
+    fake.end(handle, true);
+    await settled();
+    const next = fake.start({ project: PROJECT, agent: session.agent, token: session.token, readsOnly: true });
+    fake.precautions.add(next.id);
+    startAs(key, { key: "Developer", title: "Developer", readsOnly: false }, null);
+    expect(await followHeldRun(session, next.id, next.sessionId!, true, { agent: session.agent, account: null })).toBe("up");
+    expect(conversationOf(key).readsOnly).toBe(true);
+    expect(readsOnlyByHand(key, next.sessionId!)).toBeNull();
+    // What its start says of itself right after it is ready is no choice.
+    fake.emit(next.id, fake.snapshot(next.id).ready!);
+    await settled();
+    expect(conversationOf(key).readsOnly).toBe(true);
+    expect(readsOnlyNext(session)).toBe(false);
+    await turnReadsOnly(key, true);
+    expect(readsOnlyNext(session)).toBe(true);
+    expect(readsOnlyByHand("another", next.sessionId!)).toBe(true);
+  });
+
+  it("a start on a conversation whose mode is not known names how far it goes", async () => {
+    onTestFinished(resetModes);
+    storedOnly(() => WARM).kept.add("moved-to");
+    keepMost("moved-to", "acceptEdits");
+    const { key } = reopened(PROJECT, "moved-to", "claude-code", null, null, null, "integrated");
+    wake(key);
+    await launch(key);
+    const start = fake.calls.filter((call) => call.method === "start").at(-1) as { options: { mode?: string; mostMode?: string } };
+    expect(start.options.mode).toBeUndefined();
+    expect(start.options.mostMode).toBe("acceptEdits");
+  });
+
+  it.each([[null], ["plan"]])("a terminal run not started under how far a conversation goes leaves it as it is (%s)", (under) => {
+    onTestFinished(resetModes);
+    keepMost("moved-to", "acceptEdits");
+    holdMode("moved-to", under);
+    resetModes();
+    expect(mostOf("moved-to")).toBe("acceptEdits");
+    holdMode("moved-to", under);
+    terminalEnded("moved-to", true);
+    expect(mostOf("moved-to")).toBe("acceptEdits");
+  });
+
+  it("a terminal run started under how far a conversation goes lets it go once it shuts down, and not when killed", () => {
+    onTestFinished(resetModes);
+    keepMost("moved-to", "acceptEdits");
+    holdMode("moved-to", "acceptEdits");
+    expect([modeOf("moved-to"), mostOf("moved-to")]).toEqual([null, "acceptEdits"]);
+    terminalEnded("moved-to", false);
+    resetModes();
+    expect([modeOf("moved-to"), mostOf("moved-to")]).toEqual([null, "acceptEdits"]);
+    holdMode("moved-to", "acceptEdits");
+    terminalEnded("moved-to", true);
+    expect([modeOf("moved-to"), mostOf("moved-to")]).toEqual([null, null]);
+    // The app's quit hangs up on the run.
+    keepMost("moved-to", "acceptEdits");
+    holdMode("moved-to", "acceptEdits");
+    resetModes();
+    expect(mostOf("moved-to")).toBeNull();
   });
 
   it("a reload takes the core's receipt over the window copy left before a phone send", async () => {

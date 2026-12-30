@@ -81,6 +81,7 @@ import {
   pickedForStart,
   loadMissingHistories,
   rowName,
+  rowOfToken,
   sessions,
   waitingOnYou,
   type HistoryEntry,
@@ -730,7 +731,7 @@ function watchedItems(query: string, now: number): Standing[] {
     const tag = machineLabel(machine);
     const project = watched.byPath.get(path)!.project.name;
     if (!matches([label, tag, project].join(" "), query)) continue;
-    const held = sessions.all.find((session) => session.project === path && session.token === row.token);
+    const held = rowOfToken(row.token, (session) => session.project === path);
     found.push({
       token: row.token,
       changed: activeAt(row),

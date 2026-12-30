@@ -68,6 +68,10 @@ pub struct Spawned {
     /// None for an agent that mints its own: `session_identified` follows
     /// once the agent has written it down.
     pub session_id: Option<String>,
+    /// The mode the start was held to go no further than. None where it was
+    /// given none, or named a mode of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub most_mode: Option<String>,
 }
 
 /// What a terminal session is started with, before its process is: the
@@ -179,6 +183,7 @@ pub struct Core {
     pub(crate) presentations: crate::presentations::Transfers,
     pub(crate) pictures: crate::history_picture::Transfers,
     pub(crate) history_checks: crate::history_repair::Progress,
+    pub(crate) repaired: crate::history_repair::Repaired,
     registry: adapter::SharedRegistry,
     desired_harnesses: adapter::SharedRegistry,
     saved_harnesses: Mutex<HashMap<String, (String, Arc<adapter::Registry>)>>,
@@ -294,6 +299,17 @@ pub struct LastChosen {
     pub effort: bool,
 }
 
+/// What holds a start beside the settings it names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartHold {
+    /// The mode the session goes no further than where the start names
+    /// none, and starts in where its agent recorded none.
+    pub most: Option<String>,
+    /// It reads only because nothing says whether it does, not because the
+    /// user or its agent chose it.
+    pub precaution: bool,
+}
+
 /// How an integrated session was started: what [`Core::integrated_start`]
 /// was given, its conversation's id where the workbench knows it, and what
 /// undoing the going back that started it goes back to.
@@ -324,6 +340,7 @@ struct Run {
     compact_at: Option<u64>,
     cache_ttl: Option<String>,
     reads_only: bool,
+    hold: StartHold,
     /// The agent's id of the session that started this one, if one did.
     starter: Option<String>,
     /// Whether `cwd` is a worktree made for this session.
@@ -824,6 +841,7 @@ impl Core {
             presentations: Default::default(),
             pictures: Default::default(),
             history_checks: Default::default(),
+            repaired: Default::default(),
             daemon,
             project_reports: Mutex::default(),
             phone_starts: Default::default(),
@@ -2382,7 +2400,9 @@ impl Core {
     /// given. `token` is what the window knows the session by, which the
     /// agent's tools are given so that every call they make names it.
     /// `mode` is the mode the conversation last ran in where the window
-    /// knows it, by the name its integrated sessions offer it under.
+    /// knows it, by the name its integrated sessions offer it under. Where
+    /// it names none, `hold` says the mode the terminal goes no further
+    /// than, as for [`Core::integrated_start`].
     /// `compact_at` is the context, in tokens, at which an agent that takes
     /// one compacts the conversation on its own, and `cache_ttl` how long
     /// Claude Code keeps its prompt cache, `5m` or `1h`, where the user set
@@ -2418,6 +2438,7 @@ impl Core {
         name: Option<&str>,
         harness_agent: Option<&str>,
         settings: &crate::integrated::AgentValues,
+        hold: StartHold,
         cols: u16,
         rows: u16,
         output: impl FnOnce(&str) -> Output,
@@ -2467,6 +2488,33 @@ impl Core {
                 }
             }
         }
+        // Left to itself, an agent's terminal resumes a conversation in the
+        // mode it recorded, or in its settings', so one held to a mode is
+        // told the one it starts in.
+        let named = mode.filter(|mode| !mode.trim().is_empty());
+        let most_mode = hold.most.filter(|_| named.is_none());
+        let held = most_mode.as_deref().and_then(|most| {
+            let adapter = registry.adapter_for(agent)?;
+            let harness = adapter.describe();
+            harness.mode(most)?;
+            let home = self.home.as_deref();
+            let expanded = harness
+                .account_dir(config_dir)
+                .and_then(|dir| home.map(|home| account::expand(home, dir)));
+            start_mode(
+                adapter.integrated()?,
+                harness,
+                None,
+                Some(most),
+                session.as_deref(),
+                home,
+                expanded.as_deref(),
+                &env::environment().vars,
+                cwd.unwrap_or(project),
+            )
+        });
+        let most_mode = most_mode.filter(|_| held.is_some());
+        let mode = named.or(held.as_deref());
         let Prepared {
             command,
             files,
@@ -2595,7 +2643,11 @@ impl Core {
             .unwrap_or_else(|error| error.into_inner())
             .insert(pty_id.clone(), agent.to_string());
         self.retire_phone_project(project);
-        Ok(Spawned { pty_id, session_id })
+        Ok(Spawned {
+            pty_id,
+            session_id,
+            most_mode,
+        })
     }
 
     /// The command a terminal session is started with, the files of its
@@ -2859,6 +2911,7 @@ impl Core {
         harness_agent: Option<&str>,
         agent_settings: crate::integrated::AgentValues,
         policy: Option<crate::conversation_policy::Selection>,
+        hold: StartHold,
     ) -> Result<crate::integrated::Started, String> {
         crate::integrated::agent_values_ok(&agent_settings)?;
         let reads_only = self.starts_reading_only(reads_only, token);
@@ -2900,6 +2953,7 @@ impl Core {
             wrap_up_at,
             undo: None,
             compaction: None,
+            hold,
             fork: None,
             unsaid_fork: None,
             harness_agent: harness_agent
@@ -3172,6 +3226,7 @@ impl Core {
         run.mode = settings.mode.or(run.mode);
         run.effort = settings.effort.or(run.effort);
         run.agent_settings = settings.agent;
+        run.hold.precaution = parent.hold.precaution && settings.reads_only && !run.reads_only;
         run.reads_only = run.reads_only || settings.reads_only;
         run.team = None;
         run.joining = None;
@@ -3589,7 +3644,9 @@ impl Core {
         }
         let mode = start_mode(
             protocol,
+            adapter.describe(),
             mode,
+            run.hold.most.as_deref(),
             resume.then_some(session.as_deref()).flatten(),
             self.home.as_deref(),
             expanded.as_deref(),
@@ -4730,6 +4787,16 @@ impl Core {
             reads_only,
             agent,
         )?;
+        if reads_only.is_some() {
+            if let Some(run) = self
+                .runs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get_mut(id)
+            {
+                run.hold.precaution = false;
+            }
+        }
         if let Some(selected) = current
             .policy
             .and_then(|state| state.preference())
@@ -4747,12 +4814,15 @@ impl Core {
     /// catch up, after every event that went out before it.
     pub fn integrated_snapshot(&self, id: &str) -> Result<crate::integrated::Snapshot, String> {
         let mut snapshot = crate::integrated::snapshot(&self.integrated, id)?;
-        snapshot.compaction = self
+        let runs = self
             .runs
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(id)
-            .and_then(|run| run.compaction);
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(run) = runs.get(id) {
+            snapshot.compaction = run.compaction;
+            snapshot.precaution = run.hold.precaution;
+        }
+        drop(runs);
         Ok(snapshot)
     }
 
@@ -5717,6 +5787,10 @@ impl Core {
     fn held_rows(&self) -> Vec<crate::sessions_held::HeldRow> {
         match self.sessions_held.told_by_window() {
             Some(mut rows) => {
+                crate::sessions_held::one_each(&mut rows, || {
+                    let stored = self.session_store_get().map(|stored| stored.data);
+                    stored.unwrap_or_default()
+                });
                 self.include_phone_projects(&mut rows);
                 rows
             }
@@ -5981,8 +6055,11 @@ impl Core {
     /// says, one with no conversation, one not held here, so it starts no
     /// new conversation and never two runs of one, and one that went on
     /// on another machine, which starts there until it is brought back.
+    /// Where the session went on from the conversation its row names, as a
+    /// window may not have seen after an unexpected end, it is the one the
+    /// session has now that starts, held by what limits either of the two.
     pub fn sessions_held_resume(&self, token: &str) -> Result<crate::integrated::Started, String> {
-        let row = self
+        let mut row = self
             .sessions_held()
             .into_iter()
             .find(|row| row.token == token)
@@ -6019,6 +6096,48 @@ impl Core {
             .conversation
             .clone()
             .ok_or_else(|| format!("the session {token} has no conversation to go on from"))?;
+        let by_hand = row.detached == Some(true);
+        let project = Path::new(&row.project);
+        let mut policy = None;
+        let most;
+        let conversation = match self.current_of(&row.harness, project, &conversation, by_hand)? {
+            None => {
+                most = self
+                    .session_store()?
+                    .get()
+                    .ok()
+                    .and_then(|stored| crate::row_limits::most(&stored.data, &conversation));
+                conversation
+            }
+            Some((current, kept)) => {
+                let registry = self.registry();
+                let of = |agent: &str| Some(registry.adapter_for(agent)?.describe());
+                let limits = crate::row_limits::moved(
+                    &self.session_store()?.get()?.data,
+                    &crate::row_limits::From {
+                        id: &conversation,
+                        harness: of(&row.harness),
+                        mode: row.mode.as_deref(),
+                        reads_only: row.reads_only.filter(|_| !row.precaution),
+                    },
+                    &current,
+                    of(&kept.agent),
+                );
+                row.precaution &= limits.reads_only != Some(true);
+                if !row.precaution {
+                    row.reads_only = limits.reads_only;
+                }
+                (row.mode, most) = (limits.mode, limits.most);
+                policy = limits.policy;
+                if kept.agent != row.harness {
+                    row.model = None;
+                    (row.effort, row.profile) = (None, None);
+                    row.harness = kept.agent;
+                }
+                row.harness_account = kept.account;
+                current
+            }
+        };
         let account = match row.harness_account.as_deref() {
             Some(name) => Some(self.account_directories(name)?),
             None => None,
@@ -6060,7 +6179,12 @@ impl Core {
             None,
             None,
             Default::default(),
-            None,
+            policy,
+            StartHold {
+                most,
+                // A member that reads only does so by its run.
+                precaution: row.precaution && !self.starts_reading_only(None, Some(token)),
+            },
         )?;
         // A device whose hello named no client is told as another device,
         // never as the window here, which then follows the run.
@@ -6130,7 +6254,7 @@ impl Core {
     }
 
     /// Running agents as their starts describe them, without looking up transcripts.
-    fn runs_here(&self) -> Vec<crate::sessions_held::RunHere> {
+    pub(crate) fn runs_here(&self) -> Vec<crate::sessions_held::RunHere> {
         use crate::sessions_held::RunHere;
         let said = |about: &serde_json::Value, key: &str| {
             about
@@ -6189,6 +6313,7 @@ impl Core {
                     .as_ref()
                     .map(|held| held.reads_only)
                     .or_else(|| start.map(|run| run.reads_only)),
+                precaution: start.is_some_and(|run| run.hold.precaution),
                 waits: held.as_ref().and_then(|held| held.waits),
                 waits_for: held.and_then(|held| held.waits_for),
                 effort: start.and_then(|run| run.effort.clone()),
@@ -6222,6 +6347,7 @@ impl Core {
                 effort: None,
                 profile: said(&about, "profile"),
                 reads_only: None,
+                precaution: false,
             });
         }
         runs
@@ -6239,6 +6365,7 @@ impl Core {
                 .map(|stored| stored.data)
                 .unwrap_or_default();
             let mut found = self.stored_conversations(&store);
+            self.settle_found(&store, &mut found);
             if let Ok(storage) = self.session_store() {
                 for (id, owner) in storage.held_starters(&store) {
                     if let Some(conversation) = found.get_mut(&id) {
@@ -6312,7 +6439,9 @@ impl Core {
                                 last_turn: Some(
                                     transcript.active.unwrap_or(transcript.modified) * 1000,
                                 ),
+                                began: transcript.began.map(|at| at * 1000),
                                 cwd: transcript.cwd,
+                                unsettled: false,
                             }
                         });
                     }
@@ -7106,12 +7235,17 @@ fn orchestrator_path(home: &Path) -> PathBuf {
     crate::home::dir(home).join("orchestrator")
 }
 
-/// The mode an integrated session is started in: the one the window named,
-/// else for a resumed conversation the one its agent's terminal would
-/// resume it in, else none, which leaves it to the agent's own settings.
+/// The mode an integrated session is started in, and a terminal held to
+/// `most`: the one the window named, else for a resumed conversation the one
+/// its agent's terminal would resume it in, else none, which leaves it to
+/// the agent's own settings.
+/// Where the window named none, it goes no further than `most`.
+#[allow(clippy::too_many_arguments)]
 fn start_mode(
     protocol: &dyn crate::integrated::Protocol,
+    harness: &adapter::Description,
     named: Option<&str>,
+    most: Option<&str>,
     resumed: Option<&str>,
     home: Option<&Path>,
     config_dir: Option<&Path>,
@@ -7121,7 +7255,13 @@ fn start_mode(
     if let Some(mode) = named.filter(|mode| !mode.trim().is_empty()) {
         return Some(mode.to_string());
     }
-    protocol.resumed_mode(home?, config_dir, env, folder, resumed?)
+    let recorded = home
+        .zip(resumed)
+        .and_then(|(home, id)| protocol.resumed_mode(home, config_dir, env, folder, id));
+    match most {
+        Some(most) => crate::row_limits::within(harness, recorded, most),
+        None => recorded,
+    }
 }
 
 /// The user's home: the one Chord names to its daemon where the agent it
@@ -7717,6 +7857,7 @@ pub(crate) mod tests {
                             .map(|i| transcripts::Transcript {
                                 id: format!("conversation-{i}"),
                                 modified: 1,
+                                began: None,
                                 active: None,
                                 size: 10,
                                 title: None,
@@ -8208,6 +8349,7 @@ pub(crate) mod tests {
             presentations: Default::default(),
             pictures: Default::default(),
             history_checks: Default::default(),
+            repaired: Default::default(),
             desired_harnesses: adapter::SharedRegistry::new((*registry.snapshot()).clone()),
             authors: crate::message_authors::Authors::new(Some(home)),
             registry,
@@ -9254,6 +9396,7 @@ pub(crate) mod tests {
                 None,
                 Default::default(),
                 None,
+                Default::default(),
             )
             .err()
             .unwrap();
@@ -9451,6 +9594,7 @@ pub(crate) mod tests {
             joining: None,
             wrap_up_at: None,
             undo: None,
+            hold: Default::default(),
             compaction: Some(compaction),
             fork: None,
             unsaid_fork: None,
@@ -9591,6 +9735,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 &crate::integrated::NO_AGENT_SETTINGS,
+                Default::default(),
                 80,
                 24,
                 |_| Box::new(|_: &[u8]| true),
@@ -9624,8 +9769,21 @@ pub(crate) mod tests {
         .unwrap();
         let claude = &crate::claude_stream::CLAUDE_STREAM;
         let env = HashMap::new();
-        let mode =
-            |named, resumed| start_mode(claude, named, resumed, Some(&home), None, &env, folder);
+        let harness = &crate::claude_harness::CLAUDE_CODE_HARNESS;
+        let held = |named, most, resumed| {
+            start_mode(
+                claude,
+                harness,
+                named,
+                most,
+                resumed,
+                Some(&home),
+                None,
+                &env,
+                folder,
+            )
+        };
+        let mode = |named, resumed| held(named, None, resumed);
         // Named by the window: as named, resumed or not.
         assert_eq!(
             mode(Some("acceptEdits"), Some("s-1")).as_deref(),
@@ -9638,6 +9796,21 @@ pub(crate) mod tests {
         // own settings decide.
         assert_eq!(mode(None, None), None);
         assert_eq!(mode(None, Some("s-2")), None);
+        // Held to a mode: the narrower of that and the one on record, and
+        // that one where there is none.
+        std::fs::write(
+            dir.join("s-3.jsonl"),
+            "{\"type\":\"permission-mode\",\"permissionMode\":\"auto\"}\n",
+        )
+        .unwrap();
+        assert_eq!(mode(None, Some("s-3")).as_deref(), Some("auto"));
+        let most = |resumed| held(None, Some("acceptEdits"), resumed);
+        assert_eq!(most(Some("s-3")).as_deref(), Some("acceptEdits"));
+        assert_eq!(most(Some("s-1")).as_deref(), Some("plan"));
+        assert_eq!(most(Some("s-2")).as_deref(), Some("acceptEdits"));
+        // One the window names is the user's.
+        let named = held(Some("auto"), Some("acceptEdits"), Some("s-1"));
+        assert_eq!(named.as_deref(), Some("auto"));
     }
 
     /// A Claude Code conversation that went back is read as far as the
@@ -10189,6 +10362,7 @@ pub(crate) mod tests {
                     None,
                     Default::default(),
                     None,
+                    Default::default(),
                 )
                 .unwrap_err();
             assert!(
@@ -10253,6 +10427,7 @@ pub(crate) mod tests {
             wrap_up_at: None,
             undo: None,
             compaction: None,
+            hold: Default::default(),
             fork: None,
             unsaid_fork: None,
             policy: None,
@@ -10333,6 +10508,7 @@ pub(crate) mod tests {
             wrap_up_at: None,
             undo: None,
             compaction: None,
+            hold: Default::default(),
             fork: None,
             unsaid_fork: None,
             policy: None,
@@ -10466,6 +10642,7 @@ pub(crate) mod tests {
             wrap_up_at: None,
             undo: None,
             compaction: None,
+            hold: Default::default(),
             account: None,
             fork: None,
             unsaid_fork: None,
@@ -10627,6 +10804,7 @@ pub(crate) mod tests {
             wrap_up_at: None,
             undo: None,
             compaction: None,
+            hold: Default::default(),
             fork: None,
             unsaid_fork: None,
             policy: None,
@@ -10862,6 +11040,7 @@ pub(crate) mod tests {
             wrap_up_at: None,
             undo: None,
             compaction: None,
+            hold: Default::default(),
             fork: None,
             unsaid_fork: None,
             policy: None,
@@ -11023,6 +11202,7 @@ pub(crate) mod tests {
                 None,
                 Default::default(),
                 None,
+                Default::default(),
             );
             // Refused before the folder is asked about, since trusting it
             // would not let the session start.
@@ -11080,6 +11260,7 @@ pub(crate) mod tests {
                 None,
                 Default::default(),
                 None,
+                Default::default(),
             )
             .err()
         };
@@ -11753,7 +11934,7 @@ pub(crate) mod tests {
     /// fixed title and a fixed history, and which sees the directory of the
     /// account the call names.
     struct Fixed;
-    pub(super) const FIXED_HARNESS: adapter::Description = adapter::Description {
+    pub(crate) const FIXED_HARNESS: adapter::Description = adapter::Description {
         id: Cow::Borrowed("fixed"),
         product: Cow::Borrowed("Fixed"),
         name: Cow::Borrowed("Fixed"),
@@ -11847,6 +12028,7 @@ pub(crate) mod tests {
                     vec![transcripts::Transcript {
                         id: "s-1".into(),
                         modified: 1,
+                        began: None,
                         active: None,
                         size: 2,
                         title: Some(format!("{} in {}", project.display(), ctx.dir.display())),
@@ -12152,6 +12334,7 @@ pub(crate) mod tests {
             wrap_up_at: None,
             undo: None,
             compaction: None,
+            hold: Default::default(),
             fork: None,
             unsaid_fork: None,
             policy: None,
@@ -12246,6 +12429,7 @@ pub(crate) mod tests {
                 None,
                 Default::default(),
                 None,
+                Default::default(),
             )
         };
         // Not ready yet, so not at rest.
@@ -12283,6 +12467,7 @@ pub(crate) mod tests {
             wrap_up_at: None,
             undo: None,
             compaction: None,
+            hold: Default::default(),
             fork: None,
             unsaid_fork: None,
             policy: None,
@@ -12351,6 +12536,7 @@ pub(crate) mod tests {
                 wrap_up_at: None,
                 undo: None,
                 compaction: None,
+                hold: Default::default(),
                 fork: None,
                 unsaid_fork: None,
                 policy: None,
@@ -12452,9 +12638,20 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&project).unwrap();
         let started = core.sessions_held_resume("t-work").unwrap();
         assert!(core.run(&started.id).unwrap().reads_only);
+        let cautious = |id: &str| core.integrated_snapshot(id).unwrap().precaution;
+        assert!(cautious(&started.id));
         core.sessions_held();
         let kept = || core.session_store_get().unwrap().data.reads_only;
-        assert_eq!(kept().get("c-work"), Some(&true), "kept as it ran");
+        assert_eq!(kept().get("c-work"), None, "a precaution is not kept");
+        // Turned to it by the user in that run, it is.
+        let turn = |id: &str, on| {
+            let none = Default::default();
+            core.integrated_configure(id, None, None, None, Some(on), &none, None)
+        };
+        turn(&started.id, true).unwrap();
+        assert!(!cautious(&started.id));
+        core.sessions_held();
+        assert_eq!(kept().get("c-work"), Some(&true));
         crate::integrated::stop(&core.integrated, &started.id).unwrap();
 
         core.session_store_update(
@@ -12874,6 +13071,7 @@ pub(crate) mod tests {
             None,
             Default::default(),
             None,
+            Default::default(),
         )
     }
 
@@ -13772,6 +13970,7 @@ pub(crate) mod tests {
                 None,
                 Default::default(),
                 None,
+                Default::default(),
             )
         };
         let parent = start(None).unwrap();
@@ -13874,6 +14073,7 @@ pub(crate) mod tests {
             let listed = || transcripts::Transcript {
                 id: "c-work".into(),
                 modified: 7,
+                began: None,
                 active: None,
                 size: 0,
                 title: None,
@@ -13962,7 +14162,7 @@ pub(crate) mod tests {
 
     /// Writes how a session was launched in its folder, one line per start.
     #[cfg(unix)]
-    struct Launching;
+    pub(crate) struct Launching;
 
     #[cfg(unix)]
     impl crate::integrated::Protocol for Launching {
@@ -14135,6 +14335,7 @@ pub(crate) mod tests {
                 None,
                 Default::default(),
                 None,
+                Default::default(),
             );
             readies.join().unwrap();
             started.unwrap()
@@ -14841,6 +15042,7 @@ pub(crate) mod tests {
                 None,
                 Default::default(),
                 None,
+                Default::default(),
             );
             assert_eq!(started.err().as_deref(), Some("recorded"), "{agent}");
         }
@@ -18017,6 +18219,7 @@ pub(crate) mod tests {
             wrap_up_at: None,
             undo: None,
             compaction: None,
+            hold: Default::default(),
             fork: None,
             unsaid_fork: None,
             policy: None,
@@ -18273,6 +18476,7 @@ pub(crate) mod tests {
             wrap_up_at: None,
             undo: None,
             compaction: None,
+            hold: Default::default(),
             fork: None,
             unsaid_fork: None,
             policy: None,

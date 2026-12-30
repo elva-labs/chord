@@ -3,7 +3,7 @@ import { takeStoredContinuations, takeListedTranscripts } from "$lib/goingOn.sve
 import { withLoginCore } from "../fakeLogins";
 import { flushSync } from "svelte";
 import type { HarnessId, SpawnOptions } from "$lib/core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { conductor, PUT_AWAY_AFTER, resetConductor, startedFor, unheard, watchStops } from "$lib/conductor.svelte";
 import { childrenOf } from "$lib/orchestrator.svelte";
 import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStarts.svelte";
@@ -20,6 +20,7 @@ import {
   close,
   create,
   ended,
+  everyPast,
   exact,
   markUnread,
   rememberStart,
@@ -72,12 +73,20 @@ const snapshots = vi.hoisted(() => ({
     ended for an update. */
 const app = vi.hoisted(() => ({ version: "0.9.4", run: "run-1", updateRun: null as string | null }));
 
+/** What the core answers when asked which conversation a session has now. */
+const settling = vi.hoisted(() => ({
+  asked: [] as { session: string; byHand: boolean }[],
+  answer: (): Promise<unknown> => Promise.reject(new Error("no such method: settle_row")),
+}));
+
 const installed = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn() }));
 const spawned: SpawnOptions[] = [];
 /** The ptys on other machines taken up again, and the ones a machine no
     longer runs. */
 const takenUp = vi.hoisted(() => ({
   conflict: null as string | null,
+  /** Whether the core is one that does not know of `mostMode`. */
+  older: false,
   ids: [] as string[],
   killed: [] as string[],
   detached: [] as string[],
@@ -96,7 +105,10 @@ vi.mock("$lib/core", async (actual) => ({
     spawn: async (options: SpawnOptions) => {
       spawned.push(options);
       if (takenUp.conflict) throw new Error("session already running: " + takenUp.conflict);
-      return { ptyId: `pty-${spawned.length + 10}`, sessionId: options.session ?? null };
+      return {
+        ptyId: `pty-${spawned.length + 10}`, sessionId: options.session ?? null,
+        ...(takenUp.older || options.mostMode === undefined ? {} : { mostMode: options.mostMode }),
+      };
     },
     write: async (id: string, text: string) => { takenUp.written.push([id, text]); },
     ptyDetach: async (id: string) => { takenUp.detached.push(id); },
@@ -109,6 +121,10 @@ vi.mock("$lib/core", async (actual) => ({
       return takenUp.ended.get(id) ?? null;
     },
     setWindowTitle: async () => {},
+    settleRow: (_agent: string, _project: string, session: string, byHand: boolean) => {
+      settling.asked.push({ session, byHand });
+      return settling.answer();
+    },
     integratedSnapshot: () => snapshots.answer(),
     projectInfo: async (path: string) => {
       if (path.startsWith("chord://")) {
@@ -1344,6 +1360,367 @@ describe("waking", () => {
     const session = live(A, "one");
     wake(session.key);
     expect(session.status).toBe("running");
+  });
+});
+
+describe("a record from before the app ended without warning", () => {
+  type Link = { from: string | null; back: string | null; took: string | null };
+  const entry = (id: string, more: object = {}) => ({ project: A, id, agent: "claude-code", startIn: null, model: null, ...more });
+  const onRecord = (open: object[], active: string | null, version: string | null = "1.0.0-beta.49") =>
+    localStorage.setItem(KEY, JSON.stringify({ open, active, ...(version === null ? {} : { version }) }));
+  /** What the core holds: every id under one token, taken up in order. */
+  const store = async (ids: string[], links: Record<string, Link>, detached: Record<string, string> = {}) => {
+    const { emptySessionStore } = await import("$lib/sessionStore");
+    const data = {
+      ...emptySessionStore(),
+      mine: { [A]: ids },
+      tokens: Object.fromEntries(ids.map((id) => [id, { token: "one", project: A }])),
+      continuations: links,
+      desktop: { rows: { open: [] }, waiting: {}, detached },
+    };
+    takeStoredContinuations(null, data);
+    Object.assign(sessions.tokens, data.tokens);
+    Object.assign(sessions.mine, data.mine);
+  };
+  const history = (times: Record<string, number>) => {
+    sessions.history[A] = Object.entries(times).map(([id, modified]) => ({ id, agent: "claude-code" as const, account: null, title: null, modified, size: 1 }));
+    takeListedTranscripts(A, Object.keys(times), times);
+  };
+  const after = (from: string): Link => ({ from, back: null, took: from });
+  const ids = () => forProject(A).map((row) => row.id);
+
+  beforeEach(async () => {
+    const { resetGoingOn } = await import("$lib/goingOn.svelte");
+    localStorage.clear();
+    resetGoingOn();
+  });
+
+  it("brings a row back on the conversation its session went on to, on screen as it was", async () => {
+    await store(["a", "b", "c"], { b: after("a"), c: after("b") });
+    onRecord([entry("a", { active: 5000 }), entry("other")], "a");
+    stop = reopen();
+    flushSync();
+    expect(ids()).toEqual(["c", "other"]);
+    expect(activeSession()?.id).toBe("c");
+    expect(forProject(A)[0].detached).toBeUndefined();
+    history({ a: 5, b: 6, c: 7 });
+    expect(everyPast(A)).toEqual([]);
+  });
+
+  describe("held by what limits either conversation", () => {
+    const limits = () => Promise.all([import("$lib/readsOnly.svelte"), import("$lib/sessionModes"), import("$lib/integrated.svelte")]);
+    beforeEach(async () => {
+      const [{ resetReadsOnly }, { resetModes }] = await limits();
+      resetReadsOnly();
+      resetModes();
+    });
+
+    it.each([[true, false], [false, true]])("comes back reading only (first %s, then %s)", async (first, then) => {
+      const [{ turnedByHand }, { keepMode, modeOf }, { readsOnlyNext }] = await limits();
+      turnedByHand("gone-a", "a", first, false);
+      turnedByHand("gone-b", "b", then, false);
+      keepMode("a", first ? "plan" : "auto", true);
+      keepMode("b", then ? "plan" : "auto", true);
+      await store(["a", "b"], { b: after("a") });
+      onRecord([entry("a", { active: 5000 })], "a");
+      stop = reopen();
+      expect(ids()).toEqual(["b"]);
+      expect(readsOnlyNext(forProject(A)[0])).toBe(true);
+      expect(modeOf("b")).toBe("plan");
+    });
+
+    it("moves on later reading only", async () => {
+      const [{ turnedByHand }, , { readsOnlyNext }] = await limits();
+      turnedByHand("gone-b", "b", true, false);
+      await store(["a", "b"], {});
+      onRecord([entry("a", { active: 5000 })], "a");
+      stop = reopen();
+      history({ a: 5, b: 6 });
+      flushSync();
+      await vi.waitFor(() => expect(ids()).toEqual(["b"]));
+      expect(readsOnlyNext(forProject(A)[0])).toBe(true);
+    });
+  });
+
+  it("takes up the current conversation of a session that ran", async () => {
+    await store(["a", "b"], { b: after("a") });
+    onRecord([entry("a", { ran: true })], null);
+    stop = reopen();
+    expect(ids()).toEqual(["b"]);
+  });
+
+  it("keeps what is still unread of the row", async () => {
+    await store(["a", "b"], { b: after("a") });
+    localStorage.setItem(KEY, JSON.stringify({ open: [entry("a")], active: null, waiting: true, version: "1.0.0-beta.49" }));
+    localStorage.setItem("chord.waiting", JSON.stringify({ a: { unread: true, note: "Done", notice: null, at: 5000 } }));
+    loadRemembered();
+    stop = reopen();
+    expect(forProject(A)[0]).toMatchObject({ id: "b", unread: true, note: "Done" });
+  });
+
+  it("waits for a turn since, where no link says what followed", async () => {
+    await store(["a", "b"], {});
+    onRecord([entry("a", { active: 5000 })], "a");
+    stop = reopen();
+    flushSync();
+    expect(ids()).toEqual(["a"]);
+    history({ a: 5, b: 6 });
+    flushSync();
+    await vi.waitFor(() => expect(ids()).toEqual(["b"]));
+    expect(everyPast(A)).toEqual([]);
+  });
+
+  it("leaves a row whose own conversation had the last turn", async () => {
+    await store(["a", "b"], {});
+    onRecord([entry("b", { active: 9000 })], "b");
+    stop = reopen();
+    history({ a: 5, b: 9 });
+    flushSync();
+    await Promise.resolve();
+    expect(ids()).toEqual(["b"]);
+    expect(everyPast(A)).toEqual([]);
+  });
+
+  describe("as its row starts", () => {
+    const stored = (last: number) => ({ agent: "claude-code", account: null, last, began: null });
+    const wokenRow = () => {
+      const row = forProject(A)[0];
+      wake(row.key);
+      return row;
+    };
+    const start = (key: string) => launch(key, 80, 24, () => {});
+
+    beforeEach(() => {
+      settling.asked.length = 0;
+      spawned.length = 0;
+      settling.answer = () => Promise.reject(new Error("no such method: settle_row"));
+    });
+
+    it("starts at once, with nothing asked, where the links are whole", async () => {
+      await store(["a", "b"], { b: after("a") });
+      onRecord([entry("b", { ran: true })], null);
+      stop = reopen();
+      expect(await start(wokenRow().key)).toBe(true);
+      expect(settling.asked).toEqual([]);
+      expect(spawned.map((one) => one.session)).toEqual(["b"]);
+    });
+
+    it("waits for the core to say which conversation it has, and starts that one", async () => {
+      await store(["a", "b", "c"], { b: after("a"), c: after("a") });
+      onRecord([entry("b", { ran: true })], null);
+      let say = (_answer: unknown) => {};
+      settling.answer = () => new Promise((resolve) => (say = resolve));
+      stop = reopen();
+      const row = wokenRow();
+      const starting = start(row.key);
+      await vi.waitFor(() => expect(settling.asked).toEqual([{ session: "b", byHand: false }]));
+      expect(spawned).toEqual([]);
+      expect(row.status).toBe("starting");
+      say({ current: "c", conversations: { a: stored(1), b: stored(2), c: stored(3) } });
+      expect(await starting).toBe(true);
+      expect(spawned.map((one) => one.session)).toEqual(["c"]);
+      expect(row.id).toBe("c");
+    });
+
+    it("starts the one the core says in the narrower mode of the two", async () => {
+      const { keepMode, resetModes } = await import("$lib/sessionModes");
+      resetModes();
+      keepMode("b", "plan", true);
+      keepMode("c", "acceptEdits", true);
+      await store(["a", "b", "c"], { b: after("a"), c: after("a") });
+      onRecord([entry("b", { ran: true })], null);
+      settling.answer = async () => ({ current: "c", conversations: { a: stored(1), b: stored(2), c: stored(3) } });
+      stop = reopen();
+      expect(await start(wokenRow().key)).toBe(true);
+      expect(spawned).toMatchObject([{ session: "c", mode: "plan" }]);
+    });
+
+    it.each([
+      ["shut down by itself", false, { clean: true, code: 0 }, null],
+      ["hung up on", false, { clean: false, code: 129 }, null],
+      ["killed", false, { clean: false, code: 137 }, "acceptEdits"],
+      ["shut down by itself, on an older core", true, { clean: true, code: 0 }, "acceptEdits"],
+    ])("holds a terminal it moved to the mode it ran in, then goes by how it ended: %s", async (_how, older, end, left) => {
+      const { keepMode, modeOf, mostOf, resetModes } = await import("$lib/sessionModes");
+      resetModes();
+      onTestFinished(() => { takenUp.older = false; resetModes(); });
+      takenUp.older = older;
+      keepMode("b", "acceptEdits", true);
+      await store(["a", "b", "c"], { b: after("a"), c: after("a") });
+      onRecord([entry("b", { ran: true })], null);
+      settling.answer = async () => ({ current: "c", conversations: { a: stored(1), b: stored(2), c: stored(3) } });
+      stop = reopen();
+      const row = wokenRow();
+      expect(await start(row.key)).toBe(true);
+      expect(spawned).toMatchObject([{ session: "c", mostMode: "acceptEdits" }]);
+      expect(spawned[0].mode).toBeUndefined();
+      expect([modeOf("c"), mostOf("c")]).toEqual([null, "acceptEdits"]);
+      expect(ended({ id: row.ptyId!, stopped: false, ...end })).toBe(true);
+      expect([modeOf("c"), mostOf("c")]).toEqual([null, left]);
+    });
+
+    it("stays at rest, and starts nothing, where the core does not answer in time or cannot say", async () => {
+      vi.useFakeTimers();
+      try {
+        await store(["a", "b"], {});
+        onRecord([entry("a", { ran: true })], null);
+        settling.answer = () => new Promise(() => {});
+        stop = reopen();
+        const row = wokenRow();
+        const starting = start(row.key);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await starting).toBe(false);
+        expect(row).toMatchObject({ status: "dormant", id: "a" });
+        expect(statusMessage(row)).toContain("could not tell which conversation");
+        settling.answer = () => Promise.reject(new Error("the conversation b could not be read"));
+        const again = start(wokenRow().key);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await again).toBe(false);
+        expect(row.status).toBe("dormant");
+        expect(spawned).toEqual([]);
+        settling.answer = async () => ({ current: "a", conversations: { a: stored(2), b: stored(1) } });
+        expect(await start(wokenRow().key)).toBe(true);
+        expect(spawned.map((one) => one.session)).toEqual(["a"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("starts by itself once the history says which conversation it has", async () => {
+      vi.useFakeTimers();
+      try {
+        await store(["a", "b"], {});
+        onRecord([entry("a", { ran: true, active: 5000 })], null);
+        stop = reopen();
+        const row = wokenRow();
+        const starting = start(row.key);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await starting).toBe(false);
+        expect(statusMessage(row)).toContain("could not tell which conversation");
+        history({ a: 5, b: 6 });
+        flushSync();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(row.status).toBe("starting");
+        expect(statusMessage(row)).not.toContain("could not tell");
+        expect(await start(row.key)).toBe(true);
+        expect(spawned.map((one) => one.session)).toEqual(["b"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("waits for the history where the core refuses the question at once", async () => {
+      await store(["a", "b"], {});
+      onRecord([entry("a", { ran: true, active: 5000 })], null);
+      stop = reopen();
+      const row = wokenRow();
+      const starting = start(row.key);
+      await vi.waitFor(() => expect(settling.asked).toHaveLength(1));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(row.status).toBe("starting");
+      history({ a: 5, b: 6 });
+      flushSync();
+      expect(await starting).toBe(true);
+      expect(spawned.map((one) => one.session)).toEqual(["b"]);
+    });
+
+    it("starts the later one the history lists where the core did not read it", async () => {
+      await store(["a", "b"], {});
+      onRecord([entry("a", { ran: true })], null);
+      settling.answer = async () => {
+        history({ a: 1, b: 2 });
+        return { current: "a", conversations: { a: stored(1) } };
+      };
+      stop = reopen();
+      expect(await start(wokenRow().key)).toBe(true);
+      expect(spawned.map((one) => one.session)).toEqual(["b"]);
+    });
+
+    it("starts at once where the later conversation was archived", async () => {
+      await store(["a", "b"], {});
+      sessions.mine[A] = ["a"];
+      takeStoredContinuations(null, {
+        ...(await import("$lib/sessionStore")).emptySessionStore(),
+        mine: { [A]: ["a"] },
+        tokens: { a: { token: "one", project: A }, b: { token: "one", project: A } },
+        continuations: {},
+      });
+      onRecord([entry("a", { ran: true })], null);
+      stop = reopen();
+      expect(await start(wokenRow().key)).toBe(true);
+      expect(settling.asked).toEqual([]);
+      expect(spawned.map((one) => one.session)).toEqual(["a"]);
+    });
+
+    it("starts one of two rows whose links are whole, and leaves the other its token", async () => {
+      await store(["a", "b"], { b: after("a") });
+      onRecord([entry("a", { ran: true }), entry("b", { ran: true })], null);
+      settling.answer = async () => ({ current: "b", conversations: { a: stored(1), b: stored(2) } });
+      stop = reopen();
+      const [older, newer] = forProject(A);
+      expect([older.id, newer.id]).toEqual(["a", "b"]);
+      wake(newer.key);
+      expect(await start(newer.key)).toBe(true);
+      wake(older.key);
+      expect(await start(older.key)).toBe(false);
+      expect(spawned.map((one) => one.session)).toEqual(["b"]);
+      expect(statusMessage(older)).toContain("went on in another row");
+      expect(older.token).toBe("one");
+      flushSync();
+      await Promise.resolve();
+      expect(older.status).toBe("dormant");
+    });
+
+    it("stays at rest where another row has the conversation the session is on", async () => {
+      await store(["a", "b"], {});
+      onRecord([entry("a", { ran: true }), entry("b", { ran: true })], null);
+      settling.answer = async () => ({ current: "b", conversations: { a: stored(1), b: stored(2) } });
+      stop = reopen();
+      const row = wokenRow();
+      expect(row.id).toBe("a");
+      expect(await start(row.key)).toBe(false);
+      expect(statusMessage(row)).toContain("went on in another row");
+      expect(spawned).toEqual([]);
+    });
+  });
+
+  it("brings a row opened by hand back on the conversation it went on to itself", async () => {
+    await store(["a", "b", "c"], { b: after("a"), c: after("a") }, { a: "one", c: "one" });
+    onRecord([entry("a", { detached: true, active: 5000 })], "a");
+    stop = reopen();
+    history({ a: 5, b: 6, c: 7 });
+    flushSync();
+    await vi.waitFor(() => expect(ids()).toEqual(["c"]));
+    expect(everyPast(A).map((one) => one.id)).toEqual(["b"]);
+  });
+
+  it("leaves a row the user opened by hand where it is", async () => {
+    await store(["a", "b"], { b: after("a") }, { a: "one" });
+    onRecord([entry("a", { detached: true })], "a");
+    stop = reopen();
+    history({ a: 5, b: 6 });
+    flushSync();
+    await Promise.resolve();
+    expect(ids()).toEqual(["a"]);
+    expect(everyPast(A).map((one) => one.id)).toEqual(["b"]);
+  });
+
+  it("leaves a row gone back to a whole conversation on that one", async () => {
+    await store(["a", "b"], { b: { from: null, back: null, took: "a" }, a: { from: null, back: "b", took: "b" } });
+    onRecord([entry("a", { active: 5000 })], "a");
+    stop = reopen();
+    history({ a: 5, b: 6 });
+    flushSync();
+    await Promise.resolve();
+    expect(ids()).toEqual(["a"]);
+    expect(everyPast(A)).toEqual([]);
+  });
+
+  it("makes no second row where the current conversation is on record too", async () => {
+    await store(["a", "b"], { b: after("a") });
+    onRecord([entry("a"), entry("b")], "b");
+    stop = reopen();
+    expect(ids()).toEqual(["b"]);
   });
 });
 

@@ -4,8 +4,10 @@ import { withLoginCore } from "../fakeLogins";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls: string[] = [];
+/** Where the conversation a row was brought on to is kept. */
+const of: (object | undefined)[] = [];
 const handles: Record<string, string> = {};
-type Row = { key: string; id: string | null; token: string; project: string; status: string; unread: boolean; ptyId: string | null };
+type Row = { key: string; id: string | null; token: string; project: string; status: string; unread: boolean; ptyId: string | null; detached?: boolean };
 const rows: Row[] = [];
 const shells: { key: string; ptyId: string | null; project: string; session: string | null }[] = [];
 const open = new SvelteSet<string>();
@@ -33,19 +35,22 @@ vi.mock("$lib/core", () => ({
 
 vi.mock("$lib/integrated.svelte", () => ({
   handleOf: (key: string) => handles[key] ?? null,
-  reattach: async (key: string, handle: string) => {
-    calls.push(`reattach ${key} ${handle}`);
+  reattach: async (key: string, handle: string, _spoken: boolean, attachment: { conversation?: string; of?: object }) => {
+    of.push(attachment.of);
+    calls.push(`reattach ${key} ${handle}${attachment.conversation === undefined ? "" : ` on ${attachment.conversation}`}`);
     handles[key] = handle;
     return "up";
   },
-  followElsewhere: async (key: string, handle: string) => {
-    calls.push(`follow ${key} ${handle}`);
+  followElsewhere: async (key: string, handle: string, conversation?: string, kept?: object) => {
+    of.push(kept);
+    calls.push(`follow ${key} ${handle}${conversation === undefined ? "" : ` on ${conversation}`}`);
     handles[key] = handle;
     return "up";
   },
 }));
 
 vi.mock("$lib/sessions.svelte", () => ({
+  isDetached: (row: Row) => row.detached === true,
   sessions: {
     get all() {
       return rows;
@@ -112,6 +117,7 @@ function started(over: Record<string, unknown> = {}, about: Record<string, unkno
 
 beforeEach(() => {
   calls.length = 0;
+  of.length = 0;
   rows.length = 0;
   shells.length = 0;
   running.length = 0;
@@ -186,6 +192,71 @@ describe("another computer's starts", () => {
     expect(adopt(started({ id: "chord://box#int-9" }))).toBe("relinked");
     expect(calls.at(-1)).toBe("follow k0 chord://box#int-9");
     expect(rows).toHaveLength(1);
+  });
+
+  describe("with a row opened by hand before the session's own", () => {
+    const two = () => {
+      const row = (key: string, id: string, more = {}): Row => ({ key, id, token: "tok-1", project: PROJECT, status: "dormant", unread: false, ptyId: null, ...more });
+      rows.push(row("hand", "conv-0", { detached: true }), row("own", "conv-1"));
+    };
+
+    it("go to the row whose conversation the start names", () => {
+      two();
+      expect(adopt(started())).toBe("adopted");
+      expect(adopt(started({ id: "chord://box#int-5", sessionId: "conv-0" }))).toBe("adopted");
+      expect(calls).toEqual(["reattach own chord://box#int-4", "reattach hand chord://box#int-5"]);
+    });
+
+    it("go by what the start was asked for before the agent names its conversation", () => {
+      two();
+      adopt(started({ sessionId: null }, { id: "conv-0" }));
+      expect(calls).toEqual(["reattach hand chord://box#int-4"]);
+    });
+
+    it("bring the row on to the conversation the start names before the agent does", () => {
+      const row = (key: string): Row => ({ key, id: "conv-0", token: "tok-1", project: PROJECT, status: "dormant", unread: false, ptyId: null });
+      rows.push(row("own"));
+      adopt(started({ sessionId: null }, { id: "conv-1", account: "Work" }));
+      expect(calls).toEqual(["reattach own chord://box#int-4 on conv-1"]);
+      expect(of).toEqual([{ agent: "claude-code", account: "Work" }]);
+    });
+
+    it("go to the session's own row where none is named, or no row has it", () => {
+      two();
+      adopt(started({ sessionId: null }));
+      expect(calls).toEqual(["reattach own chord://box#int-4"]);
+      adopt(started({ id: "chord://box#int-6", sessionId: "conv-9" }));
+      expect(calls.at(-1)).toBe("follow own chord://box#int-6 on conv-9");
+    });
+
+    it("that went on afresh go to the row they were started from, and bring it on", () => {
+      two();
+      expect(adopt(started({ sessionId: "conv-9" }, { id: "conv-0", account: "Work" }))).toBe("adopted");
+      expect(calls).toEqual(["reattach hand chord://box#int-4 on conv-9"]);
+      expect(of).toEqual([{ agent: "claude-code", account: "Work" }]);
+    });
+
+    it("that went on afresh make no second row where only the one opened by hand is open", () => {
+      two();
+      rows.splice(1, 1);
+      expect(adopt(started({ sessionId: "conv-9" }, { id: "conv-0" }))).toBe("adopted");
+      expect(calls).toEqual(["reattach hand chord://box#int-4 on conv-9"]);
+      expect(rows).toHaveLength(1);
+    });
+
+    it("in a terminal make no second row", () => {
+      two();
+      const run = { id: "chord://box#pty-3", kind: "pty" as const, sessionId: "conv-9" };
+      expect(adopt({ ...started({}, { kind: "terminal", id: "conv-0" }), ...run } as never)).toBeNull();
+      expect(rows).toHaveLength(2);
+    });
+
+    it("stay with the row that has the run", () => {
+      two();
+      handles.hand = "chord://box#int-4";
+      expect(adopt(started({ sessionId: null }))).toBeNull();
+      expect(calls).toEqual([]);
+    });
   });
 
   it("include shells, beside the session they were opened by", () => {

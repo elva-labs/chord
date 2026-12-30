@@ -2119,6 +2119,10 @@ pub struct Snapshot {
     /// Where the session was started to compact, where the core knows.
     #[serde(flatten)]
     pub compaction: Option<Compaction>,
+    /// Whether it reads only because nothing said whether it does as it
+    /// started, not because that was chosen.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub precaution: bool,
 }
 
 /// The list of steps the agent of the main conversation works through, told
@@ -3259,6 +3263,7 @@ impl Tracker {
                 .and_then(|(at, steps)| CurrentPlan::told(&self.answers, *at, steps)),
             seq: 0,
             compaction: None,
+            precaution: false,
         }
     }
 

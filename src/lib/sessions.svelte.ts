@@ -80,9 +80,10 @@ import { canIntegrate, kindFor, type SessionKind } from "$lib/sessionKind.svelte
 import { loadPickedWays, wayToStart } from "$lib/pickedWays.svelte";
 import { hearsTurns } from "$lib/hook.svelte";
 import { keepRun, ranOn, pruneModels, recordedHarness, choseDefault } from "$lib/sessionModels";
-import { holdMode, modeOf, terminalEnded } from "$lib/sessionModes";
+import { holdMode, modeOf, mostOf, terminalEnded } from "$lib/sessionModes";
 import { chosenFor, modelOffered, modelToStart, narrowTo } from "$lib/lastChosen.svelte";
-import { carriedOver } from "$lib/modeFit";
+import { carriedOver, nativeMode } from "$lib/modeFit";
+import { limitsGoOn } from "$lib/sessionLimits";
 import { delegated, launchWithTrust, LiveRun, stoppedTerminal, stoppingTerminal } from "$lib/delegatedStart";
 import { starterOf } from "$lib/senders.svelte";
 import { forgetPluginStart, pluginStarted, pluginStartOf } from "$lib/pluginStarts.svelte";
@@ -101,7 +102,14 @@ import {
   wholeLineageOf,
   wentOnFromConversation,
   spoke,
+  broughtForward,
   hiddenConversations,
+  asksWhole,
+  orderOf,
+  settleOrder,
+  standingApart,
+  unsettled,
+  type Marks,
   leftBy,
   takeUp as takeUpAgain,
   takeListedTranscripts,
@@ -771,7 +779,8 @@ export async function loadHistories(projects: string[]) {
             if (!newest.has(entry.id)) newest.set(entry.id, entry);
           }
           const next = [...newest.values()];
-          takeListedTranscripts(project, next.map((entry) => entry.id), Object.fromEntries(next.map((entry) => [entry.id, entry.modified])));
+          takeListedTranscripts(project, next.map((entry) => entry.id), Object.fromEntries(next.map((entry) => [entry.id, turnAt(entry) / 1000])),
+            Object.fromEntries(next.flatMap((entry) => (entry.began == null ? [] : [[entry.id, entry.began]]))));
           // A reading that found nothing new leaves the list as it is, so
           // nothing that shows it is drawn again.
           if (!sameHistory(sessions.history[project], next))
@@ -1603,16 +1612,28 @@ export function conversationOfToken(token: string): string | null {
 }
 
 /** The row whose tools name it by this token: the live one, where a row
-    that has stopped holds it as well. Null for a token no row has. */
+    that has stopped holds it as well, else the session's own before one
+    opened by hand. Null for a token no row has. */
 export function byToken(token: string | null): Session | null {
   if (token === null) return null;
   let found: Session | null = null;
   for (const session of sessions.all) {
     if (session.token !== token) continue;
     if (isLive(session)) return session;
-    found ??= session;
+    if (found === null || (isDetached(found) && !isDetached(session))) found = session;
   }
   return found;
+}
+
+/** The row word of a session is for where only its token is said. Other
+    devices are told one row of each session, and this is the same one: the
+    one that runs, else the session's own, else the latest. */
+export function rowOfToken(token: string, fits: (row: Session) => boolean): Session | undefined {
+  const rows = sessions.all.filter((row) => row.token === token && fits(row));
+  if (rows.length < 2) return rows[0];
+  const rank = (row: Session) => (isLive(row) ? 2 : 0) + (isDetached(row) ? 0 : 1);
+  return rows.reduce((best, row) =>
+    rank(row) - rank(best) > 0 || (rank(row) === rank(best) && (lastActive(row) ?? 0) > (lastActive(best) ?? 0)) ? row : best);
 }
 
 /** The running row whose tools name it by this token. Null for a token no
@@ -1747,14 +1768,14 @@ function closed(project: string): HistoryEntry[] {
   // A conversation another went on from is that one's, which lists it,
   // from the moment its row decides to go on.
   const leaving = leftBy(forProject(project).map(row => row.key));
-  const detached = detachedIn(project);
   const visible = new Set([...known.map(entry => entry.id), ...open]);
-  const hidden = hiddenConversations(project, visible, open);
-  if (detached?.size) {
-    // A detached row stands apart from the child, but its own fresh
-    // runs still take the place of their earlier conversations.
-    const marked = new Set([...visible].filter(id => detached.has(id)));
-    const replaced = marked.size > 1 ? hiddenConversations(project, visible, open, marked) : null;
+  const marks = marksIn(project);
+  const hidden = hiddenConversations(project, visible, open, visible, marks);
+  // A row opened by hand stands apart from what its conversation went on
+  // to, but its own fresh runs still take the place of the earlier ones.
+  const marked = new Set([...standingApart(project, marks)].filter(id => visible.has(id)));
+  if (marked.size > 0) {
+    const replaced = marked.size > 1 ? hiddenConversations(project, visible, open, marked, marks) : null;
     for (const id of marked) if (!replaced?.has(id)) hidden.delete(id);
   }
   const writing = unnamedRows(project);
@@ -1765,6 +1786,15 @@ function closed(project: string): HistoryEntry[] {
       !leaving.has(transcript.id) &&
       !writing.some((session) => mayBeWriting(session, project, transcript)),
   );
+}
+
+/** Which conversations of a project were opened by hand as sessions of
+    their own, open as such a row or closed. */
+function marksIn(project: string): Marks {
+  const marks = new Map<string, "open" | "closed" | null>();
+  for (const id of detachedIn(project) ?? []) marks.set(id, "closed");
+  for (const row of forProject(project)) if (row.id !== null && (row.detached !== undefined || marks.has(row.id))) marks.set(row.id, isDetached(row) ? "open" : null);
+  return marks;
 }
 
 /** The running rows of a project whose agent makes its own id and has not
@@ -3425,6 +3455,7 @@ async function tookUp(
 export function wake(key: string) {
   const session = byKey(key);
   if (session?.status !== "dormant") return;
+  undecided.delete(key);
   const kept = takingUp.get(key);
   if (kept !== undefined) {
     kept.woken = true;
@@ -3442,6 +3473,65 @@ export function wake(key: string) {
   renewToken(session);
   session.status = "starting";
   changed(session);
+}
+
+/** Why each row is left at rest until it is woken again: nothing said which
+    conversation its session has now, or another row has that one. */
+const undecided = new SvelteMap<string, "unknown" | "another row">();
+
+const UNDECIDED = {
+  unknown: "Chord could not tell which conversation this session was last in, so it was not started.",
+  "another row": "This session went on in another row, so this one was not started.",
+};
+
+/** Whether a row stays at rest until the user starts it. */
+export function restsUndecided(key: string): boolean {
+  return undecided.has(key) && byKey(key)?.status === "dormant";
+}
+
+/** The rows left at rest as nothing said which conversation their session
+    has now, where that is known by now: they are to start. */
+export function decidedSince(): string[] {
+  return [...undecided].flatMap(([key, why]) => {
+    const row = byKey(key);
+    if (why !== "unknown" || row?.status !== "dormant" || row.id === null) return [];
+    return orderOf(row.project, row.id, isDetached(row)) === null ? [] : [key];
+  });
+}
+
+/** Whether a start has to wait for `onCurrent`. One the user asked to resume
+    whole starts on the conversation they named. */
+export function startUnsettled(session: Session): boolean {
+  return session.resumedFrom !== null && session.resumedFrom === session.id && !asksWhole(session.key) &&
+    unsettled(session.project, session.id, isDetached(session));
+}
+
+/** Puts a row about to start on the conversation its session has now, so
+    none is started on an earlier one while the session has gone on. True
+    once it is there. Where nothing says which that is, or another row has
+    it, the row goes back to rest. */
+export async function onCurrent(key: string): Promise<boolean> {
+  const session = byKey(key);
+  if (session === null) return false;
+  const { id, project, status } = session;
+  if (id === null) return true;
+  const settled = await settleOrder(session.agent, project, id, isDetached(session));
+  if (byKey(key) !== session || session.status !== status || session.id !== id) return false;
+  if (settled?.current === id) return true;
+  const to = settled?.current ?? null;
+  if (to === null || sessions.all.some((row) => row.id === to)) {
+    undecided.set(key, to === null ? "unknown" : "another row");
+    // It was given a token of its own for the start where a live row has
+    // the session's.
+    if (!sessions.quarantined.includes(id)) session.token = keptToken(id) ?? session.token;
+    session.status = "dormant";
+    changed(session);
+    return false;
+  }
+  const known = settled!.conversations[to] ?? sessions.history[project]?.find((entry) => entry.id === to);
+  movedForward(session, { id: to, agent: known?.agent ?? recordedHarness(to, project) ?? session.agent, account: known === undefined ? session.account : known.account });
+  broughtForward(key, id, to);
+  return true;
 }
 
 function row(
@@ -3628,6 +3718,50 @@ function backAsItWas(session: Session) {
   }
 }
 
+/** What the window keeps of a session by its conversation's id goes with a
+    row that comes back on `to`, which the session went on to from `from`. */
+export function keptGoesOn(from: string, to: string) {
+  if (restoringRows.delete(from)) restoringRows.add(to);
+  const waiting = waitingBack.get(from);
+  if (waiting !== undefined && !waitingBack.has(to)) {
+    waitingBack.delete(from);
+    waitingBack.set(to, waiting);
+  }
+  if (sessions.workflows[from] !== undefined && sessions.workflows[to] === undefined) {
+    sessions.workflows[to] = sessions.workflows[from];
+    saveKept();
+  }
+}
+
+let leavesRun: (session: Session, agent: HarnessId) => string | null = () => null;
+
+/** Hears a row at rest leave its last run for a conversation of `agent`, and
+    answers the mode that run was in, which no longer goes for the row. */
+export function onMovedForward(handler: typeof leavesRun) {
+  leavesRun = handler;
+}
+
+/** Moves a row at rest to the conversation its session went on to. What
+    limited it goes on limiting it. */
+export function movedForward(session: Session, to: Pick<HistoryEntry, "id" | "agent" | "account">) {
+  if (session.id !== null) {
+    const { key, project, agent, id } = session;
+    keptGoesOn(id, to.id);
+    const mode = leavesRun(session, to.agent) ?? session.modeSeen;
+    limitsGoOn({ key, project, from: { id, agent, mode }, to });
+  }
+  earlierIdChanged(session.key, session.id, to.id);
+  session.id = session.resumedFrom = to.id;
+  session.agent = to.agent;
+  session.account = to.account;
+  session.team ??= keptTeam(to.id, session.token);
+  const kept = keptName(to.id);
+  if (kept === null) return;
+  session.title = kept.name;
+  session.ownTitle = kept.own;
+  session.placeholder = kept.placeholder && !kept.own;
+}
+
 /** Marks restored from storage, until current core evidence settles them. */
 const restoredWaiting = new Map<string, { turn: number; at: number; version: number; manual: boolean }>();
 const waitingVersions = new Map<string, number>();
@@ -3796,6 +3930,7 @@ export async function launch(
     if (shown !== null) return shown;
   }
   await heldStarts.get(key);
+  if (starting !== null && startUnsettled(starting) && !(await onCurrent(key))) return false;
   const told = await toldAtStart(key);
   const session = byKey(key);
   // A row refused before it started has no process to start.
@@ -3812,8 +3947,11 @@ export async function launch(
   const carried = carriedFor(session);
   const mode =
     session.resumedFrom !== null
-      ? modeOf(session.resumedFrom)
+      ? nativeMode(session.agent, modeOf(session.resumedFrom))
       : (session.modeGiven ?? (session.id === null ? null : modeOf(session.id)) ?? carried?.mode ?? null);
+  // Where the mode of the conversation is not known, the core holds the start
+  // to the mode it goes no further than.
+  const most = mode !== null || session.resumedFrom === null ? null : mostOf(session.resumedFrom);
   session.carried = carried === null ? null : { ...carried, effort: null, mode: mode === carried.mode ? mode : null };
   session.modeNamed = mode;
   session.modeSeen = null;
@@ -3847,7 +3985,7 @@ export async function launch(
     // harness is started as it.
     const runsAs = switches.agents ? runsAsOn(key, session.id, session.agent) : null;
     startPrompts.set(key, prompt ?? null);
-    const { ptyId, sessionId } = await launchWithTrust(key,
+    const { ptyId, sessionId, mostMode } = await launchWithTrust(key,
       {
         ...(delegated.has(key) ? { delegated: true } : {}),
         ...(back ? { bringBack: true } : {}),
@@ -3860,6 +3998,7 @@ export async function launch(
         prompt,
         model: commandModel(session.agent, session.model) ?? undefined,
         mode: mode ?? undefined,
+        ...(most === null ? {} : { mostMode: most }),
         ...(effort === null ? {} : { effort }),
         ...(agentSettings === undefined ? {} : { agentSettings }),
         configDir: sessionDir(session),
@@ -3878,7 +4017,7 @@ export async function launch(
       }),
     );
     session.following = false;
-    if (started(key, ptyId, sessionId, effort)) return true;
+    if (started(key, ptyId, sessionId, effort, mostMode)) return true;
     // The row was closed while the process was coming up. Nothing owns it
     // now, so it must not be left running.
     core()
@@ -3925,6 +4064,7 @@ export function started(
   ptyId: string,
   sessionId: string | null,
   effort: string | null = null,
+  under: string | null = null,
 ): boolean {
   const session = byKey(key);
   if (session === null) return false;
@@ -3938,9 +4078,9 @@ export function started(
   if (sessionId !== null) {
     earlierIdChanged(key, session.id, sessionId);
     session.id = sessionId;
-    // A run in the mode kept for the conversation holds that record until
-    // it ends.
-    holdMode(sessionId);
+    // A run in the mode kept for the conversation, or held to it, holds that
+    // record until it ends.
+    holdMode(sessionId, under);
     // A terminal that was given no effort runs at its settings'.
     keepRanOn(session, sessionId, effort);
     keepToken(session);
@@ -4655,9 +4795,9 @@ export function statusMessage(session: Session): string {
     return `Stopped from ${session.stoppedFrom}.`;
   switch (session.status) {
     case "dormant":
-      return unprompted(session)
+      return undecided.has(session.key) ? UNDECIDED[undecided.get(session.key)!] : (unprompted(session)
         ? "It was never prompted, so it has no conversation to resume: a new one starts when selected."
-        : "Starts when selected.";
+        : "Starts when selected.");
     case "starting":
       return "Starting…";
     case "running":
@@ -4690,7 +4830,7 @@ export function statusLabel(session: Session | null): string {
   if (session.workflowLost !== null) return "waiting for your choice";
   switch (session.status) {
     case "dormant":
-      return "was open, starts when selected";
+      return undecided.has(session.key) ? "was open, not started" : "was open, starts when selected";
     case "starting":
       return "starting";
     case "running":
@@ -5659,6 +5799,7 @@ export function nextNeedingYou(): Session | null {
 /** Test seam: the counter is module state and rows outlive a component. */
 export function reset() {
   resetLogins();
+  undecided.clear();
   ambiguous.clear();
   takingUp.clear();
   pendingActivity.clear();

@@ -498,7 +498,9 @@ run has shut down by itself: the harness's own record of that run decides
 the next start. A run that was killed, as a stop on Windows or a crash
 ends one, wrote nothing down, and the window's record decides the next
 start. A record still held by a terminal run when the window starts is
-let go, since the app's quit hung up on that run.
+let go, since the app's quit hung up on that run. The same goes for a
+[limit kept from the conversation before](reference/sessions.md), which a
+terminal is started under and holds.
 A mode kept for a conversation is that conversation's own, and no
 conversation takes another's.
 An added harness can have [Chord permission modes](#chord-permission-modes)

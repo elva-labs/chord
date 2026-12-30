@@ -166,6 +166,27 @@ pub trait Records: Send + Sync {
         None
     }
 
+    /// Whether a conversation's own record says when it had its turns, and
+    /// that nothing is stored of it. Where not, only the list of a project
+    /// says anything of it.
+    fn answers_alone(&self) -> bool {
+        true
+    }
+
+    /// When a conversation had its last turn and its first, in seconds since
+    /// the epoch, read from its own record alone. None where nothing is
+    /// stored of it or it has no record of its own to read.
+    fn turns(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+    ) -> Option<crate::one_row::Turns> {
+        let path = self.command_file(ctx, project, cwd, session)?;
+        crate::one_row::Turns::read(&path, None)
+    }
+
     /// What a conversation said and did before, as the events a session of
     /// it would have sent. `cwd` is the folder under the project it ran in,
     /// when not the project itself. An error says why it could not be read.

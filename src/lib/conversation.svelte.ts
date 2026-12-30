@@ -460,6 +460,12 @@ export class Conversation {
   /** Whether the session reads only, as the core last said: the agent's
       own tools that change files are refused. */
   readsOnly = $state(false);
+  /** It reads only because nothing said whether it does as it started,
+      not because that was chosen. */
+  precaution = false;
+  /** The last event was the agent being ready, which a session that
+      started reading only says so right after. */
+  #justReady = false;
   /** The efforts the model it runs on takes. */
   efforts = $state<string[]>([]);
   /** The agent's own settings, such as Codex's speed, as the agent last
@@ -1313,6 +1319,8 @@ export class Conversation {
   apply(event: IntegratedEventBody, at?: number) {
     this.#changed();
     const now = at ?? this.#clock();
+    const starts = this.#justReady;
+    this.#justReady = event.type === "ready";
     switch (event.type) {
       case "ready":
         this.sessionId = event.sessionId;
@@ -1335,6 +1343,7 @@ export class Conversation {
         break;
       case "readsOnly":
         this.readsOnly = event.on;
+        if (!starts) this.precaution = false;
         break;
       case "agentSettings":
         this.agentSettings = event.settings;
@@ -1732,6 +1741,7 @@ export class Conversation {
     const { model, mode, effort, readsOnly } = snapshot.settings;
     this.settings = { model, mode, effort, policy: snapshot.settings.policy };
     this.readsOnly = readsOnly ?? false;
+    this.precaution = snapshot.precaution ?? false;
     this.efforts = [...snapshot.efforts];
     this.agentSettings = snapshot.agentSettings ?? [];
     let state = snapshot.state;

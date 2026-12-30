@@ -14,26 +14,15 @@ struct Conversation {
 
 fn chain(core: &Core, head: &str) -> Result<Vec<Conversation>, String> {
     let store = core.session_store_get()?;
-    let mut result = Vec::new();
-    let mut next = Some(head);
-    let mut seen = std::collections::HashSet::new();
-    while let Some(id) = next {
-        if !seen.insert(id) {
-            break;
-        }
-        result.push(Conversation {
-            id: id.into(),
-            recorded: store.data.continuations.contains_key(id),
-            scope: crate::history_part::hex(Sha256::digest(id)),
-        });
-        next = store
-            .data
-            .continuations
-            .get(id)
-            .and_then(|link| link.from.as_deref())
-            .filter(|id| !store.data.quarantined.contains(*id));
-    }
-    Ok(result)
+    Ok(core
+        .row_chain(&store.data, head)
+        .into_iter()
+        .map(|id| Conversation {
+            recorded: store.data.continuations.contains_key(&id),
+            scope: crate::history_part::hex(Sha256::digest(&id)),
+            id,
+        })
+        .collect())
 }
 
 pub(crate) fn picture_session(core: &Core, head: &str, scope: &str) -> Result<String, String> {

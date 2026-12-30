@@ -139,6 +139,22 @@ pub struct Continuation {
     raw: Option<Value>,
 }
 
+impl Continuation {
+    /// Whether this version can read what it says.
+    pub(crate) fn readable(&self) -> bool {
+        self.raw.is_none()
+    }
+
+    /// Says only which conversation it went on from. One brought in from a
+    /// window's own records does not say that the row took it over.
+    pub(crate) fn plain(&self) -> bool {
+        self.readable()
+            && self.from.is_some()
+            && self.back.is_none()
+            && (self.took.is_none() || self.took == self.from)
+    }
+}
+
 impl Serialize for Continuation {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if let Some(raw) = &self.raw {
@@ -676,7 +692,7 @@ impl SessionData {
         }))
     }
 
-    fn detached(&self, id: &str) -> bool {
+    pub(crate) fn detached(&self, id: &str) -> bool {
         self.tokens.get(id).is_some_and(|kept| {
             self.extra
                 .get("desktop")
@@ -895,14 +911,17 @@ impl SessionData {
                     if *legacy && next.contains_key(&id) {
                         continue;
                     }
-                    // A plain identification is write-once. Replacements
-                    // and undo move ancestry together with their back edge.
+                    // A plain identification is write-once, except over one
+                    // brought in from a window's own records, which is not
+                    // proved. Replacements and undo move ancestry together
+                    // with their back edge.
                     if entry.from.is_some()
                         && entry.from == entry.took
                         && entry.back.is_none()
-                        && next
-                            .get(&id)
-                            .is_some_and(|old| old.from != entry.from || old.back.is_some())
+                        && next.get(&id).is_some_and(|old| {
+                            (old.from != entry.from || old.back.is_some())
+                                && !(old.plain() && old.took.is_none())
+                        })
                     {
                         continue;
                     }
@@ -1636,11 +1655,7 @@ impl SessionStore {
         }
         let old = data.continuations.get(id);
         if let Some(link) = old {
-            if link.from.is_none()
-                || link.from != link.took
-                || link.back.is_some()
-                || link.raw.is_some()
-            {
+            if !link.plain() {
                 return Ok(false);
             }
         }
@@ -3121,6 +3136,35 @@ mod tests {
         };
         store.update(&cycle, None).unwrap();
         assert_eq!(store.get().unwrap().data.continuations["old"].from, None);
+    }
+
+    #[test]
+    fn a_proved_link_replaces_one_a_window_brought_in_and_nothing_older_undoes_it() {
+        let (_home, _sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        let change = |from: &str, took: Option<&str>, legacy| Change::Continuation {
+            id: "new".into(),
+            from: Some(from.into()),
+            back: None,
+            took: took.map(str::to_string),
+            legacy,
+            also: BTreeMap::new(),
+        };
+        let from = || store.get().unwrap().data.continuations["new"].from.clone();
+        store.update(&change("older", None, true), None).unwrap();
+        store
+            .update(&change("old", Some("old"), false), None)
+            .unwrap();
+        assert_eq!(from().as_deref(), Some("old"));
+        // A copy another window, or this one before it ended, still holds.
+        store.update(&change("older", None, true), None).unwrap();
+        store
+            .update(&change("older", Some("older"), true), None)
+            .unwrap();
+        store
+            .update(&change("older", Some("older"), false), None)
+            .unwrap();
+        assert_eq!(from().as_deref(), Some("old"));
     }
 
     #[test]
