@@ -154,6 +154,18 @@ pub trait Records: Send + Sync {
         None
     }
 
+    /// The file whose changes invalidate an offer read from history.
+    /// Without one the phone needs a replay from the session itself.
+    fn command_file(
+        &self,
+        _ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        _session: &str,
+    ) -> Option<PathBuf> {
+        None
+    }
+
     /// What a conversation said and did before, as the events a session of
     /// it would have sent. `cwd` is the folder under the project it ran in,
     /// when not the project itself. An error says why it could not be read.

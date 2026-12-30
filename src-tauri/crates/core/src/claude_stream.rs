@@ -207,6 +207,10 @@ fn checked<'a>(what: &str, value: &'a str) -> Result<&'a str, String> {
 }
 
 impl Protocol for ClaudeStream {
+    fn takes_command_results(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &'static str {
         "claude"
     }
@@ -779,6 +783,23 @@ const STOP_FEEDBACK: &str = "Stop hook feedback:";
 /// The model the agent names on a line of its own making, as its answer
 /// to a command.
 const SYNTHETIC_MODEL: &str = "<synthetic>";
+
+pub(crate) fn normal_stop(reason: &Value) -> bool {
+    reason.is_null() || matches!(reason.as_str(), Some("end_turn" | "tool_use"))
+}
+
+/// Both the live stream and the transcript carry Claude Code's own
+/// notices as assistant messages. Only a named model can offer a line.
+pub(crate) fn model_reply(line: &Value) -> bool {
+    let message = &line["message"];
+    message["model"]
+        .as_str()
+        .is_some_and(|name| !name.trim().is_empty() && !name.trim_start().starts_with('<'))
+        && message["role"] == "assistant"
+        && normal_stop(&message["stop_reason"])
+        && !crate::integrated::error_reply(line)
+        && !crate::integrated::error_reply(message)
+}
 
 /// The main assistant's last reply. Its stop reason may arrive in the
 /// final message delta after the text.
@@ -2046,6 +2067,7 @@ impl Stream {
                 }
             }
             Some("message_delta") if parent.is_none() => {
+                out.refuse_offers |= !normal_stop(&event["delta"]["stop_reason"]);
                 if let Some(answer) = &mut self.last_answer {
                     answer.ended = event["delta"]["stop_reason"] == "end_turn";
                 }
@@ -2086,6 +2108,8 @@ impl Stream {
                     Some("text_delta") => {
                         if let Some(text) = delta["text"].as_str().filter(|t| !t.is_empty()) {
                             out.events.push(Event::Text {
+                                complete_reply: false,
+                                may_offer_command: false,
                                 block: id,
                                 parent,
                                 text: text.to_string(),
@@ -2097,6 +2121,8 @@ impl Stream {
                         if let Some(text) = delta["thinking"].as_str().filter(|t| !t.is_empty()) {
                             if paired {
                                 out.events.push(Event::Text {
+                                    complete_reply: false,
+                                    may_offer_command: false,
                                     block: id,
                                     parent,
                                     text: text.to_string(),
@@ -2157,6 +2183,7 @@ impl Stream {
                 Some(read_tokens(usage) + usage["output_tokens"].as_u64().unwrap_or(0));
         }
         if parent.is_none() {
+            out.refuse_offers |= !normal_stop(&message["stop_reason"]);
             self.refused = usage_limit(line);
             let ended = message["stop_reason"] == "end_turn";
             let streaming =
@@ -2205,6 +2232,9 @@ impl Stream {
                 Some("text") => {
                     let block_id = self.block_id(&id, Kind::Text);
                     out.events.push(Event::Text {
+                        complete_reply: !message["stop_reason"].is_null(),
+                        may_offer_command: model_reply(line)
+                            && !crate::integrated::error_reply(block),
                         block: block_id,
                         parent: parent.clone(),
                         text: block["text"].as_str().unwrap_or_default().to_string(),
@@ -2219,6 +2249,8 @@ impl Stream {
                     }
                     if reply {
                         out.events.push(Event::Text {
+                            complete_reply: false,
+                            may_offer_command: false,
                             block: block_id,
                             parent: parent.clone(),
                             text: thinking.to_string(),
@@ -2865,6 +2897,7 @@ impl Stream {
             Some("error_during_execution") if self.interrupting || aborted => Outcome::Interrupted,
             _ => Outcome::Failed,
         };
+        out.refuse_offers |= aborted || self.interrupting || !normal_stop(&line["stop_reason"]);
         let stopped = std::mem::take(&mut self.interrupting);
         self.told = false;
         self.wrap_up_told = false;
@@ -9241,6 +9274,120 @@ mod tests {
     // Goals, from the lines of a real session on Claude Code 2.1.337.
 
     const GOAL: &str = "The file c.txt exists and contains the word three";
+
+    #[test]
+    fn a_late_limit_revokes_text_even_if_the_result_says_success() {
+        let mut reply = synthetic("`! whole`");
+        reply["message"]["model"] = json!("claude-sonnet");
+        for reason in ["end_turn", "max_tokens", "refusal"] {
+            let mut s = stream();
+            let mut blocks = crate::api::phone_command_offers::Blocks::default();
+            for line in [
+                &reply,
+                &json!({"type":"stream_event", "event":{"type":"message_delta","delta":{"stop_reason":reason}}}),
+                &result(),
+            ] {
+                let reading = s.read(&line.to_string());
+                if reading.refuse_offers {
+                    blocks.refuse_turn();
+                }
+                for event in reading.events {
+                    blocks.observe(&event);
+                }
+            }
+            assert_eq!(
+                blocks.lines().count(),
+                usize::from(reason == "end_turn"),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_last_saved_part_can_disqualify_the_whole_model_reply() {
+        let home = crate::scratch::Scratch::new("claude-offer-parts");
+        let mut first = synthetic("`! earlier`");
+        first["message"]["model"] = json!("claude-sonnet");
+        first["uuid"] = json!("a");
+        let mut last = first.clone();
+        last["uuid"] = json!("b");
+        last["parentUuid"] = json!("a");
+        last["message"]["content"][0]["text"] = json!("~~~sh\n! cut");
+        for reason in ["end_turn", "max_tokens"] {
+            last["message"]["stop_reason"] = json!(reason);
+            let path = home.join(format!("{reason}.jsonl"));
+            std::fs::write(&path, format!("{first}\n{last}\n")).unwrap();
+            let mut blocks = crate::api::phone_command_offers::Blocks::default();
+            for item in crate::claude_history::read(&path).items {
+                blocks.observe(&item.event);
+            }
+            assert_eq!(
+                blocks.lines().count(),
+                usize::from(reason == "end_turn"),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_model_reply_can_offer_a_command_live_or_saved() {
+        use crate::scratch::Scratch;
+        let home = Scratch::new("claude-offer");
+        for (i, marker) in [
+            "model",
+            "max_tokens",
+            "refusal",
+            "synthetic",
+            "missing",
+            "error",
+            "is_api_error_message",
+            "isApiErrorMessage",
+            "api_error",
+            "is_error",
+            "nested",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut line = synthetic(".claude/rules/a`! touch pwned`b.md");
+            line["uuid"] = json!("a");
+            line["message"]["model"] = json!("claude-sonnet");
+            match *marker {
+                "model" => {}
+                "max_tokens" | "refusal" => line["message"]["stop_reason"] = json!(marker),
+                "missing" => line["message"]["model"] = Value::Null,
+                "synthetic" => line["message"]["model"] = json!("<synthetic>"),
+                "nested" => line["message"]["isApiErrorMessage"] = json!(true),
+                "error" => line["error"] = json!("api_error"),
+                key => line[key] = json!(true),
+            }
+            let path = home.join(format!("{i}.jsonl"));
+            std::fs::write(&path, format!("{line}\n")).unwrap();
+            let saved = crate::claude_history::read(&path)
+                .items
+                .into_iter()
+                .map(|item| item.event)
+                .collect::<Vec<_>>();
+            let live = stream().read(&line.to_string()).events;
+            for events in [live, saved] {
+                assert!(
+                    events.iter().any(|e| matches!(e, Event::Text { .. })),
+                    "{marker}: {events:?}"
+                );
+                assert_eq!(
+                    events.iter().any(|e| matches!(
+                        e,
+                        Event::Text {
+                            may_offer_command: true,
+                            ..
+                        }
+                    )),
+                    *marker == "model",
+                    "{marker}: {events:?}"
+                );
+            }
+        }
+    }
 
     fn synthetic(said: &str) -> Value {
         json!({"type":"assistant","message":{"id":"8e33f020-8fff-4087-822a-cc678f3c95db","model":"<synthetic>","role":"assistant","type":"message","content":[{"type":"text","text":said}]},"parent_tool_use_id":null})

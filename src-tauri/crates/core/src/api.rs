@@ -32,6 +32,10 @@ mod moving;
 mod phone;
 #[path = "api_phone_approvals.rs"]
 mod phone_approvals;
+#[path = "phone_command_offers.rs"]
+pub(crate) mod phone_command_offers;
+#[path = "phone_command_run.rs"]
+pub(crate) mod phone_command_run;
 #[path = "api_projects.rs"]
 mod projects;
 #[path = "api_review.rs"]
@@ -3697,6 +3701,9 @@ impl Core {
                     && briefing.as_ref().is_some_and(|state| !state.alone)
             })
             .map(|store| (store, opened.clone()));
+        if let Some(session) = session.as_deref() {
+            self.phone_starts.offers.starting(agent, session);
+        }
         crate::integrated::start_for_account(
             sink,
             Arc::clone(&self.integrated),
@@ -4941,6 +4948,9 @@ impl Core {
             &crate::acp::results::file(ctx.home, agent, session),
             records.history(&ctx, project, cwd, session),
         )?;
+        self.phone_starts
+            .offers
+            .remember(&ctx, project, cwd, session, &history);
         self.history_senders(&mut history);
         self.history_written(&mut history);
         if crate::conversation_policy::ENABLED && registry.manifest_hash(agent).is_some() {
@@ -4969,6 +4979,9 @@ impl Core {
             &crate::acp::results::file(ctx.home, agent, session),
             records.history(&ctx, project, cwd, session),
         )?;
+        self.phone_starts
+            .offers
+            .remember(&ctx, project, cwd, session, &history);
         self.history_senders(&mut history);
         self.history_written(&mut history);
         if crate::conversation_policy::ENABLED && registry.manifest_hash(agent).is_some() {
@@ -6090,6 +6103,7 @@ impl Core {
                 use crate::sessions_held::Changes;
                 let old = self.phone_rows(before);
                 let new = self.phone_rows(now);
+                self.phone_starts.offers.retain_held(&new);
                 self.list_projects_of(&new);
                 if matches!(
                     (&old, &new),
@@ -12537,7 +12551,7 @@ pub(crate) mod tests {
     /// A core whose window holds the ended session `t-held` of a project,
     /// on a harness that runs `cat`: the core, its events and the project.
     #[cfg(unix)]
-    fn held_by_a_window(name: &str) -> (Core, Arc<Recorder>, Scratch, PathBuf) {
+    pub(super) fn held_by_a_window(name: &str) -> (Core, Arc<Recorder>, Scratch, PathBuf) {
         let mut registry = crate::adapter::Registry::default();
         let home = Scratch::new(name);
         registry
@@ -12770,7 +12784,7 @@ pub(crate) mod tests {
 
     /// The window's row of `t-held`, with the run it follows.
     #[cfg(unix)]
-    fn held_row(project: &Path, run: Option<&str>) -> crate::sessions_held::HeldRow {
+    pub(super) fn held_row(project: &Path, run: Option<&str>) -> crate::sessions_held::HeldRow {
         serde_json::from_value(serde_json::json!({
             "token": "t-held", "project": project, "title": "Fix the relay",
             "harness": "reforking", "conversation": "c-1",
@@ -13842,14 +13856,39 @@ pub(crate) mod tests {
         fn title(&self, _ctx: &crate::records::RecordsCtx, _session: &str) -> Option<String> {
             None
         }
+        fn command_file(
+            &self,
+            _: &crate::records::RecordsCtx,
+            project: &Path,
+            _: Option<&Path>,
+            _: &str,
+        ) -> Option<PathBuf> {
+            Some(project.join("reply"))
+        }
         fn history(
             &self,
             _ctx: &crate::records::RecordsCtx,
-            _project: &Path,
+            project: &Path,
             _cwd: Option<&Path>,
-            _session: &str,
+            session: &str,
         ) -> Result<crate::integrated::History, String> {
-            Err("not read here".into())
+            let text =
+                std::fs::read_to_string(project.join("reply")).map_err(|_| "not read here")?;
+            Ok(crate::integrated::History {
+                items: vec![crate::integrated::Said {
+                    at: 1,
+                    model: None,
+                    event: crate::integrated::Event::Text {
+                        block: session.into(),
+                        text,
+                        parent: None,
+                        done: true,
+                        complete_reply: false,
+                        may_offer_command: true,
+                    },
+                }],
+                cut: false,
+            })
         }
         fn going_on(
             &self,
@@ -13896,6 +13935,9 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     impl crate::integrated::Protocol for Launching {
+        fn takes_command_results(&self) -> bool {
+            true
+        }
         fn name(&self) -> &'static str {
             "launching"
         }

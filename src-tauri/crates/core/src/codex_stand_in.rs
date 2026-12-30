@@ -6552,3 +6552,49 @@ fn briefing_review_codex_reverts_a_renumbered_message() {
         "Notes\n\ntwo"
     );
 }
+
+#[test]
+fn a_reverted_turn_leaves_no_live_command_offer() {
+    let scenario = [
+        ready_scenario(),
+        take("turn-1"),
+        item(
+            "item/completed",
+            "turn-1",
+            r#"{"type":"agentMessage","id":"msg_1","text":"Run `! printf withdrawn > ran`"}"#,
+        ),
+        done("turn-1", "completed"),
+        reverted(),
+        "drain".to_string(),
+    ]
+    .join("\n");
+    let h = start("command-revert", &scenario);
+    h.until_type("ready");
+    let first = h.send("one");
+    h.until_type("turnEnded");
+    h.until_state("idle");
+    assert_eq!(
+        phone_blocks(&h.sessions, &h.id, THREAD)
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    rewind(
+        &h.sessions,
+        &h.id,
+        &first,
+        Back::Turn("turn-1".into()),
+        None,
+        &not_again,
+    )
+    .unwrap();
+    assert_eq!(
+        phone_blocks(&h.sessions, &h.id, THREAD)
+            .unwrap()
+            .lines()
+            .count(),
+        0
+    );
+    h.stop();
+}
