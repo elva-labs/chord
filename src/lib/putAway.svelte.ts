@@ -151,11 +151,17 @@ export function standsInEarlier(session: Session, kids: Session[]): boolean {
   return inEarlier(session, knownActive(session) ?? 0) && !asksForUser(session) && !kids.some(asksForUser);
 }
 
-/** The same of a session on another machine, with the window's own row of
-    it where it `held` one. What a live one asks counts before the
-    machine's list says it. */
+/** Whether a session on another machine, or one it started, asks or is
+    unread, with the window's own row of it where it `held` one. What a live
+    one asks counts before the machine's list says it. */
+export function listedCalls(item: Listed, held: Session | undefined): boolean {
+  const asks = held !== undefined && isLive(held) && [held, ...childrenOf(held)].some(asksForUser);
+  return asks || needs(item.row) || item.children.some(({ row }) => needs(row));
+}
+
+/** Whether a session on another machine stands in Earlier because the user
+    moved it there, with the window's own row of it where it `held` one. */
 export function listedInEarlier(item: Listed, held: Session | undefined): boolean {
   const moved = (item.row.earlier === true && !cameOut[item.row.token]) || (held !== undefined && inEarlier(held, activeAt(item.row)));
-  const asks = held !== undefined && isLive(held) && [held, ...childrenOf(held)].some(asksForUser);
-  return moved && !asks && !needs(item.row) && !item.children.some(({ row }) => needs(row));
+  return moved && !listedCalls(item, held);
 }

@@ -18,9 +18,13 @@ const section = (page: Page, path: string) => page.getByTestId("project-section"
 const row = (page: Page, name: string) => pane(page).locator("[data-row^='session:'], [data-row^='past:']").filter({ hasText: name });
 const leaveList = (page: Page) => page.mouse.move(1000, 400);
 
+const event = (page: Page, sessionId: string, kind: string) =>
+  page.evaluate(event => (window as unknown as { __sessionEvent: (event: unknown) => void }).__sessionEvent(event), { sessionId, kind });
+
 /** Two rows left open in each of the first two projects, two past sessions
-    under each, and a third project with only past ones. */
-async function open(page: Page, settings: Record<string, unknown> = {}) {
+    under each, and a third project with only past ones. The second project
+    may have more rows left open, with `folded` of its sessions in Earlier. */
+async function open(page: Page, tideRows = 2, folded = 2) {
   const now = Math.floor(Date.now() / 1000);
   const one = (id: string, title: string, age: number) => ({ id, title, modified: now - age, size: 100 });
   const here = [
@@ -31,33 +35,34 @@ async function open(page: Page, settings: Record<string, unknown> = {}) {
     [TIDE]: [
       one("tide-1", "Change the port of the API", HOUR), one("tide-2", "Cache the forecast", 5 * HOUR),
       one("tide-3", "Name the stations", 2 * DAY), one("tide-4", "Drop the old endpoint", 6 * DAY),
+      ...(tideRows > 4 ? [one("tide-5", "Log the wind", 7 * DAY), one("tide-6", "Plot the swell", 8 * DAY)] : []),
     ],
     [FIELD]: [one("field-1", "Sort the notes by day", DAY), one("field-2", "Import the photographs", 4 * DAY)],
   };
   await installFakeCore(page, {
     open: [PROJECT, TIDE, FIELD],
-    settings: { ...NO_WORKFLOW, ...settings },
+    settings: NO_WORKFLOW,
     transcripts: here,
     used: { [PROJECT]: 60_000, [TIDE]: HOUR * 1000, [FIELD]: DAY * 1000 },
   });
   await page.addInitScript(
-    ({ PROJECT, TIDE, FIELD, past }) => {
+    ({ PROJECT, TIDE, FIELD, past, tideRows }) => {
       localStorage.setItem("fake.past", JSON.stringify(past));
       if (localStorage.getItem("chord.open") !== null) return;
       const ids = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => `${prefix}-${i + 1}`);
-      localStorage.setItem("chord.mine", JSON.stringify({ [PROJECT]: ids("map", 4), [TIDE]: ids("tide", 4), [FIELD]: ids("field", 2) }));
+      localStorage.setItem("chord.mine", JSON.stringify({ [PROJECT]: ids("map", 4), [TIDE]: ids("tide", 6), [FIELD]: ids("field", 2) }));
       localStorage.setItem("chord.open", JSON.stringify({
-        open: [[PROJECT, "map-1"], [PROJECT, "map-2"], [TIDE, "tide-1"], [TIDE, "tide-2"]]
+        open: [[PROJECT, "map-1"], [PROJECT, "map-2"], ...ids("tide", tideRows).map(id => [TIDE, id])]
           .map(([project, id]) => ({ project, id, agent: "claude-code", startIn: null, model: null })),
         active: "map-1",
       }));
     },
-    { PROJECT, TIDE, FIELD, past },
+    { PROJECT, TIDE, FIELD, past, tideRows },
   );
   await page.goto("/");
   await expect(page.getByTestId("status-bar")).toHaveAttribute("data-state", "running");
   await expect(section(page, PROJECT).getByTestId("earlier-fold")).toHaveText("Earlier · 2");
-  await expect(section(page, TIDE).getByTestId("earlier-fold")).toHaveText("Earlier · 2");
+  await expect(section(page, TIDE).getByTestId("earlier-fold")).toHaveText(`Earlier · ${folded}`);
   await expect(section(page, FIELD).getByTestId("earlier-fold")).toHaveText("Earlier · 2");
 }
 
@@ -169,4 +174,107 @@ test("the arrows open at once under reduced motion", async ({ page }) => {
   await open(page);
   const arrow = section(page, TIDE).getByTestId("earlier-fold").locator(".chev");
   await expect(arrow).toHaveCSS("transition-property", "none");
+});
+
+const names = (list: Awaited<ReturnType<typeof places>>) => list.map(([name]) => name);
+const standing = (page: Page) => section(page, TIDE).locator("[data-row^='session:'] .label");
+
+/** Opens a past session, goes to another one, and rests the pointer on a
+    past row above it. */
+async function openedBehind(page: Page) {
+  await section(page, TIDE).getByTestId("earlier-fold").click();
+  await row(page, "Drop the old").locator(".label").click();
+  await expect(row(page, "Drop the old")).toHaveClass(/\bon\b/);
+  await expect(page.getByTestId("status-bar")).toHaveAttribute("data-state", "running");
+  await row(page, "Split the settings").locator(".label").click();
+  await expect(row(page, "Split the settings")).toHaveClass(/\bon\b/);
+}
+
+test("a session that asks in an open Earlier stays there until the pointer has left", async ({ page }) => {
+  await open(page);
+  await openedBehind(page);
+  await row(page, "Name the stations").locator(".label").hover();
+  const before = await places(page);
+  await event(page, "tide-4", "permission");
+  await expect(row(page, "Drop the old").locator(".dot.permission")).toHaveCount(1);
+  await expect(page.getByTestId("earlier-calls")).toHaveCount(0);
+  expect(await places(page)).toEqual(before);
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(row(page, "Name the stations")).toHaveClass(/\bon\b/);
+  expect(names(await places(page))).toEqual(names(before));
+  await leaveList(page);
+  await expect(section(page, TIDE).getByTestId("earlier-fold")).toHaveText("Earlier · 1");
+  await expect(standing(page)).toContainText(["Change the port", "Cache the forecast", "Drop the old"]);
+});
+
+test("a closed Earlier says a session behind it asks, which comes out once pointer and cursor have left", async ({ page }) => {
+  await open(page);
+  await openedBehind(page);
+  const fold = section(page, TIDE).getByTestId("earlier-fold");
+  await fold.click();
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  await section(page, FIELD).getByTestId("earlier-fold").hover();
+  const before = await places(page);
+  await event(page, "tide-4", "permission");
+  await expect(fold.getByRole("img", { name: "1 asks" })).toBeVisible();
+  await expect(fold.locator(".dot.permission")).toHaveCount(1);
+  expect(await places(page)).toEqual(before);
+
+  // The cursor walks the rows, so the pointer leaving is not enough.
+  await pane(page).getByTestId("sessions-nav").focus();
+  await page.keyboard.press("ArrowDown");
+  await leaveList(page);
+  await expect(fold.getByTestId("earlier-calls")).toBeVisible();
+  expect(await places(page)).toEqual(before);
+  await page.mouse.click(700, 400);
+  await expect(row(page, "Drop the old").locator(".dot.permission")).toHaveCount(1);
+  await expect(fold).toHaveText("Earlier · 1");
+  await expect(page.getByTestId("earlier-calls")).toHaveCount(0);
+});
+
+test("among many quiet rows, opening one or working in one brings no other out", async ({ page }) => {
+  await open(page, 6, 4);
+  const fold = section(page, TIDE).getByTestId("earlier-fold");
+  const before = await places(page);
+  await row(page, "Cache the forecast").locator(".label").click();
+  await expect(row(page, "Cache the forecast")).toHaveClass(/\bon\b/);
+  await expect(page.getByTestId("status-bar")).toHaveAttribute("data-state", "running");
+  await leaveList(page);
+  expect(await places(page)).toEqual(before);
+
+  await fold.click();
+  const opened = await places(page);
+  await row(page, "Log the wind").locator(".label").click();
+  await expect(row(page, "Log the wind")).toHaveClass(/\bon\b/);
+  await expect(page.getByTestId("status-bar")).toHaveAttribute("data-state", "running");
+  await leaveList(page);
+  expect(await places(page)).toEqual(opened);
+  await fold.click();
+  await leaveList(page);
+
+  await event(page, "tide-2", "prompt");
+  await expect(standing(page).first()).toHaveText("Cache the forecast");
+  await places(page);
+  await expect(standing(page)).toHaveText(["Cache the forecast", "Change the port of the API"]);
+  await expect(fold).toHaveText("Earlier · 4");
+  await event(page, "tide-5", "prompt");
+  await expect(standing(page)).toHaveText(["Log the wind", "Cache the forecast", "Change the port of the API"]);
+  await expect(fold).toHaveText("Earlier · 3");
+});
+
+test("the folds of another window are followed", async ({ page }) => {
+  await open(page);
+  await page.evaluate(({ TIDE, FIELD }) => {
+    const wrote = (key: string, paths: string[]) => {
+      localStorage.setItem(key, JSON.stringify(paths));
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+    };
+    wrote("chord.openedEarlier", [TIDE]);
+    wrote("chord.foldedProjects", [FIELD]);
+  }, { TIDE, FIELD });
+  await expect(section(page, TIDE).getByTestId("earlier-fold")).toHaveAttribute("aria-expanded", "true");
+  await expect(head(page, FIELD).getByTestId("project-fold")).toHaveAttribute("aria-expanded", "false");
+  await section(page, PROJECT).getByTestId("earlier-fold").click();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("chord.openedEarlier")!))).toEqual([TIDE, PROJECT]);
 });

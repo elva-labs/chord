@@ -152,7 +152,7 @@ import {
   close as closeStore,
   byKey,
 } from "$lib/sessions.svelte";
-import { moveToEarlier, resetEarlier } from "$lib/earlier.svelte";
+import { moveToEarlier, resetEarlier, takeFromEarlier } from "$lib/earlier.svelte";
 import { reset as resetHook } from "$lib/hook.svelte";
 import { remote, resetRemote } from "$lib/remote.svelte";
 import { offered, pickResume, resetResume, resume } from "$lib/resume.svelte";
@@ -1801,6 +1801,18 @@ describe("SessionsPane", () => {
     await fireEvent.pointerLeave(pane);
     await waitFor(() => expect(line()).toBeNull());
     expect(screen.getByTestId("earlier-fold")).toHaveTextContent("Earlier · 1");
+  });
+
+  it("lets a row taken out of Earlier leave it at once, with the pointer in the pane", async () => {
+    const { mine, x, line, pane } = await leavingHere();
+    await fireEvent.click(x(mine.key)!);
+    await waitFor(() => expect(line()).not.toBeNull());
+    await fireEvent.pointerLeave(pane);
+    await waitFor(() => expect(screen.getByTestId("earlier-fold")).toHaveTextContent("Earlier · 1"));
+    await fireEvent.pointerEnter(pane);
+    // As another window's Undo does.
+    takeFromEarlier(mine);
+    await waitFor(() => expect(screen.queryByTestId("earlier-fold")).toBeNull());
   });
 
   it("closes the line on typing to an agent, not on a key held alone", async () => {

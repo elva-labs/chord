@@ -165,7 +165,7 @@
   import { ALL, HERE, activeAt, hostFor, machineGroups, machineStatus, needs, running as runsThere, type Listed } from "$lib/machineGroups";
   import { cancelOpening, finishOpening, connect, machineLabel, machineView, openListed, pickMachine, revealMachine, setRead, unavailable } from "$lib/machineView.svelte";
   import { inEarlier, moveToEarlier, takeFromEarlier } from "$lib/earlier.svelte";
-  import { asWindowRow, destinationsOf, asksForUser, awaitsAnswer, drawnHere, listedHoldsOne, listedInEarlier, onlyOpened, setAside, standsInEarlier, staysVisible } from "$lib/putAway.svelte";
+  import { asWindowRow, destinationsOf, asksForUser, awaitsAnswer, drawnHere, listedHoldsOne, listedCalls, listedInEarlier, onlyOpened, setAside, standsInEarlier, staysVisible } from "$lib/putAway.svelte";
   import { compact } from "$lib/compact.svelte";
   import { shown } from "$lib/unseen";
   import { openGoTo, openNew, projectForNew, resumePast } from "$lib/palette.svelte";
@@ -344,6 +344,12 @@
   /** The rows last drawn behind each project's Earlier fold, by slot, with
       when each was last active and whether it was moved there. */
   const shownTails = new Map<string, Map<string, { at: number; moved: boolean }>>();
+  /** The rows at rest last drawn in each project, by slot: those that
+      stood, and those behind Earlier that nobody moved there. */
+  const shownRest = new Map<string, { standing: Set<string>; folded: Set<string> }>();
+  /** The rows of each project that stay behind Earlier though fewer rows
+      stand at rest than may, by slot. */
+  const staysFolded = new Map<string, Set<string>>();
   /** What each project is ordered by, as last drawn. */
   let shownPlaces = new Map<string, number>();
   /** When the pane came up, which tells a project used since from one that
@@ -454,6 +460,8 @@
     if (shownPick !== picked) {
       shownRows.clear();
       shownTails.clear();
+      shownRest.clear();
+      staysFolded.clear();
     }
     shownPick = picked;
     shownSort = layout.projectSort;
@@ -1312,7 +1320,7 @@
 
   /** Whether an entry, or a session drawn under it, asks or is unread. */
   function calls(entry: Entry): boolean {
-    if (entry.kind === "listed") return needs(entry.item.row) || entry.item.children.some(({ row }) => needs(row));
+    if (entry.kind === "listed") return listedCalls(entry.item, heldSession(entry.item));
     return entry.kind === "session" && [entry.session, ...childrenOf(entry.session)].some(asksForUser);
   }
 
@@ -1505,10 +1513,12 @@
       live, asking or unread: it stands, and counts toward the quiet rows
       that stand. A session the user moved into Earlier stands there,
       running or not, until it is active again. Opening a row changes none
-      of this, and while the order holds a row behind the fold comes out
-      only when it calls for the user. A quiet row left from the last quit
-      with no time yet is drawn once its project's history gives it one, so
-      it is never placed by when it was made. */
+      of this. While the order holds, every row behind the fold stays there:
+      one that calls for the user says so on its row, or on the fold's line
+      while that is closed, and comes out once the order settles. A row at
+      rest that starts working brings no other out in its place. A quiet row
+      left from the last quit with no time yet is drawn once its project's
+      history gives it one, so it is never placed by when it was made. */
   function bodyOf(path: string): { entries: Entry[]; tail: Entry[] } {
     const stopped = stoppedLines(null, path).map(line => line.session);
     const wanted = byActivity([...localRows(path), ...stopped]).flatMap((session): Entry[] => {
@@ -1533,21 +1543,64 @@
     const order = held(shownRows.get(path) ?? [], [...bySlot.keys()]);
     shownRows.set(path, order);
     const before = shownTails.get(path);
+    const moved = (entry: Entry) => entry.kind === "past" || movedAway(entry);
+    const folded = foldedStill(path, bySlot, moved);
     const out = splitEarlier(order.map(slot => bySlot.get(slot)!), now, entry => {
-      const moved = entry.kind === "past" || movedAway(entry);
+      const live = running(entry);
       const line = lineOf(entry.id) !== null;
+      const keep = line || wantsAttention(entry) || holdsLive(entry);
+      const away = moved(entry);
       const was = holding && !line ? before?.get(entry.slot) : undefined;
       // Taken out of Earlier by hand, it leaves at once.
-      const takenOut = was !== undefined && was.moved && !moved && entry.at <= was.at;
+      const takenOut = was !== undefined && was.moved && !away && !calls(entry) && entry.at <= was.at;
       return {
         at: entry.at,
-        live: running(entry),
-        keep: line || wantsAttention(entry) || holdsLive(entry),
-        moved: moved || (was !== undefined && !takenOut && !calls(entry)),
+        live,
+        keep,
+        moved: away || (was !== undefined && !takenOut) || (folded.has(entry.slot) && !live && !keep),
       };
     });
-    shownTails.set(path, new Map(out.tail.map(entry => [entry.slot, { at: entry.at, moved: entry.kind === "past" || movedAway(entry) }])));
+    shownTails.set(path, new Map(out.tail.map(entry => [entry.slot, { at: entry.at, moved: moved(entry) }])));
+    const atRest = (entries: Entry[]) => new Set(entries.filter(entry => !running(entry) && !moved(entry)).map(entry => entry.slot));
+    shownRest.set(path, { standing: atRest(out.entries), folded: atRest(out.tail) });
     return out;
+  }
+
+  /** The rows that stay behind a project's Earlier whatever the number
+      standing. Once a row at rest starts working, those are all the rows
+      folded then, so none takes its place. A standing row put away or gone
+      leaves a place that the next one takes. */
+  function foldedStill(path: string, bySlot: Map<string, Entry>, moved: (entry: Entry) => boolean): Set<string> {
+    const rest = shownRest.get(path);
+    const gone = (slot: string) => { const entry = bySlot.get(slot); return entry === undefined || moved(entry); };
+    const works = (slot: string) => { const entry = bySlot.get(slot); return entry !== undefined && running(entry); };
+    let folded = staysFolded.get(path) ?? new Set<string>();
+    if (rest !== undefined) {
+      if ([...rest.standing].some(gone)) folded = new Set();
+      else if ([...rest.standing, ...rest.folded].some(works)) folded = rest.folded;
+    }
+    folded = new Set([...folded].filter(slot => !works(slot)));
+    staysFolded.set(path, folded);
+    return folded;
+  }
+
+  /** What the sessions behind a closed Earlier line ask of the user. */
+  function foldCalls(tail: Entry[]) {
+    const activity: ProjectActivity[] = [];
+    const add = (asking: boolean, unread: boolean) => activity.push({ asking, unread, working: false, recent: false, earlier: true });
+    for (const entry of tail) {
+      if (!calls(entry)) continue;
+      if (entry.kind === "session")
+        for (const session of [entry.session, ...childrenOf(entry.session)]) add(session.needs !== null || isAsking(session), session.unread);
+      else if (entry.kind === "listed") {
+        const live = heldSession(entry.item);
+        const asks = live !== undefined && isLive(live) ? live : null;
+        add(entry.item.row.waits != null || (asks !== null && (asks.needs !== null || isAsking(asks))), entry.item.row.unread || asks?.unread === true);
+        for (const { row } of entry.item.children) add(row.waits != null, row.unread);
+      }
+    }
+    const { dot, waiting, asking, unread } = projectSummary(activity);
+    return { dot, waiting, title: [asking && (asking === 1 ? "1 asks" : `${asking} ask`), unread && `${unread} done`].filter(Boolean).join(", ") };
   }
 
   /** Whether an entry is a session the user moved into Earlier and that
@@ -3844,6 +3897,7 @@
        it, then one row that opens the dialog to resume the rest from. With
        no tail the line opens that dialog itself. -->
   {const outside = $derived(outsideOf(path))}
+  {const calling = $derived(open ? null : foldCalls(tail))}
   {#if tail.length > 0 || outside > 0}
     <button
       class={["fold tail", { cursor: current === `more:${path}` }]}
@@ -3855,6 +3909,12 @@
     >
       {@render chevron(open && tail.length > 0)}
       <span class="fold-text">{earlierLabel(tail.length + outside)}</span>
+      {#if calling !== null && calling.dot !== null}
+        <span class="fold-calls" role="img" title={calling.title} aria-label={calling.title} data-testid="earlier-calls">
+          <span class={["dot", { permission: calling.dot === "asking", unread: calling.dot === "unread" }]}></span>
+          <span>{calling.waiting}</span>
+        </span>
+      {/if}
     </button>
     {#if open && tail.length > 0}
       {#each tail as entry (entry.slot)}
@@ -5920,6 +5980,10 @@
     font-size: var(--fold-size);
   }
 
+  .fold.tail:has(> .fold-calls) {
+    grid-template-columns: calc(var(--dot) + 10px) minmax(0, max-content) auto;
+  }
+
   .fold.tail .chev {
     margin: 0 0 0 calc(var(--dot) / 2 - 7px);
   }
@@ -5933,6 +5997,16 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .fold-calls {
+    display: flex;
+    align-items: center;
+    flex: none;
+    gap: 6px;
+    margin-left: 2px;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
   }
 
   .fold:hover {

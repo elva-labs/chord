@@ -6,7 +6,7 @@ import { ALL, machineGroups } from "$lib/machineGroups";
 import { asWindowRow, drawnUnder, listedInEarlier, onlyOpened, opening, openingListed, setAside, standsInEarlier } from "$lib/putAway.svelte";
 import { cameOnScreen, resetSeen, seen } from "$lib/seen.svelte";
 import { create, lastActive, reopened, reset, sessions, started, type Session } from "$lib/sessions.svelte";
-import "$lib/orchestrator.svelte";
+import { isPutAway } from "$lib/orchestrator.svelte";
 
 const A = "/one";
 const NOW = Date.now();
@@ -124,6 +124,21 @@ describe("setting a session aside", () => {
 });
 
 describe("opening", () => {
+  it("leaves a finished session in Done until something is said in it", () => {
+    const starter = create(A);
+    const kid = reopened(A, "kid", "claude-code", null, null, null);
+    conductor.startedBy[kid.key] = starter.token;
+    kid.activeAt = NOW - 5000;
+    kid.unread = false;
+    moveToEarlier(kid, NOW);
+    opening(kid);
+    started(kid.key, "pty-1", "kid");
+    kid.resumedFrom = "kid";
+    expect(isPutAway(kid)).toBe(true);
+    kid.turns = 1;
+    expect(isPutAway(kid)).toBe(false);
+  });
+
   it("leaves a session in Earlier, until it is active", () => {
     const session = create(A);
     started(session.key, "pty-1", "one");

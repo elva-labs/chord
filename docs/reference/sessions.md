@@ -221,7 +221,8 @@ the counts in words. Sessions under Earlier count, as do sessions under
 their starter, even when they run in another project. Finished sessions
 under Done do not count.
 
-Chord remembers collapsed projects across restarts. Collapsing a project
+Chord remembers collapsed projects across restarts, and every window of the
+app shows the same ones, as with the Earlier lines that are open. Collapsing a project
 leaves the folds inside it alone. New activity updates the dot without
 opening the project, and so does going to a session in it: while no row in
 sight is the session on screen, the project's name carries the mark a
@@ -642,7 +643,12 @@ on screen or not, and Chord remembers across restarts which are open. Its chevro
 rows' dots and its words where their names start. Opened, the line stays where
 it is with the rows it holds under it, then a row such as `1 more from
 before…` that opens the sessions not listed, and closes them away again. With nothing folded away, the line
-opens the sessions not listed itself. Every row's name starts at the same
+opens the sessions not listed itself. While the pointer or the keyboard's
+cursor is in the list, no row comes out of Earlier. A session behind it that
+asks or has an unread answer says so on its row, or while the line is closed
+on the line, with the ring or accent dot and the count a collapsed project
+has. Its row comes out once both have left. A quiet row that starts working
+brings no other row out in its place. Every row's name starts at the same
 place, past its dot. No row says which harness it runs.
 
 A row says what its agent is doing. Codex's turn-start, completion and
