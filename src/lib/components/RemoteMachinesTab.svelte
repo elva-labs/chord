@@ -3,7 +3,7 @@
   import { machineLists } from "$lib/machineLists.svelte";
   import { activityLine } from "$lib/machineActivity";
   import InfoTip from "./InfoTip.svelte";
-  import { agoWords as accountAgo, ACCOUNT_SHOWN, countMachines, isPhone, machineLine, newKeyAfterRemoval, phonesToRemoveWith, removeMachine } from "$lib/chordAccount.svelte";
+  import { agoWords as accountAgo, ACCOUNT_SHOWN, answersShown, countMachines, isPhone, machineLine, newKeyAfterRemoval, phonesToRemoveWith, removeMachine } from "$lib/chordAccount.svelte";
   import { listWords } from "$lib/accountChanges";
   import { adding, answerInRow, closeAdding, phoneAsking, rowsAsking, seat } from "$lib/addingMachine.svelte";
   import { keptFocus, reveal } from "$lib/keptFocus";
@@ -204,7 +204,7 @@
   let reading = $derived(!chordAccount.machines && listEmpty && !chordAccount.machinesError);
   let asks = $derived(rowsAsking(overview).size > 0);
   let rowsShown = $derived(asks || (ready && !reading && (listEmpty || adding.shown)));
-  let ended = $derived(overview.answers.filter((one) => !answerInRow(one)));
+  let ended = $derived(answersShown().filter((one) => !answerInRow(one)));
   let phoneEnded = $derived(
     phoneStatus !== undefined && !phoneAsking(overview.phone) && !["open", "expired", "unsupported"].includes(phoneStatus),
   );
@@ -227,11 +227,12 @@
 
   /** Why nothing can be added yet, and where to go on. */
   let first = $derived.by((): { title: string; line: string; button: string | null; act: () => void } => {
-    const then = "Then a computer, a server or a phone can be added.";
+    const what = "a computer, a server or a phone can be added.";
+    const then = `Then ${what}`;
     if (overview.keyUnshown) return { title: "Save your account key first", line: then, button: "Set up…", act: openSetUp };
     if (overview.keys === "notHere") return { title: "Set up this machine first", line: then, button: "Set up…", act: openSetUp };
     if (overview.keys === "gone" || overview.keysError !== null)
-      return { title: "Your account is not set up on this machine", line: then, button: "Chord account…", act: openChordAccount };
+      return { title: "Your account is not set up on this machine", line: `Once it is, ${what}`, button: "Chord account…", act: openChordAccount };
     return { title: "Setting up this machine", line: then, button: null, act: () => {} };
   });
 
@@ -700,9 +701,7 @@
             {#if overview.signingIn}
               <button
                 class="s-btn"
-                onclick={(event) => {
-                  if (event.detail <= 1) void cancelSignIn();
-                }}
+                onclick={() => void cancelSignIn()}
                 data-testid="machines-sign-in-cancel">Cancel</button
               >
             {:else if account.state !== "loading" && account.state !== "noKeychain"}
@@ -1010,10 +1009,12 @@
             <button
               class="s-row s-add"
               onclick={() => {
-                adding.shown = !rowsShown || !adding.shown;
+                if (asks) return;
+                adding.shown = !rowsShown;
                 adding.open = null;
               }}
               aria-expanded={rowsShown}
+              aria-disabled={asks}
               data-keeps-focus="add"
               data-testid="add-device"
             >
@@ -1038,7 +1039,7 @@
 
 <style>
   .gap { margin-left: 6px; }
-  .s-add .s-name { color: var(--accent); }
+  .s-add:not([aria-disabled="true"]) .s-name { color: var(--accent); }
   .label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .s-line.end { justify-content: flex-end; }
   .s-btn.danger { color: var(--del); }

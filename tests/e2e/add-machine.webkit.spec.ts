@@ -57,6 +57,23 @@ async function press(page: Page, testid: string, key = "Enter") {
   await page.keyboard.press(key);
 }
 
+/** Holds the core's answers to a call until `answer` lets the last one go,
+    as a network does. `sent` counts what was asked. */
+const hold = (page: Page, call: string) =>
+  page.evaluate((call) => {
+    const w = window as unknown as { __CHORD_CORE__: Record<string, (...a: unknown[]) => Promise<unknown>>; __sent: number; __answer: (ok: boolean) => void };
+    const was = w.__CHORD_CORE__[call].bind(w.__CHORD_CORE__);
+    w.__sent = 0;
+    w.__CHORD_CORE__[call] = (...given) => {
+      w.__sent++;
+      return new Promise((resolve, reject) => {
+        w.__answer = (ok) => (ok ? resolve(was(...given)) : reject(new Error("the server said no")));
+      });
+    };
+  }, call);
+const answer = (page: Page, ok: boolean) => tell(page, "__answer", ok);
+const sent = (page: Page) => page.evaluate(() => (window as unknown as { __sent: number }).__sent);
+
 /** The steps the row shows now, and no other's. */
 async function onlyOpen(page: Page, kind: string | null) {
   for (const one of ["computer", "server", "phone"]) {
@@ -420,5 +437,175 @@ test.describe("a phone that asks", () => {
     }, asking("p1", "macos"));
     await expect(id(page, "add-computer-asks")).toBeVisible();
     await expect(id(page, "phone-digits")).toBeVisible();
+  });
+});
+
+test.describe("while an answer is on its way", () => {
+  const BUTTONS = [
+    { name: "Approve", call: "accountRequestApprove", button: "request-row-approve", error: "The answer did not go through.", row: "add-computer" },
+    { name: "Not me", call: "accountRequestNotMe", button: "request-row-not-me", error: "The answer did not go through.", row: "add-computer" },
+    { name: "a phone's Add", call: "accountPhoneAdd", button: "phone-add", error: "The phone was not added.", row: "add-phone" },
+    { name: "a phone's Not me", call: "accountPhoneNotMe", button: "phone-not-me", error: "It did not go through.", row: "add-phone" },
+  ];
+  for (const { name, call, button, error, row } of BUTTONS) {
+    test(`${name} keeps the keyboard, also when it fails, and then gives it to the row`, async ({ page }) => {
+      await open(page);
+      await hold(page, call);
+      if (button.startsWith("phone")) await phoneAsks(page);
+      else {
+        await requests(page, asking("p1", "macos"));
+        await id(page, "request-row-code").fill("482913");
+      }
+      await expect(id(page, button)).toBeEnabled();
+      await press(page, button);
+      await expect(id(page, button)).toHaveAttribute("aria-disabled", "true");
+      await expect(id(page, button)).toBeFocused();
+      await page.keyboard.press("Enter");
+      await id(page, button).dispatchEvent("click");
+      expect(await sent(page)).toBe(1);
+      await answer(page, false);
+      await expect(id(page, `${row}-asks`)).toContainText(error);
+      await expect(id(page, button)).toHaveAttribute("aria-disabled", "false");
+      await expect(id(page, button)).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(id(page, button)).toHaveAttribute("aria-disabled", "true");
+      expect(await sent(page)).toBe(2);
+      await answer(page, true);
+      await expect(id(page, button)).toHaveCount(0);
+      await expect(id(page, row)).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(id(page, "settings-title")).toHaveCount(0);
+    });
+  }
+
+  test("more Enters in the code field send nothing", async ({ page }) => {
+    await open(page);
+    await hold(page, "accountRequestApprove");
+    await requests(page, asking("p1", "macos"));
+    await id(page, "request-row-code").fill("482913");
+    for (let i = 0; i < 3; i++) await press(page, "request-row-code");
+    expect(await sent(page)).toBe(1);
+  });
+
+  test("a phone's password keeps the keyboard", async ({ page }) => {
+    await open(page);
+    await tell(page, "__setAccountKey", { password: "hunter2" });
+    await phoneAsks(page);
+    await expect(id(page, "phone-add")).toBeEnabled();
+    await press(page, "phone-add");
+    const field = id(page, "key-ask-password");
+    await expect(field).toBeFocused();
+    await hold(page, "accountPhoneAdd");
+    await page.keyboard.type("hunter2");
+    await page.keyboard.press("Enter");
+    await expect(id(page, "key-ask")).toHaveAttribute("data-busy", "true");
+    await expect(field).toBeFocused();
+    await page.keyboard.press("Enter");
+    // Escape does not close what is being checked, nor the settings.
+    await page.keyboard.press("Escape");
+    await expect(field).toBeVisible();
+    expect(await sent(page)).toBe(1);
+    await answer(page, true);
+    await expect(id(page, "phone-said")).toContainText("Adding Pixel 9");
+    await expect(id(page, "add-phone")).toBeFocused();
+  });
+});
+
+test.describe("a press that was not meant", () => {
+  test("a held Enter sends the code once", async ({ page }) => {
+    await open(page);
+    await hold(page, "accountRequestApprove");
+    await requests(page, asking("p1", "macos"));
+    await id(page, "request-row-code").fill("482913");
+    await id(page, "request-row-code").focus();
+    await page.keyboard.down("Enter");
+    await answer(page, false);
+    await expect(id(page, "add-computer-asks").getByRole("alert")).toBeVisible();
+    for (let i = 0; i < 5; i++) await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    expect(await sent(page)).toBe(1);
+  });
+
+  test("a held Enter presses a button once", async ({ page }) => {
+    await open(page);
+    await hold(page, "accountRequestNotMe");
+    await requests(page, asking("p1", "macos"));
+    await id(page, "request-row-not-me").focus();
+    await page.keyboard.down("Enter");
+    await answer(page, false);
+    await expect(id(page, "add-computer-asks").getByRole("alert")).toBeVisible();
+    for (let i = 0; i < 5; i++) await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    expect(await sent(page)).toBe(1);
+  });
+
+  test("the second click of two does not undo or repeat the first", async ({ page }) => {
+    await open(page, { account: null });
+    await page.evaluate(() => Object.assign(window, { __signInWaits: true }));
+    await id(page, "machines-sign-in").dblclick();
+    await expect(id(page, "machines-sign-in-cancel")).toBeVisible();
+    expect(await calls(page)).toEqual([["signIn"]]);
+    await tell(page, "__finishSignIn", "signedIn");
+    await tell(page, "__setAccountOverview", SIGNED_IN);
+    await id(page, "add-phone").click();
+    await id(page, "phone-start").dblclick();
+    await expect(id(page, "phone-hide")).toBeVisible();
+    expect(await calls(page)).toEqual([["signIn"], ["phoneStart"]]);
+  });
+
+  test("a question that goes takes nothing from the field being typed in", async ({ page }) => {
+    await open(page);
+    await requests(page, asking("p1", "macos"));
+    await id(page, "request-row-code").click();
+    await id(page, "machine-rename").click();
+    await expect(id(page, "machine-name-field")).toBeFocused();
+    await requests(page);
+    await expect(id(page, "request-row-code")).toHaveCount(0);
+    await expect(id(page, "machine-name-field")).toBeFocused();
+  });
+});
+
+test.describe("a question", () => {
+  test("holds the rows open, and the row that opens them says so", async ({ page }) => {
+    await open(page, { machines: [HERE, IMAC] });
+    await requests(page, asking("p1", "macos"));
+    const add = id(page, "add-device");
+    await expect(add).toHaveAttribute("aria-disabled", "true");
+    await expect(add).toHaveCSS("cursor", "default");
+    const colour = () => add.locator(".s-name").evaluate((el) => getComputedStyle(el).color);
+    const held = await colour();
+    await press(page, "add-device");
+    await expect(id(page, "request-row-code")).toBeVisible();
+    await requests(page);
+    await expect(add).toHaveAttribute("aria-disabled", "false");
+    await expect(add).toHaveAttribute("aria-expanded", "false");
+    expect(await colour()).not.toBe(held);
+    await add.click();
+    await expect(id(page, "add-computer")).toBeVisible();
+  });
+
+  test("that goes while its code is typed says how it ended", async ({ page }) => {
+    await open(page);
+    await requests(page, asking("p1", "macos"), { ...asking("p2", "macos"), expires: SECONDS() - 1 });
+    await id(page, "request-row-code").nth(0).fill("48");
+    await id(page, "request-row-code").nth(1).fill("48");
+    await requests(page);
+    await expect(id(page, "answer-row")).toHaveCount(2);
+    await expect(id(page, "answer-row").nth(0)).toContainText("The machine no longer asks");
+    await expect(id(page, "answer-row").nth(1)).toContainText("The request ran out");
+    await id(page, "answer-row-button").nth(0).click();
+    await expect(id(page, "answer-row")).toHaveCount(1);
+    await expect(id(page, "answer-row")).toContainText("The request ran out");
+    expect(await calls(page)).toEqual([]);
+  });
+
+  test("has a line between its name and its code or digits", async ({ page }) => {
+    await open(page);
+    await requests(page, asking("p1", "macos"));
+    const line = (testid: string) =>
+      id(page, testid).evaluate((el) => getComputedStyle(el.closest(".s-inset")!).borderTopWidth);
+    expect(await line("request-row-code")).toBe("1px");
+    await phoneAsks(page);
+    expect(await line("phone-digits")).toBe("1px");
   });
 });

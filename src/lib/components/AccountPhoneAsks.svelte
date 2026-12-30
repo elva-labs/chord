@@ -44,14 +44,6 @@
     notMe: "Not me",
   };
 
-  /** A press, but not the second click of two: what stood under the first
-      has made way for this. */
-  function once(act: () => unknown) {
-    return (event: MouseEvent) => {
-      if (event.detail <= 1) void act();
-    };
-  }
-
   async function declineHosting() {
     await setOpen(null);
     if (!hosting.error) await hidePhone();
@@ -75,13 +67,19 @@
       >
     </span>
   </div>
-  <div class="s-inset">
+  <div class="s-inset question">
     <p>Add it if the phone shows the same digits. Add signs the phone's key, which lets it into your account.</p>
     <div class="s-line">
       <span class="digits" data-testid="phone-digits">{asks.digits}</span>
       <span class="grow"></span>
-      <button class="s-btn" onclick={once(phoneNotMe)} disabled={busy} data-testid="phone-not-me">Not me</button>
-      <button class="s-btn pri" onclick={once(addPhone)} disabled={busy || chordAccount.phoneJustAsked} data-testid="phone-add">Add</button>
+      <button class="s-btn" onclick={() => void phoneNotMe()} aria-disabled={busy} data-testid="phone-not-me">Not me</button>
+      <button
+        class="s-btn pri"
+        onclick={() => void addPhone()}
+        disabled={chordAccount.phoneJustAsked}
+        aria-disabled={busy}
+        data-testid="phone-add">Add</button
+      >
     </div>
   </div>
   {#if ask !== null}
@@ -100,8 +98,8 @@
         {#each told.buttons as button (button)}
           <button
             class={["s-btn", { pri: button === "makeNewKey" }]}
-            onclick={once(() => press(button))}
-            disabled={busy}
+            onclick={() => press(button)}
+            aria-disabled={busy}
             data-testid="phone-said-button"
             data-button={button}>{BUTTONS[button]}</button
           >
@@ -148,6 +146,10 @@
   .ic.warn,
   .ic.info {
     color: var(--dormant);
+  }
+
+  .question {
+    border-top: 1px solid var(--divider, var(--rule));
   }
 
   .digits {

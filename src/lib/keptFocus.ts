@@ -1,3 +1,41 @@
+/** What is pressed to act, not to open or to switch. */
+const ACTS = ".s-btn, .btn";
+
+/**
+ * Lets only presses that were meant through to what is in a node: not an
+ * Enter or Space held down, not the Enter that ends a composition, and not
+ * the second click of two on a button that acts, since what stood under the
+ * first may have made way for another. It stands where questions are asked,
+ * once for each place, so no button or field in it has to look for itself.
+ */
+export function meant(node: HTMLElement) {
+  function onKey(event: KeyboardEvent) {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.key === "Enter" && event.isComposing) {
+      event.stopPropagation();
+      return;
+    }
+    // A space held in a field is typed.
+    const pressed = (event.target as Element).closest(event.key === "Enter" ? "button, input" : "button");
+    if (!event.repeat || pressed === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  function onClick(event: MouseEvent) {
+    if (event.detail <= 1 || !(event.target as Element).closest(ACTS)) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  node.addEventListener("keydown", onKey, true);
+  node.addEventListener("click", onClick, true);
+  return {
+    destroy() {
+      node.removeEventListener("keydown", onKey, true);
+      node.removeEventListener("click", onClick, true);
+    },
+  };
+}
+
 /**
  * Keeps the keyboard's place where what it stands on goes away by itself:
  * a question answered, a code that ran out, a sign-in that ended.
@@ -6,11 +44,13 @@
  * Once the element with the focus is removed and nothing else has taken it,
  * the focus goes to what `next` answers, given the mark's value. A press
  * meant for what was there before must not land on it, so Enter and Space
- * do nothing there for a moment after, nor on any button while held.
+ * do nothing there for a moment after, and only presses that are `meant`
+ * count.
  */
 export const SETTLES_MS = 500;
 
 export function keptFocus(node: HTMLElement, next: (mark: string) => HTMLElement | null) {
+  const presses = meant(node);
   let last: { element: Element; mark: string } | null = null;
   let placed: { on: HTMLElement; at: number } | null = null;
 
@@ -31,7 +71,6 @@ export function keptFocus(node: HTMLElement, next: (mark: string) => HTMLElement
     if (last === null || last.element.isConnected) return;
     const mark = last.mark;
     last = null;
-    if (document.activeElement !== null && document.activeElement !== document.body) return;
     const to = next(mark);
     if (to === null) return;
     to.focus({ preventScroll: true });
@@ -42,8 +81,7 @@ export function keptFocus(node: HTMLElement, next: (mark: string) => HTMLElement
   function onKey(event: KeyboardEvent) {
     if (event.key !== "Enter" && event.key !== " ") return;
     if (!(event.target instanceof HTMLButtonElement)) return;
-    const settling = placed?.on === event.target && performance.now() - placed.at < SETTLES_MS;
-    if (!event.repeat && !settling) return;
+    if (placed?.on !== event.target || performance.now() - placed.at >= SETTLES_MS) return;
     event.preventDefault();
     event.stopPropagation();
   }
@@ -53,6 +91,7 @@ export function keptFocus(node: HTMLElement, next: (mark: string) => HTMLElement
   node.addEventListener("keydown", onKey, true);
   return {
     destroy() {
+      presses.destroy();
       observer.disconnect();
       document.removeEventListener("focusin", onFocusIn);
       node.removeEventListener("focusout", onFocusOut);

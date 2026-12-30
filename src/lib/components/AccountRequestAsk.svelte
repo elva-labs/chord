@@ -1,13 +1,13 @@
 <script lang="ts">
-  import { approveRequest, chordAccount, codeDigits, codeWords, notMe, requestLine } from "$lib/chordAccount.svelte";
+  import { approveRequest, chordAccount, codeDigits, codeWords, notMe, requestLine, typesCode } from "$lib/chordAccount.svelte";
   import type { AccountRequest } from "$lib/core";
   import AccountGlyph from "./AccountGlyph.svelte";
 
   /**
    * A machine asking to join: which it says it is, the code it shows to
-   * type, Not me and Approve. It takes no focus as it arrives, and an Enter
-   * held down approves nothing. Without `icon` it stands in a row that
-   * has one.
+   * type, Not me and Approve. It takes no focus as it arrives, and its
+   * buttons keep it while an answer is on its way. Without `icon` it stands
+   * in a row that has one.
    */
 
   let { request, now, icon = true }: { request: AccountRequest; now: number; icon?: boolean } = $props();
@@ -23,17 +23,18 @@
     const field = event.currentTarget as HTMLInputElement;
     code = codeDigits(field.value);
     field.value = codeWords(code);
+    typesCode(request.pairing, code);
   }
 
   function approve() {
-    if (code.length < 6 || busy) return;
+    if (code.length < 6) return;
     void approveRequest(request.pairing, code);
   }
 
   function onKey(event: KeyboardEvent) {
     if (event.key !== "Enter") return;
     event.preventDefault();
-    if (!event.repeat && !event.isComposing) approve();
+    approve();
   }
 </script>
 
@@ -63,14 +64,16 @@
     <span class="grow"></span>
     <button
       class="s-btn"
-      onclick={(event) => {
-        if (event.detail <= 1) void notMe(request.pairing);
-      }}
-      disabled={busy}
+      onclick={() => void notMe(request.pairing)}
+      aria-disabled={busy}
       data-testid="request-row-not-me">Not me</button
     >
-    <button class="s-btn pri" onclick={approve} disabled={code.length < 6 || busy} data-testid="request-row-approve"
-      >Approve</button
+    <button
+      class="s-btn pri"
+      onclick={approve}
+      disabled={code.length < 6}
+      aria-disabled={busy}
+      data-testid="request-row-approve">Approve</button
     >
   </div>
   {#if error !== null}
@@ -90,6 +93,10 @@
     display: inline-flex;
     flex: none;
     color: var(--accent);
+  }
+
+  .s-inset {
+    border-top: 1px solid var(--divider, var(--rule));
   }
 
   .code {

@@ -51,9 +51,7 @@
     void core().openUrl(address).catch(() => {});
   }
 
-  function press(event: MouseEvent) {
-    // The second click of two would undo the first.
-    if (event.detail > 1) return;
+  function press() {
     void (open !== null ? hidePhone() : startPhone());
   }
 

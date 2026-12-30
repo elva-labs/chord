@@ -40,6 +40,7 @@
     signOutEverywhere,
   } from "$lib/accountLeaving.svelte";
   import { KIND_NAMES, pluginName } from "$lib/accountChanges";
+  import { keptFocus } from "$lib/keptFocus";
   import { openRemoteMachines } from "$lib/settings.svelte";
 
   /**
@@ -68,6 +69,9 @@
     const timer = setInterval(() => (now = Date.now()), 30_000);
     return () => clearInterval(timer);
   });
+
+  /** Takes the keyboard once a question that had it is answered. */
+  let section = $state<HTMLElement>();
 
   function revealRequest(node: HTMLElement) {
     node.scrollIntoView?.({ block: "nearest" });
@@ -141,7 +145,7 @@
   let everywhereOpen = $derived(leaving.everywhereAsked || leaving.everywhereUnknown);
 </script>
 
-<section data-testid="settings-chord-account">
+<section bind:this={section} tabindex="-1" {@attach fromAction(keptFocus, () => () => section ?? null)} data-testid="settings-chord-account">
   {#if !overview.signedIn}
     <p class="s-lede">
       Keeps your look, agents and preferences on every machine you use, encrypted on this machine before they are
@@ -315,7 +319,7 @@
   {#if overview.signedIn}
     <AccountRequests {now} />
     {#if live && overview.phone && !["open", "expired", "unsupported"].includes(overview.phone.status)}
-      <div class="s-grp" {@attach fromAction(revealRequest)}><div class="s-card"><AccountPhoneAsks {now} /></div></div>
+      <div class="s-grp" data-keeps-focus="phone" {@attach fromAction(revealRequest)}><div class="s-card"><AccountPhoneAsks {now} /></div></div>
     {/if}
     <AccountWaitingList {now} />
   {/if}
@@ -543,6 +547,10 @@
 </section>
 
 <style>
+  section:focus {
+    outline: none;
+  }
+
   .who-row {
     min-height: 58px;
   }

@@ -1,4 +1,5 @@
-import type { AccountAnswer, AccountOverview, AccountPhone } from "$lib/core";
+import type { AnswerShown } from "$lib/chordAccount.svelte";
+import type { AccountOverview, AccountPhone } from "$lib/core";
 
 /**
  * Adding a machine or a phone on Your machines: a row each for a computer,
@@ -40,7 +41,7 @@ export function phoneAsking(phone: AccountPhone | null | undefined): boolean {
 
 /** Whether an answer stands in the row its machine asked in: one still
     being let in does, and how one ended stands above the rows. */
-export function answerInRow(answer: AccountAnswer): boolean {
+export function answerInRow(answer: AnswerShown): boolean {
   return answer.state === "waiting" && adding.as[answer.pairing] !== undefined;
 }
 

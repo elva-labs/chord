@@ -6,8 +6,8 @@
     newKeyAfterNotMe,
     openGitHubSecurity,
     type AnswerButton,
+    type AnswerShown,
   } from "$lib/chordAccount.svelte";
-  import type { AccountAnswer } from "$lib/core";
   import AccountGlyph from "./AccountGlyph.svelte";
 
   /**
@@ -15,7 +15,7 @@
    * is put away. Without `icon` it stands in a row that has one.
    */
 
-  let { answer, now, icon = true }: { answer: AccountAnswer; now: number; icon?: boolean } = $props();
+  let { answer, now, icon = true }: { answer: AnswerShown; now: number; icon?: boolean } = $props();
 
   let told = $derived(answerSaid(answer, now));
   let error = $derived(chordAccount.requestError?.pairing === answer.pairing ? chordAccount.requestError.text : null);
@@ -50,9 +50,7 @@
       {#each told.buttons as button (button)}
         <button
           class={["s-btn", { pri: button === "makeNewKey" }]}
-          onclick={(event) => {
-            if (event.detail <= 1) press(button);
-          }}
+          onclick={() => press(button)}
           data-testid="answer-row-button"
           data-button={button}>{BUTTONS[button]}</button
         >

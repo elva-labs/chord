@@ -376,9 +376,14 @@
 }
 
 /* One that keeps the keyboard with nothing left to do. */
-.s-btn[aria-disabled="true"],
-.s-btn[aria-disabled="true"]:hover {
+.s-btn:not(.pri)[aria-disabled="true"],
+.s-btn:not(.pri)[aria-disabled="true"]:hover {
   background: var(--field-bg);
+}
+
+.s-btn[aria-disabled="true"],
+.s-btn.pri[aria-disabled="true"]:hover:not(:disabled) {
+  filter: none;
   opacity: 0.5;
   cursor: default;
 }
@@ -578,6 +583,14 @@
 .s-fold:hover {
   background: color-mix(in srgb, var(--ink) 3%, transparent);
   color: var(--ink);
+}
+
+/* The rows it opens are held open by a question in one of them. */
+.s-add[aria-disabled="true"],
+.s-add[aria-disabled="true"]:hover {
+  background: none;
+  color: var(--ink-3);
+  cursor: default;
 }
 
 .s-chev,

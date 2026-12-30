@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { chordAccount } from "$lib/chordAccount.svelte";
+  import { answersShown, chordAccount } from "$lib/chordAccount.svelte";
   import AccountAnswerRow from "./AccountAnswerRow.svelte";
   import AccountRequestAsk from "./AccountRequestAsk.svelte";
 
@@ -12,10 +12,11 @@
   let { now }: { now: number } = $props();
 
   let overview = $derived(chordAccount.overview);
+  let answers = $derived(answersShown());
 </script>
 
-{#if overview.requests.length > 0 || overview.answers.length > 0}
-  <div class="s-grp" data-testid="account-requests">
+{#if overview.requests.length > 0 || answers.length > 0}
+  <div class="s-grp" data-keeps-focus="requests" data-testid="account-requests">
     <div class="s-head">
       <h3 class="s-title">Machines asking to join</h3>
       <span class="s-hint">Approve only one you are signing in on now</span>
@@ -24,7 +25,7 @@
       {#each overview.requests as request (request.pairing)}
         <div class="s-wrap"><AccountRequestAsk {request} {now} /></div>
       {/each}
-      {#each overview.answers as answer (answer.pairing)}
+      {#each answers as answer (answer.pairing)}
         <div class="s-wrap"><AccountAnswerRow {answer} {now} /></div>
       {/each}
     </div>
