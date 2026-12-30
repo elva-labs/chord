@@ -1,5 +1,6 @@
 use super::direct::Pair;
 use super::*;
+use crate::relay_host::test_support::{id, removal};
 use chord_link::relay::direct::driver::TestNetwork;
 use std::sync::atomic::Ordering::SeqCst;
 
