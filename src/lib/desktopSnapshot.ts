@@ -38,9 +38,18 @@ function identities(rows: Rows) {
 
 function retain(previous: Snapshot, next: Snapshot, loaded: Set<string | null>): Snapshot {
   const known = new Set([...loaded, ...identities(next.rows)]);
+  // An arrival receipt with no corresponding row records a close. It
+  // supersedes only that arrival, even when the mirror is partial.
+  const present = new Set(tokens(next.rows));
+  const closed = (row: Row) => {
+    if (!row.token) return false;
+    const claim = next.rows.arrivals?.[row.token];
+    return !!claim && claim === previous.rows.arrivals?.[row.token] &&
+      !present.has(JSON.stringify([row.project, row.token]));
+  };
   const unstarted = [...next.rows.unstarted ?? [], ...(previous.rows.unstarted ?? []).filter(row =>
-    !known.has(JSON.stringify([row.project, row.token])))];
-  const absent = previous.rows.open.filter(row => !known.has(row.id));
+    !closed(row) && !known.has(JSON.stringify([row.project, row.token])))];
+  const absent = previous.rows.open.filter(row => !closed(row) && !known.has(row.id));
   const waiting = Object.entries(previous.waiting).filter(([id]) => !known.has(id));
   const models = new Map<string, unknown>();
   for (const list of [previous.models, next.models]) {

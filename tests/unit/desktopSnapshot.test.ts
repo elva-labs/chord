@@ -55,6 +55,21 @@ describe("desktop recovery", () => {
     expect(io.write.mock.calls[1][0].rows.unstarted).toEqual([other]);
   });
 
+  it("keeps a closed arrival out of a partial mirror and the next disk write", async () => {
+    const io = storage();
+    const disk = (await io.read()).desktop;
+    const arrived = { id: "conv", project: "/p", token: "session" };
+    disk.rows.open.push(arrived);
+    disk.rows.arrivals = { session: "claim" };
+    const closed: Snapshot = { rows: { open: [], partial: true, arrivals: { session: "claim" }, savedAt: 30 }, waiting: {} };
+    const restored = await desktopWriter(io, closed, null);
+    expect(restored.initial?.rows.open.map(row => row.id)).toEqual(["installed"]);
+    io.read.mockRejectedValueOnce(new Error("busy"));
+    const retry = await desktopWriter(io, closed, null);
+    await retry.save(closed);
+    expect(io.write.mock.calls[0][0].rows.open.map(row => row.id)).toEqual(["installed"]);
+  });
+
   it("recovers a failed write from the same stamped window copy", async () => {
     const io = storage();
     io.write.mockRejectedValueOnce(new Error("unavailable"));
