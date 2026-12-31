@@ -29,7 +29,7 @@
 import { windowStorage } from "$lib/windowStorage";
 import { SvelteMap } from "svelte/reactivity";
 import { untrack } from "svelte";
-import { accounts, known, OWN_LABEL } from "$lib/accounts.svelte";
+import { accounts, dirFor, known, OWN_LABEL } from "$lib/accounts.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { keepLine } from "$lib/continuedLines";
 import {
@@ -382,10 +382,10 @@ export async function moveHere(token: string): Promise<Session | null> {
       if (access?.kind === "open" && account === null && login && !known(login)) {
         question = ways([{ kind: "noAccount", account: login, id: "account", level: "refuse", text: "" }], "sends");
       }
+      const identity = sourceOf(token, one.machineId) ?? identityOf(one.project);
+      const checkout = identity && projectAt(identity, null);
       if (access?.kind === "open" && !question) {
-        const identity = sourceOf(token, one.machineId) ??
-          identityOf(one.project);
-        if (identity && !projectAt(identity, null)) {
+        if (identity && !checkout) {
           const { host } = await core().relayOpen(access.device);
           await checkSource(token, host);
           if (cancelled(token)) break;
@@ -407,6 +407,14 @@ export async function moveHere(token: string): Promise<Session | null> {
           throw error;
         });
         if (cancelled(token)) break;
+        if (!preview && checkout && !cloned) {
+          const harness = source?.harness ?? one.harness;
+          const selected = account ?? login;
+          if (harness && (selected === OWN_LABEL || known(selected))) {
+            trust = await moveTrust(checkout, harness, selected, "this computer", dirFor(selected, harness));
+            question = trust?.question ?? null;
+          }
+        }
         if (preview) {
           question = ways(preview.lines, "sends");
           if (!question && preview.trustFolder && preview.harness) {
@@ -415,6 +423,7 @@ export async function moveHere(token: string): Promise<Session | null> {
           }
         }
       }
+      if (cancelled(token)) break;
       if (question === null) {
         const claim = await holdSource(one, () => cancelled(token));
         if (cancelled(token) || claim === undefined) break;

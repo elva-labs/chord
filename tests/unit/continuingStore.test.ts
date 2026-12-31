@@ -284,6 +284,7 @@ describe("moving a session here", () => {
   });
 
   it("cancels a trust question before any source hold or grant", async () => {
+    fake.accountContinueChecks.mockRejectedValueOnce("That session is not on another machine");
     fake.integratedTrustStatus.mockResolvedValueOnce({ trusted: false, target: "/shown", resolved: "/shown", foreign: null });
     const going = moveHere("t1");
     await vi.waitFor(() => expect(move()?.phase).toBe("asking"));

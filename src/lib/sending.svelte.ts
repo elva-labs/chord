@@ -558,7 +558,8 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
     let offered = { claim: "", target: "" };
     try {
       const { host } = await core().relayOpen(device);
-      let first = await core().sessionTakeIn(host, { token, account, folder, ...await agentOf(row) });
+      const agent = await agentOf(row);
+      let first = await core().sessionTakeIn(host, { token, account, folder, ...agent });
       if (first.state === "older") throw new Error(`${atStart(name)} needs a newer Chord before it can take sessions.`);
       if (first.state === "server") throw new Error(`${atStart(name)} is a server, which cannot take sessions yet.`);
       if (first.state !== "checks") throw new Error(`${atStart(name)} did not say whether it can take it.`);
@@ -590,13 +591,15 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
           throw new Error("Cancelled");
         }
         folder = pathOn(path);
-        first = await core().sessionTakeIn(host, { token, account, folder });
+        first = await core().sessionTakeIn(host, { token, account, folder, ...agent });
         if (first.state !== "checks") throw new Error("The machine could not check the project.");
       }
       question ??= ways(first.checks?.lines ?? [], "sends");
-      const destination = first.checks?.trustFolder;
+      // Before the source publishes its offer only the matched checkout
+      // and the destination's agent prerequisites are available.
+      const destination = first.checks === null && !cloned ? folder : first.checks?.trustFolder;
       if (!question && destination && !cancelled(token)) {
-        trust = await checkTrust(host, destination, first.checks?.trustConfig);
+        trust = await checkTrust(host, destination, first.checks === null ? first.trustConfig : first.checks.trustConfig);
         question = trust?.question ?? null;
       }
       if (question === null && !cancelled(token)) {

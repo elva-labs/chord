@@ -4859,6 +4859,9 @@ fn an_unlisted_session_checks_the_agent_version_and_account_before_a_hold() {
     request.account = Some("Default".into());
     request.version = Some(codex_version());
     assert!(check(&request).is_empty());
+    let preview = serde_json::to_value(two.asks(&request)).unwrap();
+    assert!(preview["checks"].is_null());
+    assert_eq!(preview["trustConfig"], "");
     request.harness = Some("unknown".into());
     assert!(matches!(check(&request)[0].check, Check::NoHarness { .. }));
 }

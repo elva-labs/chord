@@ -3771,7 +3771,7 @@ export type MovedBack =
     device id an offer to it names, before it is given a claim; then how
     far it is, and how it ended. `older` and `server` cannot take one in. */
 export type TakenIn =
-  | { state: "checks"; device: string; checks: ContinueChecks | null; prerequisites?: ContinueCheckLine[]; signedOut?: boolean; notesOn?: boolean; takesMessages?: boolean; takesCommandResults?: boolean; takesNotes?: boolean }
+  | { state: "checks"; device: string; checks: ContinueChecks | null; prerequisites?: ContinueCheckLine[]; trustConfig?: string; signedOut?: boolean; notesOn?: boolean; takesMessages?: boolean; takesCommandResults?: boolean; takesNotes?: boolean }
   | { state: "working"; progress: ContinueProgress | null; late: boolean }
   | { state: "ended"; outcome: ContinueOutcome }
   | { state: "failed"; reason: string }

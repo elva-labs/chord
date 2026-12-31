@@ -544,6 +544,19 @@ for (const look of ["modern", "terminal"]) {
   });
 }
 
+test("before an offer exists the destination checkout can ask for trust without holding the source", async ({ page }) => {
+  await setup(page, "over", false);
+  const folder = THERE.slice(HOST.length);
+  await set(page, {
+    __takeIn: { [HOST]: { unlisted: true, prerequisites: [] } },
+    __heldProjects: { [HOST]: [{ path: folder, name: "checkout", identity: IDENTITY, inactive: true }] },
+  });
+  await agent(page, (agent, path) => agent.untrusted.add(path), THERE);
+  await moveToJuniper(page);
+  await expect(dialog(page).getByTestId("move-trust-target").locator(".plain")).toHaveText(folder);
+  expect(await calls(page, "sessionHold")).toEqual([]);
+});
+
 test("a move checks the destination for an open checkout before cloning", async ({page}) => {
   await setup(page, "over", false);
   const folder = THERE.slice(HOST.length);
