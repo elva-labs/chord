@@ -44,8 +44,6 @@ export interface Words {
   settingsFailed: string;
   /** The body of the stuck screen when the phone's keys do not read. */
   keysUnread: string;
-  /** Where this phone's key is, in Settings. */
-  keyKept: string;
   /** What the app is made for, after its version. */
   madeFor: string;
   /** Where the system's own switch for notifications is. */
@@ -63,7 +61,6 @@ const WORDS: Record<Platform, Words> = {
     openSettings: "Open settings",
     settingsFailed: "The settings did not open. Open them from the phone's home screen.",
     keysUnread: "The phone's keystore did not answer just now. Nothing was changed. Try again in a moment.",
-    keyKept: "Its key is kept in the Android Keystore.",
     madeFor: "for Android",
     noticesIn: "Android",
     notificationDetails: "Show details while unlocked",
@@ -80,7 +77,6 @@ const WORDS: Record<Platform, Words> = {
     openSettings: "Open Settings",
     settingsFailed: "Settings did not open. Open it from the Home Screen.",
     keysUnread: "The iPhone's keychain did not answer just now. Nothing was changed. Try again in a moment.",
-    keyKept: "Its key is kept in the iPhone keychain.",
     madeFor: "for iPhone",
     noticesIn: "Settings",
     pushContents: "The push carries an event id and the words “A session needs you”.",
