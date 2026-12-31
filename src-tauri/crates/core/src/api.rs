@@ -13537,13 +13537,17 @@ pub(crate) mod tests {
             let file = moved_here(&home, false);
             params["id"] = started.id.clone().into();
             params["session"] = started.id.clone().into();
-            // What the agent makes of it does not matter: the session went
-            // on here before it was handed over.
-            let _ = crate::protocol::dispatch_by(&core, method, params, Some(phone()), |_| {
+            let result = crate::protocol::dispatch_by(&core, method, params, Some(phone()), |_| {
                 Box::new(|_: &[u8]| true)
             });
-            assert!(!file.exists(), "{method}");
-            assert!(core.move_back("t-held").is_err());
+            if matches!(method, "integrated_answer" | "integrated_reply") {
+                // Neither request exists. The rejected answer leaves Undo intact.
+                assert!(result.is_err(), "{method}");
+                assert!(file.exists(), "{method}");
+            } else {
+                assert!(!file.exists(), "{method}");
+                assert!(core.move_back("t-held").is_err());
+            }
             crate::integrated::stop(&core.integrated, &started.id).unwrap();
         }
     }
