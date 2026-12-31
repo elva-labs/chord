@@ -7063,7 +7063,11 @@ impl Core {
 
     /// The names of the secrets each session here holds.
     pub fn secret_names(&self) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
-        Ok(self.secrets()?.names())
+        let secrets = self.secrets()?;
+        if crate::caller::current().is_none() {
+            secrets.replay_prompts();
+        }
+        Ok(secrets.names())
     }
 
     /// `text` with every value `session` holds put as its placeholder.

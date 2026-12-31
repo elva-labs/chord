@@ -127,6 +127,7 @@ type Values = BTreeMap<String, Zeroizing<String>>;
 
 /// An ask in front of the user, and where its answer goes.
 struct Ask {
+    prompt: Value,
     session: String,
     name: String,
     until: Instant,
@@ -352,25 +353,19 @@ impl Secrets {
         }
         let wait = call.wait.unwrap_or(ASK_WAIT).clamp(1, ASK_WAIT);
         let (reply, answered) = mpsc::channel();
+        let prompt =
+            json!({"id": id, "name": name, "why": why, "cwd": call.cwd, "session": session});
         lock(&self.asks).insert(
             id.to_string(),
             Ask {
+                prompt: prompt.clone(),
                 session: session.to_string(),
                 name: name.to_string(),
                 until: Instant::now() + Duration::from_secs(wait),
                 reply,
             },
         );
-        self.sink.emit(
-            SECRET_REQUEST,
-            json!({
-                "id": id,
-                "name": name,
-                "why": why,
-                "cwd": call.cwd,
-                "session": session,
-            }),
-        );
+        self.sink.emit(SECRET_REQUEST, prompt);
         Ok(answered)
     }
 
@@ -500,6 +495,16 @@ impl Secrets {
             .filter(|(_, values)| !values.is_empty())
             .map(|(session, values)| (session.clone(), values.keys().cloned().collect()))
             .collect()
+    }
+
+    /// Replay only open prompts after the window subscribes. A close
+    /// waits for the replay and therefore cannot be overtaken by it.
+    pub(crate) fn replay_prompts(&self) {
+        for ask in lock(&self.asks).values() {
+            if ask.until > Instant::now() {
+                self.sink.emit(SECRET_REQUEST, ask.prompt.clone());
+            }
+        }
     }
 
     fn names_of(&self, session: &str) -> Vec<String> {
