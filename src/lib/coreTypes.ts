@@ -1856,7 +1856,7 @@ export interface ConductQuestion {
   account: string | null;
   harness: string | null;
   kind: "start" | "round" | "gate" | "settings" | "trust" | "folder";
-  card?: import("./desktopQuestions.svelte").Card;
+  card?: unknown;
   caller?: string;
   title: string;
   fact: string;
@@ -3927,8 +3927,8 @@ export interface SessionHereRow extends HeldSessionFields {
   startError?: string;
   needsTrust?: boolean;
   trustGate?: string;
-  conduct?: import("./desktopQuestions.svelte").Published[];
-  desktopQuestions?: import("./desktopQuestions.svelte").Published[];
+  conduct?: (ConductQuestion & { mark: string })[];
+  desktopQuestions?: (ConductQuestion & { mark: string })[];
   secretAsks?: Pick<SecretRequest, "id" | "name" | "why">[];
   teamStep?: string | null;
   teamWords?: string | null;

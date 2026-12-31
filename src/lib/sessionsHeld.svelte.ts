@@ -9,7 +9,7 @@
  * clock; and one that machine says was read there is marked read here.
  */
 
-import { gateId } from "$lib/desktopQuestions.svelte";
+import { gateId, type Card } from "$lib/desktopQuestions.svelte";
 import { asksFor, cancelled, requested } from "$lib/secrets.svelte";
 import { core, type RunState, type SessionHereRow, type SessionsHeldChanges } from "$lib/core";
 import { runs, stepNow, workingOf } from "$lib/runs.svelte";
@@ -198,7 +198,7 @@ export function refreshQuestions(row: Session) {
 
 /** The same cards arrive with the opening snapshot and later changes. */
 export function takeQuestions(session: Session, held: SessionHereRow) {
-  const gate = held.desktopQuestions?.find(q => q.kind === "folder" && q.session === held.token)?.card;
+  const gate = held.desktopQuestions?.find(q => q.kind === "folder" && q.session === held.token)?.card as Card | undefined;
   const previous = session.fromMachineList;
   session.fromMachineList = held;
   if (gate && "folder" in gate && held.needsTrust && !held.run) {

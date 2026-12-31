@@ -14,7 +14,7 @@ export function gateId(folder: TrustPlace) {
 }
 
 export type Card = { settings: Omit<Settings, "request"> } | { trust: NonNullable<Ask["trust"]> } | { folder: TrustPlace; gate?: string };
-export type Published = ConductQuestion & { mark: string };
+export type Published = ConductQuestion & { mark: string; card?: Card };
 
 interface Showing {
   question: ConductQuestion;
@@ -87,10 +87,10 @@ export function claimLocal(owner: object, allow: boolean, local: () => void) {
   }).catch(error => sayError(String(error))).finally(() => showing.busy = false);
 }
 
-export function questions(row: Session | null) {
+export function questions(row: Session | null): Published[] {
   const held = row?.fromMachineList;
   if (!row || !held || !hostOf(row.project) || held.token !== row.token || held.project !== row.project) return [];
-  return [...held.conduct ?? [], ...held.desktopQuestions ?? []].filter(q => q.session === row.token && q.mark);
+  return [...held.conduct ?? [], ...held.desktopQuestions ?? []].filter(q => q.session === row.token && q.mark) as Published[];
 }
 
 export async function answerThere(row: Session, q: Published, choice: PermissionChoice) {
