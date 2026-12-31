@@ -441,6 +441,11 @@ end the record can name a conversation the session has since
 conversation the session has now, unless the user opened the earlier one by
 hand.
 
+A session whose first start failed before it had a conversation keeps its
+prompt, workflow, team, role and permission limits. Trusting its folder or
+trying again uses that same start. A row whose instructions or limits
+cannot be restored says why and offers no retry.
+
 An automatic start uses the conversation the session has now. Where the links
 between the session's conversations do not say which that is, the start
 waits while the core settles it. The core first looks for the briefing at

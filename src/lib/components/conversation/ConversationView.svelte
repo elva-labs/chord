@@ -55,7 +55,7 @@
   import { actionOf, describe } from "$lib/keys.svelte";
   import { stepsGist, workflows } from "$lib/workflows.svelte";
   import { answerThere, claimLocal, questions } from "$lib/desktopQuestions.svelte";
-  import { agentMissing, close, profileGone, resumeWithout, resumeWithoutProfile, type Session } from "$lib/sessions.svelte";
+  import { agentMissing, close, firstStartProblem, profileGone, resumeWithout, resumeWithoutProfile, type Session } from "$lib/sessions.svelte";
   import { dismissedOutages } from "$lib/reviewers.svelte";
   import { openReviewer, openRemoteMachines, openSetup } from "$lib/settings.svelte";
   import { senderOf } from "$lib/senders.svelte";
@@ -725,7 +725,9 @@
   let stoppedFrom = $derived(elsewhere(conversation.ended?.by));
 
   /** Why the session is over, in a sentence. */
+  let blockedStart = $derived(firstStartProblem(session));
   let why = $derived.by(() => {
+    if (blockedStart) return blockedStart;
     if (away !== null) return away;
     // The workflow it followed is lost: the error says so, and what to do.
     if (session.workflowLost !== null && session.error !== null) return session.error;
@@ -819,7 +821,7 @@
   data-testid="conversation"
   data-session={session.key}
 >
-  {#if link.untrusted}
+  {#if link.untrusted && !blockedStart}
     {const showing = $derived(questions(session).find(q => q.kind === "folder"))}
     {#key showing?.mark ?? link.trustPlace}
     <div class="gate" data-testid="trust-gate">
@@ -1002,7 +1004,9 @@
             ><Plain text={why} />{#if away !== null || stoppedFrom !== null}<small class="why-more">Resume picks up the conversation where it ended.</small
               >{/if}</span
           >
-          {#if session.workflowLost !== null}
+          {#if blockedStart}
+            <!-- Only the original start can enforce this row’s limits. -->
+          {:else if session.workflowLost !== null}
             <!-- The workflow this session followed is gone with its copy:
                  going on without one is the user's to say. -->
             <button class="primary" tabindex="0" disabled={link.busy} onclick={() => resumeWithout(session.key)} data-testid="resume-without-workflow"

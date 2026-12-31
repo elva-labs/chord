@@ -230,6 +230,27 @@ export function agentConversations(): Iterable<string> {
   return read().keys();
 }
 
+/** Until a conversation has an id, only the row knows its role and first effort. */
+export function firstRole(key: string) {
+  return {
+    agent: agentOfRow(key, null),
+    note: ahead.get(key) ?? null,
+    effort: agentStartsAt(key),
+    own: ownStartsAt(key),
+  };
+}
+
+export function restoreFirstRole(key: string, harness: HarnessId, role: ReturnType<typeof firstRole>): boolean {
+  if (!role || (role.agent !== null && (!isAgent(role.agent) ||
+      (role.agent.runsAs && role.agent.runsAs.harness !== harness))) ||
+      [role.note, role.effort, role.own].some(value => value !== null && typeof value !== "string")) return false;
+  byRow[key] = role.agent;
+  if (role.note !== null) ahead.set(key, role.note);
+  startAtEffort(key, role.effort);
+  startAtOwnEffort(key, role.own);
+  return true;
+}
+
 /** The note to send ahead of the row's next message, given once. */
 export function agentAhead(key: string): string | null {
   const note = ahead.get(key);

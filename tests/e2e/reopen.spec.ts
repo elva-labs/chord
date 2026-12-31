@@ -284,3 +284,23 @@ test("offers no reopen for an agent that runs only in a terminal", async ({ page
   await page.locator(ROW).click({ button: "right" });
   await expect(page.getByTestId("session-menu").getByRole("menuitem")).toHaveText([/^Mark as unread/, /^Fork\s+Type \/branch in its terminal/, /^Stop/]);
 });
+
+test("a failed start with missing limits explains why it cannot be retried", async ({ page }) => {
+  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] } });
+  await page.addInitScript(project => {
+    localStorage.setItem("chord.open", JSON.stringify({
+      open: [],
+      unstarted: [{
+        project, id: null, token: "waiting", agent: "claude-code", kind: "integrated",
+        startIn: null, model: null, startError: "The folder is not trusted yet.",
+        trustPlace: { folder: project, session: project, target: project },
+      }],
+    }));
+  }, PROJECT);
+  await page.goto("/");
+  await page.locator(ROW).first().click();
+  await expect(page.getByTestId("session-ended")).toContainText("could not restore the original instructions and permissions");
+  await expect(page.getByTestId("trust-folder")).toHaveCount(0);
+  await expect(page.getByTestId("resume-session")).toHaveCount(0);
+  expect(await starts(page)).toHaveLength(0);
+});

@@ -10,7 +10,9 @@ import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStar
 import { keepFork, resetForkStore, startedForks, takeStoredForks } from "$lib/forkStore.svelte";
 import { recoveryImages, recoverySnapshot, restoreDesktop, appEnding, decided, newerVersion, reopen, settleWhen } from "$lib/reopen.svelte";
 import { startup } from "$lib/startup.svelte";
-import { linkFor, conversationOf, resetIntegrated } from "$lib/integrated.svelte";
+import { trustPlace } from "$lib/trust";
+import { agentOfRow, resetSessionAgents, startAs, startAtOwnEffort } from "$lib/sessionAgents.svelte";
+import { resume, trust, linkFor, conversationOf, resetIntegrated } from "$lib/integrated.svelte";
 import { relay, resetRelay } from "$lib/relay.svelte";
 import { GO_ON, resetCutTurns } from "$lib/cutTurn.svelte";
 import { resetReconnect, updateNote } from "$lib/reconnect.svelte";
@@ -97,6 +99,8 @@ const takenUp = vi.hoisted(() => ({
   ended: new Map<string, { code: number | null; clean: boolean }>(),
 }));
 
+const attempt = vi.hoisted(() => vi.fn(async (_options: unknown) => { throw new Error("Offline"); }));
+
 vi.mock("$lib/core", async (actual) => ({
   ...(await actual<typeof import("$lib/core")>()),
   core: () => withLoginCore({
@@ -126,6 +130,8 @@ vi.mock("$lib/core", async (actual) => ({
       settling.asked.push({ session, byHand });
       return settling.answer();
     },
+    integratedTrust: async () => {},
+    integratedStart: attempt,
     integratedSnapshot: () => snapshots.answer(),
     projectInfo: async (path: string) => {
       if (path.startsWith("chord://")) {
@@ -168,6 +174,7 @@ afterEach(() => {
   takenUp.conflict = null;
   stop();
   resetSwitches();
+  resetSessionAgents();
 });
 
 /** What is on record for the next start. */
@@ -254,6 +261,56 @@ describe("keeping the record", () => {
     expect(heldRowOf(forProject(A)[0]).detached).toBe(true);
   });
 
+  it.each([true, false])("restores the original first turn and limits before retrying with trust=%s", async gate => {
+    stop = reopen();
+    const row = create(A, null, "claude-code", null, "Fix the login bug", null, null, null, "integrated");
+    row.status = "failed";
+    row.error = gate ? "The folder is not trusted yet." : "Offline";
+    row.modeGiven = "plan";
+    conductor.startedBy[row.key] = "lead";
+    startAs(row.key, { key: "review", title: "Reviewer", readsOnly: true }, "medium");
+    startAtOwnEffort(row.key, "high");
+    if (gate) Object.assign(linkFor(row.key), { untrusted: true, trustPlace: trustPlace(A) });
+    flushSync();
+    stop();
+    resetSessions();
+    resetIntegrated();
+    resetSessionAgents();
+    resetConductor();
+    stop = reopen();
+    flushSync();
+    const back = forProject(A)[0];
+    expect(back).toMatchObject({ prompt: "Fix the login bug", modeGiven: "plan", status: "failed" });
+    expect(agentOfRow(back.key, null)?.readsOnly).toBe(true);
+    attempt.mockClear();
+    switches.agents = false;
+    await resume(back.key);
+    expect(attempt).not.toHaveBeenCalled();
+    switches.agents = true;
+    if (gate) await trust(back.key);
+    else await resume(back.key);
+    expect(attempt).toHaveBeenCalledWith(expect.objectContaining({
+      readsOnly: true, mode: "plan", effort: "high",
+      joining: { by: "lead", agent: "Reviewer", brief: "Fix the login bug" },
+    }));
+  });
+
+  it("keeps the workflow and team of separate failed first starts", () => {
+    stop = reopen();
+    const workflow = create(A, null, "claude-code", null, null, null, null, defaultWorkflow(), "integrated");
+    const lead = create(B, null, "claude-code", null, null, null, null, null, "integrated");
+    lead.team = "Review";
+    workflow.status = lead.status = "failed";
+    flushSync();
+    stop();
+    resetSessions();
+    resetIntegrated();
+    stop = reopen();
+    flushSync();
+    expect(forProject(A)[0].workflow).toEqual(defaultWorkflow());
+    expect(forProject(B)[0].team).toBe("Review");
+  });
+
   it("keeps a failed first start outside the list read by older versions", () => {
     const start = { project: A, id: null, token: "new", agent: "claude-code", kind: "integrated",
       startIn: null, model: null, startError: "Folder unavailable" };
@@ -261,7 +318,8 @@ describe("keeping the record", () => {
     stop = reopen();
     flushSync();
     expect(forProject(A)[0]).toMatchObject({ status: "failed", token: "new" });
-    expect(record()).toMatchObject({ open: [], unstarted: [start] });
+    expect(forProject(A)[0].error).toContain("could not restore");
+    expect(record()).toMatchObject({ open: [], unstarted: [{ ...start, startError: expect.stringContaining("could not restore") }] });
   });
 
   it("keeps a failed arrival and its reason on both lists after restart", async () => {

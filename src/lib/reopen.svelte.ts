@@ -13,10 +13,12 @@ import { core, type HarnessId, type SessionFork } from "$lib/core";
 import { keepFork, startedForks, storedForks } from "$lib/forkStore.svelte";
 import type { SessionKind } from "$lib/sessionKind.svelte";
 import { isProfileName } from "$lib/codexProfiles.svelte";
+import { firstRole, restoreFirstRole } from "$lib/sessionAgents.svelte";
+import { readsOnlyByHand, turnedByHand } from "$lib/readsOnly.svelte";
 import { isStoredHarness } from "$lib/harness.svelte";
 import { pendingMove, recordMove } from "$lib/sessionMoves.svelte";
 import { heldHere, movedAwayOf } from "$lib/movedAway.svelte";
-import { cameBackOver, carryOver, desktopLinks, desktopStarters, startedFor, workOver } from "$lib/conductor.svelte";
+import { conductor, cameBackOver, carryOver, desktopLinks, desktopStarters, startedFor, workOver } from "$lib/conductor.svelte";
 import { linkFor, handleOf, keptHandle, reattach, type Link } from "$lib/integrated.svelte";
 import { earlierIdChanged } from "$lib/earlier.svelte";
 import { turnGoesOn } from "$lib/cutTurn.svelte";
@@ -24,6 +26,8 @@ import { goOnAfterUpdate, stoppedForRestart } from "$lib/reconnect.svelte";
 import { holdWaiting, waitingFor } from "$lib/terminalWork.svelte";
 import { pluginStarted, pluginStartOf, type PluginStart } from "$lib/pluginStarts.svelte";
 import {
+  firstStartProblem,
+  storedWorkflow,
   loadWaiting,
   waitingRecord,
   checkWaitingStore,
@@ -112,6 +116,7 @@ interface KeptShell {
 
 /** A row as it is remembered: enough to resume it where it ran. */
 interface Open {
+  first?: ReturnType<typeof firstStart>;
   startError?: string;
   trustPlace?: import("$lib/trust").TrustPlace;
   project: string;
@@ -311,11 +316,40 @@ function activeOf(session: Session): { active?: number } {
   return at === null ? {} : { active: at };
 }
 
+function firstStart(row: Session) {
+  return {
+    prompt: row.prompt, modeGiven: row.modeGiven, workflow: row.workflow, team: row.team,
+    starter: startedFor(row.key), pluginPrompt: row.pluginPrompt ?? null, login: row.login ?? null,
+    role: firstRole(row.key), readsOnly: readsOnlyByHand(row.key, null),
+  };
+}
+
+/** A missing field cannot be treated as permission to use the harness defaults. */
+function restoreFirstStart(row: Session, first: Open["first"]): boolean {
+  if (!first) return false;
+  const { prompt, modeGiven, team, starter, pluginPrompt, login, role, readsOnly } = first;
+  const workflow = storedWorkflow(first.workflow);
+  if ([prompt, modeGiven, team, starter, pluginPrompt].some(value => value !== null && typeof value !== "string") ||
+      (readsOnly !== null && typeof readsOnly !== "boolean") ||
+      (first.workflow !== null && !workflow) ||
+      (login !== null && (!login || login.harness !== row.agent || typeof login.folder !== "string" ||
+        typeof login.defaultFolder !== "string" || (login.directory !== null && typeof login.directory !== "string") ||
+        (login.account !== null && typeof login.account !== "string"))) ||
+      !restoreFirstRole(row.key, row.agent, role)) return false;
+  Object.assign(row, { prompt, modeGiven, team, workflow });
+  if (starter !== null) conductor.startedBy[row.key] = starter;
+  if (pluginPrompt !== null) row.pluginPrompt = pluginPrompt;
+  if (login) row.login = login;
+  if (readsOnly !== null) turnedByHand(row.key, null, readsOnly, role.note !== null);
+  return true;
+}
+
 function record(session: Session): Open {
   const moved = heldHere(session) || (session.removedHere !== undefined && session.status === "dormant");
   return {
     project: session.project,
     id: session.id,
+    ...(session.id === null && session.status === "failed" && session.firstRestored !== false ? { first: firstStart(session) } : {}),
     agent: session.agent,
     startIn: session.startIn,
     model: session.model,
@@ -948,6 +982,13 @@ export function reopen(
     // row waits to be resumed like any other.
     if (typeof entry.startError === "string") {
       row.status = "failed";
+      if (row.id === null) {
+        row.firstRestored = restoreFirstStart(row, entry.first);
+        if (!row.firstRestored) {
+          row.error = firstStartProblem(row);
+          return;
+        }
+      }
       row.error = entry.startError;
       if (row.kind === "integrated" && typeof entry.trustPlace?.folder === "string") {
         const link = linkFor(row.key);

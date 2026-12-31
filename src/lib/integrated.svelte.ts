@@ -189,6 +189,7 @@ import {
   onCurrent,
   onMovedForward,
   startUnsettled,
+  firstStartProblem,
   toldAtStart,
   toldFor,
   compactsAt,
@@ -2161,7 +2162,7 @@ function trustOptions(session: Session) {
 /** Confirm the folder shown and retry the original start. */
 export async function trust(key: string): Promise<void> {
   const session = byKey(key);
-  if (session === null || session.kind !== "integrated") return;
+  if (session === null || session.kind !== "integrated" || firstStartProblem(session)) return;
   const link = linkFor(key);
   if (link.busy || !link.untrusted) return;
   link.busy = true;
@@ -2290,7 +2291,7 @@ function startsOver(key: string, session: Session, link: Link) {
     the window drew of it stays, and goes on. */
 export async function resume(key: string): Promise<void> {
   const session = byKey(key);
-  if (session === null || session.kind !== "integrated") return;
+  if (session === null || session.kind !== "integrated" || firstStartProblem(session)) return;
   const link = linkFor(key);
   if (link.handle !== null || link.busy) return;
   if (kept.has(key) && (await tookUpKept(key))) return;

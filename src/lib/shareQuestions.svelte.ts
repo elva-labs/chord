@@ -2,7 +2,7 @@ import { untrack } from "svelte";
 import { answerConduct, conductor } from "$lib/conductor.svelte";
 import { allowChange, declineChange, settingsAsk } from "$lib/settingsTools.svelte";
 import { refreshQuestions } from "$lib/sessionsHeld.svelte";
-import { activeSession, byToken, close, sessions } from "$lib/sessions.svelte";
+import { activeSession, byToken, close, firstStartProblem, sessions } from "$lib/sessions.svelte";
 import { linkOf, trust } from "$lib/integrated.svelte";
 import { hostOf } from "$lib/remotePath";
 import { publish } from "$lib/desktopQuestions.svelte";
@@ -39,7 +39,7 @@ export function shareQuestions() {
   $effect(() => {
     const seen = new Set<object>();
     for (const row of sessions.all) {
-      if (hostOf(row.project) || row.status !== "failed") continue;
+      if (hostOf(row.project) || row.status !== "failed" || firstStartProblem(row)) continue;
       const link = linkOf(row.key);
       const folder = link?.trustPlace;
       if (!link?.untrusted || !folder?.target) continue;
