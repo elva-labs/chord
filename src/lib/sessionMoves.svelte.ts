@@ -4,7 +4,7 @@ import { loginUnread, readLoginStore, sessionDir } from "$lib/logins.svelte";
 import { typingInto, waitedOn, wakeComing } from "$lib/conductor.svelte";
 import { core, type HarnessId, type IntegratedHistoryOptions } from "$lib/core";
 import { hearsTurns } from "$lib/hook.svelte";
-import { linkOf, type Link } from "$lib/integrated.svelte";
+import { keptHandle, linkOf, type Link } from "$lib/integrated.svelte";
 import { agentVisible } from "$lib/layout.svelte";
 import { settings } from "$lib/settings.svelte";
 import { kindFor, sessionKinds, type SessionKind } from "$lib/sessionKind.svelte";
@@ -16,6 +16,7 @@ import {
   otherWayFor,
   reopenOtherWay,
   sessions,
+  takingUpPty,
   turnDormant,
   type Session,
 } from "$lib/sessions.svelte";
@@ -75,7 +76,9 @@ const UNSEEN = new Set(["starting", "checking"]);
 export function dueTo(session: Session): SessionKind | null {
   // The host chooses how a followed run starts. Reopening it here
   // would stop the same process for the other window.
-  if (!sessionKinds.known || session.ownWay || session.following) return null;
+  if (!sessionKinds.known || session.ownWay) return null;
+  if (session.following && (isLive(session) || takingUpPty(session.key) ||
+      linkOf(session.key)?.takingUp || keptHandle(session.key))) return null;
   // An ended row is what its run left; resuming it is a start of its own.
   if (session.status !== "dormant" && !isLive(session)) return null;
   const other = otherWayFor(session);
