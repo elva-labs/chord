@@ -254,6 +254,20 @@ describe("keeping the record", () => {
     expect(heldRowOf(forProject(A)[0]).detached).toBe(true);
   });
 
+  it("keeps a failed arrival and its reason on both lists after restart", async () => {
+    const { heldRowOf } = await import("$lib/sessionsHeld.svelte");
+    localStorage.setItem(KEY, JSON.stringify({ open: [
+      { project: A, id: "arrived", token: "claim-row", agent: "claude-code", kind: "integrated",
+        startIn: null, model: null, startError: "Folder unavailable" },
+    ] }));
+    stop = reopen();
+    flushSync();
+    const row = forProject(A)[0];
+    expect(row).toMatchObject({ status: "failed", token: "claim-row" });
+    expect(heldRowOf(row)).toMatchObject({ startError: "Folder unavailable", waitsFor: "Folder unavailable" });
+    expect(record().open).toMatchObject([{ token: "claim-row", startError: "Folder unavailable" }]);
+  });
+
   it("keeps an arrival decision until the first start", () => {
     localStorage.setItem(KEY, JSON.stringify({ open: [
       { project: A, id: "arrived", agent: "claude-code", startIn: null, model: null, switchFromNotes: true },

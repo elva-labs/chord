@@ -72,12 +72,17 @@ export function heldRowOf(session: Session): SessionHereRow {
   const approval = session.needsUser && team && waitingOnYou(team) !== null;
   return {
     ...row,
+    ...(session.status === "failed" ? {
+      startError: session.error || "The session could not start.",
+      needsTrust: linkOf(session.key)?.untrusted === true,
+      lastLine: session.error,
+    } : {}),
     ...(team && working ? {
       teamStep: active || step === "done" ? step : null,
       teamWords: memberWords(team, step ?? stepOf(team, working), session.token, row.running),
     } : {}),
     ...(briefingFrom ? { briefingFrom } : {}),
-    ...(session.note || session.notice ? { lastLine: session.note ?? session.notice } : {}),
+    ...(session.status !== "failed" && (session.note || session.notice) ? { lastLine: session.note ?? session.notice } : {}),
     detached: session.detached,
     starter: owner === null ? null : sharedStarter(row.starter ?? owner),
     run: runIdOf(session),
@@ -88,8 +93,8 @@ export function heldRowOf(session: Session): SessionHereRow {
     ...(inEarlier(session, knownActive(session) ?? 0) ? { earlier: true } : {}),
     inactive: inactive.get(drawnIn(session)),
     terminal: session.kind !== "integrated",
-    waits: approval ? null : waitsOn(session),
-    waitsFor: approval ? null : waitsFor(session),
+    waits: session.status === "failed" ? "permission" : approval ? null : waitsOn(session),
+    waitsFor: session.status === "failed" ? session.error : approval ? null : waitsFor(session),
     effort: effortNow(session),
     profile: session.profile,
     readsOnly: readsOnlyNext(session),

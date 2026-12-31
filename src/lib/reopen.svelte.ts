@@ -112,6 +112,8 @@ interface KeptShell {
 
 /** A row as it is remembered: enough to resume it where it ran. */
 interface Open {
+  startError?: string;
+  trustPlace?: import("$lib/trust").TrustPlace;
   project: string;
   /** None for a session never prompted, whose harness gives it an id only
       with its first prompt: it comes back to start a new conversation. */
@@ -324,6 +326,11 @@ function record(session: Session): Open {
     ...(session.profile !== null ? { profile: session.profile } : {}),
     ...(session.accountNamed ? { named: true } : {}),
     kind: session.kind,
+    ...(session.status === "failed" ? {
+      token: session.token,
+      startError: session.error || "The session could not start.",
+      trustPlace: session.kind === "integrated" && linkFor(session.key).untrusted ? linkFor(session.key).trustPlace : undefined,
+    } : {}),
     ...(moved ? { token: session.token, removedHere: session.removedHere } : {}),
     ...(session.detached === undefined ? {} : { detached: session.detached, token: session.token }),
     ...(session.following ? { following: true, token: session.token } : {}),
@@ -401,6 +408,7 @@ export function recoverySnapshot(): string {
 }
 
 function onRecord(session: Session): boolean {
+  if (session.status === "failed") return true;
   if (heldHere(session) && (session.id !== null || session.kind === "terminal")) return true;
   // What waits to be said outlives the run it waited for.
   if (waitingFor(session.key).length > 0 && (session.id !== null || session.kind === "terminal")) return true;
@@ -442,7 +450,7 @@ function isOpenEntry(entry: unknown): entry is Open {
   } = entry as Record<string, unknown>;
   return (
     typeof project === "string" &&
-    (typeof id === "string" || (id === null && kind !== "integrated")) &&
+    (typeof id === "string" || (id === null && (kind !== "integrated" || typeof (entry as Open).startError === "string"))) &&
     isStoredHarness(agent) &&
     (startIn === null || typeof startIn === "string") &&
     (model === null || typeof model === "string") &&
@@ -847,7 +855,7 @@ export function reopen(
     const protectedIds = new Set<string>();
     for (const entry of saved) {
       const extra = entry as Open & { unread?: boolean; draft?: unknown; question?: unknown };
-      if (entry.detached === true || entry.ran || entry.cut || entry.handle || entry.pty || isWords(entry.waiting) || extra.unread || extra.draft || extra.question || marks[entry.id!] || Object.keys(drafts).some(key => key.startsWith(`${entry.id}\n`))) {
+      if (entry.startError || entry.detached === true || entry.ran || entry.cut || entry.handle || entry.pty || isWords(entry.waiting) || extra.unread || extra.draft || extra.question || marks[entry.id!] || Object.keys(drafts).some(key => key.startsWith(`${entry.id}\n`))) {
         protectedIds.add(entry.id!); continue;
       }
       if (entry.active !== undefined) {
@@ -869,7 +877,7 @@ export function reopen(
     // row is given now.
     const held = entry.token && hostOf(entry.project) === null && movedAwayOf(entry.token);
     const removed = typeof entry.removedHere === "number" && hostOf(entry.project) === null;
-    const running = recovery || held || removed || (entry.following && entry.token)
+    const running = recovery || entry.startError || held || removed || (entry.following && entry.token)
       ? entry.token ?? null
       : entry.kind === "integrated" && entry.handle && entry.id !== null
         ? (entry.token ?? sessions.tokens[entry.id]?.token ?? entry.id)
@@ -931,6 +939,16 @@ export function reopen(
     // A window reloaded while the core still runs the session takes it up
     // where it is; after a restart there is nothing to take up, and the
     // row waits to be resumed like any other.
+    if (typeof entry.startError === "string") {
+      row.status = "failed";
+      row.error = entry.startError;
+      if (row.kind === "integrated" && typeof entry.trustPlace?.folder === "string") {
+        const link = linkFor(row.key);
+        link.trustPlace = entry.trustPlace;
+        link.untrusted = true;
+      }
+      return;
+    }
     const end = ended.get(row.token);
     if (end) {
       Object.assign(row, end);
@@ -1077,7 +1095,7 @@ export function reopen(
         kept ? active : shown,
         writer,
       );
-      untrack(() => rowsRecorded(new Set(stored ? recorded.map((session) => session.key) : [])));
+      if (stored) untrack(() => rowsRecorded(new Set(recorded.map((session) => session.key))));
       writeShells([...keptShells(), ...heldShells.filter(shell => isRemote(shell.ptyId))]);
     });
   });

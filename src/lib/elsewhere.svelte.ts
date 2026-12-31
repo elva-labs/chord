@@ -382,7 +382,7 @@ export function followSessionsHere(rowFor: (session: Session) => SessionHereRow)
   const tick = setInterval(() => (elsewhere.now = Date.now()), TICK_MS);
   const stop = $effect.root(() => {
     $effect(() => {
-      const rows = sessions.all.filter((session) => session.status !== "failed").map(rowFor);
+      const rows = sessions.all.map(rowFor);
       const current = onScreen();
       const projects = workspace.open.map(({ path, name, identity }) => ({
         path, name, identity: identity ?? null, inactive: !isActive(path, current, elsewhere.now),

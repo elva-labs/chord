@@ -3921,6 +3921,8 @@ export interface HeldSessionFields {
 }
 
 export interface SessionHereRow extends HeldSessionFields {
+  startError?: string;
+  needsTrust?: boolean;
   teamStep?: string | null;
   teamWords?: string | null;
   briefingFrom?: string;

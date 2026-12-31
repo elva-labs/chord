@@ -120,6 +120,10 @@ pub struct TeamRun {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeldRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_error: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_trust: bool,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub team_run: Option<TeamRun>,
     #[serde(default, skip_serializing)]
@@ -305,6 +309,8 @@ pub fn headless(
                 team_run: None,
                 team_step: None,
                 team_words: None,
+                start_error: None,
+                needs_trust: false,
                 conduct: vec![],
                 briefing_from: None,
                 last_line: None,
@@ -380,6 +386,8 @@ pub fn headless(
                 team_run: None,
                 team_step: None,
                 team_words: None,
+                start_error: None,
+                needs_trust: false,
                 conduct: vec![],
                 briefing_from: None,
                 last_line: None,
@@ -871,6 +879,8 @@ mod tests {
             team_run: None,
             team_step: None,
             team_words: None,
+            start_error: None,
+            needs_trust: false,
             conduct: vec![],
             briefing_from: None,
             last_line: None,
@@ -953,14 +963,19 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(read.run, None);
+        assert!(read.start_error.is_none() && !read.needs_trust);
         assert!(!read.unread && !read.terminal);
         assert_eq!((read.waits, &read.waits_for), (None, &None));
         assert!(!serde_json::to_string(&read).unwrap().contains("waitsFor"));
         let mut both = row("t", "/p");
+        both.start_error = Some("Trust this folder".into());
+        both.needs_trust = true;
         both.waits = Some(Waits::Permission);
         both.waits_for = WaitLine::of("Wants to run cargo test");
         let written = serde_json::to_value(&both).unwrap();
         assert_eq!(written["waits"], "permission");
+        assert_eq!(written["startError"], "Trust this folder");
+        assert_eq!(written["needsTrust"], true);
         assert_eq!(written["waitsFor"], "Wants to run cargo test");
         assert_eq!(written["harnessAccount"], serde_json::Value::Null);
     }

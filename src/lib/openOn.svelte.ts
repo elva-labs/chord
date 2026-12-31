@@ -255,10 +255,16 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     if (!held) {
       // The claim can precede publication of the row. Retry with the same
       // backoff as a lost connection while this move stays on screen.
-      if (followsMove) attempt.retry = true;
+      if (followsMove) {
+        if ((streaks.get(token)?.count ?? 0) >= 5)
+          throw new Error(`check the session in the project’s past sessions on ${name} and check folder trust there`);
+        attempt.retry = true;
+      }
       throw new Error(`${atStart(name)} ${followsMove ? "has not listed this session yet" : "no longer lists this session"}`);
     }
     if (hostOf(held.project) !== opened.host) throw new Error("the project is on another machine");
+    if (held.startError && !held.run)
+      throw new Error(held.startError.replace(/\.$/, ""));
     if (held.terminal && held.run === null)
       throw new Error(`this terminal session needs to be started on ${name}`);
     // The project is opened for this session alone, whose row stays where

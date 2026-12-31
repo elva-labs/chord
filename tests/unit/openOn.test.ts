@@ -639,6 +639,13 @@ describe("opening a session on its machine", () => {
     expect(sessions.all).toEqual([]);
   });
 
+  it("reports the host start failure without a second start", async () => {
+    fake.rows[0].startError = "Agent missing";
+    expect(await openOnMachine(one())).toBeNull();
+    expect(openOn.failed["t-relay"]).toContain("Agent missing");
+    expect(fake.calls.some(call => call.startsWith("resume"))).toBe(false);
+  });
+
   it("never resumes an unlisted session from history", async () => {
     fake.rows = [];
     expect(await openOnMachine(one())).toBeNull();
