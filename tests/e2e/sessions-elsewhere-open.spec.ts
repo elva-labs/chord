@@ -536,5 +536,17 @@ for (const kind of ["folder", "settings"] as const) {
     const card = page.getByTestId(kind === "folder" ? "trust-gate" : "settings-ask");
     await expect(card).toBeInViewport();
     await expect(card).toContainText(kind === "folder" ? "MCP servers on Studio" : "Undo is available on Studio");
+    const answer = card.getByTestId(kind === "folder" ? "trust-folder" : "settings-allow");
+    await expect(answer).toBeEnabled();
+    await answer.focus();
+    await page.evaluate(async host => {
+      const w = window as unknown as StudioWindow & { __sessionsHeld: (change: object) => void };
+      const held = structuredClone(w.__heldRows![0]);
+      held.lastLine = "Updated";
+      w.__sessionsHeld({ host, rows: [held], gone: [] });
+      await new Promise(requestAnimationFrame);
+    }, STUDIO);
+    await expect(answer).toBeFocused();
+    await expect(answer).toBeEnabled();
   });
 }

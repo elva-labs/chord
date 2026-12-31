@@ -1,10 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { flushSync } from "svelte";
+import SettingsAsk from "$lib/components/SettingsAsk.svelte";
+import { flushSync, mount, unmount } from "svelte";
 import { byKey, create, reset as resetSessions, sessions } from "$lib/sessions.svelte";
 import { linkFor, resetIntegrated } from "$lib/integrated.svelte";
 import { shareQuestions } from "$lib/shareQuestions.svelte";
 import { questions, type Published } from "$lib/desktopQuestions.svelte";
-import { heldRowOf } from "$lib/sessionsHeld.svelte";
+import { heldRowOf, takeQuestions } from "$lib/sessionsHeld.svelte";
 
 const B = "chord://box/srv/api";
 
@@ -43,4 +44,28 @@ it.each([true, false])("fetches a pending card after reload with following=%s", 
     flushSync();
     await vi.waitFor(() => expect(questions(row)).toHaveLength(1));
   } finally { end(); }
+});
+
+it("keeps a focused settings answer armed until the host changes the mark", async () => {
+  const row = ownRemoteRun();
+  const report = (lastLine: string, mark: string) => {
+    takeQuestions(row, { ...heldRowOf(row), lastLine, desktopQuestions: [settingsQuestion(row.token, mark)] });
+    flushSync();
+  };
+  report("one", "m1");
+  const component = mount(SettingsAsk, { target: document.body });
+  try {
+    flushSync();
+    const button = () => document.querySelector<HTMLElement>("[data-testid=settings-allow]")!;
+    const first = button();
+    await vi.waitFor(() => expect(first.hasAttribute("aria-disabled")).toBe(false));
+    first.focus();
+    report("two", "m1");
+    expect(button()).toBe(first);
+    expect(document.activeElement).toBe(first);
+    expect(first.hasAttribute("aria-disabled")).toBe(false);
+    report("three", "m2");
+    expect(button()).not.toBe(first);
+    expect(button().getAttribute("aria-disabled")).toBe("true");
+  } finally { await unmount(component); }
 });

@@ -42,8 +42,9 @@
   let ask = $derived(conductor.asking !== null ? null : settingsAsk.asking ??
     (remote?.card && "settings" in remote.card ? remote.card.settings : null));
 
+  let identity = $derived(ask && !settingsAsk.asking ? remote?.mark : ask);
   let over = $state<HTMLDivElement | null>(null);
-  const giveBack = keepsKeyboard(() => ask, () => over);
+  const giveBack = keepsKeyboard(() => identity, () => over);
   /** A session's own ask floats in the place the undo shows in. */
   let floating = $derived(conductor.asking !== null && askDockedIn() === null);
   let undo = $derived(settingsAsk.undo);
@@ -55,7 +56,7 @@
   let armed = $state(false);
   let settling: ReturnType<typeof setTimeout> | null = null;
   $effect(() => {
-    const now = ask;
+    const now = identity;
     untrack(() => {
       if (settling !== null) clearTimeout(settling);
       settling = null;
@@ -146,7 +147,7 @@
 </script>
 
 {#if ask !== null}
-  {#key ask}
+  {#key identity}
     <div class="over" bind:this={over} data-card {@attach windowDialog(decline, { floats: true })} {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)} {@attach escapeGivesBack}>
       <AskCard
         class="floating"

@@ -820,8 +820,8 @@
   data-session={session.key}
 >
   {#if link.untrusted}
-    {#key link.trustPlace}
     {const showing = $derived(questions(session).find(q => q.kind === "folder"))}
+    {#key showing?.mark ?? link.trustPlace}
     <div class="gate" data-testid="trust-gate">
       <div class="card" tabindex="-1" role="group" aria-labelledby="gate-{session.key}">
         <span class="badge"><Icon name="lock" size={16} /></span>
