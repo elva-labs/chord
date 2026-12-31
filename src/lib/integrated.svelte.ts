@@ -364,7 +364,7 @@ export class Link {
   unspoken = false;
   /** A snapshot confirms input before the first history page supplies
       the calls and turns to which live events belong. */
-  readingThread: { handle: string; thread: Conversation; events: IntegratedEventBody[] } | null = null;
+  readingThread: { handle: string; thread: Conversation; justReady: boolean; events: IntegratedEventBody[] } | null = null;
   /** Events heard while a snapshot is on its way. */
   held: IntegratedEventBody[] | null = null;
   /** The run whose snapshot was laid and the place among its events the
@@ -771,11 +771,33 @@ function heardAnswer(link: Link, body: IntegratedEventBody) {
   }
 }
 
+function needsAttention(body: IntegratedEventBody) {
+  return body.type === "questionAsked" || body.type === "permissionAsked" ||
+    (body.type === "state" && body.state === "asking") ||
+    (body.type === "turnEnded" && !!body.needsUser) || body.type === "ended" ||
+    (body.type === "error" && body.kind === "notLoggedIn") ||
+    (body.type === "mcpSignIn" && body.state === "needed");
+}
+
+function releaseThread(key: string, link: Link, reading: NonNullable<Link["readingThread"]>) {
+  if (link.readingThread !== reading) return;
+  link.readingThread = null;
+  if (byKey(key) === null || links.get(key) !== link || link.handle !== reading.handle || link.conversation !== reading.thread) return;
+  for (const event of reading.events) deliver(key, link, event);
+}
+
 function deliver(key: string, link: Link, body: IntegratedEventBody) {
   const reading = link.readingThread;
-  if (reading && reading.handle === link.handle && reading.thread === link.conversation && body.type !== "ready") {
-    reading.events.push(body);
-    return;
+  if (reading && reading.handle === link.handle && reading.thread === link.conversation) {
+    // A message can settle a request. Publish it and everything before it
+    // synchronously, even when the transcript is still on its way.
+    const startup = body.type === "ready" || (reading.justReady && body.type === "readsOnly");
+    reading.justReady = body.type === "ready";
+    if (!startup) {
+      reading.events.push(body);
+      if (needsAttention(body)) releaseThread(key, link, reading);
+      return;
+    }
   }
   if (body.type === "rewound") {
     wentBack(key, link, body);
@@ -2541,14 +2563,8 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
       void rejoined(key);
       kept.delete(key);
       if (background) {
-        const reading = link.readingThread = { handle, thread, events: [] as IntegratedEventBody[] };
-        // The history wait resolves once, on completion or at its deadline.
-        void background.catch(error => thread.unread(message(error))).then(() => {
-          if (link.readingThread !== reading) return;
-          link.readingThread = null;
-          if (byKey(key) !== session || link.conversation !== thread || link.handle !== handle) return;
-          for (const body of reading.events) deliver(key, link, body);
-        });
+        const reading = link.readingThread = { handle, thread, justReady: false, events: [] as IntegratedEventBody[] };
+        void background.catch(error => thread.unread(message(error))).then(() => releaseThread(key, link, reading));
       }
       for (const body of after) deliver(key, link, body);
       if (link.conversation.settings.policy?.effective === "auto" || reviewerOutages.has(hostOf(session.project)))

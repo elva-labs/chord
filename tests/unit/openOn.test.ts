@@ -6,7 +6,7 @@ import { fakeIntegrated } from "../fakeIntegrated";
 import { withLoginCore } from "../fakeLogins";
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ElsewhereSession, RelayMachine, RelayStanding, SessionHereRow } from "$lib/core";
+import type { ElsewhereSession, IntegratedEventBody, RelayMachine, RelayStanding, SessionHereRow } from "$lib/core";
 
 const STUDIO = "chord://m-studio";
 const THERE = `${STUDIO}/Users/sam/chord`;
@@ -504,6 +504,108 @@ describe("opening a session on its machine", () => {
         expect(linkFor(row.key).draft).toBe("Do not lose me");
       });
     });
+
+    for (const pending of [true, false]) {
+      const when = pending ? "during history loading" : "after history loading";
+
+      function holdHistory() {
+        let release!: () => void;
+        const wait = new Promise<void>(resolve => { release = resolve; });
+        fake.agent.history = async () => {
+          if (pending) await wait;
+          return { items: [{ at: 1, event: {
+            type: "message", message: "m0", text: "Old", images: [], state: "taken", error: null,
+          } }], cut: false };
+        };
+        return release;
+      }
+
+      for (const type of ["questionAsked", "permissionAsked"] as const) {
+        it(`delivers ${type} and preceding events immediately ${when}`, async () => {
+          const { questionsAMessageAnswers } = await import("$lib/integrated.svelte");
+          const run = running();
+          const release = holdHistory();
+          await watching({ run: run.split("#")[1] }, async () => {
+            const row = (await openOnMachine(one()))!;
+            const link = linkFor(row.key);
+            const thread = link.conversation;
+            if (!pending) await vi.waitFor(() => expect(thread.earlier).toBe("read"));
+            heard({ id: run, type: "turnStarted", messages: [] });
+            heard({ id: run, type: "text", block: "b", text: "Before", parent: null, done: false });
+            const request = { id: run, request: "q1", parent: null, call: null };
+            if (type === "questionAsked") heard({ ...request, type, questions: [{
+              question: "Drop the table?", header: "Drop", options: [], multiple: false, other: true, secret: false,
+            }] });
+            else heard({ ...request, type, tool: "server", page: "https://example.org", input: {}, truncated: false,
+              path: null, description: null, readsOnly: false, choices: [] });
+            expect(questionsAMessageAnswers(link)).toEqual(["q1"]);
+            const text = () => thread.entries.flatMap(e => e.kind === "agent" ? e.parts : []).filter(p => p.kind === "text");
+            expect(text()).toMatchObject([{ text: "Before" }]);
+            release();
+            await vi.waitFor(() => expect(thread.earlier).toBe("read"));
+            expect(text()).toMatchObject([{ text: "Before" }]);
+            expect(questionsAMessageAnswers(link)).toEqual(["q1"]);
+          });
+        });
+      }
+
+      if (pending) {
+        const prompts: IntegratedEventBody[] = [
+          { type: "error", kind: "notLoggedIn", message: "Sign in first" },
+          { type: "mcpSignIn", server: "tools", state: "needed" },
+          { type: "state", state: "asking" },
+          { type: "turnEnded", outcome: "done", error: null, usage: null, durationMs: null, totalCostUsd: null,
+            needsUser: { id: 1, line: "Continue?" } },
+          { type: "permissionAsked", request: "nested", parent: "unread", call: "tool", tool: "Bash",
+            input: {}, truncated: false, path: null, description: null, readsOnly: false, choices: [] },
+        ];
+        for (const prompt of prompts) {
+          it(`releases buffered output when ${prompt.type} needs attention`, async () => {
+            const run = running();
+            const release = holdHistory();
+            await watching({ run: run.split("#")[1] }, async () => {
+              const row = (await openOnMachine(one()))!;
+              const thread = conversationOf(row.key);
+              const text = () => thread.entries.flatMap(e => e.kind === "agent" ? e.parts : []).filter(p => p.kind === "text");
+              heard({ id: run, type: "turnStarted", messages: [] });
+              heard({ id: run, type: "text", block: "b", text: "Before", parent: null, done: false });
+              expect(text()).toEqual([]);
+              heard({ id: run, ...prompt });
+              expect(text()).toMatchObject([{ text: "Before" }]);
+              if (prompt.type === "permissionAsked") expect(thread.open).toMatchObject([{ request: "nested" }]);
+              release();
+              await vi.waitFor(() => expect(thread.earlier).toBe("read"));
+              expect(text()).toMatchObject([{ text: "Before" }]);
+            });
+          });
+        }
+      }
+
+      it(`keeps a precautionary read-only start separate from the picked agent ${when}`, async () => {
+        const run = running();
+        const release = holdHistory();
+        const snapshot = fake.agent.snapshot.bind(fake.agent);
+        const ready = snapshot(run).ready!;
+        fake.agent.snapshot = id => {
+          const s = snapshot(id);
+          return { ...s, ready: null, precaution: true, settings: { ...s.settings, readsOnly: true } };
+        };
+        await watching({ run: run.split("#")[1] }, async () => {
+          const row = (await openOnMachine(one()))!;
+          const { pickAgent, agentOfRow } = await import("$lib/sessionAgents.svelte");
+          const thread = conversationOf(row.key);
+          if (!pending) await vi.waitFor(() => expect(thread.earlier).toBe("read"));
+          pickAgent(row.key, row.id, { key: "x", title: "X", readsOnly: false, text: "t" });
+          heard({ id: run, ...ready });
+          heard({ id: run, type: "readsOnly", on: true });
+          expect(thread.readsOnly).toBe(true);
+          release();
+          await vi.waitFor(() => expect(thread.earlier).toBe("read"));
+          expect(thread.precaution).toBe(true);
+          expect(agentOfRow(row.key, row.id)?.readsOnly).toBe(false);
+        });
+      });
+    }
 
     it("keeps words written before another session was picked", async () => {
       const run = running();

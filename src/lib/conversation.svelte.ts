@@ -1357,7 +1357,8 @@ export class Conversation {
     this.#changed();
     const now = at ?? this.#clock();
     if (!this.#laying && this.earlier === "loading") {
-      const parent = "parent" in event && event.parent;
+      const parent = event.type !== "questionAsked" && event.type !== "permissionAsked" &&
+        "parent" in event && event.parent;
       const call = event.type === "toolInput" || event.type === "toolOutput" || event.type === "toolFinished" ||
         event.type === "mcpApp" ? event.call : null;
       if ((parent && !this.#calls.has(parent)) || (call && !this.#calls.has(call))) {
@@ -1365,8 +1366,8 @@ export class Conversation {
         return;
       }
     }
-    const starts = this.#justReady;
-    this.#justReady = event.type === "ready";
+    const starts = !this.#laying && this.#justReady;
+    if (!this.#laying) this.#justReady = event.type === "ready";
     switch (event.type) {
       case "ready":
         this.sessionId = event.sessionId;

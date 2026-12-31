@@ -857,3 +857,35 @@ test("unfinished words are not sent by an earlier held image", async ({ page }) 
   await expect(field).toHaveValue("not finis");
   expect(await sends(page)).toEqual(["First", "Second"]);
 });
+
+for (const pending of [true, false]) {
+  test(`shows a question before Enter can answer it ${pending ? "during" : "after"} history loading`, async ({ page }) => {
+    const row = await setup(page, studio("online", true));
+    if (pending) await page.evaluate(() => (window as unknown as StudioWindow).__integrated.holdHistory());
+    await row.click();
+    const field = page.getByTestId("composer-input");
+    await expect(field).toBeFocused();
+    const reading = page.getByTestId("earlier-reading");
+    if (pending) await expect(reading).toBeVisible();
+    else await expect(reading).toHaveCount(0);
+    await page.evaluate(() => {
+      const w = window as unknown as StudioWindow;
+      const run = w.__heldRows![0].run!;
+      w.__integrated.startTurn(run);
+      w.__integrated.question(run, [{
+        question: "Drop the table?", header: "Drop", options: [{ label: "Yes", description: "" }], multiple: false,
+      }]);
+    });
+    const question = page.getByTestId("question").getByText("Drop the table?");
+    await expect(question).toBeInViewport();
+    await field.fill("1");
+    await field.press("Enter");
+    await expect(page.getByTestId("composer-digit")).toBeVisible();
+    expect(await sends(page)).toEqual([]);
+    if (pending) {
+      await page.evaluate(() => (window as unknown as StudioWindow).__integrated.releaseHistory());
+      await expect(reading).toHaveCount(0);
+    }
+    await expect(question).toHaveCount(1);
+  });
+}
