@@ -125,7 +125,7 @@ function checks(lines: ContinueCheckLine[] = []): ContinueChecks {
     machine: "Juniper",
     harness: "claude-code",
     harnessAccount: null,
-    project: PROJECT,
+    project: PROJECT, trustFolder: PROJECT, trustConfig: "",
     into: "checkout",
     places: [],
     lines,

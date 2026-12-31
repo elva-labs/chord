@@ -406,8 +406,8 @@ export async function moveHere(token: string): Promise<Session | null> {
         const checks = await core().accountContinueChecks(token, folders(), null, account, true);
         if (cancelled(token)) break;
         question = ways(checks.lines, "held");
-        if (!question && checks.project && checks.harness) {
-          trust = await moveTrust(checks.trustFolder ?? checks.project, checks.harness, account ?? checks.harnessAccount, "this computer", checks.trustConfig);
+        if (!question && checks.trustFolder && checks.harness) {
+          trust = await moveTrust(checks.trustFolder, checks.harness, account ?? checks.harnessAccount, "this computer", checks.trustConfig);
           question = trust?.question ?? null;
         }
         if (question === null) {

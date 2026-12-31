@@ -161,6 +161,12 @@ afterEach(() => {
 });
 
 describe("sending a session to another machine", () => {
+  it("leaves a checkout without a known folder to its arrival card", async () => {
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: { ...checks(), project: PROJECT, trustConfig: "" } });
+    await moveTo(token, "d2");
+    expect(fake.integratedTrustStatus).not.toHaveBeenCalled();
+  });
+
   it("does not send a login directory to an older destination", async () => {
     fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: { ...checks(), project: PROJECT, trustFolder: PROJECT } });
     await moveTo(token, "d2");

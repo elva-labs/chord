@@ -594,7 +594,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
         if (first.state !== "checks") throw new Error("The machine could not check the project.");
       }
       question ??= ways(first.checks?.lines ?? [], "sends");
-      const destination = first.checks?.trustFolder ?? folder ?? first.checks?.project;
+      const destination = first.checks?.trustFolder;
       if (!question && destination && !cancelled(token)) {
         trust = await checkTrust(host, destination, first.checks?.trustConfig);
         question = trust?.question ?? null;
@@ -610,8 +610,8 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
         if (claim !== undefined && !cancelled(token)) {
           const checks = await checksThere(host, name, token, account, folder);
           question = ways(checks.lines, "held");
-          if (!question && checks.project && !cancelled(token)) {
-            trust = await checkTrust(host, checks.trustFolder ?? checks.project, checks.trustConfig);
+          if (!question && checks.trustFolder && !cancelled(token)) {
+            trust = await checkTrust(host, checks.trustFolder, checks.trustConfig);
             question = trust?.question ?? null;
           }
           if (question === null && !cancelled(token)) {
