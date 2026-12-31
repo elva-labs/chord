@@ -54,6 +54,7 @@
   import { backOf, canGoBack, closeBack, markedOf, openBack, unrested } from "$lib/rewind.svelte";
   import { actionOf, describe } from "$lib/keys.svelte";
   import { stepsGist, workflows } from "$lib/workflows.svelte";
+  import { answerThere, claimLocal, questions } from "$lib/desktopQuestions.svelte";
   import { agentMissing, close, profileGone, resumeWithout, resumeWithoutProfile, type Session } from "$lib/sessions.svelte";
   import { dismissedOutages } from "$lib/reviewers.svelte";
   import { openReviewer, openRemoteMachines, openSetup } from "$lib/settings.svelte";
@@ -615,6 +616,14 @@
 
   /** Chord gives a chat its folder's trust while the folder holds only
       what Chord wrote, so a chat that asks names what else it holds. */
+  function answerFolder(allow: boolean) {
+    const remote = questions(session).find(q => q.kind === "folder");
+    if (remote) return void answerThere(session, remote, allow ? "allow" : "deny");
+    if (session.fromMachineList?.needsTrust) return;
+    const here = () => allow ? void trust(session.key) : close(session.key);
+    if (link.trustPlace) claimLocal(link.trustPlace, allow, here);
+    else here();
+  }
   let chatsFolder = $derived(isChatsFolder(folder));
   $effect(() => {
     if (link.untrusted && chatsFolder) void lookAgain();
@@ -834,10 +843,10 @@
           {#if link.trustPlace}<p><TrustScope place={link.trustPlace} agent={session.agent} /></p>{/if}
         {/if}
         <div class="buttons">
-          <button class="primary" tabindex="0" disabled={link.busy} onclick={() => trust(session.key)} data-testid="trust-folder"
+          <button class="primary" tabindex="0" disabled={link.busy} onclick={() => answerFolder(true)} data-testid="trust-folder"
             >Trust and start</button
           >
-          <button tabindex="0" onclick={() => close(session.key)} data-testid="trust-not-now">Not now</button>
+          <button tabindex="0" onclick={() => answerFolder(false)} data-testid="trust-not-now">Not now</button>
         </div>
       </div>
     </div>

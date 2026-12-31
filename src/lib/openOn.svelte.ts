@@ -18,7 +18,7 @@ import { keepSpot } from "$lib/spot";
 import { hostOf } from "$lib/remotePath";
 import { holderOf } from "$lib/rowHolding";
 import { byKey, close, closeHere, followTerminal, isLive, movedForward, reopened, rowOfToken, sessions, type Session } from "$lib/sessions.svelte";
-import { waitForHeldRun } from "$lib/sessionsHeld.svelte";
+import { takeQuestions, waitForHeldRun } from "$lib/sessionsHeld.svelte";
 import { goTo, isOpen, openProject, workspace } from "$lib/workspace.svelte";
 
 export const openOn = $state({
@@ -176,7 +176,7 @@ async function followHeld(path: string, held: SessionHereRow, run: string): Prom
     path, held.conversation, held.harness, held.cwd, held.model, held.harnessAccount,
     terminal ? "terminal" : "integrated", null, true, held.token,
   );
-  row.fromMachineList = { ...held, run };
+  takeQuestions(row, { ...held, run });
   if (!existing) {
     row.title = held.title ?? row.title;
     row.profile = held.profile;
@@ -263,8 +263,13 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
       throw new Error(`${atStart(name)} ${followsMove ? "has not listed this session yet" : "no longer lists this session"}`);
     }
     if (hostOf(held.project) !== opened.host) throw new Error("the project is on another machine");
-    if (held.startError && !held.run)
-      throw new Error(held.startError.replace(/\.$/, ""));
+    const gate = held.needsTrust && !held.run && held.desktopQuestions?.some(q => q.kind === "folder" && q.session === token);
+    if (held.startError && !held.run && !gate) {
+      // A reported start failure is definitive even when the agent's
+      // own error mentions a timeout or a lost connection.
+      openingFailed(token, `Couldn't open ${name}: ${held.startError.replace(/\.$/, "")}.`);
+      return null;
+    }
     if (held.terminal && held.run === null)
       throw new Error(`this terminal session needs to be started on ${name}`);
     // The project is opened for this session alone, whose row stays where
@@ -273,6 +278,16 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     path = await openProject(held.project, "background");
     if (!current()) return null;
     if (path === null) throw new Error(workspace.error ?? `${atStart(name)} couldn't open its project`);
+    if (gate) {
+      const row = holderOf({ ...held, project: path }) ?? reopened(path, held.conversation, held.harness,
+        held.cwd, held.model, held.harnessAccount, "integrated", null, true, token);
+      row.title = held.title;
+      takeQuestions(row, held);
+      forget(token);
+      keepSpot(token);
+      goTo(row.key);
+      return row;
+    }
     let run = held.run;
     if (run === null) {
       if (!held.conversation) throw new Error("the session has no conversation to resume");

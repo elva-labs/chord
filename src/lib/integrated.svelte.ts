@@ -207,6 +207,7 @@ import {
 } from "$lib/sessions.svelte";
 import { orchestratorPrompt, startsOnly } from "$lib/workflowInstructions";
 import { workflowNamed } from "$lib/workflows.svelte";
+import { sayError } from "$lib/flash.svelte";
 import { trustPlace, trustStatus, type TrustPlace } from "$lib/trust";
 import { launchWithTrust, LiveRun } from "$lib/delegatedStart";
 import type { AgentSetting, AgentValues, HarnessId } from "$lib/core";
@@ -4544,6 +4545,7 @@ const ANSWERED_ELSEWHERE_MS = 1000;
     closes the request with no error; where none comes, it shows. Nothing
     is said on a request put in the place of the one answered. */
 function answerRefused(link: Link, request: string, mark: string | undefined, error: string) {
+  if (error.includes(NOT_WAITING)) sayError("This question has already been answered or closed.");
   if (markOf(link, request) !== mark) return;
   if (!error.includes(NOT_WAITING)) {
     link.conversation.answering(request, false, error);

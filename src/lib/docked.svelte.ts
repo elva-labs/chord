@@ -1,3 +1,4 @@
+import { questions, remoteAsk } from "$lib/desktopQuestions.svelte";
 import { conductor, placeOf, startedFor, type Ask } from "$lib/conductor.svelte";
 import type { Conversation, Request } from "$lib/conversation.svelte";
 import { linkOf } from "$lib/integrated.svelte";
@@ -89,6 +90,10 @@ export function dockedFor(key: string): Docked[] {
   const ask = conductor.asking;
   if (ask !== null && askDockedIn() === key)
     out.push({ kind: "conduct", id: `${ask.trust ? "trust" : "conduct"}\n${ask.request.id}`, key, own: true, ask, at: 0 });
+  for (const q of questions(session)) {
+    if (q.kind === "settings" || q.kind === "folder" || q.call === ask?.request.id) continue;
+    out.push({ kind: "conduct", id: q.mark, key, own: true, ask: remoteAsk(q), at: 0 });
+  }
   for (const secret of secrets.asks)
     if (secretDockedIn(secret) === key)
       out.push({ kind: "secret", id: `secret\n${secret.request.id}`, key, own: true, ask: secret, at: secret.at });

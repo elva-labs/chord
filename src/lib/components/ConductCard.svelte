@@ -1,5 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { answerThere, claimLocal } from "$lib/desktopQuestions.svelte";
+  import { activeSession } from "$lib/sessions.svelte";
   import TrustScope from "./TrustScope.svelte";
   import { harnessLabel, harnessName, installed } from "$lib/harness.svelte";
   import { agentByKey, allAgents, READS_ONLY_ABOUT } from "$lib/agents.svelte";
@@ -71,10 +73,18 @@
 
   function run(choice: Choice) {
     if (!armed) return;
-    if (answerConduct(ask, choice)) onAnswered?.();
+    const current = ask;
+    const session = activeSession();
+    if (current.remote) {
+      if (session) void answerThere(session, current.remote, choice === "no" ? "deny" : choice === "allow" ? "allowAlways" : "allow");
+      onAnswered?.();
+    } else claimLocal(current, choice === "once", () => {
+      if (answerConduct(current, choice)) onAnswered?.();
+    });
   }
 
-  let standing = $derived(standingChoice(ask));
+  let standing = $derived(ask.remote ? { hint: ask.remote.choices.find(o => o.choice === "allowAlways")?.remembers ?? "" } : standingChoice(ask));
+  let round = $derived(ask.round || ask.remote?.kind === "round" || ask.remote?.kind === "gate");
   let choices = $derived<AskChoice[]>(
     ask.trust
       ? [
@@ -83,8 +93,8 @@
         ]
       : conductOffers(ask).map(({ choice, label }, index) => {
           const value = choice === "allowAlways" ? "allow" : choice === "deny" ? "no" : "once";
-          const id = ask.round ? (value === "once" ? "round-allow" : "round-stop") : value;
-          return { id, label, testid: ask.round ? (value === "once" ? "conduct-allow-round" : "conduct-no") : `conduct-${value}`, key: ANSWER_KEY[choice], primary: index === 0, run: () => run(value) };
+          const id = round ? (value === "once" ? "round-allow" : "round-stop") : value;
+          return { id, label, testid: round ? (value === "once" ? "conduct-allow-round" : "conduct-no") : `conduct-${value}`, key: ANSWER_KEY[choice], primary: index === 0, run: () => run(value) };
         }),
   );
 
@@ -170,6 +180,7 @@
       {:else}
         <TrustScope place={trust} agent={trust.agent} />
       {/if}
+    {:else if ask.remote}<Plain text={ask.remote.fact} />
     {:else if ask.round !== null}{#if saysWhere || ask.worktree || ask.named !== null}{@render where()}{" "}{/if}<span
         data-testid="conduct-round"><Plain text={roundQuestion(ask.round)} /></span
       >{:else if ask.outside !== null}<!-- A call that names no session: the

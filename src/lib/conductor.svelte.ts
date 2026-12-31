@@ -141,6 +141,7 @@ import {
   type SessionStatus,
 } from "$lib/sessions.svelte";
 import { heldHere, heldWords, movedAwayOf } from "$lib/movedAway.svelte";
+import { sayError } from "$lib/flash.svelte";
 import type { AccountDirs, ConductClaim, ConductAsking, ConductQuestion, PermissionChoice, HarnessId, ReviewStep, RunState, StartAnswer, Workflow, WorkflowStep, WorkStep } from "$lib/core";
 import type { Command } from "$lib/conversation.svelte";
 import { HARNESS_DEFAULT } from "$lib/models";
@@ -633,6 +634,7 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The question on screen: which call it holds, who asked, and what for. */
 export interface Ask {
+  remote?: import("./desktopQuestions.svelte").Published;
   /** One showing of a question shared with the host. */
   questionId?: string;
   trust?: TrustPlace & { key: string; agent: HarnessId; account: string | null; foreign: string[] | null };
@@ -747,6 +749,7 @@ export type Choice = "allow" | "once" | "no";
 
 /** The words and order of a start's choices on both screens. */
 export function conductOffers(ask: Ask): ConductQuestion["choices"] {
+  if (ask.remote) return ask.remote.choices;
   const standing = standingChoice(ask);
   const offer = (choice: PermissionChoice, label: string, remembers: string | null = null) =>
     ({ choice, label, remembers, message: false });
@@ -760,6 +763,7 @@ export function conductOffers(ask: Ask): ConductQuestion["choices"] {
 }
 
 export function conductTitle(ask: Ask) {
+  if (ask.remote) return ask.remote.title.slice(ask.caller.length).trim();
   return ask.round ? `wants another round of ${ask.round.step}` : "wants to start a session";
 }
 
@@ -6227,6 +6231,7 @@ function claimAnswer(entry: SharedQuestion, ask: Ask, choice: Choice) {
     if (shared.get(id) !== entry) return;
     const result = await core().conductAsking(id, cwd, false, undefined, entry.question.request);
     if (result && typeof result === "object") {
+      sayError("This question has already been answered.");
       conductChoice({ id, session: entry.question.session, request: entry.question.request,
         choice: result.phone, asking: false, conductor: "", host: "" });
     } else {

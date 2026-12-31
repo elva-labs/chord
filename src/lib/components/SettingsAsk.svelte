@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { activeSession } from "$lib/sessions.svelte";
+  import { answerThere, claimLocal, questions } from "$lib/desktopQuestions.svelte";
   import { fromAction } from "svelte/attachments";
   import { onDestroy, untrack } from "svelte";
   import Plain from "$lib/components/conversation/Plain.svelte";
@@ -34,7 +36,9 @@
    * so a click or key meant for what was there before answers nothing.
    */
 
-  let ask = $derived(conductor.asking !== null ? null : settingsAsk.asking);
+  let remote = $derived(questions(activeSession()).find(q => q.kind === "settings"));
+  let ask = $derived(conductor.asking !== null ? null : settingsAsk.asking ??
+    (remote?.card && "settings" in remote.card ? remote.card.settings : null));
 
   let over = $state<HTMLDivElement | null>(null);
   const giveBack = keepsKeyboard(() => ask, () => over);
@@ -69,7 +73,9 @@
 
   /** Gives the answer, and the keyboard back to where it goes from an ask. */
   function answered(answer: () => void) {
-    answer();
+    const row = activeSession();
+    if (settingsAsk.asking) claimLocal(settingsAsk.asking, answer === allowChange, answer);
+    else if (remote && row) void answerThere(row, remote, answer === allowChange ? "allow" : "deny");
     giveBack();
   }
 

@@ -1,3 +1,7 @@
+import { answerThere, questions, type Published } from "$lib/desktopQuestions.svelte";
+import { asksFor, cancelled } from "$lib/secrets.svelte";
+import { dockedFor } from "$lib/docked.svelte";
+import { flash, resetFlash } from "$lib/flash.svelte";
 import { fakeIntegrated } from "../fakeIntegrated";
 import { withLoginCore } from "../fakeLogins";
 import { flushSync } from "svelte";
@@ -16,6 +20,7 @@ let heldChanged: (changes: SessionsHeldChanges) => void;
 let heardRead: (event: { token: string; turn?: number | null; host?: string }) => void;
 
 const fake = {
+  answer: vi.fn(async (..._args: unknown[]) => {}),
   calls: [] as string[],
   agent: fakeIntegrated(),
   refuse: null as string | null,
@@ -57,6 +62,7 @@ vi.mock("$lib/core", async (actual) => ({
     },
     ptyReattach: async (id: string) => { fake.calls.push("attached " + id); return null; },
     resize: async () => {},
+    integratedAnswer: fake.answer,
     integratedStop: async (id: string) => fake.agent.stop(id),
     runEnd: async () => { fake.calls.push("end run"); },
     integratedSnapshot: async (id: string) => {
@@ -637,6 +643,67 @@ describe("opening a session on its machine", () => {
     expect(openOn.failed["t-relay"]).toContain("account unavailable");
     expect(elsewhere.at?.mode).toBe("still");
     expect(sessions.all).toEqual([]);
+  });
+
+  const question = (kind: Published["kind"]): Published => ({
+    call: "call", session: "t-relay", request: "conduct-1", mark: "unique", kind,
+    title: "Claude wants to start a session", caller: "Claude", fact: "In /project.", prompt: "Check changes",
+    project: "/project", from: "/project", account: null, harness: null, line: "", worktree: false,
+    choices: [{ choice: "allow", label: "Allow once", remembers: null, message: false }],
+  });
+
+  it.each(["start", "round", "gate", "trust", "settings"] as const)("binds the remote %s card to one showing", async kind => {
+    fake.answer.mockClear();
+    const run = running();
+    const q = question(kind);
+    fake.rows[1].conduct = [q];
+    const stop = await followReadMarks();
+    const row = (await openOnMachine(one()))!;
+    expect(questions(row)).toEqual([q]);
+    if (kind !== "settings") expect(dockedFor(row.key)).toMatchObject([{ kind: "conduct", id: q.mark }]);
+    await answerThere(row, q, "deny");
+    expect(fake.answer).not.toHaveBeenCalled();
+    resetFlash();
+    await answerThere(row, q, "allow");
+    expect(fake.answer).toHaveBeenCalledWith(run, q.request, "allow", undefined, q.mark);
+    heldChanged({ host: STUDIO, rows: [held({ run, conduct: [{ ...q, mark: "new" }] })], gone: [] });
+    await answerThere(row, q, "allow");
+    expect(fake.answer).toHaveBeenCalledTimes(1);
+    expect(flash.text).toContain("already");
+    expect(questions(row)[0].mark).toBe("new");
+    heldChanged({ host: STUDIO, rows: [held({ run })], gone: [] });
+    expect(questions(row)).toEqual([]);
+    resetFlash();
+    stop();
+  });
+
+  it("restores only a remote secret prompt and removes it when answered elsewhere", async () => {
+    const run = running();
+    const prompt = { id: "request-only", name: "ACCESS_KEY", why: "Read a report" };
+    fake.rows[1].secretAsks = [prompt];
+    const stop = await followReadMarks();
+    try {
+      const row = (await openOnMachine(one()))!;
+      expect(asksFor(row.token).map(ask => ask.request)).toEqual([{ ...prompt, session: row.token, cwd: THERE }]);
+      expect(dockedFor(row.key)).toMatchObject([{ kind: "secret" }]);
+      heldChanged({ host: STUDIO, rows: [held({ run })], gone: [] });
+      expect(asksFor(row.token)).toEqual([]);
+    } finally {
+      cancelled(prompt.id);
+      stop();
+    }
+  });
+
+  it("opens a folder gate without resuming until the host takes the answer", async () => {
+    fake.answer.mockClear();
+    const q = question("folder");
+    q.card = { folder: (await import("$lib/trust")).trustPlace("/folder") };
+    fake.rows = [held({ needsTrust: true, startError: "Not trusted", desktopQuestions: [q] })];
+    const row = (await openOnMachine(one()))!;
+    expect(row.status).toBe("failed");
+    expect(fake.calls.some(call => call.startsWith("resume"))).toBe(false);
+    await answerThere(row, q, "allow");
+    expect(fake.answer).toHaveBeenCalledWith(STUDIO + "#folder-" + q.request, q.request, "allow", undefined, q.mark);
   });
 
   it("reports the host start failure without a second start", async () => {

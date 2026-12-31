@@ -468,3 +468,44 @@ test("cycling hosted sessions marks the collapsed project displaying their cards
   await page.getByTestId("project-fold").click();
   await expect(page.locator(".session.on")).toContainText(relayOn.title);
 });
+
+test("answers Studio's start question in the open conversation", async ({ page }) => {
+  const row = await setup(page, studio("online", true));
+  const run = await page.evaluate(host => {
+    const w = window as unknown as StudioWindow & {
+      __CHORD_CORE__: { integratedAnswer: (...args: unknown[]) => Promise<void> };
+      __sessionsHeld: (change: object) => void;
+      given?: unknown[];
+    };
+    const held = w.__heldRows![0];
+    const { id } = w.__integrated.start({
+      project: held.project, agent: held.harness, token: held.token, session: held.conversation!,
+    }, host);
+    held.run = id;
+    held.running = true;
+    held.conduct = [{
+      call: "start-1", request: "conduct-1", session: held.token, mark: "showing-1",
+      from: "/p", project: "/p", prompt: "Check the queue", worktree: false, account: null,
+      harness: "claude-code", kind: "start", caller: "Claude", title: "Claude wants to start a session",
+      fact: "In /p.", line: "Claude wants to start a session", choices: [
+        { choice: "allow", label: "Allow once", message: false, remembers: null },
+        { choice: "deny", label: "Don't allow", message: false, remembers: null },
+      ],
+    }];
+    w.__CHORD_CORE__.integratedAnswer = async (...args) => {
+      w.given = args;
+      held.conduct = [];
+      w.__sessionsHeld({ host, rows: [held], gone: [] });
+    };
+    return id;
+  }, STUDIO);
+  await row.click();
+  const card = page.getByTestId("conduct-ask");
+  await expect(card).toBeInViewport();
+  await expect(card).toContainText("Check the queue");
+  await expect(card.getByText("Don't allow", { exact: true })).toBeVisible();
+  await card.getByTestId("conduct-once").click();
+  await expect(card).toBeHidden();
+  expect(await page.evaluate(() => (window as unknown as { given: unknown[] }).given))
+    .toEqual([run, "conduct-1", "allow", undefined, "showing-1"]);
+});
