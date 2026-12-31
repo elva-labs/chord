@@ -100,12 +100,9 @@ impl Core {
             mailed: false,
             opens: sent.signed.is_none(),
         };
-        // An answer to a closed card must not end the opportunity to undo a move.
-        if sent.request.starts_with("conduct-") {
-            self.check_answer(id, sent.request, &sent.given, &put)?;
-        }
-        self.goes_on_here(id)?;
         let (Some((answer, signed)), Some(taken)) = (sent.signed, &self.integrated.taken) else {
+            self.check_answer(id, sent.request, &sent.given, &put)?;
+            self.goes_on_here(id)?;
             return Ok(self.give_answer(id, sent.request, sent.given, &put)?);
         };
         if crate::caller::device().as_ref() != Some(&signed.from) || !names(answer, signed) {
@@ -137,6 +134,7 @@ impl Core {
         }
         // The phone hears of one that can't be used now, and has the
         // request to answer again.
+        self.goes_on_here(id)?;
         self.use_answer(taken, id, answer, sent.request, sent.given, &put)
             .map_err(|unused| {
                 if matches!(unused, Unused::Busy(_)) {

@@ -775,9 +775,26 @@ fn conduct_answers_are_bound_to_one_open_question_and_never_reach_the_driver() {
         asked: second.clone(),
         given: picks(PermissionChoice::Allow),
     };
-    leave(&account, M1, answer);
+    let receipt = leave(&account, M1, answer);
     visit(core);
     assert_eq!(said(core, M1), Some(State::Given));
+    let resend = |id| {
+        crate::caller::from_device(Some(phone_device(PHONE)), || {
+            acting(phone(), || {
+                core.integrated_answer_put(
+                    &asking.run,
+                    &Sent {
+                        request: "conduct-b",
+                        given: Given::Choice(Choice::Allow, None),
+                        mark: &second,
+                        signed: Some((id, &receipt)),
+                    },
+                )
+            })
+        })
+    };
+    resend(M1).unwrap();
+    assert_eq!(resend(M2).unwrap_err(), OVER);
     assert_eq!(give("conduct-b", &second, Choice::Allow).unwrap_err(), OVER);
     assert!(core.close_questions(|q| q.question.request == "conduct-a"));
     assert_eq!(give("conduct-a", &first, Choice::Allow).unwrap_err(), OVER);
