@@ -6,8 +6,8 @@ import type { Question } from "$lib/moveWords";
 
 /** The grant is bound to the check that produced this question. It is
     never among the warnings a move can accept on a later pass. */
-export async function moveTrust(project: string, agent: HarnessId, account: string | null, machine: string) {
-  const options = { project, agent, configDir: dirFor(account, agent) };
+export async function moveTrust(project: string, agent: HarnessId, account: string | null, machine: string, config = dirFor(account, agent)) {
+  const options = { project, agent, configDir: config || undefined };
   const status = await core().integratedTrustStatus(options);
   if (status.trusted) return null;
   const expected = status.target;

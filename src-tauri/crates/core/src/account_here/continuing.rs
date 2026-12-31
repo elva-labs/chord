@@ -170,6 +170,11 @@ pub struct ContinueChecks {
     pub machine: Option<String>,
     pub harness: Option<String>,
     pub harness_account: Option<String>,
+    /// The destination account's configured directory. Empty uses the agent's default.
+    pub trust_config: String,
+    /// The session's working folder when already present on this machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trust_folder: Option<String>,
     /// The project's folder here, when this machine has it open.
     pub project: Option<String>,
     /// Where the work goes: the one asked for, or this checkout when it
@@ -1215,6 +1220,7 @@ impl Inner {
             }
         }
 
+        let mut trust_folder = None;
         // A harness may keep a conversation to one folder: asked about the
         // folder it would go on in here.
         if let (
@@ -1241,6 +1247,9 @@ impl Inner {
                 &planned.dir,
                 false,
             );
+            if folder.is_dir() {
+                trust_folder = Some(folder.to_string_lossy().into_owned());
+            }
             if let Err(text) = carry.goes_on_in(conversation, &folder) {
                 lines.push(line(
                     Check::CannotCarry { harness: id.into() },
@@ -1351,6 +1360,11 @@ impl Inner {
             machine,
             harness: carrying.harness.clone(),
             harness_account: account_of(account, &carrying),
+            trust_folder,
+            trust_config: placement
+                .as_ref()
+                .map(|(_, config)| config.clone())
+                .unwrap_or_default(),
             project: project.as_ref().map(|p| p.to_string_lossy().to_string()),
             into: chosen,
             places: places

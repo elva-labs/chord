@@ -353,10 +353,10 @@ export async function moveHere(token: string): Promise<Session | null> {
     continuing.moves[token] = { phase: "moving", count: null, total: null, cancelling: false, late: false };
   };
   /** Asks what stands in the way; whether the move goes on. */
-  const settled = async (question: Question): Promise<boolean> => {
+  const settled = async (question: Question, requiresTrust: boolean): Promise<boolean> => {
     const explained = await explainSwitch(question, one, switches.notes);
     const answer = cancelled(token) ? "cancel" : await ask(token, { ...explained, clone: cloned && withClone("").trim() }, one);
-    if (answer === "cancel") {
+    if (answer === "cancel" || (requiresTrust && answer !== "go")) {
       delete continuing.moves[token];
       return false;
     }
@@ -407,7 +407,7 @@ export async function moveHere(token: string): Promise<Session | null> {
         if (cancelled(token)) break;
         question = ways(checks.lines, "held");
         if (!question && checks.project && checks.harness) {
-          trust = await moveTrust(checks.project, checks.harness, account ?? checks.harnessAccount, "this computer");
+          trust = await moveTrust(checks.trustFolder ?? checks.project, checks.harness, account ?? checks.harnessAccount, "this computer", checks.trustConfig);
           question = trust?.question ?? null;
         }
         if (question === null) {
@@ -459,7 +459,7 @@ export async function moveHere(token: string): Promise<Session | null> {
       await releaseSource(token, release);
     }
     if (givenUp(token)) break;
-    if (!(await settled(question))) {
+    if (!(await settled(question, trust !== null))) {
       void reattach(one);
       return null;
     }

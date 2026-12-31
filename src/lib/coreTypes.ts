@@ -3680,6 +3680,8 @@ export interface ContinuePlace {
 
 /** The checks of another machine's session, for its card. */
 export interface ContinueChecks {
+  trustConfig?: string;
+  trustFolder?: string;
   remote?: string;
   token: string;
   machineId: string;

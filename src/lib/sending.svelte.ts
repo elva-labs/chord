@@ -539,6 +539,11 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
   let folder: string | undefined;
   let cloned: string | undefined;
   let notes: boolean | undefined;
+  const checkTrust = (host: string, destination: string, config?: string) => {
+    const project = besideProject(host, destination);
+    if (hostOf(project) !== host) throw new Error("The project is on another machine.");
+    return moveTrust(project, row.agent, account ?? row.account, name, config);
+  };
   const withClone = (text: string) => cloned ? `${text} The project was cloned to ${cloned} on ${name}.` : text;
   for (let rounds = 1; ; rounds++) {
     const ran = isLive(row);
@@ -589,11 +594,9 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
         if (first.state !== "checks") throw new Error("The machine could not check the project.");
       }
       question ??= ways(first.checks?.lines ?? [], "sends");
-      const destination = folder ?? first.checks?.project;
+      const destination = first.checks?.trustFolder ?? folder ?? first.checks?.project;
       if (!question && destination && !cancelled(token)) {
-        const project = besideProject(host, destination);
-        if (hostOf(project) !== host) throw new Error("The project is on another machine.");
-        trust = await moveTrust(project, row.agent, account ?? row.account, name);
+        trust = await checkTrust(host, destination, first.checks?.trustConfig);
         question = trust?.question ?? null;
       }
       if (question === null && !cancelled(token)) {
@@ -607,6 +610,10 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
         if (claim !== undefined && !cancelled(token)) {
           const checks = await checksThere(host, name, token, account, folder);
           question = ways(checks.lines, "held");
+          if (!question && checks.project && !cancelled(token)) {
+            trust = await checkTrust(host, checks.trustFolder ?? checks.project, checks.trustConfig);
+            question = trust?.question ?? null;
+          }
           if (question === null && !cancelled(token)) {
             const warnings = checks.lines.filter((line) => line.level === "warn").map((line) => line.id).concat([...accepted]);
             outcome = await takenIn(host, { token, claim, account, warnings, folder });

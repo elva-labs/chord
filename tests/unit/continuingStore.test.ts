@@ -281,6 +281,18 @@ describe("moving a session here", () => {
     expect(nextMoveQuestion()).toBeNull();
   });
 
+  it("releases the source while asking to trust the destination and checks again", async () => {
+    fake.integratedTrustStatus.mockResolvedValueOnce({ trusted: false, target: "/real", resolved: "/real", foreign: null });
+    const going = moveHere("t1");
+    await vi.waitFor(() => expect(move()?.phase).toBe("asking"));
+    expect(fake.sessionHold.mock.calls.at(-1)?.[1].cancel).toBe(true);
+    expect(fake.integratedTrust).not.toHaveBeenCalled();
+    answerMove("t1", "go");
+    expect(await going).not.toBeNull();
+    expect(fake.integratedTrust).toHaveBeenCalledWith(expect.objectContaining({ expected: "/real" }));
+    expect(fake.integratedTrustStatus).toHaveBeenCalledTimes(2);
+  });
+
   it("asks about a file left behind after releasing the machine, and goes on past it", async () => {
     fake.accountContinueChecks.mockResolvedValue(checks([TOO_LARGE]));
     const going = moveHere("t1");
