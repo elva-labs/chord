@@ -399,3 +399,49 @@ fn locking_retires_the_link_and_unlocking_selects_the_same_session() {
     connection.close();
     pair.empty();
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_conversation_opened_during_an_authority_refresh_still_asks() {
+    use chord_link::account_crypto::wire::Platform;
+    use chord_link::relay::direct::driver::Setup;
+
+    let world = desktops_with(None, |devices| {
+        devices.devices[0].platform = Platform::Macos;
+        devices.devices[1].platform = Platform::Android;
+    });
+    world.hosting.enable_direct();
+    let (read, reads) = std::sync::mpsc::channel();
+    world.opening.tell(Event::EnableDirect(Setup::phone(
+        move || {
+            let _ = read.send(());
+            None
+        },
+        |_| unreachable!(),
+    )));
+    world.host();
+    let connection = Connection::unopened(Box::new(|_, _| {}));
+    connection.reopen_carried(world.opening.open(world.here.id).unwrap());
+    let hello = connection
+        .hello(
+            json!({
+                "label": "phone", "phoneList": true, "can": ["frameRepair", "onScreen"],
+                "protocol": [RANGE.oldest, RANGE.newest]
+            }),
+            PATIENCE,
+        )
+        .unwrap();
+    assert!(chord_link::protocol::can(&hello, "directPath"));
+    assert!(chord_link::protocol::can(&hello, "frameRepair"));
+
+    *world.opening_account.authority.lock().unwrap() = Duration::from_secs(600);
+    world.opening.tell(Event::Viewing(Some(world.here.id)));
+    // A round trip puts the selection behind us before the account answers.
+    connection.call_within("ping", json!({}), PATIENCE).unwrap();
+    assert!(reads.try_recv().is_err());
+    world.opening.look();
+    reads
+        .recv_timeout(PATIENCE)
+        .expect("a fresh read permits the pending ask");
+    connection.close();
+}

@@ -309,7 +309,10 @@ impl Driver {
             .map(|_| Instant::now() + (self.access.remaining)().unwrap_or_default());
         [
             self.until,
-            self.request.filter(|_| self.current.is_none()),
+            // An account read wakes the runner. A due request cannot
+            // make progress while its authority has expired.
+            self.request
+                .filter(|_| self.current.is_none() && (self.access.remaining)().is_some()),
             lease,
         ]
         .into_iter()
@@ -508,18 +511,17 @@ impl Driver {
         if paths.linked() && !here {
             paths.failed(now)?;
         }
-        if (self.access.remaining)().is_none()
-            || self
-                .access
-                .local
-                .submit(Some(paths.peer()), || ())
-                .is_none()
-        {
+        let revoked = self
+            .access
+            .local
+            .submit(Some(paths.peer()), || ())
+            .is_none();
+        if revoked || (self.access.remaining)().is_none() {
             if here {
                 self.cancel();
                 paths.failed(now)?;
             }
-            if self.selected == Some(paths.id()) {
+            if revoked && self.selected == Some(paths.id()) {
                 self.request = None;
             }
             paths.take_record();

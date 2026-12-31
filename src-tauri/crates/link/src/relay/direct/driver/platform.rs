@@ -1,8 +1,13 @@
 //! A platform supplies one kind of socket. A fresh driver owns each identity.
 use super::*;
-#[cfg(any(test, target_os = "macos", target_os = "android"))]
+#[cfg(any(
+    test,
+    feature = "test-support",
+    target_os = "macos",
+    target_os = "android"
+))]
 use crate::account_crypto::wire::Platform;
-#[cfg(any(test, target_os = "android"))]
+#[cfg(any(test, feature = "test-support", target_os = "android"))]
 use crate::relay::direct::addresses::Address;
 use std::net::Ipv4Addr;
 
@@ -33,7 +38,7 @@ impl Setup {
         }
     }
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(feature = "test-support", target_os = "android"))]
     pub fn phone(
         read: impl Fn() -> Option<Local> + Send + Sync + 'static,
         prompt: impl Fn(Id) + Send + Sync + 'static,
@@ -92,7 +97,7 @@ pub struct Local {
     pub allowed: bool,
 }
 
-#[cfg(any(test, target_os = "android"))]
+#[cfg(any(test, feature = "test-support", target_os = "android"))]
 impl Local {
     fn interfaces<T>(
         &self,
@@ -128,14 +133,14 @@ impl Local {
     }
 }
 
-#[cfg(any(test, target_os = "android"))]
+#[cfg(any(test, feature = "test-support", target_os = "android"))]
 struct Android {
     read: Arc<dyn Fn() -> Option<Local> + Send + Sync>,
     prompt: Arc<dyn Fn(Id) + Send + Sync>,
     asked: Option<Local>,
 }
 
-#[cfg(any(test, target_os = "android"))]
+#[cfg(any(test, feature = "test-support", target_os = "android"))]
 impl Network for Android {
     fn accepts(&self, peer: Option<Platform>) -> bool {
         peer == Some(Platform::Macos)
@@ -197,7 +202,7 @@ fn bind(socket: &tokio::net::TcpSocket, handle: u64) -> Option<()> {
     (unsafe { android_setsocknetwork(handle, socket.as_raw_fd()) } == 0).then_some(())
 }
 
-#[cfg(all(test, not(target_os = "android")))]
+#[cfg(all(any(test, feature = "test-support"), not(target_os = "android")))]
 fn bind(_: &tokio::net::TcpSocket, _: u64) -> Option<()> {
     None
 }
