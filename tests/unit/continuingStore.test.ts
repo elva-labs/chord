@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { flushSync, tick } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -919,6 +920,32 @@ describe("an arrival under a claim", () => {
     await refreshArrived(true);
     await settled();
     expect(rows()).toEqual(["t1"]);
+  });
+
+  it("records the claim with the failed row only after the open list can be written", async () => {
+    listed(arrival("t1", "c1"));
+    await refreshArrived(true);
+    await vi.waitFor(() => expect(rows()).toEqual(["t1"]));
+    const row = sessions.all[0];
+    row.status = "failed";
+    row.error = "The folder is not trusted yet.";
+    const write = windowStorage.setItem.bind(windowStorage);
+    const blocked = vi.spyOn(windowStorage, "setItem").mockImplementation((key, value) => {
+      if (key === "chord.open") throw new Error("storage full");
+      write(key, value);
+    });
+    try {
+      stop = reopen();
+      flushSync();
+      expect(blocked).toHaveBeenCalledWith("chord.open", expect.stringContaining(row.error));
+      expect(localStorage.getItem("chord.arrivals")).toBeNull();
+    } finally {
+      blocked.mockRestore();
+    }
+    row.error = "The agent could not start.";
+    flushSync();
+    expect(localStorage.getItem("chord.open")).toContain(row.error);
+    expect(JSON.parse(localStorage.getItem("chord.arrivals")!)).toEqual({ t1: "c1" });
   });
 
   it("gets none once its row was on record, or was closed before it got there", async () => {
