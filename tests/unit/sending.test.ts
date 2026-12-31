@@ -161,10 +161,16 @@ afterEach(() => {
 });
 
 describe("sending a session to another machine", () => {
+  it("does not send a login directory to an older destination", async () => {
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: { ...checks(), project: PROJECT, trustFolder: PROJECT } });
+    await moveTo(token, "d2");
+    expect(fake.integratedTrustStatus).not.toHaveBeenCalled();
+  });
+
   it.each(["go", "cancel"] as const)("asks before holding and binds trust to the shown folder: %s", async answer => {
     const target = "chord://m2/real";
     const project = "/checkout";
-    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: { ...checks(), project } });
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: { ...checks(), project, trustConfig: "/there/login", trustFolder: project } });
     fake.integratedTrustStatus.mockResolvedValueOnce({ trusted: false, resolved: target, target, foreign: null });
     const went = moveTo(token, "d2");
     await settled();
@@ -174,7 +180,7 @@ describe("sending a session to another machine", () => {
     answerMove(token, answer);
     await settled();
     expect(await went).toBe(answer === "go");
-    if (answer === "go") expect(fake.integratedTrust).toHaveBeenCalledWith(expect.objectContaining({ expected: target, project: "chord://m2/checkout" }));
+    if (answer === "go") expect(fake.integratedTrust).toHaveBeenCalledWith(expect.objectContaining({ expected: target, configDir: "/there/login", project: "chord://m2/checkout" }));
     else expect(fake.integratedTrust).not.toHaveBeenCalled();
   });
 
