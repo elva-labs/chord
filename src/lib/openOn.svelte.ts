@@ -264,9 +264,7 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     }
     if (hostOf(held.project) !== opened.host) throw new Error("the project is on another machine");
     const gate = held.needsTrust && !held.run && held.desktopQuestions?.some(q => q.kind === "folder" && q.session === token);
-    if (held.startError && !held.run && !gate) {
-      // A reported start failure is definitive even when the agent's
-      // own error mentions a timeout or a lost connection.
+    if (held.startError && !held.run && !held.terminal && !held.conversation && !held.needsTrust) {
       openingFailed(token, `Couldn't open ${name}: ${held.startError.replace(/\.$/, "")}.`);
       return null;
     }

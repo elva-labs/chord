@@ -6134,6 +6134,9 @@ impl Core {
         if row.unsettled {
             return Err(crate::sessions_held::UNREADABLE.into());
         }
+        if row.needs_trust {
+            return Err("Answer the folder trust question before starting this session.".into());
+        }
         if row.terminal {
             return Err("this terminal session must be started on its machine".into());
         }

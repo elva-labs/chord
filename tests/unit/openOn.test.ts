@@ -706,7 +706,14 @@ describe("opening a session on its machine", () => {
     expect(fake.answer).toHaveBeenCalledWith(STUDIO + "#folder-" + q.request, q.request, "allow", undefined, q.mark);
   });
 
-  it("reports the host start failure without a second start", async () => {
+  it("retries a failed conversation on its own machine", async () => {
+    fake.rows[0].startError = "Agent missing";
+    expect(await openOnMachine(one())).not.toBeNull();
+    expect(fake.calls).toContain(`resume ${THERE} t-relay`);
+  });
+
+  it("reports the host start failure without a conversation", async () => {
+    fake.rows[0].conversation = null;
     fake.rows[0].startError = "Agent missing";
     expect(await openOnMachine(one())).toBeNull();
     expect(openOn.failed["t-relay"]).toContain("Agent missing");

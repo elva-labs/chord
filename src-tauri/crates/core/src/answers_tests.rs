@@ -881,6 +881,10 @@ fn a_folder_answer_needs_the_same_open_gate_and_cannot_grant_a_later_one() {
             Some(mark),
         )
     };
+    assert!(core
+        .sessions_held_resume("session")
+        .unwrap_err()
+        .contains("folder trust"));
     let first = post();
     assert_eq!(
         core.phone_rows(&core.sessions_held())[0].waits_for,
