@@ -283,6 +283,15 @@ describe("moving a session here", () => {
     expect(nextMoveQuestion()).toBeNull();
   });
 
+  it("pins the active checkout through both checks and the move", async () => {
+    workspace.open.unshift({ ...workspace.open[0], path: "/inactive", repository: "/inactive" });
+    fake.accountContinueChecks.mockRejectedValueOnce("That session is not on another machine");
+    await moveHere("t1");
+    expect(fake.integratedTrustStatus).toHaveBeenCalledWith(expect.objectContaining({ project: PROJECT }));
+    expect(fake.accountContinueChecks.mock.calls.map(call => call[1])).toEqual([[PROJECT], [PROJECT]]);
+    expect(fake.accountContinue.mock.calls[0][0].folders).toEqual([PROJECT]);
+  });
+
   it("cancels a trust question before any source hold or grant", async () => {
     fake.accountContinueChecks.mockRejectedValueOnce("That session is not on another machine");
     fake.integratedTrustStatus.mockResolvedValueOnce({ trusted: false, target: "/shown", resolved: "/shown", foreign: null });

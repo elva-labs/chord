@@ -594,6 +594,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
         first = await core().sessionTakeIn(host, { token, account, folder, ...agent });
         if (first.state !== "checks") throw new Error("The machine could not check the project.");
       }
+      folder ??= first.checks?.project ?? undefined;
       question ??= ways(first.checks?.lines ?? [], "sends");
       // Before the source publishes its offer only the matched checkout
       // and the destination's agent prerequisites are available.

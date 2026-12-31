@@ -190,6 +190,14 @@ describe("sending a session to another machine", () => {
     else expect(fake.integratedTrust).not.toHaveBeenCalled();
   });
 
+  it("pins the checkout returned by the destination through the hold and move", async () => {
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id",
+      checks: { ...checks(), project: "/chosen", trustFolder: "/chosen", trustConfig: "" } });
+    await moveTo(token, "d2");
+    const requests = fake.sessionTakeIn.mock.calls.map(([, request]) => request).filter(request => !request.arrival);
+    expect(requests.slice(1).map(request => request.folder)).toEqual(["/chosen", "/chosen"]);
+  });
+
   it("checks the existing destination checkout and login before an offer exists", async () => {
     const folder = "/work/checkout";
     fake.sessionsHeld.mockResolvedValueOnce({ rows: [], projects: [

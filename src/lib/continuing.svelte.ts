@@ -167,8 +167,6 @@ let listing = 0;
 
 export const words = (error: unknown) => String(error).replace(/^Error: /, "");
 
-const folders = () => workspace.open.map((project) => project.path);
-
 /** Identify a session by its home as well as its token. */
 export function thereOf(token: string): ElsewhereSession | null {
   const moved = movedAwayOf(token);
@@ -341,6 +339,8 @@ export async function moveHere(token: string): Promise<Session | null> {
   const accepted = new Set<string>();
   let account: string | null = null;
   let cloned: string | undefined;
+  let checkout: string | undefined;
+  const folders = () => checkout ? [checkout] : workspace.open.map(project => project.path);
   const withClone = (text: string) => cloned ? `${text} The project was cloned to ${cloned}.` : text;
   let rounds = 0;
   const describeClone = () => {
@@ -383,13 +383,15 @@ export async function moveHere(token: string): Promise<Session | null> {
         question = ways([{ kind: "noAccount", account: login, id: "account", level: "refuse", text: "" }], "sends");
       }
       const identity = sourceOf(token, one.machineId) ?? identityOf(one.project);
-      const checkout = identity && projectAt(identity, null);
+      if (identity) checkout ??= projectAt(identity, null);
       if (access?.kind === "open" && !question) {
         if (identity && !checkout) {
           const { host } = await core().relayOpen(access.device);
           await checkSource(token, host);
           if (cancelled(token)) break;
-          if (!await prepareProject(token, identity, undefined, undefined, path => { cloned = path; })) break;
+          const prepared = await prepareProject(token, identity, undefined, undefined, path => { cloned = path; });
+          if (!prepared) break;
+          checkout = prepared;
         } else if (!identity && (elsewhere.listed?.session.token === token || hostOf(one.project) !== null)) {
           throw new Error("This project has no git remote.");
         }
@@ -416,6 +418,7 @@ export async function moveHere(token: string): Promise<Session | null> {
           }
         }
         if (preview) {
+          checkout ??= preview.project ?? undefined;
           question = ways(preview.lines, "sends");
           if (!question && preview.trustFolder && preview.harness) {
             trust = await moveTrust(preview.trustFolder, preview.harness, account ?? preview.harnessAccount, "this computer", preview.trustConfig);
@@ -429,6 +432,7 @@ export async function moveHere(token: string): Promise<Session | null> {
         if (cancelled(token) || claim === undefined) break;
         const checks = await core().accountContinueChecks(token, folders(), null, account, true);
         if (cancelled(token)) break;
+        checkout ??= checks.project ?? undefined;
         question = ways(checks.lines, "held");
         if (!question && checks.trustFolder && checks.harness) {
           trust = await moveTrust(checks.trustFolder, checks.harness, account ?? checks.harnessAccount, "this computer", checks.trustConfig);
