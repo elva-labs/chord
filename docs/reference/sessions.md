@@ -4147,6 +4147,12 @@ row gives its place to it. Each arrival gives a session its row once: one cut
 off before its row was saved gets it at the next start, and one you close
 stays closed until the session comes here again.
 
+A session waiting for folder trust keeps its row and its question across
+a restart. A failed start keeps its row and the reason it stopped. Both
+appear on your other computers. When a destination has taken a session
+but still lists no row after several checks, the sending computer points
+you to the project's past sessions and folder trust on the destination.
+
 A move that waits for the account has its row in its own project
 while that project is open and in use, or else in the
 project in use its checkout lies in. Any other, one whose project is not
@@ -4216,6 +4222,12 @@ messages go along and are sent there. The dialog asks before the move goes on wh
   account there can be used instead, unless it is the one missing. Signing
   in to another account has to be done on that machine;
 - placing the conversation replaces an older copy the agent has there.
+
+In either direction Chord checks folder trust on the destination. The
+dialog on the computer you are using names the folder or repository
+and the computer where the agent needs trust. Only **Trust and move**
+grants it. The destination checks the target again before recording
+trust. Cancel leaves the session where it was.
 
 What can be asked is asked before the session stops. Anything found once
 it has stopped is asked after it was let go again, so it can be used here
@@ -4437,7 +4449,10 @@ A session running in a terminal opens that same terminal here.
 Even in the middle of a turn, both windows follow the same run. Chord
 reads the conversation and the run's current state, then follows its
 events. You can send a message, answer a question or interrupt from either
-window. Both show the result and see the run end. A message sent during
+window. Starts, extra review rounds, settings changes, folder trust,
+opening a page and requests for secrets use the same cards on either
+desktop. The first answer closes the card on the other desktop. A late
+answer leaves the result alone. Both windows see the run end. A message sent during
 a turn waits for its turn. A pending question or permission can be
 answered here even after this app restarts. Sessions the other window
 started under this session do not appear under its row here.
