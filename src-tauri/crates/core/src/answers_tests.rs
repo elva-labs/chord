@@ -708,7 +708,50 @@ fn conduct_answers_are_bound_to_one_open_question_and_never_reach_the_driver() {
     rows.iter_mut().find(|r| r.token == token).unwrap().run = Some(asking.run.clone());
     core.sessions_held_here(rows);
     let first = put("conduct-a");
+    let desktop = crate::protocol::dispatch(core, "sessions_held", serde_json::json!({}), |_| {
+        Box::new(|_| true)
+    })
+    .unwrap();
+    assert_eq!(desktop["rows"][0]["conduct"][0]["mark"], first);
+    assert!(desktop["rows"][0].get("desktopQuestions").is_none());
     let second = put("conduct-b");
+    let desktop_card = serde_json::from_value(serde_json::json!({
+        "request":"conduct-setting","call":"desktop-change","session":token,"from":"/p","project":"/p",
+        "prompt":"","worktree":false,"kind":"settings","card":{"caller":"test"},"title":"Settings","fact":"","line":"Settings",
+        "choices":[{"choice":"deny","message":false,"label":"Don't allow"}]
+    })).unwrap();
+    core.put_question("window", desktop_card).unwrap();
+    let desktop = core.sessions_held();
+    let settings = &desktop[0].desktop_questions[0];
+    assert!(core.phone_rows(&desktop)[0].desktop_questions.is_empty());
+    assert!(core
+        .integrated_answer(
+            &asking.run,
+            "conduct-setting",
+            Choice::Allow,
+            None,
+            Some(&settings.mark)
+        )
+        .is_err());
+    core.integrated_answer(
+        &asking.run,
+        "conduct-setting",
+        Choice::Deny,
+        None,
+        Some(&settings.mark),
+    )
+    .unwrap();
+    assert_eq!(
+        core.integrated_answer(
+            &asking.run,
+            "conduct-setting",
+            Choice::Deny,
+            None,
+            Some(&settings.mark)
+        )
+        .unwrap_err(),
+        OVER
+    );
     let held = crate::protocol::dispatch(
         core,
         "sessions_held",
@@ -773,4 +816,46 @@ fn conduct_answers_are_bound_to_one_open_question_and_never_reach_the_driver() {
     assert_eq!(give("conduct-d", &last, Choice::Allow).unwrap_err(), OVER);
     assert_eq!(asking.open().len(), 1);
     asking.end();
+}
+
+#[test]
+fn a_folder_answer_needs_the_same_open_gate_and_cannot_grant_a_later_one() {
+    let place = Place::new("folder-question");
+    let core = collecting(&place, &Account::new());
+    let row = || {
+        serde_json::from_value(serde_json::json!({
+            "token":"session", "project":"/project", "harness":"claude-code",
+            "needsTrust":true, "startError":"The folder is not trusted yet."
+        }))
+        .unwrap()
+    };
+    core.sessions_held_here(vec![row()]);
+    let post = || {
+        let q = serde_json::from_value(serde_json::json!({
+            "request":"conduct-folder","call":"desktop-folder","session":"session",
+            "from":"/project","project":"/project","worktree":false,"prompt":"",
+            "kind":"folder","card":{"folder":{"target":"/project"}},"title":"Trust","fact":"","line":"Trust",
+            "choices":[{"choice":"allow","message":false,"label":"Trust and start"}]
+        })).unwrap();
+        core.put_question("window", q).unwrap();
+        core.sessions_held()[0].desktop_questions[0].mark.clone()
+    };
+    let answer = |mark: &str| {
+        core.integrated_answer(
+            "folder-conduct-folder",
+            "conduct-folder",
+            Choice::Allow,
+            None,
+            Some(mark),
+        )
+    };
+    let first = post();
+    core.sessions_held_here(vec![]);
+    assert_eq!(answer(&first).unwrap_err(), OVER);
+    core.close_questions(|_| true);
+    core.sessions_held_here(vec![row()]);
+    let second = post();
+    assert_eq!(answer(&first).unwrap_err(), OVER);
+    answer(&second).unwrap();
+    assert_eq!(answer(&second).unwrap_err(), OVER);
 }

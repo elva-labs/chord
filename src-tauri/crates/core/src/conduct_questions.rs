@@ -11,6 +11,9 @@ pub enum Kind {
     Start,
     Round,
     Gate,
+    Settings,
+    Trust,
+    Folder,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +26,9 @@ pub struct Offer {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Question {
+    /// Only the desktop card's display data. The window retains the action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<Value>,
     pub request: String,
     pub call: String,
     pub session: String,
@@ -108,10 +114,18 @@ impl Core {
         question: Question,
     ) -> Result<Value, String> {
         let mut open = self.questions.lock().unwrap();
-        let Some(run) = self.live_run(&question.session) else {
+        let run = if question.kind == Kind::Folder {
+            // The folder gate precedes a run. Address this showing alone.
+            format!("folder-{}", question.request)
+        } else if let Some(run) = self.live_run(&question.session) {
+            run
+        } else {
             return Ok(Value::Null);
         };
-        if !question.request.starts_with("conduct-")
+        if matches!(question.kind, Kind::Settings | Kind::Trust | Kind::Folder)
+            != question.card.is_some()
+            || question.choices.is_empty()
+            || !question.request.starts_with("conduct-")
             || question.choices.iter().any(|o| {
                 o.message
                     || !matches!(o.choice, Choice::Allow | Choice::Deny | Choice::AllowAlways)
@@ -127,8 +141,10 @@ impl Core {
         {
             return Err("already asking".into());
         }
-        if let Some(host) = &self.integrated.notifications {
-            let _ = host.conduct(&run, &question.session, &question.request, &question.line);
+        if question.card.is_none() {
+            if let Some(host) = &self.integrated.notifications {
+                let _ = host.conduct(&run, &question.session, &question.request, &question.line);
+            }
         }
         open.push(Open {
             question,
@@ -237,7 +253,19 @@ impl Core {
             .position(|q| q.run == run && q.question.request == request && q.mark == put.mark)
             .ok_or(Unused::Over)?;
         let q = &open[at];
-        if self.live_run(&q.question.session).as_deref() != Some(run) {
+        if q.question.kind == Kind::Folder {
+            if !self.sessions_held.told_by_window().is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    row.token == q.question.session
+                        && row.project == q.question.from
+                        && row.needs_trust
+                        && row.run.is_none()
+                        && !row.terminal
+                })
+            }) {
+                return Err(Unused::Over);
+            }
+        } else if self.live_run(&q.question.session).as_deref() != Some(run) {
             return Err(Unused::Over);
         }
         let Given::Choice(choice, None) = given else {

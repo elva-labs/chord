@@ -259,7 +259,7 @@ pub struct Core {
     phone_starts: phone::Starts,
     team_summaries: Mutex<phone_approvals::Summaries>,
     /// The sessions held, as other devices are told of them.
-    sessions_held: Arc<crate::sessions_held::Kept>,
+    pub(crate) sessions_held: Arc<crate::sessions_held::Kept>,
 }
 
 /// One start in the chats folder the user let go: of the agent, under the
@@ -5827,16 +5827,24 @@ impl Core {
         let mut rows = self.held_rows();
         let questions = self.questions.lock().unwrap();
         for row in &mut rows {
-            row.conduct = questions
+            (row.desktop_questions, row.conduct) = questions
                 .iter()
                 .filter(|q| {
                     !row.terminal
                         && row.token == q.question.session
-                        && row.run.as_ref() == Some(&q.run)
+                        && (row.run.as_ref() == Some(&q.run)
+                            || (q.question.kind == crate::conduct_questions::Kind::Folder
+                                && row.needs_trust
+                                && row.project == q.question.from
+                                && row.run.is_none()))
                 })
                 .cloned()
-                .collect();
-            if let Some(q) = row.conduct.first() {
+                .partition(|q| q.question.card.is_some());
+            if let Some(q) = row
+                .conduct
+                .first()
+                .or_else(|| row.desktop_questions.first())
+            {
                 row.waits = Some(crate::sessions_held::Waits::Permission);
                 row.waits_for = chord_link::wait_line::WaitLine::of(&q.question.line);
             }

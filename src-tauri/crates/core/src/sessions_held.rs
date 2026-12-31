@@ -116,6 +116,14 @@ pub struct TeamRun {
     pub at: i64,
 }
 
+/// Only the prompt is shared. Values go directly to the secret service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretPrompt {
+    pub id: String,
+    pub name: String,
+    pub why: String,
+}
+
 /// One session a machine holds, as the window reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -132,6 +140,10 @@ pub struct HeldRow {
     pub team_words: Option<String>,
     #[serde(skip_deserializing, skip_serializing_if = "Vec::is_empty")]
     pub conduct: Vec<crate::conduct_questions::Open>,
+    #[serde(skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    pub desktop_questions: Vec<crate::conduct_questions::Open>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_asks: Vec<SecretPrompt>,
     #[serde(default, skip_serializing)]
     pub briefing_from: Option<String>,
     pub token: String,
@@ -312,6 +324,8 @@ pub fn headless(
                 start_error: None,
                 needs_trust: false,
                 conduct: vec![],
+                desktop_questions: vec![],
+                secret_asks: vec![],
                 briefing_from: None,
                 last_line: None,
                 requests: vec![],
@@ -389,6 +403,8 @@ pub fn headless(
                 start_error: None,
                 needs_trust: false,
                 conduct: vec![],
+                desktop_questions: vec![],
+                secret_asks: vec![],
                 briefing_from: None,
                 last_line: None,
                 requests: vec![],
@@ -478,9 +494,12 @@ pub(crate) fn for_phone<'a>(
             .is_some_and(|run| !listed.contains(run.lead.as_str()))
     };
     if chat_tokens.is_empty()
-        && !rows
-            .iter()
-            .any(|row| row.starter.as_deref().is_some_and(is_chat) || led_unseen(row))
+        && !rows.iter().any(|row| {
+            !row.desktop_questions.is_empty()
+                || !row.secret_asks.is_empty()
+                || row.starter.as_deref().is_some_and(is_chat)
+                || led_unseen(row)
+        })
     {
         return std::borrow::Cow::Borrowed(rows);
     }
@@ -489,6 +508,8 @@ pub(crate) fn for_phone<'a>(
             .filter(|row| !chat_tokens.contains(row.token.as_str()))
             .cloned()
             .map(|mut row| {
+                row.desktop_questions.clear();
+                row.secret_asks.clear();
                 if row.starter.as_deref().is_some_and(is_chat) {
                     row.starter = None;
                 }
@@ -882,6 +903,8 @@ mod tests {
             start_error: None,
             needs_trust: false,
             conduct: vec![],
+            desktop_questions: vec![],
+            secret_asks: vec![],
             briefing_from: None,
             last_line: None,
             requests: vec![],

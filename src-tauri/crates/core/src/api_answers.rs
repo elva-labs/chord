@@ -95,12 +95,16 @@ impl Core {
     /// Gives the run `id` an answer that names the one time its request was
     /// put.
     pub(crate) fn integrated_answer_put(&self, id: &str, sent: &Sent) -> Result<(), String> {
-        self.goes_on_here(id)?;
         let put = Put {
             mark: sent.mark,
             mailed: false,
             opens: sent.signed.is_none(),
         };
+        // An answer to a closed card must not end the opportunity to undo a move.
+        if sent.request.starts_with("conduct-") {
+            self.check_answer(id, sent.request, &sent.given, &put)?;
+        }
+        self.goes_on_here(id)?;
         let (Some((answer, signed)), Some(taken)) = (sent.signed, &self.integrated.taken) else {
             return Ok(self.give_answer(id, sent.request, sent.given, &put)?);
         };
