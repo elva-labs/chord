@@ -4429,7 +4429,13 @@ export function openPage(key: string, request: string, page: string) {
   const link = links.get(key);
   const handle = link?.handle ?? null;
   if (link === undefined || handle === null) return;
-  const mark = markOf(link, request);
+  const current = link.conversation.open.find(one => one.request === request);
+  if (!current || current.asked.type !== "permissionAsked" ||
+      (current.asked.page !== undefined && current.asked.page !== page)) {
+    sayError("This question has already been answered or closed.");
+    return;
+  }
+  const mark = current.asked.mark;
   answeredHere(key);
   link.conversation.answering(request, true);
   core()
@@ -4438,7 +4444,10 @@ export function openPage(key: string, request: string, page: string) {
       // Only the run that asked takes the answer, and only for the request
       // whose page opened.
       () => {
-        if (markOf(link, request) !== mark) return;
+        if (!link.conversation.open.includes(current) || markOf(link, request) !== mark) {
+          sayError("This question has already been answered or closed.");
+          return;
+        }
         if (link.handle === handle) answer(key, request, "allow");
         else link.conversation.answering(request, false);
       },
