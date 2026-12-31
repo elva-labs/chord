@@ -1,7 +1,7 @@
 import type { SessionStoreData } from "$lib/core";
 
-type Row = { id: string | null; project: string };
-type Rows = { open: Row[]; run?: string; savedAt?: number; partial?: boolean };
+type Row = { token?: string; id: string | null; project: string };
+type Rows = { unstarted?: Row[]; open: Row[]; run?: string; savedAt?: number; partial?: boolean };
 export type Snapshot = { rows: Rows; waiting: Record<string, unknown>; models?: unknown; limits?: Record<string, { readsOnly?: boolean; mode?: string; most?: string }>; starters?: Record<string, string>; links?: Record<string, boolean> };
 
 export function installedWindow(dev: boolean, fake: boolean) {
@@ -27,8 +27,19 @@ export function newerWindow(window: Rows | undefined, core: Rows | undefined, mi
 
 /** Keep work the window never got to restore. Only rows actually loaded
     by this window can subsequently be removed by closing them here. */
+function tokens(rows: Rows) {
+  return [...rows.open, ...(rows.unstarted ?? [])].flatMap(row =>
+    row.token ? [JSON.stringify([row.project, row.token])] : []);
+}
+
+function identities(rows: Rows) {
+  return [...rows.open.map(row => row.id), ...tokens(rows)];
+}
+
 function retain(previous: Snapshot, next: Snapshot, loaded: Set<string | null>): Snapshot {
-  const known = new Set([...loaded, ...next.rows.open.map(row => row.id)]);
+  const known = new Set([...loaded, ...identities(next.rows)]);
+  const unstarted = [...next.rows.unstarted ?? [], ...(previous.rows.unstarted ?? []).filter(row =>
+    !known.has(JSON.stringify([row.project, row.token])))];
   const absent = previous.rows.open.filter(row => !known.has(row.id));
   const waiting = Object.entries(previous.waiting).filter(([id]) => !known.has(id));
   const models = new Map<string, unknown>();
@@ -37,7 +48,7 @@ function retain(previous: Snapshot, next: Snapshot, loaded: Set<string | null>):
       if (Array.isArray(entry) && typeof entry[0] === "string") models.set(entry[0], entry);
   }
   return {
-    rows: { ...next.rows, open: [...next.rows.open, ...absent] },
+    rows: { ...next.rows, ...(unstarted.length ? { unstarted } : {}), open: [...next.rows.open, ...absent] },
     waiting: { ...Object.fromEntries(waiting), ...next.waiting },
     models: [...models.values()],
     starters: next.starters,
@@ -65,7 +76,7 @@ export async function desktopWriter(io: DesktopIO, window: Snapshot | undefined,
   const preferWindow = newerWindow(window?.rows, disk?.rows, mirroredRun);
   let initial = preferWindow ? window : disk;
   if (window?.rows.partial && disk) initial = retain(disk, window, new Set());
-  const loaded = new Set(initial?.rows.open.map(row => row.id));
+  const loaded = new Set(initial && identities(initial.rows));
   let stamp = Math.max(window?.rows.savedAt ?? 0, disk?.rows.savedAt ?? 0);
   let previous: string | undefined;
   let pending: Snapshot | undefined;
@@ -82,7 +93,7 @@ export async function desktopWriter(io: DesktopIO, window: Snapshot | undefined,
           disk = io.valid(found.desktop) ? found.desktop : undefined;
           if (disk && !newerWindow(window?.rows, disk.rows, mirroredRun)) {
             recovery = disk;
-            loaded.clear();
+            // Keep the identities already restored from the mirror.
           }
           data = found;
         }
@@ -104,6 +115,7 @@ export async function desktopWriter(io: DesktopIO, window: Snapshot | undefined,
   function save(snapshot: Snapshot) {
     const text = JSON.stringify(snapshot);
     if (text === previous) return writing;
+    for (const id of tokens(snapshot.rows)) loaded.add(id);
     previous = text;
     const next: Snapshot = JSON.parse(text);
     next.rows.savedAt = stamp = Math.max(Date.now(), stamp + 1);

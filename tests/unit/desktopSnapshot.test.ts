@@ -41,6 +41,20 @@ describe("desktop recovery", () => {
     expect(saved.models).toHaveLength(2);
   });
 
+  it("merges unstarted rows by project and token and keeps a closed row closed", async () => {
+    const io = storage();
+    const data = await io.read();
+    const one = { id: null, project: "/p", token: "same" };
+    const other = { ...one, project: "/q" };
+    Object.assign(data.desktop.rows, { unstarted: [one, other] });
+    io.read.mockRejectedValueOnce(new Error("busy"));
+    const writer = await desktopWriter(io, undefined, null);
+    await writer.save({ rows: { open: [], unstarted: [one] }, waiting: {} });
+    expect(io.write.mock.calls[0][0].rows.unstarted).toEqual([one, other]);
+    await writer.save({ rows: { open: [] }, waiting: {} });
+    expect(io.write.mock.calls[1][0].rows.unstarted).toEqual([other]);
+  });
+
   it("recovers a failed write from the same stamped window copy", async () => {
     const io = storage();
     io.write.mockRejectedValueOnce(new Error("unavailable"));
