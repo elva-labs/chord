@@ -541,6 +541,7 @@ export class Conversation {
       it, find among them, knows when to read it again without reading all
       of it to tell. */
   revision = $state(0);
+  historyRevision = $state(0);
 
   #clock: () => number;
   #blocks = new Map<string, TextPart>();
@@ -1317,6 +1318,7 @@ export class Conversation {
       if (at !== null) this.began = { after, at };
     }
     this.earlierCut = history.cut;
+    this.historyRevision++;
     this.earlier = "read";
     this.#finishRead();
     this.earlierWhy = null;

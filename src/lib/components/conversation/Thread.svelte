@@ -1481,7 +1481,7 @@
 
   /** Reads the messages before the first ones drawn and lays them above,
       with what was on screen where it stood. */
-  async function showEarlier() {
+  export async function showEarlier() {
     const host = scroller;
     let key: string | undefined;
     let was: number | undefined;

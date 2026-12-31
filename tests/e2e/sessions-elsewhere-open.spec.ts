@@ -778,3 +778,54 @@ test("a tail with earlier pages does not say the start cannot be shown", async (
   await expect(page.getByTestId("show-earlier-messages")).toBeVisible();
   await expect(page.getByTestId("earlier-cut")).toHaveCount(0);
 });
+
+for (const withFind of [true, false]) {
+  test(`loading earlier pages with ${withFind ? "Find" : "the button"} keeps the reader's place`, async ({ page }) => {
+    const row = await setup(page, studio("online", true));
+    await page.evaluate(() => {
+      const w = window as unknown as { __CHORD_CORE__: { integratedHistory(o: { part?: { before?: string } }): Promise<unknown> }; go: () => void };
+      const pages = 4;
+      w.__CHORD_CORE__.integratedHistory = async ({ part }) => {
+        const n = part?.before ? Number(part.before) - 1 : pages;
+        if (part?.before) await new Promise<void>(r => { w.go = r; });
+        const items = [];
+        for (let i = 0; i < 12; i++) {
+          const at = n * 100000 + i * 1000;
+          items.push({ at, event: { type: "message", message: `m${n}-${i}`, text: `Ask ${n}-${i}`, images: [], state: "taken", error: null } });
+          items.push({ at: at + 1, event: { type: "turnStarted", messages: [`m${n}-${i}`] } });
+          items.push({ at: at + 2, event: { type: "text", block: `b${n}-${i}`, text: `Reply ${n}-${i} ` + "word ".repeat(120) + (n === pages && i === 6 ? "Needle" : ""), parent: null, done: true } });
+          items.push({ at: at + 3, event: { type: "turnEnded", outcome: "completed", durationMs: 1, usage: null, error: null } });
+        }
+        return { items, cut: n > 1, part: { ids: [String(n)], before: n > 1, missing: false, shortened: false } };
+      };
+    });
+    await row.click();
+    const thread = page.getByTestId("thread");
+    await expect(thread).toContainText("Reply 4-11");
+    const spot = page.getByText("Reply 4-6 ");
+    if (withFind) {
+      await page.keyboard.press("ControlOrMeta+f");
+      await page.getByTestId("conversation-find-input").fill("Needle");
+      await expect(spot).toBeInViewport();
+    }
+    await page.mouse.move(700, 500);
+    await spot.evaluate(n => n.scrollIntoView({ block: "center" }));
+    await expect(spot).toBeInViewport();
+    const top = () => spot.evaluate(node => Math.round(node.getBoundingClientRect().top));
+    const initial = await top();
+    const earlier = page.getByTestId("show-earlier-messages");
+    for (let i = 3; i >= 1; i--) {
+      if (!withFind) await earlier.evaluate(n => (n as HTMLElement).click());
+      await page.waitForFunction(() => "go" in window);
+      await page.evaluate(() => {
+        const w = window as unknown as { go?: () => void };
+        w.go!();
+        delete w.go;
+      });
+      if (i === 1) await expect(earlier).toHaveCount(0);
+      else if (withFind) await page.waitForFunction(() => "go" in window);
+      else await expect(earlier).toBeEnabled();
+      await expect.poll(async () => Math.abs(await top() - initial)).toBeLessThan(5);
+    }
+  });
+}

@@ -63,14 +63,17 @@
       being read. */
   let counted = $state<number | null>(null);
   const looking = $derived(conversation.earlier === "loading" || conversation.earlierMore !== null ||
-    (finder.query !== "" && !finder.total && counted !== conversation.revision));
+    (finder.query !== "" && !finder.total && counted !== conversation.historyRevision));
   const none = $derived(finder.query !== "" && finder.total === 0 && !looking);
 
+  let paging = $state(false);
   // Each completed page asks for the next only while this bar is in view.
   $effect(() => {
     if (!active || !open || conversation.earlierMoreLoading || conversation.earlierMoreWhy !== null) return;
-    const more = conversation.earlierMore;
-    if (more) untrack(() => void more());
+    const view = thread;
+    if (!view || paging || !conversation.earlierMore) return;
+    paging = true;
+    untrack(() => void view.showEarlier().finally(() => { paging = false; }));
   });
 
   let label = $derived.by(() => {
@@ -138,7 +141,7 @@
       from the top of the view. */
   async function count() {
     const start = wanted ?? (finder.current < 0 ? { key: null, entry: thread?.topRow() ?? null } : null);
-    const revision = conversation.revision;
+    const revision = conversation.historyRevision;
     if (!(await finder.search(start))) return;
     counted = revision;
     if (start === null) {

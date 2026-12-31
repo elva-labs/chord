@@ -635,3 +635,25 @@ test("with the settings open, no key reaches the conversation or the panes behin
   await findChord(page);
   await expect(page.getByTestId("conversation-find-bar")).toBeVisible();
 });
+
+test("a reply streaming without a match keeps the completed count visible", async ({ page }) => {
+  await openIntegrated(page);
+  await agent(page, `f.startTurn("${H}");`);
+  await findChord(page);
+  await page.getByTestId("conversation-find-input").fill("zebra");
+  const count = page.getByTestId("conversation-find-count");
+  await expect(count).toHaveText("No matches");
+  const labels = await count.evaluate(async node => {
+    const seen = new Set([node.textContent]);
+    const watch = new MutationObserver(() => seen.add(node.textContent));
+    watch.observe(node, { childList: true, subtree: true, characterData: true });
+    const f = (window as unknown as { __integrated: { emit(id: string, event: unknown): void } }).__integrated;
+    for (let i = 0; i < 20; i++) {
+      f.emit("int-1", { type: "text", block: "s1", parent: null, text: "word ", done: false });
+      await new Promise(requestAnimationFrame);
+    }
+    watch.disconnect();
+    return [...seen];
+  });
+  expect(labels).toEqual(["No matches"]);
+});
