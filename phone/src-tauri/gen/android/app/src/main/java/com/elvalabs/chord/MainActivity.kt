@@ -90,8 +90,7 @@ class MainActivity : TauriActivity() {
   private var foreground = false
   @Volatile internal var directEnabled = false
   private var requestingLocal = false
-  private val localQuestion = LocalQuestion()
-  internal var viewing: ((String) -> Unit)? = null
+  internal val localQuestion = LocalQuestion()
   internal var localGrant: (() -> Unit)? = null
   private var lastAllowed = false
 
@@ -115,19 +114,20 @@ class MainActivity : TauriActivity() {
   internal fun inFront() = foreground && !shielded && !deviceLocked(this)
 
   /** The automatic question needs a current offer and a free conversation. */
-  internal fun askLocal(device: String?) {
-    if (!directEnabled || !inFront() || covered || requestingLocal || !hasWindowFocus()) return
+  internal fun askLocal(device: String?): Boolean {
+    if (!directEnabled || !inFront() || covered || requestingLocal || !hasWindowFocus()) return false
     val state = localState()
     if (device != null) {
       val hidden = ViewCompat.getRootWindowInsets(window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == false
-      if (state != LocalPermission.FIRST || !localQuestion.take(device, hidden)) return
+      if (state != LocalPermission.FIRST || !localQuestion.take(device, hidden)) return false
     } else if (state == LocalPermission.SETTINGS) {
       startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName")))
-      return
-    } else if (state != LocalPermission.RETRY) return
+      return false
+    } else if (state != LocalPermission.RETRY) return false
     asks.edit().putBoolean(LOCAL, true).apply()
     requestingLocal = true
     localLauncher.launch(LOCAL)
+    return true
   }
 
   private val refreshNotices: () -> Unit = { runOnUiThread { changed() } }
@@ -312,8 +312,7 @@ class MainActivity : TauriActivity() {
 
     @JavascriptInterface
     fun directView(view: String) {
-      if (!directEnabled) return
-      runOnUiThread { localQuestion.view(view) { viewing?.invoke(it) } }
+      runOnUiThread { localQuestion.view(view) }
     }
 
     @JavascriptInterface

@@ -149,8 +149,10 @@ impl AccountRelay {
             journal.clone(),
         );
         #[cfg(target_os = "android")]
-        if let Some(setup) = crate::android::direct() {
+        if let Some(setup) = crate::android::direct(journal.clone()) {
             relay.tell(chord_link::relay_client::Event::EnableDirect(setup));
+        } else {
+            journal.direct(chord_link::relay::journal::Direct::Bridge);
         }
         AccountRelay {
             journal,

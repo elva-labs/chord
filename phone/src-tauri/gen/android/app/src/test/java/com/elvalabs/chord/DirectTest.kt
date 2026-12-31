@@ -9,21 +9,40 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DirectTest {
+  @Test fun anActivityThatReportsBeforeThePluginAttachesKeepsTheLatestView() {
+    val changes = mutableListOf<String>()
+    val question = LocalQuestion()
+    question.view("+first")
+    question.view("")
+    question.view("+current")
+    question.view("-current")
+    question.follow { changes += it }
+    assertEquals(listOf("current"), changes)
+    assertFalse(question.take("current", true))
+    question.view("-current")
+    question.view("")
+    assertEquals(listOf("current", ""), changes)
+  }
+
   @Test fun aNewPageClearsTheSelectionEvenAfterTheActivityWasReplaced() {
     val changes = mutableListOf<String>()
     val first = LocalQuestion()
-    first.view("+a") { changes += it }
-    first.view("") { changes += it }
+    first.follow { changes += it }
+    first.view("+a")
+    first.view("")
     assertFalse(first.take("a", true))
-    first.view("+b") { changes += it }
-    LocalQuestion().view("") { changes += it }
-    assertEquals(listOf("a", "", "b", ""), changes)
+    first.view("+b")
+    first.follow(null)
+    LocalQuestion().follow { changes += it }
+    first.view("+late")
+    assertEquals(listOf("", "a", "", "b", ""), changes)
   }
 
   @Test fun onlyAnOfferForTheFreeConversationCanUseItsOneQuestion() {
     val question = LocalQuestion()
     val changes = mutableListOf<String>()
-    fun view(value: String) = question.view(value) { changes += it }
+    question.follow { changes += it }
+    fun view(value: String) = question.view(value)
     view("+a")
     assertFalse(question.take("b", true))
     assertFalse(question.take("a", false))
@@ -36,7 +55,7 @@ class DirectTest {
     view("+b")
     assertTrue(question.take("b", true))
     assertFalse(question.take("b", true))
-    assertEquals(listOf("a", "b", "", "b"), changes)
+    assertEquals(listOf("", "a", "b", "", "b"), changes)
   }
 
   @Test fun onlyAndroid17CanAskAndOnlyOnceByItself() {
