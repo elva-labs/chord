@@ -83,7 +83,7 @@ vi.mock("$lib/sessionStore", async (actual) => ({
   ensureSessionStore: async () => {},
 }));
 
-import { conversationOf, handleOf, heard, reattach, resetIntegrated } from "$lib/integrated.svelte";
+import { conversationOf, handleOf, heard, linkFor, reattach, resetIntegrated } from "$lib/integrated.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { closeElsewhere, elsewhere, host, showElsewhere } from "$lib/elsewhere.svelte";
 import { continuing } from "$lib/continuing.svelte";
@@ -465,6 +465,64 @@ describe("opening a session on its machine", () => {
         await body();
       } finally { stop(); }
     }
+    it("shows a secret ask and a settings question pending before the pick", async () => {
+      const run = running();
+      const pending = question("settings");
+      const prompt = { id: "s1", name: "KEY", why: "deploy" };
+      fake.rows = [held({ run, secretAsks: [prompt], desktopQuestions: [pending] })];
+      try {
+        await watching({ run: run.split("#")[1] }, async () => {
+          const row = (await openOnMachine(one()))!;
+          await vi.waitFor(() => expect(questions(row)).toEqual([pending]));
+          expect(asksFor(row.token)).toHaveLength(1);
+        });
+      } finally {
+        cancelled(prompt.id);
+      }
+    });
+
+    it("keeps words written before another session was picked", async () => {
+      const run = running();
+      let release!: () => void;
+      fake.snapshotGate = new Promise(r => { release = r; });
+      await watching({ run: run.split("#")[1] }, async () => {
+        const first = openOnMachine(one());
+        await vi.waitFor(() => expect(fake.calls).toContain(`snapshot ${run}`));
+        openOn.composer!.messages.push("Do not lose me");
+        closeElsewhere();
+        fake.refuse = "gone";
+        const second = openOnMachine(one({ token: "other" }));
+        release();
+        await Promise.all([first, second]);
+        const row = sessions.all.find(s => s.token === "t-relay");
+        expect(row && handleOf(row.key)).toBe(run);
+        expect(linkFor(row!.key).draft).toBe("Do not lose me");
+      });
+    });
+
+    it("returns words to the attached row when the host withdraws it during opening", async () => {
+      const stop = await followReadMarks();
+      const run = running();
+      let release!: () => void;
+      fake.snapshotGate = new Promise(resolve => { release = resolve; });
+      try {
+        await watching({ run: run.split("#")[1] }, async () => {
+          const opening = openOnMachine(one());
+          await vi.waitFor(() => expect(fake.calls).toContain(`snapshot ${run}`));
+          openOn.composer!.messages.push("First");
+          openOn.composer!.draft = "Next";
+          heldChanged({ host: STUDIO, rows: [], gone: ["t-relay"] });
+          release();
+          expect(await opening).toBeNull();
+          expect(openOn.failed["t-relay"]).toContain("changed while opening");
+          expect(linkFor(sessions.all[0].key)).toMatchObject({ draft: "First\n\nNext", opening: null });
+        });
+      } finally {
+        release();
+        stop();
+      }
+    });
+
     it.each(["before", "after"])("joins a tool and its child once when history arrives %s the deadline", async when => {
       const run = running();
       fake.agent.startTurn(run);
@@ -500,6 +558,47 @@ describe("opening a session on its machine", () => {
         } finally {
           vi.useRealTimers();
         }
+      });
+    });
+
+    it("opens when the watched run just ended", async () => {
+      await watching({ run: "i-gone" }, async () => {
+        fake.rows = [held()];
+        const row = await openOnMachine(one());
+        expect(openOn.failed["t-relay"]).toBeUndefined();
+        expect(row).not.toBeNull();
+        expect(fake.calls.filter(call => call === `held ${STUDIO}`)).toHaveLength(1);
+        expect(fake.calls.filter(call => call.startsWith("resume "))).toHaveLength(1);
+      });
+    });
+    it("a window reload keeps waiting messages as it keeps a draft", async () => {
+      const { recoverySnapshot } = await import("$lib/reopen.svelte");
+      const run = running();
+      const row = (await openOnMachine(one()))!;
+      linkFor(row.key).draft = "typed";
+      expect(recoverySnapshot()).toContain("typed");
+      linkFor(row.key).opening = { handle: run, messages: ["queued words"], busy: false };
+      expect(JSON.parse(recoverySnapshot()).drafts).toMatchObject([
+        ["t-relay", { draft: "queued words\n\ntyped" }],
+      ]);
+    });
+
+    it("recovers both abandoned and current openings as drafts only", async () => {
+      const { recoverySnapshot } = await import("$lib/reopen.svelte");
+      const { recoverOpeningDrafts } = await import("$lib/openOn.svelte");
+      await watching({}, async () => {
+        fake.refuse = "gone";
+        const refused = openOnMachine(one());
+        openOn.composer!.messages.push("Abandoned");
+        await refused;
+        openOn.composer = { device: "another", token: "other", messages: ["Waiting"], draft: "Typed" };
+        const saved = JSON.parse(recoverySnapshot());
+        expect(saved.opening.map(([, text]: string[]) => text)).toEqual(["Abandoned", "Waiting\n\nTyped"]);
+        resetOpenOn();
+        recoverOpeningDrafts(saved.opening);
+        fake.refuse = null;
+        const row = (await openOnMachine(one()))!;
+        expect(linkFor(row.key)).toMatchObject({ draft: "Abandoned", opening: null });
       });
     });
   });

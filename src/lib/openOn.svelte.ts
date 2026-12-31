@@ -6,6 +6,7 @@
  * The same host guards a resume against a simultaneous start.
  */
 import { machineLists } from "$lib/machineLists.svelte";
+import { SvelteMap } from "svelte/reactivity";
 import { tick } from "svelte";
 import { movedAwayOf, movedHost, movedMachineId } from "$lib/movedAway.svelte";
 import { onItsWay, onReattach } from "$lib/continuing.svelte";
@@ -19,7 +20,7 @@ import { keepSpot } from "$lib/spot";
 import { besideProject, CHORD, hostOf } from "$lib/remotePath";
 import { holderOf } from "$lib/rowHolding";
 import { byKey, close, closeHere, followTerminal, isLive, movedForward, reopened, rowOfToken, sessions, type Session } from "$lib/sessions.svelte";
-import { observeHeld, takeQuestions, waitForHeldRun } from "$lib/sessionsHeld.svelte";
+import { observeHeld, refreshQuestions, takeQuestions, waitForHeldRun } from "$lib/sessionsHeld.svelte";
 import { goTo, isOpen, openProject, showHeldProject, workspace } from "$lib/workspace.svelte";
 
 export interface OpeningDraft {
@@ -31,17 +32,32 @@ export interface OpeningDraft {
 
 // Cancellation and failure return submitted words to the field. A retry
 // must never send a previous attempt's messages by itself.
-const drafts = new Map<string, string>();
+const drafts = new SvelteMap<string, string>();
 
 const draftKey = (device: string, token: string) => JSON.stringify([device, token]);
 
-function keepDraft() {
+function saveWords(into: Map<string, string>) {
   const entry = openOn.composer;
   if (!entry) return;
   const text = [...entry.messages, entry.draft].filter(Boolean).join("\n\n");
   const key = draftKey(entry.device, entry.token);
-  if (text) drafts.set(key, text);
-  else drafts.delete(key);
+  if (text) into.set(key, text);
+  else into.delete(key);
+}
+
+/** A window reload recovers words, never the intention to send. */
+export function openingDrafts(): [string, string][] {
+  const saved = new Map(drafts);
+  saveWords(saved);
+  return [...saved];
+}
+
+export function recoverOpeningDrafts(saved: [string, string][]) {
+  for (const [key, words] of saved) drafts.set(key, words);
+}
+
+function keepDraft() {
+  saveWords(drafts);
   openOn.composer = null;
 }
 
@@ -223,6 +239,8 @@ async function terminalReady(row: Session, run: string): Promise<boolean> {
   return byKey(row.key)?.ptyId === run && row.status === "running";
 }
 
+class EndedRun extends Error {}
+
 /** A project opening here can also bring in a row through the host's
     list of runs. Both paths use the same row and the same snapshot. */
 async function followHeld(path: string, held: SessionHereRow, run: string): Promise<Session> {
@@ -261,7 +279,8 @@ async function followHeld(path: string, held: SessionHereRow, run: string): Prom
       dropKept(row.key);
       close(row.key, true);
     }
-    throw new Error(how === "gone" ? "the session ended while opening" : "the live conversation could not be read");
+    if (how === "gone") throw new EndedRun("the session ended while opening");
+    throw new Error("the live conversation could not be read");
   }
   return row;
 }
@@ -312,7 +331,10 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
   const listed = followsMove ? undefined : watched(CHORD + one.machineId, offered.device, token);
   keepDraft();
   const key = draftKey(offered.device, token);
-  if (listed) openOn.composer = { token, device: offered.device, draft: drafts.get(key) ?? "", messages: [] };
+  if (listed) {
+    openOn.composer = { token, device: offered.device, draft: drafts.get(key) ?? "", messages: [] };
+    drafts.delete(key);
+  }
   const composer = openOn.composer;
   const attempt = { retry: false };
   attempts.set(token, attempt);
@@ -332,109 +354,121 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
       throw new Error("the session’s machine could not be identified");
     watching = observeHeld(opened.host, token);
     openOn.step = `Reading sessions on ${name}…`;
-    const known = followsMove ? undefined : watched(opened.host, offered.device, token);
-    const found = known ?? (await core().sessionsHeld(opened.host)).rows.find(row => row.token === token);
-    if (!current()) return null;
-    let held = watching.read(found);
-    if (!held) {
-      // The claim can precede publication of the row. Retry with the same
-      // backoff as a lost connection while this move stays on screen.
-      if (followsMove) {
-        if ((streaks.get(token)?.count ?? 0) >= 5) {
-          openOn.awaiting[token] = { machine: one.machineId, seen: listedArrival(one)?.generation };
-          throw new Error(`check the session in the project’s past sessions on ${name} and check folder trust there`);
+    let known = followsMove ? undefined : watched(opened.host, offered.device, token);
+    for (;;) {
+      const found = known ?? (await core().sessionsHeld(opened.host)).rows.find(row => row.token === token);
+      if (!current()) return null;
+      let held = watching.read(found);
+      if (!held) {
+        // The claim can precede publication of the row. Retry with the same
+        // backoff as a lost connection while this move stays on screen.
+        if (followsMove) {
+          if ((streaks.get(token)?.count ?? 0) >= 5) {
+            openOn.awaiting[token] = { machine: one.machineId, seen: listedArrival(one)?.generation };
+            throw new Error(`check the session in the project’s past sessions on ${name} and check folder trust there`);
+          }
+          attempt.retry = true;
         }
-        attempt.retry = true;
+        throw new Error(`${atStart(name)} ${followsMove ? "has not listed this session yet" : "no longer lists this session"}`);
       }
-      throw new Error(`${atStart(name)} ${followsMove ? "has not listed this session yet" : "no longer lists this session"}`);
-    }
-    if (hostOf(held.project) !== opened.host) throw new Error("the project is on another machine");
-    if (held.startError && !held.run && !held.terminal && !held.conversation && !held.needsTrust) {
-      openingFailed(token, `Couldn't open ${name}: ${held.startError.replace(/\.$/, "")}.`);
-      return null;
-    }
-    if (held.terminal && held.run === null)
-      throw new Error(`this terminal session needs to be started on ${name}`);
-    // The project is opened for this session alone, whose row stays where
-    // it is, unless the user has it open already.
-    if (!isOpen(held.project)) host(held.project);
-    openOn.step = `Opening the project on ${name}…`;
-    const deferred = known && !workspace.open.some(project => project.path === known.project);
-    path = deferred ? held.project : await openProject(held.project, "background");
-    if (!current()) return null;
-    if (path === null) throw new Error(workspace.error ?? `${atStart(name)} couldn't open its project`);
-    held = watching.read(held);
-    if (!held || held.project !== path) throw new Error("the session is no longer available");
-    if (held.needsTrust && !held.run) {
-      const row = holderOf({ ...held, project: path }) ?? reopened(path, held.conversation, held.harness,
-        held.cwd, held.model, held.harnessAccount, "integrated", null, true, token);
-      row.title = held.title;
-      row.fromMachineList = held;
-      takeQuestions(row, held);
+      if (hostOf(held.project) !== opened.host) throw new Error("the project is on another machine");
+      if (held.startError && !held.run && !held.terminal && !held.conversation && !held.needsTrust) {
+        openingFailed(token, `Couldn't open ${name}: ${held.startError.replace(/\.$/, "")}.`);
+        return null;
+      }
+      if (held.terminal && held.run === null)
+        throw new Error(`this terminal session needs to be started on ${name}`);
+      // The project is opened for this session alone, whose row stays where
+      // it is, unless the user has it open already.
+      if (!isOpen(held.project)) host(held.project);
+      openOn.step = `Opening the project on ${name}…`;
+      const project = held.project;
+      const deferred = known?.project === project && !workspace.open.some(open => open.path === project) ? known : null;
+      path = deferred ? held.project : await openProject(held.project, "background");
+      if (!current()) return null;
+      if (path === null) throw new Error(workspace.error ?? `${atStart(name)} couldn't open its project`);
+      held = watching.read(held);
+      if (!held || held.project !== path) throw new Error("the session is no longer available");
+      if (held.needsTrust && !held.run) {
+        const row = holderOf({ ...held, project: path }) ?? reopened(path, held.conversation, held.harness,
+          held.cwd, held.model, held.harnessAccount, "integrated", null, true, token);
+        row.title = held.title;
+        row.fromMachineList = held;
+        takeQuestions(row, held);
+        if (composer && openOn.composer === composer) keepDraft();
+        restoreOpeningDraft(row, key);
+        forget(token);
+        keepSpot(token);
+        goTo(row.key);
+        return row;
+      }
+      let run = held.run;
+      if (run === null) {
+        if (!held.conversation) throw new Error("the session has no conversation to resume");
+        try {
+          openOn.step = `Starting the agent on ${name}…`;
+          run = (await core().sessionsHeldResume(path, token)).id;
+        } catch (error) {
+          if (!current()) return null;
+          if (!/runs already|being started again|session already running:/.test(String(error))) throw error;
+          openOn.step = `Waiting for the agent on ${name}…`;
+          const started = await waitForHeldRun(opened.host, held.project, token);
+          if (!started) throw new Error("the session is still starting");
+          held = started;
+          run = held.run;
+        }
+        if (!current()) return null;
+      }
+      if ((!deferred && !isOpen(path)) || !run?.startsWith(`${opened.host}#`)) throw new Error("the session is no longer available");
+      const latest = watching.read(held);
+      if (!latest || latest.project !== path) throw new Error("the session is no longer available");
+      openOn.step = `Reading the live conversation on ${name}…`;
+      const following = latest.run ?? run;
+      if (hostOf(following) !== opened.host) throw new Error("the run is on another machine");
+      let row: Session;
+      try {
+        row = await followHeld(path, latest, following);
+      } catch (error) {
+        if (!(error instanceof EndedRun) || !known?.run || following !== known.run || !current()) throw error;
+        known = undefined;
+        openOn.step = `Reading sessions on ${name}…`;
+        continue;
+      }
+      if (known) refreshQuestions(row);
+      if (deferred) showHeldProject(path, deferred.projectName);
+      const confirmed = watching.read(latest);
+      const changed = !confirmed || confirmed.project !== path || (confirmed.run && confirmed.run !== following);
+      if (changed || !current()) {
+        if (composer && openOn.composer === composer) keepDraft();
+        restoreOpeningDraft(row, key);
+        if (changed) throw new Error("the session changed while opening");
+        return null;
+      }
+      if (followsMove) {
+        for (const previous of [...sessions.all]) {
+          if (previous.token !== token || !hostOf(previous.project) || hostOf(previous.project) === opened.host) continue;
+          bringUnsent(row, previous);
+          closeHere(previous.key);
+          leaveHosted(previous.project);
+        }
+      }
       forget(token);
       keepSpot(token);
+      if (composer && openOn.composer === composer && row.kind === "integrated") {
+        const link = linkFor(row.key);
+        const same = listed && row.id === listed.conversation && row.agent === listed.harness && row.project === listed.project
+          && (!listed.run || listed.run === following) && row.account === listed.harnessAccount;
+        if (same && composer.messages.length && !link.opening && !link.draft && !link.images.length && !link.files.length) {
+          link.opening = { handle: following, messages: composer.messages, busy: false };
+          composer.messages = [];
+        }
+        keepDraft();
+      }
+      restoreOpeningDraft(row, key);
       goTo(row.key);
+      if (held.unread) void core().sessionsHeldRead(path, token, held.lastTurn).catch(() => {});
       return row;
     }
-    let run = held.run;
-    if (run === null) {
-      if (!held.conversation) throw new Error("the session has no conversation to resume");
-      try {
-        openOn.step = `Starting the agent on ${name}…`;
-        run = (await core().sessionsHeldResume(path, token)).id;
-      } catch (error) {
-        if (!current()) return null;
-        if (!/runs already|being started again|session already running:/.test(String(error))) throw error;
-        openOn.step = `Waiting for the agent on ${name}…`;
-        const started = await waitForHeldRun(opened.host, held.project, token);
-        if (!started) throw new Error("the session is still starting");
-        held = started;
-        run = held.run;
-      }
-      if (!current()) return null;
-    }
-    if ((!deferred && !isOpen(path)) || !run?.startsWith(`${opened.host}#`)) throw new Error("the session is no longer available");
-    const latest = watching.read(held);
-    if (!latest || latest.project !== path) throw new Error("the session is no longer available");
-    openOn.step = `Reading the live conversation on ${name}…`;
-    const following = latest.run ?? run;
-    if (hostOf(following) !== opened.host) throw new Error("the run is on another machine");
-    const row = await followHeld(path, latest, following);
-    if (deferred) showHeldProject(path, known.projectName);
-    const confirmed = watching.read(latest);
-    if (!confirmed || confirmed.project !== path || (confirmed.run && confirmed.run !== following))
-      throw new Error("the session changed while opening");
-    if (!current()) {
-      if (composer && openOn.composer === composer) {
-        keepDraft();
-        restoreOpeningDraft(row, key);
-      }
-      return null;
-    }
-    if (followsMove) {
-      for (const previous of [...sessions.all]) {
-        if (previous.token !== token || !hostOf(previous.project) || hostOf(previous.project) === opened.host) continue;
-        bringUnsent(row, previous);
-        closeHere(previous.key);
-        leaveHosted(previous.project);
-      }
-    }
-    forget(token);
-    keepSpot(token);
-    if (composer && openOn.composer === composer && row.kind === "integrated") {
-      const link = linkFor(row.key);
-      const same = listed && row.id === listed.conversation && row.agent === listed.harness && row.project === listed.project
-        && (!listed.run || listed.run === following) && row.account === listed.harnessAccount;
-      if (same && composer.messages.length && !link.opening && !link.draft && !link.images.length && !link.files.length) {
-        link.opening = { handle: following, messages: composer.messages, busy: false };
-        composer.messages = [];
-      }
-      keepDraft();
-    }
-    restoreOpeningDraft(row, key);
-    goTo(row.key);
-    if (held.unread) void core().sessionsHeldRead(path, token, held.lastTurn).catch(() => {});
-    return row;
   } catch (error) {
     if (!current()) return null;
     const why = String(error).replace(/^Error: /, "");

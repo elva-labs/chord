@@ -1,3 +1,4 @@
+import { openingDrafts, recoverOpeningDrafts } from "$lib/openOn.svelte";
 import { windowStorage } from "$lib/windowStorage";
 import { tick } from "svelte";
 import { files, showMedia } from "$lib/files.svelte";
@@ -400,6 +401,7 @@ type EndedRow = Pick<Session, "status" | "exitCode" | "error">;
 let connecting: (() => { rows: Open[]; shells: KeptShell[]; active: string | null }) | undefined;
 
 interface Recovery {
+  opening?: [string, string][];
   waitingFor: string | null;
   ended: [string, EndedRow][];
   open: Open[];
@@ -430,6 +432,7 @@ export function recoverySnapshot(): string {
     open: [],
     front: activeSession()?.token ?? null,
     drafts: [],
+    opening: openingDrafts(),
     terminals: [],
     shells: [...keptShells(true), ...(pending?.shells ?? [])],
     media: files.media,
@@ -439,7 +442,8 @@ export function recoverySnapshot(): string {
     if (status === "exited" || status === "crashed" || status === "failed")
       saved.ended.push([session.token, { status, exitCode, error }]);
     if (session.kind === "integrated") {
-      const { draft, images, mentions, files } = linkFor(session.key);
+      const { draft: typed, opening, images, mentions, files } = linkFor(session.key);
+      const draft = [...(opening?.messages ?? []), typed].filter(Boolean).join("\n\n");
       if (draft || images.length || files.length || mentions.length)
         saved.drafts.push([session.token, { draft, images: [], mentions, files }]);
     } else {
@@ -750,6 +754,7 @@ export function reopen(
   const { open: saved, active: last, version: was, run: wrote } = read();
   const recovery: Recovery | null = recovered === null ? null : JSON.parse(recovered);
   const frontRow = recovery?.open.find(row => row.token === recovery.front);
+  if (recovery?.opening) recoverOpeningDrafts(recovery.opening);
   const unsent = new Map(recovery?.drafts);
   const ptys = new Map(recovery?.terminals);
   const ended = new Map(recovery?.ended);
