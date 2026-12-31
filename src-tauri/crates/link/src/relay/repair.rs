@@ -82,6 +82,10 @@ impl Repair {
         });
     }
 
+    pub(super) fn awaiting_direct_reply(&self) -> bool {
+        self.direct[1] && self.host.is_none()
+    }
+
     pub fn direct(&self) -> bool {
         self.enabled() && self.direct == [true, true]
     }

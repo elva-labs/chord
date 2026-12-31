@@ -7,6 +7,7 @@ use super::*;
 use crate::account_crypto::relay::{Role, SEAL_OVERHEAD};
 use crate::account_crypto::wire::{CloseReason, FrameHeader, FrameKind, Id, FRAME_HEADER_BYTES};
 use crate::relay::direct::Message;
+use crate::relay::journal::Direct;
 use crate::relay::pace::BEHIND_FRAMES;
 use crate::relay::records::Outgoing;
 use crate::relay::resend::Sent;
@@ -61,11 +62,25 @@ struct Link {
 }
 
 impl Link {
-    fn timeout(&self) -> Option<Instant> {
-        [self.cut, self.writing, self.stalled, self.ping.map(|p| p.1)]
-            .into_iter()
-            .flatten()
-            .min()
+    fn timeout(&self) -> Option<(Instant, Direct)> {
+        [
+            self.cut.map(|at| {
+                (
+                    at,
+                    if self.phase == Phase::Joining {
+                        Direct::Join
+                    } else {
+                        Direct::Leave
+                    },
+                )
+            }),
+            self.writing.map(|at| (at, Direct::Write)),
+            self.stalled.map(|at| (at, Direct::Receipt)),
+            self.ping.map(|(_, at)| (at, Direct::Pong)),
+        ]
+        .into_iter()
+        .flatten()
+        .min_by_key(|(at, _)| *at)
     }
 
     fn open(&self) -> bool {
@@ -97,7 +112,7 @@ pub struct Paths {
     link: Option<Link>,
     had_link: bool,
     last_numbered: Path,
-    failed: bool,
+    failed: Option<Direct>,
     ping: u64,
     uncertain: Option<Instant>,
     waiting_for_return: bool,
@@ -124,7 +139,7 @@ impl Paths {
             link: None,
             had_link: false,
             last_numbered: Path::Relay,
-            failed: false,
+            failed: None,
             ping: 0,
             uncertain: None,
             waiting_for_return: false,
@@ -201,6 +216,10 @@ impl Paths {
     }
 
     pub fn failure_pending(&self) -> bool {
+        self.failed.is_some()
+    }
+
+    pub(crate) fn failure_reason(&self) -> Option<Direct> {
         self.failed
     }
 
@@ -209,7 +228,7 @@ impl Paths {
     }
 
     pub fn take_failure(&mut self) -> bool {
-        std::mem::take(&mut self.failed)
+        self.failed.take().is_some()
     }
 
     fn path(&self) -> Path {
@@ -253,7 +272,7 @@ impl Paths {
             due = due.min(at);
         }
         if let Some(link) = &self.link {
-            if let Some(at) = link.timeout() {
+            if let Some((at, _)) = link.timeout() {
                 due = due.min(at);
             }
             if link.ping.is_none() && link.idle > now {
@@ -356,13 +375,10 @@ impl Paths {
         }
         let frames = self.session.poll_data(now, drained);
         self.enqueue(frames)?;
-        if self
-            .link
-            .as_ref()
-            .and_then(Link::timeout)
-            .is_some_and(|at| drained >= at)
-        {
-            self.fail();
+        if let Some((at, reason)) = self.link.as_ref().and_then(Link::timeout) {
+            if drained >= at {
+                self.fail(reason);
+            }
         }
         if let Some(until) = self.closing {
             let interrupted = !self.drained();
@@ -406,7 +422,11 @@ impl Paths {
     /// the cut, including ones held back by a broker check.
     pub(in crate::relay) fn join(&mut self, now: Instant) -> Result<bool, Stop> {
         self.poll(now, now)?;
-        if self.closing.is_some() || self.linked() || self.failed || self.replay.is_some() {
+        if self.closing.is_some()
+            || self.linked()
+            || self.failure_pending()
+            || self.replay.is_some()
+        {
             return Ok(false);
         }
         self.had_link = true;
@@ -484,13 +504,13 @@ impl Paths {
     /// drops Paths altogether.
     pub fn failed(&mut self, now: Instant) -> Result<(), Stop> {
         self.poll(now, self.through.unwrap_or(now))?;
-        self.fail();
+        self.fail(Direct::Lost);
         Ok(())
     }
 
-    fn fail(&mut self) {
+    fn fail(&mut self, reason: Direct) {
         let Some(link) = self.link.take() else { return };
-        self.failed = true;
+        self.failed = Some(reason);
         if !self.host() && !self.waiting_for_return {
             self.waiting_for_return = true;
             if let Some(at) = &mut self.uncertain {
@@ -624,7 +644,7 @@ impl Paths {
                 if path == Path::Link {
                     link.peer_direct = true;
                 } else if link.peer_direct && !link.peer_finished {
-                    self.fail();
+                    self.fail(Direct::Returned);
                 }
             }
         }

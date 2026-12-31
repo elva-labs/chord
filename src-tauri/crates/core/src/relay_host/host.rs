@@ -17,6 +17,7 @@ use crate::account_crypto::wire::{
     NO_SESSION,
 };
 use crate::relay::direct::driver::{Change, Driver};
+use crate::relay::journal::Direct;
 use crate::relay::order::HOLD_FRAMES;
 use crate::relay::owner::Owner;
 use crate::relay::pace::{Pacer, BEHIND_BYTES};
@@ -291,7 +292,7 @@ impl Host {
         let added = peers.newly_allowed(&self.peers);
         if let Some(driver) = &mut self.direct {
             if withheld || !added.is_empty() || !self.peers.newly_allowed(&peers).is_empty() {
-                driver.cancel();
+                driver.stop_for(Direct::Authority);
             }
         }
         #[cfg(test)]
@@ -433,6 +434,9 @@ impl Host {
             .send(&outgoing(advertised.as_deref().unwrap_or(line)), now)
         {
             Ok(frames) => {
+                if let Some(driver) = self.direct.as_ref().filter(|_| advertised.is_some()) {
+                    driver.note(held.session.session().direct_outcome());
+                }
                 let promote = self.direct.is_some()
                     && matches!(held.purpose, Purpose::Client)
                     && matches!(&held.session, Owner::Relay(s) if s.negotiated());
@@ -990,7 +994,11 @@ impl Host {
             driver.change(change, Instant::now());
         }
         if self.withheld || self.offline_until.is_some() {
-            driver.cancel();
+            driver.stop_for(if self.withheld {
+                Direct::Authority
+            } else {
+                Direct::Relay
+            });
             return Vec::new();
         }
         driver.drain();

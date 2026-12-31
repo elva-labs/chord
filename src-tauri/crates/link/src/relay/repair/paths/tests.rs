@@ -1,4 +1,5 @@
 use super::*;
+use crate::relay::journal::Direct as Reason;
 use crate::relay::records::Incoming;
 use crate::relay::tests::session_keys;
 use Path::{Link as Direct, Relay};
@@ -243,6 +244,7 @@ fn blocked_one_way_stalls_despite_reverse_traffic() {
         }
         let due = now + 2 * S;
         r.host.poll(due, due).unwrap();
+        assert_eq!(r.host.failure_reason(), Some(Reason::Receipt));
         assert!(r.host.take_failure());
         assert!(r.host.limit().unwrap() > now + 30 * S);
         let _receipt = relay(&mut r.host, due);
@@ -396,11 +398,13 @@ fn idle_ping_and_blocked_write_have_independent_deadlines() {
             .receive(Direct, Message::Pong(n + 1), at + S)
             .unwrap();
         r.host.poll(at + 2 * S, at + 2 * S).unwrap();
+        assert_eq!(r.host.failure_reason(), Some(Reason::Pong));
         assert!(r.host.take_failure());
         r.phone.receive(Direct, Message::Ping(n), at).unwrap();
         assert!(matches!(r.phone.take_link(at), Ok(Some(Message::Pong(m))) if n == m));
         assert!(r.phone.take_link(at + 1999 * MS).unwrap().is_none());
         r.phone.written(at + 2 * S).unwrap();
+        assert_eq!(r.phone.failure_reason(), Some(Reason::Write));
         assert!(r.phone.take_failure());
     });
 }
@@ -793,6 +797,7 @@ fn partial_confirmation_restarts_stall_and_check_clocks_and_cancels_the_copy() {
         let check = link(&mut r.host, at + S);
         assert!(FrameHeader::parse(&check).unwrap().0.counter >= CONTROL);
         r.host.poll(at + 2 * S, at + 2 * S).unwrap();
+        assert_eq!(r.host.failure_reason(), Some(Reason::Receipt));
         assert!(r.host.take_failure());
         assert!(!r.host.join(at + 2 * S).unwrap());
     });

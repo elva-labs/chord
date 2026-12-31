@@ -443,5 +443,25 @@ fn a_conversation_opened_during_an_authority_refresh_still_asks() {
     reads
         .recv_timeout(PATIENCE)
         .expect("a fresh read permits the pending ask");
+    for (folder, role) in [("here", "direct-host"), ("there", "direct-phone")] {
+        let path = world
+            ._scratch
+            .path()
+            .join(folder)
+            .join("remote/relay-events.log");
+        until("both journals explain the negotiation", || {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let has = |category: &str| {
+                text.lines().any(|line| {
+                    line.split_once(' ')
+                        .is_some_and(|(_, word)| word == category)
+                })
+            };
+            has(role)
+                && has("direct-hello")
+                && has("direct-negotiated")
+                && (folder == "here" || (has("direct-viewing") && has("direct-authority")))
+        });
+    }
     connection.close();
 }

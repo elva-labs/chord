@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 use super::addresses::Binding;
 use super::messages::{mac_ready, phone_ready, proof, read_proof, Proof};
 use super::records::{Record, MAX_SECONDS};
-use super::{tls, Attempt};
+use super::{tls, Attempt, Direct};
 
 const CONNECTIONS: u8 = 16;
 const PARALLEL: usize = 4;
@@ -82,7 +82,11 @@ pub(super) async fn dial(attempt: &Attempt, socket: TcpSocket, offer: Record) ->
     let local = socket.local_addr().ok()?;
     let connector = tls::phone(&public_key)?;
     attempt.current()?;
-    let stream = socket.connect(address.into()).await.ok()?;
+    let stream = socket
+        .connect(address.into())
+        .await
+        .map_err(|_| attempt.note(Direct::Connect))
+        .ok()?;
     if stream.local_addr().ok()? != local || stream.peer_addr().ok()? != address.into() {
         return None;
     }
@@ -90,6 +94,7 @@ pub(super) async fn dial(attempt: &Attempt, socket: TcpSocket, offer: Record) ->
     let mut stream = connector
         .connect(name, socket_io(stream, u64::MAX))
         .await
+        .map_err(|_| attempt.note(Direct::Tls))
         .ok()?;
     attempt.current()?;
     let bytes = proof(&link_id, &secret);
@@ -102,7 +107,10 @@ pub(super) async fn dial(attempt: &Attempt, socket: TcpSocket, offer: Record) ->
             test.wake.notified().await;
         }
     }
-    phone_ready(&mut stream, bytes).await?;
+    phone_ready(&mut stream, bytes).await.or_else(|| {
+        attempt.note(Direct::Proof);
+        None
+    })?;
     attempt.current()?;
     Some(stream.into())
 }
@@ -195,7 +203,10 @@ pub(super) async fn listen(
     if address.port() < 1024 {
         return None;
     }
-    let (acceptor, public_key) = tls::listener()?;
+    let (acceptor, public_key) = tls::listener().or_else(|| {
+        attempt.note(Direct::Tls);
+        None
+    })?;
     let mut link_id = [0; 16];
     getrandom::fill(&mut link_id).ok()?;
     let mut secret = Box::new(Zeroizing::new([0; 32]));
@@ -232,7 +243,10 @@ pub(super) async fn listen(
             test.wake.notified().await;
         }
     }
-    mac_ready(&mut stream).await?;
+    mac_ready(&mut stream).await.or_else(|| {
+        attempt.note(Direct::Proof);
+        None
+    })?;
     attempt.current()?;
     report.counts.ready = true;
     Some(stream)
@@ -258,10 +272,11 @@ async fn accept(
         tokio::select! {
             biased;
             result = peers.join_next(), if !peers.is_empty() => {
-                let Some((stream, received, until)) = result?.ok()? else { continue };
+                let Some((stream, received, until)) = result?.ok()? else { attempt.note(Direct::Handshake); continue };
                 if counts.spend(attempt, until, &expected, &received)? {
                     return Some(stream);
                 }
+                attempt.note(Direct::Proof);
             }
             result = async { listener.as_mut()?.next().await },
                 if listener.is_some() && peers.len() < PARALLEL => {
@@ -276,6 +291,7 @@ async fn accept(
                     listener.take();
                 }
                 if !endpoints(peer, stream.local_addr().ok()?, phone, offered) {
+                    attempt.note(Direct::WrongEndpoint);
                     counts.wrong_endpoint += 1;
                     continue;
                 }
