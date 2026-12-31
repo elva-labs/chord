@@ -16,6 +16,7 @@ import { stopStarted } from "$lib/conductor.svelte";
 import { followReadMarks, observeHeld, refreshQuestions } from "$lib/sessionsHeld.svelte";
 import type { SessionsHeldChanges } from "$lib/core";
 
+let listingChanged: (change: import("$lib/core").MachineChanges) => void;
 let heldChanged: (changes: SessionsHeldChanges) => void;
 let heardRead: (event: { token: string; turn?: number | null; host?: string }) => void;
 
@@ -33,6 +34,8 @@ const fake = {
 vi.mock("$lib/core", async (actual) => ({
   ...(await actual<typeof import("$lib/core")>()),
   core: () => withLoginCore({
+    machineLists: async () => ({seq: 1, known:true, machines:[{...machine(),projects:[],rows:[held()]}]}),
+    onMachineListsChanged: async (listener: typeof listingChanged) => { listingChanged = listener; return () => {}; },
     relayOpen: async (device: string) => {
       fake.calls.push(`open ${device}`);
       if (fake.openGate !== null) await fake.openGate;
@@ -350,7 +353,7 @@ describe("opening a session on its machine", () => {
     it("releases a missing move only when its destination lists the session", async () => {
       const { arrivalListed } = await import("$lib/openOn.svelte");
       const { machineLists } = await import("$lib/machineLists.svelte");
-      const list = vi.spyOn(machineLists, "machines", "get").mockReturnValue([]);
+      const stopList = (await import("$lib/machineLists.svelte")).followMachineLists();
       chordAccount.overview.movedAway = [{ token: "t-relay", machineId: "d-studio", machine: "Studio", at: NOW, stage: "done", kept: null }];
       fake.rows = [];
       fake.refuse = null;
@@ -358,10 +361,13 @@ describe("opening a session on its machine", () => {
         for (let i = 0; i < 6; i++) await openOnMachine(one());
         expect(openingSaid(one())).toContain("past sessions");
         expect(arrivalListed(one())).toBe(false);
-        list.mockReturnValue([{ ...machine(), rows: [held()] } as never]);
+        expect(machineLists.machines[0].rows).toHaveLength(1);
+        listingChanged({seq:2, known:true, machines:[], removed:[]});
+        expect(arrivalListed(one())).toBe(false);
+        listingChanged({seq:3, known:true, machines:[{...machine(), projects:[], rows:[held()], gone:[]} as never], removed:[]});
         expect(arrivalListed(one())).toBe(true);
       } finally {
-        list.mockRestore();
+        stopList();
         chordAccount.overview.movedAway = [];
       }
     });

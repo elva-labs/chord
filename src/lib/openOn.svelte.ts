@@ -23,7 +23,7 @@ import { observeHeld, takeQuestions, waitForHeldRun } from "$lib/sessionsHeld.sv
 import { goTo, isOpen, openProject, workspace } from "$lib/workspace.svelte";
 
 export const openOn = $state({
-  awaiting: {} as Record<string, { machine: string; seen?: object }>,
+  awaiting: {} as Record<string, { machine: string; seen?: number }>,
   /** Why opening failed with the machine there, by token. It waits to be
       asked again. */
   failed: {} as Record<string, string>,
@@ -137,7 +137,7 @@ export function openingSaid(one: ElsewhereSession): string | null {
 export function arrivalListed(one: ElsewhereSession) {
   const pending = openOn.awaiting[one.token];
   const row = listedArrival(one);
-  return pending?.machine === one.machineId && !!row && row !== pending.seen;
+  return pending?.machine === one.machineId && row?.generation !== undefined && row.generation !== pending.seen;
 }
 
 function listedArrival(one: ElsewhereSession) {
@@ -274,7 +274,7 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
       // backoff as a lost connection while this move stays on screen.
       if (followsMove) {
         if ((streaks.get(token)?.count ?? 0) >= 5) {
-          openOn.awaiting[token] = { machine: one.machineId, seen: listedArrival(one) };
+          openOn.awaiting[token] = { machine: one.machineId, seen: listedArrival(one)?.generation };
           throw new Error(`check the session in the project’s past sessions on ${name} and check folder trust there`);
         }
         attempt.retry = true;
