@@ -185,6 +185,18 @@ describe("switching how an agent's sessions run", () => {
     expect(sessions.all).toHaveLength(2);
   });
 
+  it("leaves a followed terminal on its host when the local setting changes", async () => {
+    setKind("claude-code", "terminal");
+    const row = terminal("on-host");
+    row.following = true;
+    setKind("claude-code", "integrated");
+    expect(dueTo(row)).toBeNull();
+    await rest();
+    expect(pty.written).toEqual([]);
+    row.following = false;
+    expect(dueTo(row)).toBe("integrated");
+  });
+
   it("moves a terminal session at rest to a conversation, quitting it as the user would", async () => {
     setKind("claude-code", "terminal");
     const row = terminal("conversation-1");

@@ -73,7 +73,9 @@ const UNSEEN = new Set(["starting", "checking"]);
     follows it, runs the other way, and can be reopened. Null otherwise, and
     until the core has said what the setting is. */
 export function dueTo(session: Session): SessionKind | null {
-  if (!sessionKinds.known || session.ownWay) return null;
+  // The host chooses how a followed run starts. Reopening it here
+  // would stop the same process for the other window.
+  if (!sessionKinds.known || session.ownWay || session.following) return null;
   // An ended row is what its run left; resuming it is a start of its own.
   if (session.status !== "dormant" && !isLive(session)) return null;
   const other = otherWayFor(session);

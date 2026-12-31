@@ -322,6 +322,8 @@ test("a stopped terminal stays where it is without starting a conversation", asy
 });
 
 test("a missing terminal says so and another press attaches to the original pty", async ({ page }) => {
+  // The text assertion reads the terminal's DOM rows, including on WebKit.
+  await page.addInitScript(() => localStorage.setItem("chord.renderer", "dom"));
   const row = await setup(page, studio("online", true));
   const run = `${STUDIO}#pty-1`;
   await page.evaluate((run) => {
