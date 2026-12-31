@@ -283,6 +283,17 @@ describe("moving a session here", () => {
     expect(nextMoveQuestion()).toBeNull();
   });
 
+  it("cancels a trust question before any source hold or grant", async () => {
+    fake.integratedTrustStatus.mockResolvedValueOnce({ trusted: false, target: "/shown", resolved: "/shown", foreign: null });
+    const going = moveHere("t1");
+    await vi.waitFor(() => expect(move()?.phase).toBe("asking"));
+    answerMove("t1", "cancel");
+    expect(await going).toBeNull();
+    expect(fake.sessionHold).not.toHaveBeenCalled();
+    expect(fake.integratedTrust).not.toHaveBeenCalled();
+    expect(fake.accountContinue).not.toHaveBeenCalled();
+  });
+
   it("keeps the source running while asking to trust the destination and checks again", async () => {
     fake.integratedTrustStatus.mockResolvedValueOnce({ trusted: false, target: "/real", resolved: "/real", foreign: null });
     const going = moveHere("t1");
