@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { conversationBegan } from "$lib/firstConversations";
 import { hintSettled } from "$lib/hints.svelte";
 import { sessionDir, savedLogin, loginUnread, readLoginStore } from "$lib/logins.svelte";
@@ -2366,6 +2367,13 @@ type Attachment = { held?: boolean; conversation?: string; following?: boolean; 
     back. No run starts for such a row while its session may still run. */
 const kept = new SvelteMap<string, { handle: string; spoken: boolean; attachment: Attachment }>();
 
+/** Closing here leaves the run on its machine without an open row
+    to record who started it. A replacement under the same token belongs
+    to whoever started that replacement. */
+function detachedRun(session: Session) {
+  return "chord.detachedRun." + JSON.stringify([session.project, session.token]);
+}
+
 function keepToTakeUp(key: string, handle: string, spoken: boolean, attachment: Attachment) {
   const session = byKey(key);
   if (session === null || hostOf(session.project) === null) return;
@@ -2442,6 +2450,12 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
   if (link.takingUp === handle && link.attaching !== null) return link.attaching;
   const attempt = (async (): Promise<Reattached> => {
     if (link.handle !== null) return "up";
+    const row = byKey(key);
+    if (row && hostOf(row.project) !== null) {
+      // A restored row knows its run even while the machine is away.
+      if (!(following ?? row.following) || windowStorage.getItem(detachedRun(row)) === handle)
+        link.startedHere = handle;
+    }
     link.busy = true;
     link.takingUp = handle;
     byHandle.set(handle, key);
@@ -2526,6 +2540,10 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
       link.handle = handle;
       if (following !== undefined)
         session.following = following && link.startedHere !== handle && hostOf(session.project) !== null;
+      if (hostOf(session.project) !== null) {
+        if (session.following) link.startedHere = null;
+        windowStorage.removeItem(detachedRun(session));
+      }
       link.laid = at === undefined ? null : { handle, seq: at };
       link.ranWith = { compactAt: snapshot.compactAt, compactsAsSet: snapshot.compactsAsSet };
       heardRanWith(hostOf(session.project), link.ranWith);
@@ -4912,6 +4930,15 @@ async function stop(session: Session): Promise<void> {
   forgetAgentRow(session.key);
   forgetReadsOnlyRow(session.key);
   settleNotes(session.key, undefined);
+  const left = link?.handle ?? keptHandle(session.key) ?? link?.takingUp;
+  if (left && left === link?.startedHere && hostOf(session.project) !== null &&
+      (session.following || link.handle === null)) {
+    try {
+      windowStorage.setItem(detachedRun(session), left);
+    } catch {
+      // With no storage the run still stays on its machine.
+    }
+  }
   if (link?.handle === null || link === undefined) return;
   const handle = link.handle;
   byHandle.delete(handle);

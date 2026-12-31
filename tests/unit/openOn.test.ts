@@ -83,7 +83,8 @@ vi.mock("$lib/sessionStore", async (actual) => ({
   ensureSessionStore: async () => {},
 }));
 
-import { conversationOf, handleOf, heard, linkFor, reattach, resetIntegrated } from "$lib/integrated.svelte";
+import { conversationOf, handleOf, heard, linkFor, reattach, resetIntegrated, retakeConversations } from "$lib/integrated.svelte";
+import { recoverySnapshot } from "$lib/reopen.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { closeElsewhere, elsewhere, host, showElsewhere } from "$lib/elsewhere.svelte";
 import { continuing } from "$lib/continuing.svelte";
@@ -91,7 +92,7 @@ import { actionFor, machineAway, OPEN_WAIT, openingFailed, openingSaid, openOn, 
 import { openOnFor, openOnOf } from "$lib/openable";
 import { machineView } from "$lib/machineView.svelte";
 import { relay, resetRelay } from "$lib/relay.svelte";
-import { close, closeProject, launch, takingUpPty, reopened, reset as resetSessions, sessions } from "$lib/sessions.svelte";
+import { close, closeHere, closeProject, launch, takingUpPty, reopened, reset as resetSessions, sessions } from "$lib/sessions.svelte";
 import { reset as resetWorkflows } from "$lib/workflows.svelte";
 import { openProject, reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 
@@ -606,6 +607,65 @@ describe("opening a session on its machine", () => {
         });
       });
     }
+
+    async function restoredRow() {
+      await openProject(THERE, "background");
+      return reopened(THERE, "conv-relay", "claude-code", null, null, null, "integrated", null, true, "t-relay");
+    }
+
+    function expectRecorded(run: string, following: boolean) {
+      const [saved] = JSON.parse(recoverySnapshot()).open;
+      expect(saved.handle).toBe(run);
+      expect(saved.following ?? false).toBe(following);
+    }
+
+    for (const following of [false, true]) {
+      it.each(["list", "retry"])(
+        `keeps ownership when the %s takes up a restored run first (following ${following})`,
+        async first => {
+          const stop = await followReadMarks();
+          try {
+            const run = running();
+            const row = await restoredRow();
+            row.following = following;
+            vi.spyOn(fake.agent, "snapshot").mockImplementationOnce(() => { throw new Error("disconnected"); });
+            expect(await reattach(row.key, run)).toBe("failed");
+            expectRecorded(run, following);
+            if (first === "retry") retakeConversations(STUDIO);
+            heldChanged({ host: STUDIO, rows: [held({ run })], gone: [] });
+            await vi.waitFor(() => expect(handleOf(row.key)).toBe(run));
+            expect(row.following).toBe(following);
+            expectRecorded(run, following);
+          } finally { stop(); }
+        },
+      );
+    }
+
+    it("records the replacement as followed when the machine goes away before its snapshot", async () => {
+      const row = await restoredRow();
+      const run = running();
+      vi.spyOn(fake.agent, "snapshot").mockImplementation(() => { throw new Error("disconnected"); });
+      expect(await reattach(row.key, run)).toBe("failed");
+      expectRecorded(run, false);
+      const next = running();
+      expect(await reattach(row.key, next, true, { following: true })).toBe("failed");
+      expectRecorded(next, true);
+    });
+
+    it.each([false, true])("recognizes only our own run after closing here and restarting (replacement %s)", async replacement => {
+      const run = running();
+      const row = await restoredRow();
+      expect(await reattach(row.key, run)).toBe("up");
+      closeHere(row.key);
+      resetIntegrated();
+      const next = replacement ? running() : run;
+      if (replacement) expect(next).not.toBe(run);
+      await openOnMachine(one());
+      const picked = sessions.all.find(s => s.token === "t-relay")!;
+      expect(handleOf(picked.key)).toBe(next);
+      expect(picked.following).toBe(replacement);
+      expectRecorded(next, replacement);
+    });
 
     it("keeps words written before another session was picked", async () => {
       const run = running();

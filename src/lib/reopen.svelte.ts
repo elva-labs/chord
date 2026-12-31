@@ -357,6 +357,10 @@ function restoreFirstStart(row: Session, first: Open["first"]): boolean {
 }
 
 function record(session: Session): Open {
+  // A failed attach can leave a different run waiting behind the row.
+  // Save ownership for the handle that will actually be retried.
+  const waiting = session.kind === "integrated" && handleOf(session.key) === null ? keptHandle(session.key) : null;
+  const following = waiting === null ? session.following : linkOf(session.key)?.startedHere !== waiting;
   const moved = heldHere(session) || (session.removedHere !== undefined && session.status === "dormant");
   return {
     project: session.project,
@@ -379,7 +383,7 @@ function record(session: Session): Open {
     } : {}),
     ...(moved ? { token: session.token, removedHere: session.removedHere } : {}),
     ...(session.detached === undefined ? {} : { detached: session.detached, token: session.token }),
-    ...(session.following ? { following: true, token: session.token } : {}),
+    ...(following ? { following: true, token: session.token } : {}),
     ...(session.ownWay ? { own: true } : {}),
     ...(session.madeTree ? { made: true } : {}),
     ...(workOver(session) ? { over: true } : {}),
@@ -391,7 +395,7 @@ function record(session: Session): Open {
     ...waitingOf(session),
     ...ranHere(session),
     ...(session.kind === "integrated"
-      ? { handle: handleOf(session.key) ?? keptHandle(session.key), spoken: session.engaged, token: session.token }
+      ? { handle: handleOf(session.key) ?? waiting, spoken: session.engaged, token: session.token }
       : {}),
   };
 }
