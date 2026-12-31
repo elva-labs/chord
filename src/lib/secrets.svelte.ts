@@ -1,3 +1,4 @@
+import { sayError } from "$lib/flash.svelte";
 import { core, type SecretRequest, type SecretsChanged } from "$lib/core";
 import { harnessName } from "$lib/harness.svelte";
 import { linkOf } from "$lib/integrated.svelte";
@@ -143,6 +144,11 @@ export async function answerSecret(ask: SecretAsk, value: string | null): Promis
     return true;
   } catch (error) {
     const said = error instanceof Error ? error.message : String(error);
+    if (said === "This ask has ended.") {
+      cancelled(id);
+      sayError(said);
+      return false;
+    }
     const now = secrets.asks.find((each) => each.request.id === id);
     if (now !== undefined) {
       now.answering = false;

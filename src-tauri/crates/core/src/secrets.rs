@@ -451,6 +451,7 @@ impl Secrets {
             }
             asks.remove(id).expect("the ask is open")
         };
+        self.sink.emit(SECRET_CANCEL, json!({ "id": id }));
         match value {
             Some(value) => {
                 lock(&self.held)
