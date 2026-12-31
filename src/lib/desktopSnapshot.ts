@@ -83,7 +83,16 @@ export async function desktopWriter(io: DesktopIO, window: Snapshot | undefined,
   let writing: Promise<void> | undefined;
   let recovery: Snapshot | undefined;
 
+  function mirror(snapshot: Snapshot) {
+    try {
+      io.mirror(snapshot);
+    } catch {
+      // The independent core copy can still keep the rows and arrivals.
+    }
+  }
+
   async function drain() {
+    let retry: Snapshot | undefined;
     while (pending) {
       const current = pending;
       pending = undefined;
@@ -101,10 +110,16 @@ export async function desktopWriter(io: DesktopIO, window: Snapshot | undefined,
         if (complete.rows.partial) {
           delete complete.rows.partial;
           complete.rows.savedAt = stamp = Math.max(stamp, disk?.rows.savedAt ?? 0) + 1;
-          io.mirror(complete);
+          mirror(complete);
         }
         await io.write(complete);
       } catch {
+        // Retry a transient failure once unless a newer save supersedes it.
+        if (!pending && retry !== current) {
+          retry = current;
+          pending = current;
+          continue;
+        }
         previous = undefined;
         console.warn("Could not save open sessions");
       }
@@ -121,7 +136,7 @@ export async function desktopWriter(io: DesktopIO, window: Snapshot | undefined,
     next.rows.savedAt = stamp = Math.max(Date.now(), stamp + 1);
     if (!data) next.rows.partial = true;
     pending = next;
-    io.mirror(recovery ? retain(recovery, next, loaded) : next);
+    mirror(recovery ? retain(recovery, next, loaded) : next);
     writing ??= Promise.resolve().then(drain);
     return writing;
   }

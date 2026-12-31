@@ -65,6 +65,16 @@ describe("desktop recovery", () => {
     expect((await desktopWriter(io, saved, "new")).initial?.rows.run).toBe("new");
   });
 
+  it("keeps a closed arrival on disk when the mirror fails and the first write is busy", async () => {
+    const io = storage();
+    io.mirror.mockImplementation(() => { throw new Error("storage full"); });
+    io.write.mockRejectedValueOnce(new Error("busy"));
+    const writer = await desktopWriter(io, undefined, null);
+    await writer.save({ rows: { open: [], arrivals: { session: "claim" } }, waiting: {} });
+    expect(io.write).toHaveBeenCalledTimes(2);
+    expect(io.write.mock.calls[1][0].rows).toMatchObject({ open: [], arrivals: { session: "claim" } });
+  });
+
   it("writes just the latest change behind a slow write", async () => {
     const io = storage();
     let finish!: () => void;
