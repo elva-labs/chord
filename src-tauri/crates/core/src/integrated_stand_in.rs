@@ -3429,14 +3429,33 @@ fn of_two_clients_answering_one_question_the_first_wins_and_is_named() {
     let h = start("two-answers", &scenario);
     h.until_type("ready");
     h.send("ask me");
-    h.until_type("questionAsked");
+    let events = h.until_type("questionAsked");
+    let mark = events
+        .iter()
+        .find(|e| e["type"] == "questionAsked")
+        .unwrap()["mark"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let answering: Vec<_> = ["studio", "laptop"]
         .into_iter()
         .map(|label| {
             let (sessions, id) = (Arc::clone(&h.sessions), h.id.clone());
+            let mark = mark.clone();
             std::thread::spawn(move || {
-                crate::caller::acting(Some(computer(label)), || {
-                    reply(&sessions, &id, "q1", Some(&[vec!["Red".into()]]))
+                crate::caller::acting(Some(computer(label)), || -> Result<(), String> {
+                    Ok(give(
+                        &sessions,
+                        &id,
+                        "q1",
+                        Given::Answers(Some(&[vec!["Red".into()]])),
+                        Some(&Put {
+                            mark: &mark,
+                            mailed: false,
+                            opens: true,
+                        }),
+                        || Ok(()),
+                    )?)
                 })
                 .map(|()| label)
             })
