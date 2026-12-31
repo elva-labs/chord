@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { flushSync } from "svelte";
-import { handleOf, launch, listenIntegrated, resetIntegrated } from "$lib/integrated.svelte";
+import { asWindowRow } from "$lib/putAway.svelte";
+import { linkFor, handleOf, launch, listenIntegrated, resetIntegrated } from "$lib/integrated.svelte";
 import { loadWaiting, byKey, create, lastActive, reset as resetSessions, sessions, started, type Session } from "$lib/sessions.svelte";
 import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
@@ -398,4 +399,23 @@ it("shares the reviewer's verdict through the lead without opening the reviewer"
   } finally {
     delete runs.of[lead.key];
   }
+});
+
+function ownRemoteRun() {
+  const row = create(B, "c1", "claude-code", null, null, null, null, undefined, "integrated");
+  row.status = "running";
+  linkFor(row.key).handle = "chord://box#int-1";
+  sessions.active = row.key;
+  return byKey(row.key)!;
+}
+
+it("keeps window controls after the host reports a remote run started here", async () => {
+  const off = await followReadMarks();
+  try {
+    const row = ownRemoteRun();
+    expect(asWindowRow(row, () => true)).toBe(true);
+    heldChanged({ host: "chord://box", rows: [heldRowOf(row)], gone: [] });
+    flushSync();
+    expect(asWindowRow(row, () => true)).toBe(true);
+  } finally { off(); }
 });

@@ -190,7 +190,8 @@ async function followHeld(path: string, held: SessionHereRow, run: string): Prom
     path, held.conversation, held.harness, held.cwd, held.model, held.harnessAccount,
     terminal ? "terminal" : "integrated", null, true, held.token,
   );
-  takeQuestions(row, { ...held, run });
+  row.fromMachineList = { ...held, run };
+  takeQuestions(row, row.fromMachineList);
   if (!existing) {
     row.title = held.title ?? row.title;
     row.profile = held.profile;
@@ -300,6 +301,7 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
       const row = holderOf({ ...held, project: path }) ?? reopened(path, held.conversation, held.harness,
         held.cwd, held.model, held.harnessAccount, "integrated", null, true, token);
       row.title = held.title;
+      row.fromMachineList = held;
       takeQuestions(row, held);
       forget(token);
       keepSpot(token);

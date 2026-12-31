@@ -88,13 +88,13 @@ export function claimLocal(owner: object, allow: boolean, local: () => void) {
 }
 
 export function questions(row: Session | null): Published[] {
-  const held = row?.fromMachineList;
+  const held = row?.questionRow;
   if (!row || !held || !hostOf(row.project) || held.token !== row.token || held.project !== row.project) return [];
   return [...held.conduct ?? [], ...held.desktopQuestions ?? []].filter(q => q.session === row.token && q.mark) as Published[];
 }
 
 export async function answerThere(row: Session, q: Published, choice: PermissionChoice) {
-  const held = row.fromMachineList;
+  const held = row.questionRow;
   const host = hostOf(row.project);
   const run = q.kind === "folder" ? `${host}#folder-${q.request}` : held?.run;
   const open = questions(row).find(one => one.mark === q.mark && one.request === q.request);
@@ -105,7 +105,7 @@ export async function answerThere(row: Session, q: Published, choice: Permission
     if (!String(error).includes("not waiting")) return sayError(String(error));
     sayError(late);
   }
-  if (held && row.fromMachineList === held) removeQuestion(held, q.mark);
+  if (held && row.questionRow === held) removeQuestion(held, q.mark);
 }
 
 function removeQuestion(held: SessionHereRow, mark: string) {

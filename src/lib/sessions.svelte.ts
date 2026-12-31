@@ -165,6 +165,8 @@ export interface Session {
   /** Opened from a host list. A resumed conversation may start a fresh
       run here while its list row remains on the host. */
   fromMachineList?: SessionHereRow;
+  /** Questions from the host, including for runs this window started. */
+  questionRow?: SessionHereRow;
   /** The move whose shortcut is hidden here. Undo still needs the source. */
   removedHere?: number;
   ptyId: string | null;

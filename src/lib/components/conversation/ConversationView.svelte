@@ -616,7 +616,7 @@
 
   function answerFolder(allow: boolean, remote: ReturnType<typeof questions>[number] | undefined) {
     if (remote) return void answerThere(session, remote, allow ? "allow" : "deny");
-    if (session.fromMachineList?.needsTrust) return;
+    if (session.questionRow?.needsTrust) return;
     const here = () => allow ? void trust(session.key) : close(session.key);
     if (link.trustPlace) claimLocal(link.trustPlace, allow, here);
     else here();

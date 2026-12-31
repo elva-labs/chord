@@ -207,9 +207,9 @@ export function refreshQuestions(row: Session) {
   if (!host || row.kind !== "integrated") return;
   const generation = {};
   refreshing.set(row, generation);
-  const previous = row.fromMachineList;
+  const previous = row.questionRow;
   void core().sessionsHeld(host).then(({ rows }) => {
-    if (refreshing.get(row) !== generation || byKey(row.key) !== row || row.fromMachineList !== previous) return;
+    if (refreshing.get(row) !== generation || byKey(row.key) !== row || row.questionRow !== previous) return;
     const held = rows.find(one => one.token === row.token && one.project === row.project);
     if (held) takeQuestions(row, held);
     else if (previous) heardFrom({ host, rows: [], gone: [row.token] });
@@ -220,8 +220,9 @@ export function refreshQuestions(row: Session) {
 export function takeQuestions(session: Session, held: SessionHereRow) {
   refreshing.delete(session);
   const gate = held.desktopQuestions?.find(q => q.kind === "folder" && q.session === held.token)?.card as Card | undefined;
-  const previous = session.fromMachineList;
-  session.fromMachineList = held;
+  const previous = session.questionRow;
+  session.questionRow = held;
+  if (session.fromMachineList) session.fromMachineList = held;
   if (held.needsTrust && !held.run) {
     const link = linkFor(session.key);
     link.untrusted = !!gate && "folder" in gate;
@@ -250,9 +251,12 @@ function heardFrom({ rows, gone, host }: SessionsHeldChanges) {
       const row = rowOfToken(token, s => hostOf(s.project) === host);
       if (row) {
         refreshing.delete(row);
-        for (const ask of row.fromMachineList?.secretAsks ?? []) cancelled(ask.id);
-        if (row.fromMachineList?.needsTrust) closeHere(row.key);
-        else row.fromMachineList = undefined;
+        for (const ask of row.questionRow?.secretAsks ?? []) cancelled(ask.id);
+        if (row.questionRow?.needsTrust) closeHere(row.key);
+        else {
+          row.questionRow = undefined;
+          row.fromMachineList = undefined;
+        }
       }
     }
   }

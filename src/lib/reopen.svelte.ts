@@ -408,7 +408,7 @@ export function recoverySnapshot(): string {
 }
 
 function onRecord(session: Session): boolean {
-  if (session.status === "failed") return !session.fromMachineList?.needsTrust;
+  if (session.status === "failed") return !session.questionRow?.needsTrust;
   if (heldHere(session) && (session.id !== null || session.kind === "terminal")) return true;
   // What waits to be said outlives the run it waited for.
   if (waitingFor(session.key).length > 0 && (session.id !== null || session.kind === "terminal")) return true;
