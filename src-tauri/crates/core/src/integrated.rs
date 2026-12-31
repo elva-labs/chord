@@ -3059,6 +3059,25 @@ impl Tracker {
 
     /// Whether the request is still open as `put` names it and takes what
     /// was given.
+    fn check_showing(&self, request: &str, given: &Given, put: Option<&Put>) -> Result<(), Unused> {
+        if let Some(put) = put {
+            return self.still_put(request, given, put);
+        }
+        if crate::caller::current().is_some()
+            && self.asking.iter().any(|ask| {
+                asked_by(ask) == Some(request)
+                    && matches!(
+                        ask,
+                        Event::PermissionAsked { mark: Some(_), .. }
+                            | Event::QuestionAsked { mark: Some(_), .. }
+                    )
+            })
+        {
+            return Err(Unused::Over);
+        }
+        Ok(())
+    }
+
     fn still_put(&self, request: &str, given: &Given, put: &Put) -> Result<(), Unused> {
         let asked = self
             .asking
@@ -7154,8 +7173,7 @@ pub(crate) fn give(
     if let Some(answered) = answer_restored(sessions, id, &live, request, given, put, &commit) {
         return answered;
     }
-    let open =
-        |tracker: &Tracker| put.map_or(Ok(()), |put| tracker.still_put(request, &given, put));
+    let open = |tracker: &Tracker| tracker.check_showing(request, &given, put);
     match given {
         Given::Choice(choice, message) => {
             let said = message
@@ -7265,10 +7283,8 @@ fn answer_restored(
         if machine.moving() {
             return Some(Err(Unused::Busy(moving::MOVING.into())));
         }
-        if let Some(put) = put {
-            if let Err(unused) = machine.tracker.still_put(request, &given, put) {
-                return Some(Err(unused));
-            }
+        if let Err(unused) = machine.tracker.check_showing(request, &given, put) {
+            return Some(Err(unused));
         }
         let Some(asked) = machine.tracker.restored(request).cloned() else {
             // A restored id no harness knows: the request was settled.

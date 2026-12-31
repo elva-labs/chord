@@ -4735,8 +4735,17 @@ impl Core {
                 },
             );
         }
-        self.goes_on_here(id)?;
-        crate::integrated::answer(&self.integrated, id, request, choice, message)
+        Ok(crate::integrated::give(
+            &self.integrated,
+            id,
+            request,
+            crate::integrated::Given::Choice(choice, message),
+            None,
+            || {
+                self.goes_on_here(id)
+                    .map_err(crate::integrated::Unused::Busy)
+            },
+        )?)
     }
 
     /// Answers a question the session asked; None declines. `mark` as in
@@ -4759,8 +4768,17 @@ impl Core {
                 },
             );
         }
-        self.goes_on_here(id)?;
-        crate::integrated::reply(&self.integrated, id, request, answers)
+        Ok(crate::integrated::give(
+            &self.integrated,
+            id,
+            request,
+            crate::integrated::Given::Answers(answers),
+            None,
+            || {
+                self.goes_on_here(id)
+                    .map_err(crate::integrated::Unused::Busy)
+            },
+        )?)
     }
 
     /// Switches the session's model, mode or effort, whether it reads only,
