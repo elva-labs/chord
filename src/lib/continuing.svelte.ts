@@ -400,6 +400,21 @@ export async function moveHere(token: string): Promise<Session | null> {
             ? access.line : `${machine} must be awake and reachable to move this session.`) };
         return null;
       }
+      if (!question) {
+        // A live session may not have published a transferable copy yet.
+        const preview = await core().accountContinueChecks(token, folders(), null, account, true).catch(error => {
+          if (words(error) === "That session is not on another machine") return null;
+          throw error;
+        });
+        if (cancelled(token)) break;
+        if (preview) {
+          question = ways(preview.lines, "sends");
+          if (!question && preview.trustFolder && preview.harness) {
+            trust = await moveTrust(preview.trustFolder, preview.harness, account ?? preview.harnessAccount, "this computer", preview.trustConfig);
+            question = trust?.question ?? null;
+          }
+        }
+      }
       if (question === null) {
         const claim = await holdSource(one, () => cancelled(token));
         if (cancelled(token) || claim === undefined) break;

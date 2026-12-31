@@ -230,7 +230,8 @@ describe("moving a session here", () => {
   it("holds its machine, reads what it sent, and goes on under its token with nothing asked", async () => {
     showElsewhere("t1");
     const session = (await moveHere("t1"))!;
-    expect(fake.sessionHold.mock.invocationCallOrder[0]).toBeLessThan(fake.accountContinueChecks.mock.invocationCallOrder[0]);
+    expect(fake.sessionHold.mock.invocationCallOrder[0]).toBeLessThan(fake.accountContinueChecks.mock.invocationCallOrder[1]);
+    expect(fake.accountContinueChecks.mock.invocationCallOrder[0]).toBeLessThan(fake.sessionHold.mock.invocationCallOrder[0]);
     expect(fake.accountContinueChecks.mock.calls[0][4]).toBe(true);
     const choice = fake.accountContinue.mock.calls[0][0];
     expect(choice).toMatchObject({ token: "t1", into: null, account: null });
@@ -282,23 +283,23 @@ describe("moving a session here", () => {
     expect(nextMoveQuestion()).toBeNull();
   });
 
-  it("releases the source while asking to trust the destination and checks again", async () => {
+  it("keeps the source running while asking to trust the destination and checks again", async () => {
     fake.integratedTrustStatus.mockResolvedValueOnce({ trusted: false, target: "/real", resolved: "/real", foreign: null });
     const going = moveHere("t1");
     await vi.waitFor(() => expect(move()?.phase).toBe("asking"));
-    expect(fake.sessionHold.mock.calls.at(-1)?.[1].cancel).toBe(true);
+    expect(fake.sessionHold).not.toHaveBeenCalled();
     expect(fake.integratedTrust).not.toHaveBeenCalled();
     answerMove("t1", "go");
     expect(await going).not.toBeNull();
     expect(fake.integratedTrust).toHaveBeenCalledWith(expect.objectContaining({ expected: "/real" }));
-    expect(fake.integratedTrustStatus).toHaveBeenCalledTimes(2);
+    expect(fake.integratedTrustStatus).toHaveBeenCalledTimes(3);
   });
 
-  it("asks about a file left behind after releasing the machine, and goes on past it", async () => {
+  it("asks about a file left behind before holding the machine, and goes on past it", async () => {
     fake.accountContinueChecks.mockResolvedValue(checks([TOO_LARGE]));
     const going = moveHere("t1");
     await vi.waitFor(() => expect(move()?.phase).toBe("asking"));
-    expect(fake.sessionHold.mock.calls.at(-1)?.[1].cancel).toBe(true);
+    expect(fake.sessionHold).not.toHaveBeenCalled();
     answerMove("t1", "go");
     expect(await going).not.toBeNull();
     expect(fake.accountContinue.mock.calls[0][0].warnings).toContain(TOO_LARGE.id);
@@ -327,7 +328,7 @@ describe("moving a session here", () => {
   });
 
   it("lets the machine go while it asks about what only its latest showed", async () => {
-    fake.accountContinueChecks.mockResolvedValue(checks([TOO_LARGE]));
+    fake.accountContinueChecks.mockResolvedValueOnce(checks()).mockResolvedValue(checks([TOO_LARGE]));
     const going = moveHere("t1");
     await vi.waitFor(() => expect(move()?.phase).toBe("asking"));
     expect(fake.sessionHold.mock.calls.at(-1)?.[1].cancel).toBe(true);
@@ -337,7 +338,7 @@ describe("moving a session here", () => {
   });
 
   it("asks nothing once it was cancelled as its machine was let go", async () => {
-    fake.accountContinueChecks.mockResolvedValue(checks([TOO_LARGE]));
+    fake.accountContinueChecks.mockResolvedValueOnce(checks()).mockResolvedValue(checks([TOO_LARGE]));
     fake.sessionHold.mockImplementation(async (_host, request) => {
       if (request.cancel) cancelMove("t1");
       return { state: request.cancel ? "released" : "held" };
