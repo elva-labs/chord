@@ -882,6 +882,10 @@ fn a_folder_answer_needs_the_same_open_gate_and_cannot_grant_a_later_one() {
         )
     };
     let first = post();
+    assert_eq!(
+        core.phone_rows(&core.sessions_held())[0].waits_for,
+        chord_link::wait_line::WaitLine::of("Answer on the computer running this session.")
+    );
     let mut other: crate::sessions_held::HeldRow = row();
     other.trust_gate = Some("other".into());
     let mut detached = row();

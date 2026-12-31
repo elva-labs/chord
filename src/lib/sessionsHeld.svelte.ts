@@ -100,7 +100,7 @@ export function heldRowOf(session: Session): SessionHereRow {
     ...(inEarlier(session, knownActive(session) ?? 0) ? { earlier: true } : {}),
     inactive: inactive.get(drawnIn(session)),
     terminal: session.kind !== "integrated",
-    waits: session.status === "failed" ? "permission" : approval ? null : waitsOn(session),
+    waits: session.status === "failed" ? (linkOf(session.key)?.untrusted ? "permission" : null) : approval ? null : waitsOn(session),
     waitsFor: session.status === "failed" ? session.error : approval ? null : waitsFor(session),
     effort: effortNow(session),
     profile: session.profile,

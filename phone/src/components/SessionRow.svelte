@@ -80,7 +80,7 @@
         {#if asks}<em class={{ asks: waitsOn(session) !== null }}>{asks}</em>{/if}
       </span>
     {:else if session.terminal}
-      <span class="second"><MachineTag name="Terminal" /><em>Read on the desktop</em></span>
+      <span class="second"><MachineTag name="Terminal" /><em>{session.waitsFor ?? "Read on the desktop"}</em></span>
     {:else if asks}
       <span class="second"><em class={{ asks: waitsOn(session) !== null }}>{asks}</em></span>
     {/if}

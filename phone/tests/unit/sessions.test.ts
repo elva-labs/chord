@@ -11,6 +11,7 @@ import {
   lastSeenLine,
   loadView,
   needsWords,
+  needsYou,
   putAway,
   relayLine,
   resetSessions,
@@ -84,6 +85,9 @@ describe("a row", () => {
     expect(needsWords(session("a", "", { waits: "question", waitsFor: "Go on?", unread: true }))).toBe("Go on?");
     expect(needsWords(session("a", "", { unread: true }))).toBe("Finished");
     expect(needsWords(session("a", ""))).toBeNull();
+    const failed = session("failed", "", { waits: null, waitsFor: "Agent missing" });
+    expect(needsWords(failed)).toBe("Agent missing");
+    expect(needsYou(failed)).toBe(false);
   });
 });
 

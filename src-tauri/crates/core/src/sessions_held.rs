@@ -512,6 +512,11 @@ pub(crate) fn for_phone<'a>(
             .filter(|row| !chat_tokens.contains(row.token.as_str()))
             .cloned()
             .map(|mut row| {
+                if !row.desktop_questions.is_empty() && row.conduct.is_empty() {
+                    row.waits_for = chord_link::wait_line::WaitLine::of(
+                        "Answer on the computer running this session.",
+                    );
+                }
                 row.desktop_questions.clear();
                 row.secret_asks.clear();
                 if row.starter.as_deref().is_some_and(is_chat) {

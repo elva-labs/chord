@@ -274,7 +274,7 @@ describe("keeping the record", () => {
     flushSync();
     const row = forProject(A)[0];
     expect(row).toMatchObject({ status: "failed", token: "claim-row" });
-    expect(heldRowOf(row)).toMatchObject({ startError: "Folder unavailable", waitsFor: "Folder unavailable" });
+    expect(heldRowOf(row)).toMatchObject({ startError: "Folder unavailable", waits: null, waitsFor: "Folder unavailable" });
     expect(record().open).toMatchObject([{ token: "claim-row", startError: "Folder unavailable" }]);
   });
 
