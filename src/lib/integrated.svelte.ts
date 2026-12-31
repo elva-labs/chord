@@ -4430,6 +4430,7 @@ export function openPage(key: string, request: string, page: string) {
   const handle = link?.handle ?? null;
   if (link === undefined || handle === null) return;
   const current = link.conversation.open.find(one => one.request === request);
+  if (current?.answering) return;
   if (!current || current.asked.type !== "permissionAsked" ||
       (current.asked.page !== undefined && current.asked.page !== page)) {
     sayError("This question has already been answered or closed.");
