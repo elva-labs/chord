@@ -528,6 +528,15 @@ fn an_answer_has_its_session_go_on_here_and_waits_while_that_is_on_its_way_back(
         .integrated_answer(&asking.run, "p1", Choice::Allow, None, Some("stale"))
         .is_err());
     assert!(file.exists());
+    assert!(acting(phone(), || asking.core.integrated_answer(
+        &asking.run,
+        "already-closed",
+        Choice::Allow,
+        None,
+        None
+    ))
+    .is_err());
+    assert!(file.exists());
     std::fs::write(&file, r#"{"t-1":{"goingBack":true}}"#).unwrap();
     leave(&account, M1, asking.allows());
     visit(&asking.core);

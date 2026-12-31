@@ -3063,22 +3063,22 @@ impl Tracker {
         if let Some(put) = put {
             return self.still_put(request, given, put);
         }
-        if crate::caller::current().is_some()
-            && self.asking.iter().any(|ask| {
-                asked_by(ask) == Some(request)
-                    && matches!(
-                        ask,
-                        Event::PermissionAsked { mark: Some(_), .. }
-                            | Event::QuestionAsked { mark: Some(_), .. }
-                    )
-            })
-        {
-            return Err(Unused::Over);
+        if crate::caller::current().is_none() {
+            return Ok(());
         }
-        Ok(())
+        self.validate_offer(request, given, None)
     }
 
     fn still_put(&self, request: &str, given: &Given, put: &Put) -> Result<(), Unused> {
+        self.validate_offer(request, given, Some(put))
+    }
+
+    fn validate_offer(
+        &self,
+        request: &str,
+        given: &Given,
+        put: Option<&Put>,
+    ) -> Result<(), Unused> {
         let asked = self
             .asking
             .iter()
@@ -3088,12 +3088,12 @@ impl Tracker {
         else {
             return Err(Unused::Over);
         };
-        if mark.as_deref() != Some(put.mark) {
+        if mark.as_deref() != put.map(|showing| showing.mark) {
             return Err(Unused::Over);
         }
         let refused = |why: &str| Err(Unused::Refused(why.into()));
         match (asked, given) {
-            (Event::PermissionAsked { page: Some(_), .. }, _) if !put.opens => {
+            (Event::PermissionAsked { page: Some(_), .. }, _) if put.is_some_and(|p| !p.opens) => {
                 refused("that page is opened on the machine that shows it")
             }
             (Event::PermissionAsked { choices, .. }, Given::Choice(choice, _)) => {
@@ -3105,7 +3105,7 @@ impl Tracker {
             }
             (Event::QuestionAsked { questions, .. }, Given::Answers(answers)) => {
                 let secret = questions.iter().any(|question| question.secret);
-                if put.mailed && secret && answers.is_some() {
+                if put.is_some_and(|p| p.mailed) && secret && answers.is_some() {
                     refused("an answer to a secret question is never taken from the account")
                 } else {
                     Ok(())

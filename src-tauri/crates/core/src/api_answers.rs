@@ -102,11 +102,10 @@ impl Core {
             mailed: false,
             opens: sent.signed.is_none(),
         };
-        let (Some((answer, signed)), Some(taken)) = (sent.signed, &self.integrated.taken) else {
-            self.check_answer(id, sent.request, &sent.given, &put)?;
-
+        let Some((answer, signed)) = sent.signed else {
             return Ok(self.give_answer(id, sent.request, sent.given, &put)?);
         };
+        let taken = self.integrated.taken.as_ref().ok_or(NOT_TOLD)?;
         if crate::caller::device().as_ref() != Some(&signed.from) || !names(answer, signed) {
             return Err(NOT_ITS_OWN.into());
         }
