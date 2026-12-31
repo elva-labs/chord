@@ -132,6 +132,8 @@ pub struct HeldRow {
     pub start_error: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_trust: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_gate: Option<String>,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub team_run: Option<TeamRun>,
     #[serde(default, skip_serializing)]
@@ -323,6 +325,7 @@ pub fn headless(
                 team_words: None,
                 start_error: None,
                 needs_trust: false,
+                trust_gate: None,
                 conduct: vec![],
                 desktop_questions: vec![],
                 secret_asks: vec![],
@@ -402,6 +405,7 @@ pub fn headless(
                 team_words: None,
                 start_error: None,
                 needs_trust: false,
+                trust_gate: None,
                 conduct: vec![],
                 desktop_questions: vec![],
                 secret_asks: vec![],
@@ -902,6 +906,7 @@ mod tests {
             team_words: None,
             start_error: None,
             needs_trust: false,
+            trust_gate: None,
             conduct: vec![],
             desktop_questions: vec![],
             secret_asks: vec![],

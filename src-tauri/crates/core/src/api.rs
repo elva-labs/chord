@@ -5827,7 +5827,7 @@ impl Core {
         self.held_snapshot()
     }
 
-    fn held_rows(&self) -> Vec<crate::sessions_held::HeldRow> {
+    pub(crate) fn held_rows(&self) -> Vec<crate::sessions_held::HeldRow> {
         match self.sessions_held.told_by_window() {
             Some(mut rows) => {
                 crate::sessions_held::one_each(&mut rows, || {
@@ -5850,11 +5850,7 @@ impl Core {
                 .filter(|q| {
                     !row.terminal
                         && row.token == q.question.session
-                        && (row.run.as_ref() == Some(&q.run)
-                            || (q.question.kind == crate::conduct_questions::Kind::Folder
-                                && row.needs_trust
-                                && row.project == q.question.from
-                                && row.run.is_none()))
+                        && (row.run.as_ref() == Some(&q.run) || q.question.matches_gate(row))
                 })
                 .cloned()
                 .partition(|q| q.question.card.is_some());

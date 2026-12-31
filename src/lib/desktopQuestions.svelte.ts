@@ -6,7 +6,14 @@ import type { Ask } from "$lib/conductor.svelte";
 import type { Ask as Settings } from "$lib/settingsTools.svelte";
 import type { TrustPlace } from "$lib/trust";
 
-export type Card = { settings: Omit<Settings, "request"> } | { trust: NonNullable<Ask["trust"]> } | { folder: TrustPlace };
+const gateIds = new WeakMap<object, string>();
+export function gateId(folder: TrustPlace) {
+  let id = gateIds.get(folder);
+  if (!id) gateIds.set(folder, id = crypto.randomUUID());
+  return id;
+}
+
+export type Card = { settings: Omit<Settings, "request"> } | { trust: NonNullable<Ask["trust"]> } | { folder: TrustPlace; gate?: string };
 export type Published = ConductQuestion & { mark: string };
 
 interface Showing {
@@ -27,7 +34,7 @@ export function publish(owner: object, row: Session, card: Card, finish: Showing
   const line = kind === "settings" ? "Change settings" : "Trust this folder?";
   const question: ConductQuestion = {
     request: `conduct-${crypto.randomUUID()}`, call: `desktop-${crypto.randomUUID()}`,
-    session: row.token, project: start?.project ?? project, from: project, kind, card,
+    session: row.token, project: start?.project ?? project, from: project, kind, card: "folder" in card ? { ...card, gate: gateId(card.folder) } : card,
     title: line, line, fact: "", caller: start?.caller, prompt: start?.prompt ?? "",
     worktree: start?.worktree ?? false, account: null, harness: row.agent,
     choices: [

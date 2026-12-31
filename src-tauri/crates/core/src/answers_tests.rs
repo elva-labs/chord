@@ -857,7 +857,7 @@ fn a_folder_answer_needs_the_same_open_gate_and_cannot_grant_a_later_one() {
     let row = || {
         serde_json::from_value(serde_json::json!({
             "token":"session", "project":"/project", "harness":"claude-code",
-            "needsTrust":true, "startError":"The folder is not trusted yet."
+            "needsTrust":true,"trustGate":"own", "startError":"The folder is not trusted yet."
         }))
         .unwrap()
     };
@@ -866,7 +866,7 @@ fn a_folder_answer_needs_the_same_open_gate_and_cannot_grant_a_later_one() {
         let q = serde_json::from_value(serde_json::json!({
             "request":"conduct-folder","call":"desktop-folder","session":"session",
             "from":"/project","project":"/project","worktree":false,"prompt":"",
-            "kind":"folder","card":{"folder":{"target":"/project"}},"title":"Trust","fact":"","line":"Trust",
+            "kind":"folder","card":{"gate":"own","folder":{"target":"/project"}},"title":"Trust","fact":"","line":"Trust",
             "choices":[{"choice":"allow","message":false,"label":"Trust and start"}]
         })).unwrap();
         core.put_question("window", q).unwrap();
@@ -882,6 +882,13 @@ fn a_folder_answer_needs_the_same_open_gate_and_cannot_grant_a_later_one() {
         )
     };
     let first = post();
+    let mut other: crate::sessions_held::HeldRow = row();
+    other.trust_gate = Some("other".into());
+    let mut detached = row();
+    detached.detached = Some(true);
+    core.sessions_held_here(vec![detached, other]);
+    assert!(core.sessions_held()[0].desktop_questions.is_empty());
+    assert_eq!(answer(&first).unwrap_err(), OVER);
     core.sessions_held_here(vec![]);
     assert_eq!(answer(&first).unwrap_err(), OVER);
     core.close_questions(|_| true);

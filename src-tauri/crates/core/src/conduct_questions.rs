@@ -68,6 +68,19 @@ pub struct Open {
 /// Keys name the conductor, call and single showing, in that order.
 pub(crate) type Receipts = std::collections::HashMap<(String, String, String), Choice>;
 
+impl Question {
+    pub(crate) fn matches_gate(&self, row: &crate::sessions_held::HeldRow) -> bool {
+        self.kind == Kind::Folder
+            && row.needs_trust
+            && !row.terminal
+            && row.run.is_none()
+            && self.from == row.project
+            && self.session == row.token
+            && row.trust_gate.as_deref().is_some_and(|gate| {
+                self.card.as_ref().and_then(|card| card["gate"].as_str()) == Some(gate)
+            })
+    }
+}
 impl Core {
     pub(crate) fn claim_question(
         &self,
@@ -254,15 +267,11 @@ impl Core {
             .ok_or(Unused::Over)?;
         let q = &open[at];
         if q.question.kind == Kind::Folder {
-            if !self.sessions_held.told_by_window().is_some_and(|rows| {
-                rows.iter().any(|row| {
-                    row.token == q.question.session
-                        && row.project == q.question.from
-                        && row.needs_trust
-                        && row.run.is_none()
-                        && !row.terminal
-                })
-            }) {
+            if !self
+                .held_rows()
+                .iter()
+                .any(|row| q.question.matches_gate(row))
+            {
                 return Err(Unused::Over);
             }
         } else if self.live_run(&q.question.session).as_deref() != Some(run) {

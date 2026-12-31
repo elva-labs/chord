@@ -3926,6 +3926,7 @@ export interface HeldSessionFields {
 export interface SessionHereRow extends HeldSessionFields {
   startError?: string;
   needsTrust?: boolean;
+  trustGate?: string;
   conduct?: import("./desktopQuestions.svelte").Published[];
   desktopQuestions?: import("./desktopQuestions.svelte").Published[];
   secretAsks?: Pick<SecretRequest, "id" | "name" | "why">[];

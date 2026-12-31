@@ -9,6 +9,7 @@
  * clock; and one that machine says was read there is marked read here.
  */
 
+import { gateId } from "$lib/desktopQuestions.svelte";
 import { asksFor, cancelled, requested } from "$lib/secrets.svelte";
 import { core, type RunState, type SessionHereRow, type SessionsHeldChanges } from "$lib/core";
 import { runs, stepNow, workingOf } from "$lib/runs.svelte";
@@ -70,6 +71,7 @@ export function heldRowOf(session: Session): SessionHereRow {
   const active = working && (working.lead || team?.members?.some(m => working.member(m.agent)));
   const briefingFrom = pendingBriefingFrom(session);
   const owner = rowStarter(session);
+  const folder = linkOf(session.key)?.trustPlace;
   const approval = session.needsUser && team && waitingOnYou(team) !== null;
   return {
     ...row,
@@ -78,6 +80,7 @@ export function heldRowOf(session: Session): SessionHereRow {
     } : {}),
     ...(session.status === "failed" ? {
       startError: session.error || "The session could not start.",
+      trustGate: folder ? gateId(folder) : undefined,
       needsTrust: linkOf(session.key)?.untrusted === true,
       lastLine: session.error,
     } : {}),

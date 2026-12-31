@@ -614,16 +614,15 @@
     });
   });
 
-  /** Chord gives a chat its folder's trust while the folder holds only
-      what Chord wrote, so a chat that asks names what else it holds. */
-  function answerFolder(allow: boolean) {
-    const remote = questions(session).find(q => q.kind === "folder");
+  function answerFolder(allow: boolean, remote: ReturnType<typeof questions>[number] | undefined) {
     if (remote) return void answerThere(session, remote, allow ? "allow" : "deny");
     if (session.fromMachineList?.needsTrust) return;
     const here = () => allow ? void trust(session.key) : close(session.key);
     if (link.trustPlace) claimLocal(link.trustPlace, allow, here);
     else here();
   }
+  /** Chord gives a chat its folder's trust while the folder holds only
+      what Chord wrote, so a chat that asks names what else it holds. */
   let chatsFolder = $derived(isChatsFolder(folder));
   $effect(() => {
     if (link.untrusted && chatsFolder) void lookAgain();
@@ -821,6 +820,8 @@
   data-session={session.key}
 >
   {#if link.untrusted}
+    {#key link.trustPlace}
+    {@const showing = questions(session).find(q => q.kind === "folder")}
     <div class="gate" data-testid="trust-gate">
       <div class="card" tabindex="-1" role="group" aria-labelledby="gate-{session.key}">
         <span class="badge"><Icon name="lock" size={16} /></span>
@@ -843,13 +844,14 @@
           {#if link.trustPlace}<p><TrustScope place={link.trustPlace} agent={session.agent} /></p>{/if}
         {/if}
         <div class="buttons">
-          <button class="primary" tabindex="0" disabled={link.busy} onclick={() => answerFolder(true)} data-testid="trust-folder"
+          <button class="primary" tabindex="0" disabled={link.busy} onclick={() => answerFolder(true, showing)} data-testid="trust-folder"
             >Trust and start</button
           >
-          <button tabindex="0" onclick={() => answerFolder(false)} data-testid="trust-not-now">Not now</button>
+          <button tabindex="0" onclick={() => answerFolder(false, showing)} data-testid="trust-not-now">Not now</button>
         </div>
       </div>
     </div>
+    {/key}
   {:else if conversation.notLoggedIn}
     <div class="gate" data-testid="login-gate" data-state={remote !== null ? "remote" : !profile.login ? "terminal" : link.signIn.phase}>
       <div class="card" tabindex="-1" role="group" aria-labelledby="gate-{session.key}">
