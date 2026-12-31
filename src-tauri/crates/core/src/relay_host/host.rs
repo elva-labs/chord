@@ -423,12 +423,11 @@ impl Host {
         let advertised = self
             .direct
             .as_ref()
-            .filter(|driver| {
-                driver.accepts(self.peers.platform(&peer))
-                    && matches!(held.purpose, Purpose::Client)
-                    && matches!(held.session, Owner::Relay(_))
+            .filter(|_| {
+                matches!(held.purpose, Purpose::Client)
+                    && matches!(&held.session, Owner::Relay(s) if s.awaiting_local_greeting())
             })
-            .and_then(|d| d.advertise(line, false));
+            .and_then(|d| d.advertise(line, false, self.peers.platform(&peer)));
         match held
             .session
             .send(&outgoing(advertised.as_deref().unwrap_or(line)), now)

@@ -1995,10 +1995,8 @@ impl<H: Hosts> Running<H> {
         let advertised = self
             .direct
             .as_ref()
-            .filter(|d| {
-                matches!(held.session, Owner::Relay(_)) && d.accepts(self.peers.platform(&peer))
-            })
-            .and_then(|d| d.advertise(line, true));
+            .filter(|_| matches!(&held.session, Owner::Relay(s) if s.awaiting_local_greeting()))
+            .and_then(|d| d.advertise(line, true, self.peers.platform(&peer)));
         match held.session.send(
             &Outgoing::Message(advertised.unwrap_or_else(|| line.to_string())),
             now,

@@ -442,6 +442,47 @@ fn no_negotiated_queue_changes_any_shared_frame_or_its_order() {
 }
 
 #[test]
+fn an_unsupported_peer_is_recorded_only_on_the_greeting() {
+    struct Unsupported;
+    impl Network for Unsupported {
+        fn accepts(&self, _: Option<crate::account_crypto::wire::Platform>) -> bool {
+            false
+        }
+    }
+
+    for (client, ordinary, greeting) in [
+        (
+            true,
+            r#"{"method":"ping"}"#,
+            r#"{"method":"hello","params":{"can":["frameRepair"]}}"#,
+        ),
+        (
+            false,
+            r#"{"result":{"ok":true}}"#,
+            r#"{"result":{"protocol":4,"can":["frameRepair"]}}"#,
+        ),
+    ] {
+        let scratch = crate::scratch::Scratch::new("unsupported-peer");
+        let log = scratch.path().join("relay-events.log");
+        let mut end = End::new(greeted().0);
+        end.driver.network = Box::new(Unsupported);
+        end.driver
+            .record_in(crate::relay::journal::Journal::new(scratch.path()));
+        let send = |line| {
+            assert!(end.driver.advertise(line, client, None).is_none());
+        };
+        for _ in 0..1000 {
+            send(ordinary);
+        }
+        assert!(!log.exists());
+        send(greeting);
+        let text = std::fs::read_to_string(log).unwrap();
+        assert_eq!(text.lines().count(), 1);
+        assert!(text.trim_end().ends_with(" direct-peer"));
+    }
+}
+
+#[test]
 fn a_pending_request_reports_expired_authority_only_once() {
     let mut end = End::new(greeted().0);
     end.driver.access.remaining = Arc::new(|| None);
@@ -479,7 +520,7 @@ fn only_regular_repair_greetings_gain_one_capability() {
         (false, r#"{"result":{"can":["frameRepair"]}}"#),
         (false, r#"{"result":{"protocol":4,"can":[]}}"#),
     ] {
-        assert!(end.driver.advertise(line, client).is_none());
+        assert!(end.driver.advertise(line, client, None).is_none());
     }
     for (client, line) in [
         (
@@ -488,8 +529,8 @@ fn only_regular_repair_greetings_gain_one_capability() {
         ),
         (false, r#"{"result":{"protocol":4,"can":["frameRepair"]}}"#),
     ] {
-        let offered = end.driver.advertise(line, client).unwrap();
-        assert!(end.driver.advertise(&offered, client).is_none());
+        let offered = end.driver.advertise(line, client, None).unwrap();
+        assert!(end.driver.advertise(&offered, client, None).is_none());
     }
 }
 

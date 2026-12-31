@@ -120,6 +120,11 @@ impl Session {
         }
     }
 
+    pub fn awaiting_local_greeting(&self) -> bool {
+        self.repair
+            .awaiting_greeting(self.keys.role() == Role::Client)
+    }
+
     pub(crate) fn awaiting_direct_reply(&self) -> bool {
         self.repair.awaiting_direct_reply()
     }

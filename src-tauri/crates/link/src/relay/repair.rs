@@ -65,6 +65,14 @@ pub(super) struct Repair {
 }
 
 impl Repair {
+    pub(super) fn awaiting_greeting(&self, client: bool) -> bool {
+        if client {
+            self.client.is_none()
+        } else {
+            self.host.is_none()
+        }
+    }
+
     pub fn greeting(&mut self, client: bool, line: &str) {
         let offer = if client {
             &mut self.client

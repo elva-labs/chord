@@ -259,27 +259,32 @@ impl Driver {
             .min_by_key(|&(id, _)| (id <= driver.last_relay, id))
     }
 
-    pub fn accepts(&self, peer: Option<crate::account_crypto::wire::Platform>) -> bool {
-        let accepted = self.network.accepts(peer);
-        if !accepted {
-            self.note(Direct::Peer);
-        }
-        accepted
-    }
-
-    pub fn advertise(&self, line: &str, client: bool) -> Option<String> {
+    pub fn advertise(
+        &self,
+        line: &str,
+        client: bool,
+        peer: Option<crate::account_crypto::wire::Platform>,
+    ) -> Option<String> {
         use crate::relay::repair::{greeting_for_repair, regular};
         let mut value: serde_json::Value = serde_json::from_str(line).ok()?;
+        let greeting = if client {
+            value["method"] == "hello" && regular(&value["params"])
+        } else {
+            value["result"]["protocol"].is_u64()
+        };
+        if !greeting {
+            return None;
+        }
+        if !self.network.accepts(peer) {
+            self.note(Direct::Peer);
+            return None;
+        }
         if !greeting_for_repair(&value, client) {
-            if (client && value["method"] == "hello" && regular(&value["params"]))
-                || (!client && value["result"]["protocol"].is_u64())
-            {
-                self.note(Direct::NoRepair);
-            }
+            self.note(Direct::NoRepair);
             return None;
         }
         let params = &mut value[if client { "params" } else { "result" }];
-        if (client && !regular(params)) || crate::protocol::can(params, "directPath") {
+        if crate::protocol::can(params, "directPath") {
             return None;
         }
         params["can"].as_array_mut()?.push("directPath".into());
