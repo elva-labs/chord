@@ -14,7 +14,7 @@ export function shareQuestions() {
   // window begins hearing changes.
   $effect(() => {
     const row = activeSession();
-    if (row && hostOf(row.project) && row.following && !row.fromMachineList)
+    if (row && hostOf(row.project) && !row.questionRow)
       untrack(() => refreshQuestions(row));
   });
   $effect(() => {
