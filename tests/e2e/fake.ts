@@ -545,7 +545,11 @@ export async function installFakeCore(
         row.unread = unread;
         (window as unknown as { __setMachineLists?: (next: MachineList[]) => void }).__setMachineLists?.(machines);
       }
-      const machineLists = (): MachineList[] => JSON.parse(localStorage.getItem("fake.machineLists") ?? "[]");
+      const publicLists = (machines: MachineList[]) => machines.map(machine => ({
+        ...machine,
+        rows: machine.rows.map(({ desktopQuestions, secretAsks, ...row }) => row),
+      }));
+      const machineLists = (): MachineList[] => publicLists(JSON.parse(localStorage.getItem("fake.machineLists") ?? "[]"));
       const remoteState = () =>
         (window as unknown as { __remoteState?: (state: unknown) => void }).__remoteState;
       // The machines away, as `fake.remoteStates` holds them across a
@@ -3324,7 +3328,7 @@ export async function installFakeCore(
           fake.__setMachineLists = (machines) => {
             const removed = machineLists().map(m => m.device).filter(id => !machines.some(m => m.device === id));
             localStorage.setItem("fake.machineLists", JSON.stringify(machines));
-            handler({ seq: ++listSeq, known: true, machines, removed });
+            handler({ seq: ++listSeq, known: true, machines: publicLists(machines), removed });
           };
           return () => { delete fake.__setMachineLists; };
         },

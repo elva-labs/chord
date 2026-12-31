@@ -185,6 +185,35 @@ describe("switching how an agent's sessions run", () => {
     expect(sessions.all).toHaveLength(2);
   });
 
+  it.each([true, false])("wakes a remote row without a run in the chosen mode (following %s)", async following => {
+    setKind("claude-code", "terminal");
+    const row = reopened("chord://box/home/ada/dev/demo", "conv-left", "claude-code", null, null, null,
+      "integrated", null, true, "tok-left");
+    row.following = following;
+    expect(dueTo(row)).toBe("terminal");
+    wake(row.key);
+    expect(row.kind).toBe("terminal");
+    await launchTerminal(row.key, 80, 24, () => {});
+    sessions.active = row.key;
+    await rest(REST_FOR * 3);
+    expect(row).toMatchObject({ kind: "terminal", status: "running" });
+    expect(pty.spawned).toHaveLength(1);
+    expect(fake.calls.filter(c => c.method === "start")).toEqual([]);
+    expect(stops()).toEqual([]);
+  });
+
+  it("leaves a followed terminal on its host when the local setting changes", async () => {
+    setKind("claude-code", "terminal");
+    const row = terminal("on-host");
+    row.following = true;
+    setKind("claude-code", "integrated");
+    expect(dueTo(row)).toBeNull();
+    await rest();
+    expect(pty.written).toEqual([]);
+    row.following = false;
+    expect(dueTo(row)).toBe("integrated");
+  });
+
   it("moves a terminal session at rest to a conversation, quitting it as the user would", async () => {
     setKind("claude-code", "terminal");
     const row = terminal("conversation-1");

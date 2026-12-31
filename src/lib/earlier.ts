@@ -1,6 +1,6 @@
 import { loginUnread, readLoginStore, sessionDir } from "$lib/logins.svelte";
 import { harnessLabel } from "$lib/harness.svelte";
-import { core, type HarnessId, type HistoryOf, type IntegratedSnapshot, type SessionFork } from "$lib/core";
+import { core, type HarnessId, type HistoryOf, type IntegratedHistory, type IntegratedSnapshot, type SessionFork } from "$lib/core";
 import { withImagesOf } from "$lib/historyImages";
 import { runOf } from "$lib/snapshotPlace";
 import type { Conversation, Earlier, Run } from "$lib/conversation.svelte";
@@ -31,6 +31,48 @@ export function nothingKept(agent: HarnessId): string {
   return `${harnessLabel(agent)}'s record of it holds no messages`;
 }
 
+type Page = Earlier & Pick<IntegratedHistory, "part">;
+
+/** Walk backwards within each record before crossing to the preceding
+    conversation. A cursor belongs only to the record that gave it. */
+function precedingPages(
+  conversation: Conversation,
+  id: string,
+  tail: Page | null,
+  older: string[],
+  read: (id: string, part: { before?: string }) => Promise<Page | null>,
+): Conversation["earlierMore"] {
+  const cursor = (page: Page | null) => page?.part?.before ? page.part.ids[0] : undefined;
+  let source = id;
+  let before = cursor(tail);
+  const more = async (beforeLay?: () => void) => {
+    if (conversation.earlierMoreLoading) return;
+    conversation.earlierMoreLoading = true;
+    conversation.earlierMoreWhy = null;
+    try {
+      const next = before ? source : older.at(-1);
+      if (!next) return;
+      const page = await read(next, { before });
+      // A changed prefix can return a fresh tail. Never prepend it twice.
+      if (before && (!page?.part || page.part.missing || cursor(page) === before))
+        throw new Error("The earlier messages changed. Reopen the session to read them.");
+      if (!before) older.pop();
+      source = next;
+      before = cursor(page);
+      if (page) {
+        beforeLay?.();
+        conversation.lay(page, null);
+      }
+      conversation.earlierMore = before || older.length ? more : null;
+    } catch (error) {
+      conversation.earlierMoreWhy = error instanceof Error ? error.message : String(error);
+    } finally {
+      conversation.earlierMoreLoading = false;
+    }
+  };
+  return before || older.length ? more : null;
+}
+
 /**
  * Reads what the session said before and lays it in its conversation once
  * read, with this run beginning where `run` says. Answers once it is laid,
@@ -52,6 +94,7 @@ export function layEarlier(
       was forked. A fork from the end with no such point goes on from the
       original's end as it is, and all of it is read. */
   forked: SessionFork | null = null,
+  opening?: { login: Promise<unknown> },
 ): Promise<void> {
   const id = session.resumedFrom ?? session.id;
   // The chain is read as the start finds it, before taking it up can
@@ -64,14 +107,15 @@ export function layEarlier(
   const laid = (async () => {
     let history: Earlier | null = null;
     let why: string | null = null;
-    let showMore: (() => Promise<void>) | null = null;
+    let showMore: Conversation["earlierMore"] = null;
     try {
       // The account's directory comes from the settings, which the window
       // has by the time it has their workflows. A resumed start waits for
       // them too; read before then, the agent's own directory would stand
       // in for the account's, and the session is not kept there.
       await workflowsKnown();
-      if (loginUnread(session)) await readLoginStore(session.project);
+      if (opening) await opening.login;
+      else if (loginUnread(session)) await readLoginStore(session.project);
       const configDir = sessionDir(session);
       // A newer core can verify existing links as history is requested.
       // Keep the window chain on older machines and during legacy import.
@@ -82,57 +126,64 @@ export function layEarlier(
         session: sessionId,
         configDir,
       });
-      const verified = id !== null && (whole.length > 1 || run instanceof Promise)
-        ? await core().historyLineage?.(of(id)).catch(() => [])
-        : undefined;
-      const historyIds = verified && verified.length > 1 ? verified : whole;
-      const chain = historyIds.slice(-8);
-      let remaining = historyIds.slice(0, -8);
-      // Each item is laid with the conversation it was read from, and its
-      // images, which come apart from it, are read from there when drawn.
-      const read = (one: string): Promise<Earlier | null> => {
+      const read = async (one: string, part?: { before?: string }) => {
         const source = of(one);
-        return core()
-          .integratedHistory({ ...source, imagesApart: true })
-          .then((found) => found && { ...found, items: found.items.map((item) => ({ ...withImagesOf(item, source), conversationId: one })) });
+        const found = await core().integratedHistory({ ...source, imagesApart: true, ...(part && { part }) });
+        return found && {
+          ...found,
+          cut: found.cut && !found.part?.before,
+          items: found.items.map(item => ({ ...withImagesOf(item, source), conversationId: one })),
+        };
       };
-      const more = async () => {
-        if (conversation.earlierMoreLoading) return;
-        conversation.earlierMoreLoading = true;
-        conversation.earlierMoreWhy = null;
-        try {
-          const batch = remaining.slice(-8);
-          const failed: unknown[] = [];
-          const histories = await Promise.all(batch.map((one) => read(one).catch((error: unknown) => (failed.push(error), null))));
-          // One that cannot be read is passed over, but where none can, as
-          // with its machine away, the page stays to be asked for again.
-          if (failed.length === batch.length) {
-            const [first] = failed;
-            conversation.earlierMoreWhy = first instanceof Error ? first.message : String(first);
-            return;
-          }
-          remaining = remaining.slice(0, -batch.length);
-          conversation.lay({ items: histories.flatMap(one => one?.items ?? []), cut: histories[0]?.cut ?? false }, null);
-          conversation.earlierMore = remaining.length ? more : null;
-        } finally { conversation.earlierMoreLoading = false; }
-      };
-      showMore = remaining.length ? more : null;
-      if (id !== null) {
-        // A conversation that went on from notes draws the ones it went on
-        // from above its own, each read on its own; one that cannot be
-        // read is passed over, and so is its own where nothing is kept of
-        // it while one before it was read.
-        const before = chain.slice(0, -1);
-        const earlier = await Promise.all(before.map((one) => read(one).catch(() => null)));
-        const items = earlier.flatMap((one) => one?.items ?? []);
-        const own = await read(id).catch((error: unknown) => {
-          if (items.length === 0) throw error;
-          return { items: [], cut: false };
-        });
-        history =
-          own === null || items.length === 0
-            ? own
-            : { ...own, items: [...items, ...own.items], cut: earlier[0]?.cut ?? own.cut };
+      const verifying = id !== null && (whole.length > 1 || run instanceof Promise)
+        ? core().historyLineage?.(of(id)).catch(() => [])
+        : undefined;
+      const [verified, tail] = await Promise.all([verifying, opening && id !== null ? read(id, {}) : null]);
+      const historyIds = verified && verified.length > 1 ? verified : whole;
+      if (opening && id !== null) {
+        history = tail;
+        showMore = precedingPages(conversation, id, tail, historyIds.slice(0, -1), read);
+      } else {
+        const chain = historyIds.slice(-8);
+        let remaining = historyIds.slice(0, -8);
+        const more = async () => {
+          if (conversation.earlierMoreLoading) return;
+          conversation.earlierMoreLoading = true;
+          conversation.earlierMoreWhy = null;
+          try {
+            const batch = remaining.slice(-8);
+            const failed: unknown[] = [];
+            const histories = await Promise.all(batch.map((one) => read(one).catch((error: unknown) => (failed.push(error), null))));
+            // One that cannot be read is passed over, but where none can, as
+            // with its machine away, the page stays to be asked for again.
+            if (failed.length === batch.length) {
+              const [first] = failed;
+              conversation.earlierMoreWhy = first instanceof Error ? first.message : String(first);
+              return;
+            }
+            remaining = remaining.slice(0, -batch.length);
+            conversation.lay({ items: histories.flatMap(one => one?.items ?? []), cut: histories[0]?.cut ?? false }, null);
+            conversation.earlierMore = remaining.length ? more : null;
+          } finally { conversation.earlierMoreLoading = false; }
+        };
+        showMore = remaining.length ? more : null;
+        if (id !== null) {
+          // A conversation that went on from notes draws the ones it went on
+          // from above its own, each read on its own; one that cannot be
+          // read is passed over, and so is its own where nothing is kept of
+          // it while one before it was read.
+          const before = chain.slice(0, -1);
+          const earlier = await Promise.all(before.map((one) => read(one).catch(() => null)));
+          const items = earlier.flatMap((one) => one?.items ?? []);
+          const own = await read(id).catch((error: unknown) => {
+            if (items.length === 0) throw error;
+            return { items: [], cut: false };
+          });
+          history =
+            own === null || items.length === 0
+              ? own
+              : { ...own, items: [...items, ...own.items], cut: earlier[0]?.cut ?? own.cut };
+        }
       }
     } catch (error) {
       history = null;

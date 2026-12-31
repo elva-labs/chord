@@ -16,6 +16,7 @@
 
   import Pane from "$lib/components/Pane.svelte";
   import TerminalView from "$lib/components/TerminalView.svelte";
+  import { openingComposer } from "$lib/components/conversation/Composer.svelte";
   import ConversationView from "$lib/components/conversation/ConversationView.svelte";
   import { core } from "$lib/core";
   import { manifests, readManifests } from "$lib/manifests.svelte";
@@ -215,6 +216,10 @@
   $effect(() => {
     if (pending && !pending.over && moved?.token !== elsewhere.open && layout.focus !== "agent") untrack(closeElsewhere);
   });
+
+  function focusDraft(node: HTMLDivElement) {
+    if (node.parentElement === document.activeElement) node.querySelector("textarea")?.focus();
+  }
 
   function focusOpening(node: HTMLDivElement) {
     if (!overlayHoldsKeyboard()) node.focus({ preventScroll: true });
@@ -722,8 +727,13 @@
       {:else}
         <div class="opening" tabindex="-1" {@attach fromAction(focusOpening)} data-testid="elsewhere-opening">
           {#if showOpening}
-            <p class="message" role="status">Opening on {openOnOf(away.session)?.name ?? machineName(away.session)}…</p>
+            <p class="message" role="status">{elsewhere.at?.mode === "opening" ? openOn.step : `Opening on ${openOnOf(away.session)?.name ?? machineName(away.session)}…`}</p>
             <button class="quiet" onclick={cancelOpen} data-testid="elsewhere-cancel">Cancel</button>
+            {#if elsewhere.at?.mode === "opening" && openOn.composer?.token === away.session.token}
+              <div class="opening-draft" {@attach focusDraft}>
+                {@render openingComposer(openOn.composer, harnessLabel(away.session.harness ?? ""))}
+              </div>
+            {/if}
           {/if}
         </div>
       {/if}
@@ -990,6 +1000,11 @@
     background: none;
     color: var(--ink-3);
     cursor: pointer;
+  }
+
+  .opening-draft {
+    position: absolute;
+    inset: auto 12px 12px;
   }
 
   .opening {

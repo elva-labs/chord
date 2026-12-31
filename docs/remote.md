@@ -261,7 +261,9 @@ last machine leaves, and never stops a sleep the person asks for.
 Selecting a session on another machine [opens its live
 conversation](reference/sessions.md#opening-a-session-on-its-machine).
 Like the phone, the desktop looks up the session by token in
-`sessions_held`. It follows the run by its id even when the machine's
+`sessions_held`. It can use the computer’s live list and read the
+[latest messages first](reference/sessions.md#opening-a-session-on-its-machine).
+It follows the run by its id even when the machine's
 own window started it. Only an integrated session without a run needs
 `sessions_held_resume`.
 

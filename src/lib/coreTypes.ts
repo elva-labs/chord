@@ -1561,6 +1561,8 @@ export interface CurrentPlan {
     the order sent, a running one with its output so far, absent from a
     core that does not say. */
 export interface IntegratedSnapshot {
+  /** When the host took the snapshot, on the transcript clock. */
+  capturedAt?: number;
   needsUser?: TurnQuestion | null;
   /** Supplied on a phone connection for command offers in this run. */
   phoneFolder?: string | null;
@@ -1606,6 +1608,7 @@ export interface IntegratedSnapshot {
     gives no end is left open, as one that may still run. `cut` says the
     start of the conversation was left out, it being too long to hold. */
 export interface IntegratedHistory {
+  part?: { ids: string[]; before: boolean; after: boolean; missing: boolean; shortened: boolean };
   items: { at: number; model?: string; event: IntegratedEventBody }[];
   cut: boolean;
 }
@@ -1659,6 +1662,8 @@ export interface IntegratedWentBack {
     id, the project, the folder under it the session ran in, and the
     account's configuration directory. */
 export interface IntegratedHistoryOptions extends HistoryOf {
+  /** An empty request reads the tail. Older hosts return the whole record. */
+  part?: { before?: string };
   /** It goes on from its notes whatever its size and rest, as one does
       that goes on by itself once a usage limit resets. */
   always?: boolean;

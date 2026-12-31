@@ -556,7 +556,7 @@ test.describe("find in a long conversation", () => {
     await expect(page.getByTestId("jump-latest")).toHaveCount(0);
   });
 
-  test("says nothing while earlier messages are read, and goes to the first match once they come", async ({ page }) => {
+  test("shows the search is in progress until earlier messages arrive and brings the first match into view", async ({ page }) => {
     const now = Date.now();
     await installFakeCore(page, {
       open: [PROJECT],
@@ -575,7 +575,7 @@ test.describe("find in a long conversation", () => {
     await page.getByTestId("composer-input").focus();
     await findChord(page);
     await page.getByTestId("conversation-find-input").fill("haystack");
-    await expect(page.getByTestId("conversation-find-count")).toHaveText("");
+    await expect(page.getByTestId("conversation-find-count")).toHaveText("Looking…");
     await agent(page, `f.releaseHistory();`);
     // No match stands below the view, at the foot, so it comes round to
     // the first, which is brought into view and filled.
@@ -634,4 +634,26 @@ test("with the settings open, no key reaches the conversation or the panes behin
   await expect(page.getByTestId("composer-input")).toHaveValue("");
   await findChord(page);
   await expect(page.getByTestId("conversation-find-bar")).toBeVisible();
+});
+
+test("a reply streaming without a match keeps the completed count visible", async ({ page }) => {
+  await openIntegrated(page);
+  await agent(page, `f.startTurn("${H}");`);
+  await findChord(page);
+  await page.getByTestId("conversation-find-input").fill("zebra");
+  const count = page.getByTestId("conversation-find-count");
+  await expect(count).toHaveText("No matches");
+  const labels = await count.evaluate(async node => {
+    const seen = new Set([node.textContent]);
+    const watch = new MutationObserver(() => seen.add(node.textContent));
+    watch.observe(node, { childList: true, subtree: true, characterData: true });
+    const f = (window as unknown as { __integrated: { emit(id: string, event: unknown): void } }).__integrated;
+    for (let i = 0; i < 20; i++) {
+      f.emit("int-1", { type: "text", block: "s1", parent: null, text: "word ", done: false });
+      await new Promise(requestAnimationFrame);
+    }
+    watch.disconnect();
+    return [...seen];
+  });
+  expect(labels).toEqual(["No matches"]);
 });

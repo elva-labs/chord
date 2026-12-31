@@ -541,6 +541,7 @@ export class Conversation {
       it, find among them, knows when to read it again without reading all
       of it to tell. */
   revision = $state(0);
+  historyRevision = $state(0);
 
   #clock: () => number;
   #blocks = new Map<string, TextPart>();
@@ -568,6 +569,36 @@ export class Conversation {
   #laying = false;
   /** The conversation the item being laid was read from, where known. */
   #layingIn: string | null = null;
+  /** Prompts this window contributed after the snapshot, while the
+      transcript could still be recording them. */
+  #capturedAt?: number;
+  #duringRead: Map<string, number> | null = null;
+  /** After the history deadline the main thread can run on. Only events
+      needing a call from the outstanding page still wait for it. */
+  #withoutCall: { event: IntegratedEventBody; at: number }[] = [];
+
+  #finishRead() {
+    this.#duringRead = null;
+    for (const { event, at } of this.#withoutCall.splice(0)) this.apply(event, at);
+  }
+
+  #beforeLive(items: Earlier["items"]) {
+    const sentHere = this.#duringRead;
+    if (!sentHere?.size) return items;
+    // The live stream owns the turn from its prompt onward. Antigravity
+    // numbers prompts and replies by step, independently of live ids.
+    const first = items.findIndex(({ event, at }) => {
+      if (event.type !== "message") return false;
+      if (sentHere.has(event.message)) return true;
+      if (!event.text) return false;
+      for (const [id, sent] of sentHere) {
+        const live = this.messages[id];
+        if (live && live.state !== "failed" && at >= (this.#capturedAt ?? sent) && live.text.trim() === event.text.trim()) return true;
+      }
+      return false;
+    });
+    return first < 0 ? items : items.slice(0, first);
+  }
   /** The conversation a fork's thread was copied from, until something is
       said in the fork: its messages are the fork's own from then. */
   #inherited: string | null = null;
@@ -806,6 +837,7 @@ export class Conversation {
       at: this.#clock(),
       placed: false,
     };
+    this.#duringRead?.set(id, this.messages[id].at!);
     this.order.push(id);
     this.sentHere += 1;
   }
@@ -946,6 +978,8 @@ export class Conversation {
     this.opened.clear();
     this.#blocks.clear();
     this.#calls.clear();
+    this.#duringRead = null;
+    this.#withoutCall = [];
     this.#earlyDecisions.clear();
     this.#taskIndex.clear();
     this.#loose.clear();
@@ -1156,6 +1190,7 @@ export class Conversation {
       thread holds, all of it being from after them. */
   unread(why: string | null = null) {
     this.earlier = "unread";
+    this.#finishRead();
     this.earlierWhy = why;
     if (this.began?.after === null) this.began = null;
     const lines = this.#teamLinesToPlace();
@@ -1227,7 +1262,7 @@ export class Conversation {
     const stoppedAt = this.stoppedAt;
     const limitHeard = this.#limitHeard;
     this.#laying = true;
-    for (const item of history.items) {
+    for (const item of this.#beforeLive(history.items)) {
       if (item.wentOn && this.current !== null) {
         this.#endRead(this.current, "stopped");
         this.current = null;
@@ -1283,7 +1318,9 @@ export class Conversation {
       if (at !== null) this.began = { after, at };
     }
     this.earlierCut = history.cut;
+    this.historyRevision++;
     this.earlier = "read";
+    this.#finishRead();
     this.earlierWhy = null;
     this.late = false;
   }
@@ -1319,8 +1356,18 @@ export class Conversation {
   apply(event: IntegratedEventBody, at?: number) {
     this.#changed();
     const now = at ?? this.#clock();
-    const starts = this.#justReady;
-    this.#justReady = event.type === "ready";
+    if (!this.#laying && this.earlier === "loading") {
+      const parent = event.type !== "questionAsked" && event.type !== "permissionAsked" &&
+        "parent" in event && event.parent;
+      const call = event.type === "toolInput" || event.type === "toolOutput" || event.type === "toolFinished" ||
+        event.type === "mcpApp" ? event.call : null;
+      if ((parent && !this.#calls.has(parent)) || (call && !this.#calls.has(call))) {
+        this.#withoutCall.push({ event, at: now });
+        return;
+      }
+    }
+    const starts = !this.#laying && this.#justReady;
+    if (!this.#laying) this.#justReady = event.type === "ready";
     switch (event.type) {
       case "ready":
         this.sessionId = event.sessionId;
@@ -1734,6 +1781,8 @@ export class Conversation {
     this.#changed();
     const now = this.#clock();
     this.late = true;
+    this.#capturedAt = snapshot.capturedAt;
+    if (this.earlier === "loading" || this.earlier === null) this.#duringRead = new Map();
     if (snapshot.ready !== null) {
       this.sessionId = snapshot.ready.sessionId;
       this.ready = snapshot.ready;
@@ -1850,6 +1899,10 @@ export class Conversation {
   }
 
   #message(event: Extract<IntegratedEventBody, { type: "message" }>, now: number) {
+    // Older hosts give no snapshot time. Use the earliest observation
+    // of the prompt, including a dated echo from the run.
+    const sent = this.#duringRead?.get(event.message);
+    if (!this.#laying && sent !== undefined && now < sent) this.#duringRead?.set(event.message, now);
     let message = this.messages[event.message];
     if (message === undefined) {
       this.messages[event.message] = {

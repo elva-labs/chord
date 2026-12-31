@@ -1,3 +1,31 @@
+<script module lang="ts">
+  import { canQueueOpening, queueOpening, type OpeningDraft } from "$lib/openOn.svelte";
+  import OpeningIcon from "./Icon.svelte";
+  export { openingComposer };
+</script>
+
+{#snippet openingComposer(entry: OpeningDraft, name: string)}
+  <div class="composer">
+    <div class="write">
+      <textarea rows="1" bind:value={entry.draft} aria-label="Message to {name}" placeholder="Message {name}"
+        data-testid="opening-input"
+        onkeydown={(event) => {
+          if (event.key !== "Enter" || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return;
+          event.preventDefault();
+          queueOpening(entry);
+        }}></textarea>
+    </div>
+    <div class="bar">
+      <span class="hint" data-testid="opening-queued">{entry.messages.length ? `${entry.messages.length} waiting to send` : ""}</span>
+      <span class="end">
+        <button class="round send" aria-label="Send" data-testid="opening-send"
+          disabled={!canQueueOpening(entry.draft)}
+          onclick={() => queueOpening(entry)}><OpeningIcon name="up" size={14} /></button>
+      </span>
+    </div>
+  </div>
+{/snippet}
+
 <script lang="ts">
   import { fromAction } from "svelte/attachments";
   import { holdSend, transfers } from "$lib/draftTransfer.svelte";
@@ -595,7 +623,7 @@
   /** The message as last checked for held values, which goes as it is. */
   let checked: string | null = null;
   /** A check of the message is out to the core: Enter waits on it. */
-  let checking = false;
+  let checking = $state<{ after?: (went: boolean) => void } | null>(null);
   /** The check has been out long enough to say so under the field. */
   let checkingSlow = $state(false);
   /** How long a check is out before the field says it is checking. */
@@ -1204,7 +1232,7 @@
   });
 
   $effect(() => {
-    if (reading === 0 && held && !link.restarting && link.goingBack === null) {
+    if (reading === 0 && held && !link.opening && !link.restarting && link.goingBack === null) {
       held = false;
       if (link.backMissed === heldMissed) untrack(() => submit(true));
     }
@@ -1232,19 +1260,83 @@
     }
   });
 
+  // Check one message at a time, independently of edits to the next
+  // draft. A new run or question needs the user to confirm the words.
+  $effect(() => {
+    const pending = link.opening;
+    if (!pending || pending.busy || checking) return;
+    if (ready && !conversation.ready && link.handle === pending.handle) return;
+    untrack(() => {
+      const restore = () => {
+        held = false;
+        link.draft = [...pending.messages, link.draft].filter(Boolean).join("\n\n");
+        link.opening = null;
+      };
+      const canSend = () => ready && !answers && !questionsAMessageAnswers(link).length && !stopping &&
+        !link.restarting && !link.goingBack && link.handle === pending.handle && !holdSend(sessionKey);
+      if (!canSend()) return restore();
+      pending.busy = true;
+      const slow = setTimeout(() => (checkingSlow = true), CHECKING_SAID_AFTER);
+      void swapOut(pending.messages[0]).then(async result => {
+        clearTimeout(slow);
+        checkingSlow = false;
+        if (link.opening !== pending) return;
+        if (result === "failed" || (result === "unknown" && holdsSecrets)) {
+          notice = "Chord could not check the message for secrets, so it was not sent.";
+          return restore();
+        }
+        const text = result === "unknown" ? pending.messages[0] : result.text;
+        if (!canSend()) return restore();
+        const id = send(sessionKey, text, [], null, [], { words: text });
+        if (id === null) return restore();
+        pending.messages.shift();
+        await link.pendingSends.get(id);
+        if (link.opening !== pending) return;
+        if (link.conversation.messages[id]?.state === "failed") return restore();
+        if (!pending.messages.length) link.opening = null;
+        else pending.busy = false;
+      });
+    });
+  });
+
   function submit(again = false, after?: (went: boolean) => void): boolean {
-    if (stopping) return false;
-    if (hasWords && holdSend(sessionKey)) return false;
-    if (checking) return true;
+    const deferred = (accepted = false) => {
+      after?.(false);
+      return accepted;
+    };
+    if (checking) {
+      // Send now can join the check started by an ordinary Enter.
+      checking.after ??= after;
+      return true;
+    }
+    // A new submission supersedes any deferred Enter on this field.
+    held = false;
+    if (stopping) return deferred();
+    const rich = link.images.length || link.files.length || link.mentions.length || reading;
+    if (link.opening && rich) {
+      held = true;
+      heldMissed = link.backMissed;
+      heldJudged = false;
+      return deferred(true);
+    }
+    if (link.opening || (!rich && ready && row?.fromMachineList && !conversation.ready && link.handle)) {
+      if (!canQueueOpening(link.draft) || !link.handle) return deferred();
+      link.opening ??= { handle: link.handle, messages: [], busy: false };
+      link.opening.messages.push(link.draft);
+      link.draft = "";
+      return deferred(true);
+    }
+    if (hasWords && holdSend(sessionKey)) return deferred();
     if (ready && hasWords && !unlisted && checked !== link.draft) {
-      checking = true;
+      checking = { after };
       const slow = setTimeout(() => (checkingSlow = true), CHECKING_SAID_AFTER);
       void checkDraft(link.draft).then((ok) => {
-        checking = false;
+        const finish = checking?.after;
+        checking = null;
         clearTimeout(slow);
         checkingSlow = false;
         if (ok === null) {
-          after?.(false);
+          finish?.(false);
           return;
         }
         link.draft = ok.text;
@@ -1256,7 +1348,7 @@
           link.draft += ok.rest;
           void tick().then(grow);
         }
-        after?.(went);
+        finish?.(went);
       });
       return true;
     }
@@ -2939,6 +3031,14 @@
     <p class="hint" data-testid="composer-digit">
       “{digit}” would go to {agent} as a message, not as an answer{closesQuestion ? ", and close the question" : ""}.
       Press ↑ to answer, or Enter again to send it.
+    </p>
+  {:else if link.opening}
+    {#each link.opening.messages as words}
+      <p class="hint" data-testid="opening-message"><Plain text={words} /></p>
+    {/each}
+    <p class="hint" data-testid="composer-held">
+      {#if held}This message will send after the waiting messages.{/if}
+      {conversation.ready ? "Sending the waiting messages…" : `Waiting for ${agent} to start…`}
     </p>
   {:else if held}
     <p class="hint" data-testid="composer-held">

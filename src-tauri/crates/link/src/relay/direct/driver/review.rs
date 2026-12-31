@@ -679,7 +679,14 @@ fn ready_rechecks_session_cancellation_and_authority_before_join() {
             })
             .is_ok());
         end.driver.ready = Some(Ready { result, stop });
-        end.step();
+        // What the relay has due goes before the join, as in the runner.
+        let started = Instant::now();
+        while end.driver.ready.is_some() {
+            assert!(started.elapsed() < Duration::from_secs(10), "{case}");
+            let now = Instant::now();
+            end.paths.poll(now, now).unwrap();
+            end.step();
+        }
         assert_eq!(end.paths.had_link(), case == "valid", "{case}");
     }
 }

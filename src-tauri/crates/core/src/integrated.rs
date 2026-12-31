@@ -2121,6 +2121,9 @@ pub struct Settings {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    /// Host time for matching live prompts to transcript steps whose
+    /// identifiers are assigned by the harness.
+    pub captured_at: u64,
     pub needs_user: Option<TurnQuestion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub briefing: Option<crate::briefings::Briefing>,
@@ -3282,6 +3285,7 @@ impl Tracker {
     /// What a window that comes late reads to catch up.
     fn snapshot(&self) -> Snapshot {
         Snapshot {
+            captured_at: now_millis(),
             needs_user: None,
             briefing: None,
             state: self.state(),
@@ -10923,6 +10927,15 @@ pub(crate) mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn the_snapshot_dates_its_boundary_on_the_host() {
+        let start = now_millis();
+        let snapshot = snapshot_after(&[M1], vec![turn(&[M1])]);
+        let end = now_millis();
+        let json = serde_json::to_value(snapshot).unwrap();
+        assert!((start..=end).contains(&json["capturedAt"].as_u64().unwrap()));
     }
 
     #[test]

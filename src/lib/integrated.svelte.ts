@@ -1,6 +1,7 @@
+import { windowStorage } from "$lib/windowStorage";
 import { conversationBegan } from "$lib/firstConversations";
 import { hintSettled } from "$lib/hints.svelte";
-import { sessionDir, savedLogin } from "$lib/logins.svelte";
+import { sessionDir, savedLogin, loginUnread, readLoginStore } from "$lib/logins.svelte";
 import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 import { heldHere } from "$lib/movedAway.svelte";
 import { allWhole, apart } from "$lib/historyImages";
@@ -95,6 +96,7 @@ import {
   type ReviewTarget,
   type SignInOutcome,
 } from "$lib/core";
+import { restoreAttachedDraft } from "$lib/openOn.svelte";
 import { Conversation, waitsForTurn, type Command, type Message, type Part, type Ready, type Request, type Task } from "$lib/conversation.svelte";
 import { earlierAtStart, earlierOfFork, layEarlier, runFrom } from "$lib/earlier";
 import {
@@ -258,6 +260,8 @@ export type SignInState =
 export class Link {
   /** Absent on a core that leaves briefing to its window. */
   briefing?: { message: string | null; returned?: string };
+  /** Plain messages submitted while the machine was opening. */
+  opening = $state<{ handle: string; messages: string[]; busy: boolean } | null>(null);
   sendOnArrival = $state(false);
   settlingChoice: Promise<void> | null = null;
   /** The settings of a draft arriving from another machine, until its first start. */
@@ -359,6 +363,9 @@ export class Link {
       by this run or a run it resumed, so its agent has kept nothing of it
       to read. */
   unspoken = false;
+  /** A snapshot confirms input before the first history page supplies
+      the calls and turns to which live events belong. */
+  readingThread: { handle: string; thread: Conversation; justReady: boolean; events: IntegratedEventBody[] } | null = null;
   /** Events heard while a snapshot is on its way. */
   held: IntegratedEventBody[] | null = null;
   /** The run whose snapshot was laid and the place among its events the
@@ -765,7 +772,34 @@ function heardAnswer(link: Link, body: IntegratedEventBody) {
   }
 }
 
+function needsAttention(body: IntegratedEventBody) {
+  return body.type === "questionAsked" || body.type === "permissionAsked" ||
+    (body.type === "state" && body.state === "asking") ||
+    (body.type === "turnEnded" && !!body.needsUser) || body.type === "ended" ||
+    (body.type === "error" && body.kind === "notLoggedIn") ||
+    (body.type === "mcpSignIn" && body.state === "needed");
+}
+
+function releaseThread(key: string, link: Link, reading: NonNullable<Link["readingThread"]>) {
+  if (link.readingThread !== reading) return;
+  link.readingThread = null;
+  if (byKey(key) === null || links.get(key) !== link || link.handle !== reading.handle || link.conversation !== reading.thread) return;
+  for (const event of reading.events) deliver(key, link, event);
+}
+
 function deliver(key: string, link: Link, body: IntegratedEventBody) {
+  const reading = link.readingThread;
+  if (reading && reading.handle === link.handle && reading.thread === link.conversation) {
+    // A message can settle a request. Publish it and everything before it
+    // synchronously, even when the transcript is still on its way.
+    const startup = body.type === "ready" || (reading.justReady && body.type === "readsOnly");
+    reading.justReady = body.type === "ready";
+    if (!startup) {
+      reading.events.push(body);
+      if (needsAttention(body)) releaseThread(key, link, reading);
+      return;
+    }
+  }
   if (body.type === "rewound") {
     wentBack(key, link, body);
     return;
@@ -2325,13 +2359,20 @@ export type Reattached = "up" | "gone" | "failed";
 /** A change of conversation or ownership takes effect with the snapshot.
     Reading the same run again keeps its ownership. `of` is the harness and
     the account a conversation the row moves to is kept under. */
-type Attachment = { conversation?: string; following?: boolean; of?: { agent: HarnessId; account: string | null } };
+type Attachment = { held?: boolean; conversation?: string; following?: boolean; of?: { agent: HarnessId; account: string | null } };
 
 /** Rows on another machine whose session could not be taken up because
     the machine was out of reach, by row key: the handle it may still run
     under there, kept in the record and tried again once the machine is
     back. No run starts for such a row while its session may still run. */
 const kept = new SvelteMap<string, { handle: string; spoken: boolean; attachment: Attachment }>();
+
+/** Closing here leaves the run on its machine without an open row
+    to record who started it. A replacement under the same token belongs
+    to whoever started that replacement. */
+function detachedRun(session: Session) {
+  return "chord.detachedRun." + JSON.stringify([session.project, session.token]);
+}
 
 function keepToTakeUp(key: string, handle: string, spoken: boolean, attachment: Attachment) {
   const session = byKey(key);
@@ -2409,6 +2450,12 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
   if (link.takingUp === handle && link.attaching !== null) return link.attaching;
   const attempt = (async (): Promise<Reattached> => {
     if (link.handle !== null) return "up";
+    const row = byKey(key);
+    if (row && hostOf(row.project) !== null) {
+      // A restored row knows its run even while the machine is away.
+      if (!(following ?? row.following) || windowStorage.getItem(detachedRun(row)) === handle)
+        link.startedHere = handle;
+    }
     link.busy = true;
     link.takingUp = handle;
     byHandle.set(handle, key);
@@ -2421,6 +2468,10 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
     link.announced = null;
     try {
       const snapshotting = core().integratedSnapshot(handle);
+      const picked = byKey(key);
+      const opening = attachment.held && picked && hostOf(picked.project)
+        ? { login: loginUnread(picked) ? readLoginStore(picked.project) : Promise.resolve() }
+        : undefined;
       // A token's start can reach us before the host reports its new id.
       // Only a briefing from this row can account for a different ready id.
       const announced = following || wentOn(key) ? await snapshotting : null;
@@ -2439,7 +2490,7 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
         row === null || thread.earlier !== null || thread.entries.length > 0
           ? null
           : again === null
-            ? layEarlier(row, thread, runFrom(snapshotting), undefined, spoken)
+            ? layEarlier(row, thread, runFrom(snapshotting), undefined, spoken, null, opening)
             : layEarlier({ ...row, resumedFrom: again.from }, thread, runFrom(snapshotting), undefined, true, again);
       const snapshot = await snapshotting;
       const session = byKey(key);
@@ -2453,7 +2504,9 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
         (snapshot.ready === null && session.id !== null && session.token === session.id)
       )
         throw new Error(ANOTHER_SESSION);
-      await earlier;
+      // A held run can take input once its snapshot confirms its identity.
+      const background = opening && again === null ? earlier : null;
+      if (!background) await earlier;
       if (byKey(key) !== session) throw new Error(ANOTHER_SESSION);
       // Even the events preceding the snapshot belong to this run.
       if (snapshot.briefing) {
@@ -2487,10 +2540,15 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
       link.handle = handle;
       if (following !== undefined)
         session.following = following && link.startedHere !== handle && hostOf(session.project) !== null;
+      if (hostOf(session.project) !== null) {
+        if (session.following) link.startedHere = null;
+        windowStorage.removeItem(detachedRun(session));
+      }
       link.laid = at === undefined ? null : { handle, seq: at };
       link.ranWith = { compactAt: snapshot.compactAt, compactsAsSet: snapshot.compactsAsSet };
       heardRanWith(hostOf(session.project), link.ranWith);
       session.status = "running";
+      restoreAttachedDraft(session);
       for (const body of before) deliver(key, link, body);
       const was = link.conversation.state;
       if (snapshot.needsUser !== undefined) hostQuestion(session, snapshot.needsUser);
@@ -2522,6 +2580,10 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
       if (!snapshot.briefing && snapshot.ready !== null) briefingKept(key, snapshot.ready.sessionId);
       void rejoined(key);
       kept.delete(key);
+      if (background) {
+        const reading = link.readingThread = { handle, thread, justReady: false, events: [] as IntegratedEventBody[] };
+        void background.catch(error => thread.unread(message(error))).then(() => releaseThread(key, link, reading));
+      }
       for (const body of after) deliver(key, link, body);
       if (link.conversation.settings.policy?.effective === "auto" || reviewerOutages.has(hostOf(session.project)))
         void restoreOutage(session.project);
@@ -2589,7 +2651,7 @@ export async function followElsewhere(key: string, handle: string, conversation?
 export function followHeldRun(row: Session, handle: string, conversation: string | null, following = true, of?: Attachment["of"]): Promise<Reattached> {
   const link = linkFor(row.key);
   if (link.takingUp === handle && link.attaching !== null) return link.attaching;
-  const attachment = { conversation: conversation ?? undefined, following: link.handle === handle ? undefined : following, of };
+  const attachment = { held: true, conversation: conversation ?? undefined, following: link.handle === handle ? undefined : following, of };
   if (link.handle === null) return reattach(row.key, handle, conversation !== null, attachment);
   if (link.handle === handle && (conversation === null || row.id === conversation)) return Promise.resolve("up");
   return layAgain(row.key, handle, null, true, attachment);
@@ -2762,6 +2824,10 @@ type Unsent = Pick<Link, "draft" | "images" | "mentions" | "files" | "mixedDraft
 function takeDraft(key: string): Unsent {
   const link = links.get(key);
   if (link === undefined) return { draft: "", images: [], mentions: [], files: [], mixedDraft: false, teamWaiting: null };
+  if (link.opening) {
+    link.draft = [...link.opening.messages, link.draft].filter(Boolean).join("\n\n");
+    link.opening = null;
+  }
   const { draft, images, mentions, files, mixedDraft, teamWaiting } = link;
   Object.assign(link, { draft: "", images: [], mentions: [], files: [] });
   return { draft, images, mentions, files, mixedDraft, teamWaiting };
@@ -4864,6 +4930,15 @@ async function stop(session: Session): Promise<void> {
   forgetAgentRow(session.key);
   forgetReadsOnlyRow(session.key);
   settleNotes(session.key, undefined);
+  const left = link?.handle ?? keptHandle(session.key) ?? link?.takingUp;
+  if (left && left === link?.startedHere && hostOf(session.project) !== null &&
+      (session.following || link.handle === null)) {
+    try {
+      windowStorage.setItem(detachedRun(session), left);
+    } catch {
+      // With no storage the run still stays on its machine.
+    }
+  }
   if (link?.handle === null || link === undefined) return;
   const handle = link.handle;
   byHandle.delete(handle);

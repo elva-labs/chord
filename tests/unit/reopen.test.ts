@@ -2423,6 +2423,7 @@ it("recovers the selected session, unsent words and local terminals without star
   const chat = create(A, "chat", "codex", null, null, null, null, null, "integrated");
   const link = linkFor(chat.key);
   link.draft = "unfinished words";
+  link.opening = { handle: "starting", messages: ["one", "two"], busy: false };
   link.mentions = ["one.txt"];
   select(chat.key);
   const snapshot = recoverySnapshot();
@@ -2433,7 +2434,7 @@ it("recovers the selected session, unsent words and local terminals without star
   stop = reopen(new Map(), null, null, snapshot);
   flushSync();
   expect(activeSession()?.id).toBe("chat");
-  expect(linkFor(activeSession()!.key)).toMatchObject({ draft: "unfinished words", mentions: ["one.txt"] });
+  expect(linkFor(activeSession()!.key)).toMatchObject({ draft: "one\n\ntwo\n\nunfinished words", mentions: ["one.txt"], opening: null });
   expect(localStorage.getItem(KEY)).not.toContain("unfinished words");
   const back = forProject(A).find(row => row.id === "local")!;
   expect(await launch(back.key, 80, 24, () => {})).toBe(true);

@@ -6,7 +6,7 @@ import { fakeIntegrated } from "../fakeIntegrated";
 import { withLoginCore } from "../fakeLogins";
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ElsewhereSession, RelayMachine, RelayStanding, SessionHereRow } from "$lib/core";
+import type { ElsewhereSession, IntegratedEventBody, RelayMachine, RelayStanding, SessionHereRow } from "$lib/core";
 
 const STUDIO = "chord://m-studio";
 const THERE = `${STUDIO}/Users/sam/chord`;
@@ -83,7 +83,8 @@ vi.mock("$lib/sessionStore", async (actual) => ({
   ensureSessionStore: async () => {},
 }));
 
-import { conversationOf, handleOf, heard, reattach, resetIntegrated } from "$lib/integrated.svelte";
+import { conversationOf, handleOf, heard, linkFor, reattach, resetIntegrated, retakeConversations } from "$lib/integrated.svelte";
+import { recoverySnapshot } from "$lib/reopen.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { closeElsewhere, elsewhere, host, showElsewhere } from "$lib/elsewhere.svelte";
 import { continuing } from "$lib/continuing.svelte";
@@ -91,7 +92,7 @@ import { actionFor, machineAway, OPEN_WAIT, openingFailed, openingSaid, openOn, 
 import { openOnFor, openOnOf } from "$lib/openable";
 import { machineView } from "$lib/machineView.svelte";
 import { relay, resetRelay } from "$lib/relay.svelte";
-import { close, closeProject, launch, takingUpPty, reopened, reset as resetSessions, sessions } from "$lib/sessions.svelte";
+import { close, closeHere, closeProject, launch, takingUpPty, reopened, reset as resetSessions, sessions } from "$lib/sessions.svelte";
 import { reset as resetWorkflows } from "$lib/workflows.svelte";
 import { openProject, reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 
@@ -453,6 +454,369 @@ describe("opening a session on its machine", () => {
     });
   });
 
+
+  describe("opening from a watched row", () => {
+    async function watching(over: Partial<SessionHereRow>, body: () => Promise<void>) {
+      const { followMachineLists, machineLists } = await import("$lib/machineLists.svelte");
+      const stop = followMachineLists();
+      try {
+        await vi.waitFor(() => expect(machineLists.ready).toBe(true));
+        listingChanged({ seq: 2, known: true, removed: [], machines: [{ ...machine(), state: "online", projects: [],
+          rows: [held({ project: "/Users/sam/chord", ...over })] }] });
+        await body();
+      } finally { stop(); }
+    }
+    it("shows a secret ask and a settings question pending before the pick", async () => {
+      const run = running();
+      const pending = question("settings");
+      const prompt = { id: "s1", name: "KEY", why: "deploy" };
+      fake.rows = [held({ run, secretAsks: [prompt], desktopQuestions: [pending] })];
+      try {
+        await watching({ run: run.split("#")[1] }, async () => {
+          const row = (await openOnMachine(one()))!;
+          await vi.waitFor(() => expect(questions(row)).toEqual([pending]));
+          expect(asksFor(row.token)).toHaveLength(1);
+        });
+      } finally {
+        cancelled(prompt.id);
+      }
+    });
+
+    it("restores a cancelled pick’s draft when the project adopts its run", async () => {
+      const { adopt, resetClients } = await import("$lib/clients.svelte");
+      const run = running();
+      let release!: () => void;
+      fake.openGate = new Promise(r => { release = r; });
+      await watching({ run: run.split("#")[1] }, async () => {
+        const first = openOnMachine(one());
+        openOn.composer!.messages.push("Do not lose me");
+        closeElsewhere();
+        release();
+        await first;
+        await openProject(THERE, "background");
+        resetClients(null, true);
+        const how = adopt({ id: run, kind: "integrated", sessionId: "conv-relay", startedBy: { client: "studio", label: "Studio" },
+          about: { project: THERE, agent: "claude-code", token: "t-relay", kind: "integrated" } });
+        expect(how).toBe("adopted");
+        await vi.waitFor(() => expect(sessions.all.some(s => s.token === "t-relay" && handleOf(s.key) === run)).toBe(true));
+        const row = sessions.all.find(s => s.token === "t-relay")!;
+        const { openingDrafts } = await import("$lib/openOn.svelte");
+        expect(openingDrafts()).toEqual([]);
+        expect(linkFor(row.key).draft).toBe("Do not lose me");
+      });
+    });
+
+    for (const pending of [true, false]) {
+      const when = pending ? "during history loading" : "after history loading";
+
+      function holdHistory() {
+        let release!: () => void;
+        const wait = new Promise<void>(resolve => { release = resolve; });
+        fake.agent.history = async () => {
+          if (pending) await wait;
+          return { items: [{ at: 1, event: {
+            type: "message", message: "m0", text: "Old", images: [], state: "taken", error: null,
+          } }], cut: false };
+        };
+        return release;
+      }
+
+      for (const type of ["questionAsked", "permissionAsked"] as const) {
+        it(`delivers ${type} and preceding events immediately ${when}`, async () => {
+          const { questionsAMessageAnswers } = await import("$lib/integrated.svelte");
+          const run = running();
+          const release = holdHistory();
+          await watching({ run: run.split("#")[1] }, async () => {
+            const row = (await openOnMachine(one()))!;
+            const link = linkFor(row.key);
+            const thread = link.conversation;
+            if (!pending) await vi.waitFor(() => expect(thread.earlier).toBe("read"));
+            heard({ id: run, type: "turnStarted", messages: [] });
+            heard({ id: run, type: "text", block: "b", text: "Before", parent: null, done: false });
+            const request = { id: run, request: "q1", parent: null, call: null };
+            if (type === "questionAsked") heard({ ...request, type, questions: [{
+              question: "Drop the table?", header: "Drop", options: [], multiple: false, other: true, secret: false,
+            }] });
+            else heard({ ...request, type, tool: "server", page: "https://example.org", input: {}, truncated: false,
+              path: null, description: null, readsOnly: false, choices: [] });
+            expect(questionsAMessageAnswers(link)).toEqual(["q1"]);
+            const text = () => thread.entries.flatMap(e => e.kind === "agent" ? e.parts : []).filter(p => p.kind === "text");
+            expect(text()).toMatchObject([{ text: "Before" }]);
+            release();
+            await vi.waitFor(() => expect(thread.earlier).toBe("read"));
+            expect(text()).toMatchObject([{ text: "Before" }]);
+            expect(questionsAMessageAnswers(link)).toEqual(["q1"]);
+          });
+        });
+      }
+
+      if (pending) {
+        const prompts: IntegratedEventBody[] = [
+          { type: "error", kind: "notLoggedIn", message: "Sign in first" },
+          { type: "mcpSignIn", server: "tools", state: "needed" },
+          { type: "state", state: "asking" },
+          { type: "turnEnded", outcome: "done", error: null, usage: null, durationMs: null, totalCostUsd: null,
+            needsUser: { id: 1, line: "Continue?" } },
+          { type: "permissionAsked", request: "nested", parent: "unread", call: "tool", tool: "Bash",
+            input: {}, truncated: false, path: null, description: null, readsOnly: false, choices: [] },
+        ];
+        for (const prompt of prompts) {
+          it(`releases buffered output when ${prompt.type} needs attention`, async () => {
+            const run = running();
+            const release = holdHistory();
+            await watching({ run: run.split("#")[1] }, async () => {
+              const row = (await openOnMachine(one()))!;
+              const thread = conversationOf(row.key);
+              const text = () => thread.entries.flatMap(e => e.kind === "agent" ? e.parts : []).filter(p => p.kind === "text");
+              heard({ id: run, type: "turnStarted", messages: [] });
+              heard({ id: run, type: "text", block: "b", text: "Before", parent: null, done: false });
+              expect(text()).toEqual([]);
+              heard({ id: run, ...prompt });
+              expect(text()).toMatchObject([{ text: "Before" }]);
+              if (prompt.type === "permissionAsked") expect(thread.open).toMatchObject([{ request: "nested" }]);
+              release();
+              await vi.waitFor(() => expect(thread.earlier).toBe("read"));
+              expect(text()).toMatchObject([{ text: "Before" }]);
+            });
+          });
+        }
+      }
+
+      it(`keeps a precautionary read-only start separate from the picked agent ${when}`, async () => {
+        const run = running();
+        const release = holdHistory();
+        const snapshot = fake.agent.snapshot.bind(fake.agent);
+        const ready = snapshot(run).ready!;
+        fake.agent.snapshot = id => {
+          const s = snapshot(id);
+          return { ...s, ready: null, precaution: true, settings: { ...s.settings, readsOnly: true } };
+        };
+        await watching({ run: run.split("#")[1] }, async () => {
+          const row = (await openOnMachine(one()))!;
+          const { pickAgent, agentOfRow } = await import("$lib/sessionAgents.svelte");
+          const thread = conversationOf(row.key);
+          if (!pending) await vi.waitFor(() => expect(thread.earlier).toBe("read"));
+          pickAgent(row.key, row.id, { key: "x", title: "X", readsOnly: false, text: "t" });
+          heard({ id: run, ...ready });
+          heard({ id: run, type: "readsOnly", on: true });
+          expect(thread.readsOnly).toBe(true);
+          release();
+          await vi.waitFor(() => expect(thread.earlier).toBe("read"));
+          expect(thread.precaution).toBe(true);
+          expect(agentOfRow(row.key, row.id)?.readsOnly).toBe(false);
+        });
+      });
+    }
+
+    async function restoredRow() {
+      await openProject(THERE, "background");
+      return reopened(THERE, "conv-relay", "claude-code", null, null, null, "integrated", null, true, "t-relay");
+    }
+
+    function expectRecorded(run: string, following: boolean) {
+      const [saved] = JSON.parse(recoverySnapshot()).open;
+      expect(saved.handle).toBe(run);
+      expect(saved.following ?? false).toBe(following);
+    }
+
+    for (const following of [false, true]) {
+      it.each(["list", "retry"])(
+        `keeps ownership when the %s takes up a restored run first (following ${following})`,
+        async first => {
+          const stop = await followReadMarks();
+          try {
+            const run = running();
+            const row = await restoredRow();
+            row.following = following;
+            vi.spyOn(fake.agent, "snapshot").mockImplementationOnce(() => { throw new Error("disconnected"); });
+            expect(await reattach(row.key, run)).toBe("failed");
+            expectRecorded(run, following);
+            if (first === "retry") retakeConversations(STUDIO);
+            heldChanged({ host: STUDIO, rows: [held({ run })], gone: [] });
+            await vi.waitFor(() => expect(handleOf(row.key)).toBe(run));
+            expect(row.following).toBe(following);
+            expectRecorded(run, following);
+          } finally { stop(); }
+        },
+      );
+    }
+
+    it("records the replacement as followed when the machine goes away before its snapshot", async () => {
+      const row = await restoredRow();
+      const run = running();
+      vi.spyOn(fake.agent, "snapshot").mockImplementation(() => { throw new Error("disconnected"); });
+      expect(await reattach(row.key, run)).toBe("failed");
+      expectRecorded(run, false);
+      const next = running();
+      expect(await reattach(row.key, next, true, { following: true })).toBe("failed");
+      expectRecorded(next, true);
+    });
+
+    it.each([false, true])("recognizes only our own run after closing here and restarting (replacement %s)", async replacement => {
+      const run = running();
+      const row = await restoredRow();
+      expect(await reattach(row.key, run)).toBe("up");
+      closeHere(row.key);
+      resetIntegrated();
+      const next = replacement ? running() : run;
+      if (replacement) expect(next).not.toBe(run);
+      await openOnMachine(one());
+      const picked = sessions.all.find(s => s.token === "t-relay")!;
+      expect(handleOf(picked.key)).toBe(next);
+      expect(picked.following).toBe(replacement);
+      expectRecorded(next, replacement);
+    });
+
+    it("keeps words written before another session was picked", async () => {
+      const run = running();
+      let release!: () => void;
+      fake.snapshotGate = new Promise(r => { release = r; });
+      await watching({ run: run.split("#")[1] }, async () => {
+        const first = openOnMachine(one());
+        await vi.waitFor(() => expect(fake.calls).toContain(`snapshot ${run}`));
+        openOn.composer!.messages.push("Do not lose me");
+        closeElsewhere();
+        fake.refuse = "gone";
+        const second = openOnMachine(one({ token: "other" }));
+        release();
+        await Promise.all([first, second]);
+        const row = sessions.all.find(s => s.token === "t-relay");
+        expect(row && handleOf(row.key)).toBe(run);
+        expect(linkFor(row!.key).draft).toBe("Do not lose me");
+      });
+    });
+
+    it("returns words to the attached row when the host withdraws it during opening", async () => {
+      const stop = await followReadMarks();
+      const run = running();
+      let release!: () => void;
+      fake.snapshotGate = new Promise(resolve => { release = resolve; });
+      try {
+        await watching({ run: run.split("#")[1] }, async () => {
+          const opening = openOnMachine(one());
+          await vi.waitFor(() => expect(fake.calls).toContain(`snapshot ${run}`));
+          openOn.composer!.messages.push("First");
+          openOn.composer!.draft = "Next";
+          heldChanged({ host: STUDIO, rows: [], gone: ["t-relay"] });
+          release();
+          expect(await opening).toBeNull();
+          expect(openOn.failed["t-relay"]).toContain("changed while opening");
+          expect(linkFor(sessions.all[0].key)).toMatchObject({ draft: "First\n\nNext", opening: null });
+        });
+      } finally {
+        release();
+        stop();
+      }
+    });
+
+    it.each(["before", "after"])("joins a tool and its child once when history arrives %s the deadline", async when => {
+      const run = running();
+      fake.agent.startTurn(run);
+      let give!: () => void;
+      fake.agent.history = () => new Promise(resolve => {
+        give = () => resolve({ items: [
+          { at: 1, event: { type: "turnStarted", messages: [] } },
+          { at: 2, event: { type: "toolStarted", call: "c1", parent: null, name: "Task", kind: "agent" } },
+        ], cut: false });
+      });
+      await watching({ run: run.split("#")[1] }, async () => {
+        vi.useFakeTimers();
+        try {
+          const row = (await openOnMachine(one()))!;
+          const thread = conversationOf(row.key);
+          await vi.advanceTimersByTimeAsync(0);
+          heard({ id: run, type: "text", parent: "c1", block: "child", text: "Nested", done: true });
+          heard({ id: run, type: "toolFinished", call: "c1", parent: null, error: false, output: "ok", truncated: false, changes: [] });
+          heard({ id: run, type: "text", parent: null, block: "main", text: "Main", done: false });
+          const parts = () => thread.entries.flatMap(e => e.kind === "agent" ? e.parts : []);
+          expect(parts()).toHaveLength(0);
+          if (when === "after") {
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(parts()).toMatchObject([{ text: "Main" }]);
+          }
+          give();
+          await vi.advanceTimersByTimeAsync(5000);
+          expect(thread.earlier).toBe("read");
+          expect(parts()).toMatchObject([
+            { kind: "tool", done: true, result: "ok", parts: [{ text: "Nested" }] },
+            { text: "Main" },
+          ]);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+    });
+
+    it("opens when the watched run just ended", async () => {
+      await watching({ run: "i-gone" }, async () => {
+        fake.rows = [held()];
+        const row = await openOnMachine(one());
+        expect(openOn.failed["t-relay"]).toBeUndefined();
+        expect(row).not.toBeNull();
+        expect(fake.calls.filter(call => call === `held ${STUDIO}`)).toHaveLength(1);
+        expect(fake.calls.filter(call => call.startsWith("resume "))).toHaveLength(1);
+      });
+    });
+    it("a window reload keeps waiting messages as it keeps a draft", async () => {
+      const { recoverySnapshot } = await import("$lib/reopen.svelte");
+      const run = running();
+      const row = (await openOnMachine(one()))!;
+      linkFor(row.key).draft = "typed";
+      expect(recoverySnapshot()).toContain("typed");
+      linkFor(row.key).opening = { handle: run, messages: ["queued words"], busy: false };
+      expect(JSON.parse(recoverySnapshot()).drafts).toMatchObject([
+        ["t-relay", { draft: "queued words\n\ntyped" }],
+      ]);
+    });
+
+    it("recovers both abandoned and current openings as drafts only", async () => {
+      const { recoverySnapshot } = await import("$lib/reopen.svelte");
+      const { recoverOpeningDrafts } = await import("$lib/openOn.svelte");
+      await watching({}, async () => {
+        fake.refuse = "gone";
+        const refused = openOnMachine(one());
+        openOn.composer!.messages.push("Abandoned");
+        await refused;
+        openOn.composer = { device: "another", token: "other", messages: ["Waiting"], draft: "Typed" };
+        const saved = JSON.parse(recoverySnapshot());
+        expect(saved.opening.map(([, text]: string[]) => text)).toEqual(["Abandoned", "Waiting\n\nTyped"]);
+        resetOpenOn();
+        recoverOpeningDrafts(saved.opening);
+        fake.refuse = null;
+        const row = (await openOnMachine(one()))!;
+        expect(linkFor(row.key)).toMatchObject({ draft: "Abandoned", opening: null });
+      });
+    });
+  });
+
+  it("uses the watched run and keeps the project out of the way until its snapshot", async () => {
+    const { followMachineLists, machineLists } = await import("$lib/machineLists.svelte");
+    const stop = followMachineLists();
+    const run = running();
+    let release!: () => void;
+    fake.snapshotGate = new Promise(resolve => { release = resolve; });
+    try {
+      await vi.waitFor(() => expect(machineLists.ready).toBe(true));
+      listingChanged({
+        seq: 2, known: true, removed: [],
+        machines: [{ ...machine(), state: "online", projects: [], rows: [
+          held({ run: run.split("#")[1], project: "/Users/sam/chord", cwd: "/Users/sam/chord/sub" }),
+        ] }],
+      });
+      const opening = openOnMachine(one());
+      await vi.waitFor(() => expect(fake.calls).toContain(`snapshot ${run}`));
+      expect(workspace.open).toHaveLength(0);
+      expect(fake.calls).toEqual(["open d-studio", `snapshot ${run}`]);
+      release();
+      const row = await opening;
+      expect(row?.startIn).toBe(THERE + "/sub");
+      expect(workspace.active).toBe(THERE);
+    } finally {
+      release();
+      stop();
+    }
+  });
+
   it.each(["idle", "running"] as const)("follows the host window's %s run by token without starting again", async (turn) => {
     const run = running();
     if (turn === "running") fake.agent.startTurn(run);
@@ -539,7 +903,7 @@ describe("opening a session on its machine", () => {
     const stop = fake.agent.subscribe(heard);
     fake.agent.end(first, true);
     stop();
-    expect(conversationOf(row.key).ended).not.toBeNull();
+    await vi.waitFor(() => expect(conversationOf(row.key).ended).not.toBeNull());
     const next = running();
     fake.agent.startTurn(next);
     expect((await openOnMachine(one()))?.key).toBe(row.key);
