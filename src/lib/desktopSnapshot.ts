@@ -1,7 +1,7 @@
 import type { SessionStoreData } from "$lib/core";
 
-type Row = { token?: string; id: string | null; project: string };
-type Rows = { arrivals?: Record<string, string>; unstarted?: Row[]; open: Row[]; run?: string; savedAt?: number; partial?: boolean };
+type Row = { arrivalClaim?: string; token?: string; id: string | null; project: string };
+type Rows = { closed?: Record<string, string>; arrivals?: Record<string, string>; unstarted?: Row[]; open: Row[]; run?: string; savedAt?: number; partial?: boolean };
 export type Snapshot = { rows: Rows; waiting: Record<string, unknown>; models?: unknown; limits?: Record<string, { readsOnly?: boolean; mode?: string; most?: string }>; starters?: Record<string, string>; links?: Record<string, boolean> };
 
 export function installedWindow(dev: boolean, fake: boolean) {
@@ -38,13 +38,12 @@ function identities(rows: Rows) {
 
 function retain(previous: Snapshot, next: Snapshot, loaded: Set<string | null>): Snapshot {
   const known = new Set([...loaded, ...identities(next.rows)]);
-  // An arrival receipt with no corresponding row records a close. It
-  // supersedes only that arrival, even when the mirror is partial.
+  // A partial mirror from an older window has only the receipt.
   const present = new Set(tokens(next.rows));
   const closed = (row: Row) => {
     if (!row.token) return false;
-    const claim = next.rows.arrivals?.[row.token];
-    return !!claim && claim === previous.rows.arrivals?.[row.token] &&
+    const claim = next.rows.closed?.[row.token] ?? next.rows.arrivals?.[row.token];
+    return !!claim && claim === (row.arrivalClaim ?? previous.rows.arrivals?.[row.token]) &&
       !present.has(JSON.stringify([row.project, row.token]));
   };
   const unstarted = [...next.rows.unstarted ?? [], ...(previous.rows.unstarted ?? []).filter(row =>
@@ -85,6 +84,24 @@ export async function desktopWriter(io: DesktopIO, window: Snapshot | undefined,
   const preferWindow = newerWindow(window?.rows, disk?.rows, mirroredRun);
   let initial = preferWindow ? window : disk;
   if (window?.rows.partial && disk) initial = retain(disk, window, new Set());
+  // Only rows restored while the disk was unavailable can need a close
+  // carried across another restart. A new claim replaces the old one.
+  const closes = new Map(Object.entries(initial?.rows.closed ?? {}));
+  let claims = new Map<string, string>();
+  function track(rows: Rows, writing: boolean) {
+    const open = new Map<string, string>();
+    for (const row of [...rows.open, ...(rows.unstarted ?? [])]) {
+      if (!row.token) continue;
+      const claim = rows.arrivals?.[row.token] ?? row.arrivalClaim ?? claims.get(row.token);
+      if (claim) {
+        if (writing) row.arrivalClaim = claim;
+        open.set(row.token, claim);
+      }
+    }
+    claims = open;
+  }
+  if (initial) track(initial.rows, false);
+  if (!data) for (const [token, claim] of claims) closes.set(token, claim);
   const loaded = new Set(initial && identities(initial.rows));
   let stamp = Math.max(window?.rows.savedAt ?? 0, disk?.rows.savedAt ?? 0);
   let previous: string | undefined;
@@ -118,6 +135,7 @@ export async function desktopWriter(io: DesktopIO, window: Snapshot | undefined,
         const complete = recovery ? retain(recovery, current, loaded) : current;
         if (complete.rows.partial) {
           delete complete.rows.partial;
+          delete complete.rows.closed;
           complete.rows.savedAt = stamp = Math.max(stamp, disk?.rows.savedAt ?? 0) + 1;
           mirror(complete);
         }
@@ -143,7 +161,15 @@ export async function desktopWriter(io: DesktopIO, window: Snapshot | undefined,
     previous = text;
     const next: Snapshot = JSON.parse(text);
     next.rows.savedAt = stamp = Math.max(Date.now(), stamp + 1);
-    if (!data) next.rows.partial = true;
+    track(next.rows, true);
+    if (!data) {
+      next.rows.partial = true;
+      for (const [token, claim] of closes) {
+        const receipt = next.rows.arrivals?.[token];
+        if (receipt && receipt !== claim) closes.delete(token);
+        else if (!claims.has(token)) (next.rows.closed ??= {})[token] = claim;
+      }
+    } else closes.clear();
     pending = next;
     mirror(recovery ? retain(recovery, next, loaded) : next);
     writing ??= Promise.resolve().then(drain);

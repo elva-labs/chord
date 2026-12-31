@@ -70,6 +70,27 @@ describe("desktop recovery", () => {
     expect(io.write.mock.calls[0][0].rows.open.map(row => row.id)).toEqual(["installed"]);
   });
 
+  it("keeps a close after Undo and its receipt expire, only for the original claim", async () => {
+    const io = storage();
+    const disk = (await io.read()).desktop;
+    const arrived = { id: "conv", project: "/p", token: "session" };
+    disk.rows.open.push(arrived);
+    disk.rows.arrivals = { session: "first" };
+    io.read.mockRejectedValue(new Error("offline"));
+    const writer = await desktopWriter(io, disk, null);
+    await writer.save({ rows: { open: [arrived] }, waiting: {} });
+    const restart = await desktopWriter(io, io.mirror.mock.calls.at(-1)![0], null);
+    await restart.save({ rows: { open: [] }, waiting: {} });
+    const partial = io.mirror.mock.calls.at(-1)![0];
+    io.read.mockResolvedValue({ ...(await storage().read()), desktop: disk });
+    const recovered = await desktopWriter(io, partial, null);
+    expect(recovered.initial?.rows.open.map(row => row.id)).toEqual(["installed"]);
+    await recovered.save({ rows: { open: [] }, waiting: {} });
+    expect(io.write.mock.calls.at(-1)![0].rows).not.toHaveProperty("closed");
+    disk.rows.arrivals = { session: "second" };
+    expect((await desktopWriter(io, partial, null)).initial?.rows.open).toContainEqual(arrived);
+  });
+
   it("recovers a failed write from the same stamped window copy", async () => {
     const io = storage();
     io.write.mockRejectedValueOnce(new Error("unavailable"));
