@@ -15,7 +15,8 @@ export async function moveTrust(project: string, agent: HarnessId, account: stri
     throw new Error(`Check folder trust on ${machine} before moving this session.`);
   const question: Question = {
     title: `Trust ${status.worktree ? "this repository" : "this folder"} on ${machine}?`,
-    text: `${harnessLabel(agent)} under ${account || "Default"} needs trust for ${pathOn(expected)} on ${machine}. Settings there can run hooks and MCP servers.` +
+    target: pathOn(expected),
+    text: `${harnessLabel(agent)} under ${account || "Default"} needs trust on ${machine}. Settings there can run hooks and MCP servers.` +
       (status.worktree ? ` Trust ${status.worktree.scope}` : ""),
     tip: null, ids: [], way: { kind: "accept", label: "Trust and move" }, missing: null, other: null,
   };

@@ -155,7 +155,8 @@ test("an untrusted move waits for explicit trust on the sending desktop", async 
   await agent(page, (agent, path) => agent.untrusted.add(path), THERE);
   await moveToJuniper(page);
   await expect(dialog(page)).toBeInViewport();
-  await expect(dialog(page)).toContainText("/Users/ada/harbor-map");
+  await expect(dialog(page).getByTestId("move-trust-target").locator(".plain")).toHaveText("/Users/ada/harbor-map");
+  await expect(dialog(page).getByTestId("move-trust-target")).toHaveCSS("white-space", "pre-wrap");
   expect(await calls(page, "sessionHold")).toEqual([]);
   await dialog(page).getByRole("button", { name: "Trust and move" }).click();
   await expect(dialog(page)).toBeHidden();

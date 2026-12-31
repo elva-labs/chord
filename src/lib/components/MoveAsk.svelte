@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { fromAction } from "svelte/attachments";
+  import Plain from "./conversation/Plain.svelte";
   import AskCard from "$lib/components/AskCard.svelte";
   import AskChoices, { SETTLE, type AskChoice } from "$lib/components/AskChoices.svelte";
   import { coversBrowser } from "$lib/browser.svelte";
@@ -84,7 +85,7 @@
   {#key question}
     <AskCard variant="sheet" role="alertdialog" aria-modal="true" aria-labelledby="move-title" whatId="move-title"
       aria-describedby="move-body" bind:element={sheet} tabindex={-1} onkeydown={keys} data-testid="move-dialog">
-      {#snippet what()}<b>{question.title}</b>{/snippet}
+      {#snippet what()}<b><Plain text={question.title ?? ""} /></b>{/snippet}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div id="move-body" role="region" aria-label="Move details" tabindex={question.left ? 0 : undefined}>
         <p class="which">{name}{#if project}{" · "}{lastSegment(project)}{/if}</p>
@@ -97,7 +98,8 @@
             {#if question.left.more}<li>And {question.left.more} more</li>{/if}
           </ul>
         {:else}
-          <p>{question.text}</p>
+          {#if question.target}<p style="white-space: pre-wrap" data-testid="move-trust-target"><Plain text={question.target} /></p>{/if}
+          <p><Plain text={question.text} /></p>
           {#if question.tip}<p>{question.tip}</p>{/if}
           {#if question.consequence}<p>{question.consequence}</p>{/if}
         {/if}

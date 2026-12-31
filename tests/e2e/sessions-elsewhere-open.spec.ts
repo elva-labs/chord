@@ -509,3 +509,32 @@ test("answers Studio's start question in the open conversation", async ({ page }
   expect(await page.evaluate(() => (window as unknown as { given: unknown[] }).given))
     .toEqual([run, "conduct-1", "allow", undefined, "showing-1"]);
 });
+
+for (const kind of ["folder", "settings"] as const) {
+  test(`names Studio on a remote ${kind} card`, async ({ page }) => {
+    const row = await setup(page, studio("online", true));
+    await page.evaluate(({ host, kind }) => {
+      const w = window as unknown as StudioWindow;
+      const held = w.__heldRows![0];
+      if (kind === "settings") {
+        held.run = w.__integrated.start({ project: held.project, agent: held.harness,
+          token: held.token, session: held.conversation! }, host).id;
+        held.running = true;
+      } else {
+        held.needsTrust = true;
+        held.startError = "Trust required";
+      }
+      held.desktopQuestions = [{
+        call: "desktop-1", request: "conduct-1", session: held.token, mark: "showing-1",
+        from: "/p", project: "/p", prompt: "", worktree: false, account: null,
+        harness: "claude-code", kind, title: "", fact: "", line: "", choices: [],
+        card: kind === "folder" ? { folder: { session: "/p", folder: "/p", target: "/p", resolved: "/p" } }
+          : { settings: { caller: "Claude", changes: [], theme: null, css: null, ground: null, harness: null, reason: null } },
+      }];
+    }, { host: STUDIO, kind });
+    await row.click();
+    const card = page.getByTestId(kind === "folder" ? "trust-gate" : "settings-ask");
+    await expect(card).toBeInViewport();
+    await expect(card).toContainText(kind === "folder" ? "MCP servers on Studio" : "Undo is available on Studio");
+  });
+}

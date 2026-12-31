@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { remoteOf } from "$lib/secrets.svelte";
   import { activeSession } from "$lib/sessions.svelte";
   import { answerThere, claimLocal, questions } from "$lib/desktopQuestions.svelte";
   import { fromAction } from "svelte/attachments";
@@ -37,6 +38,7 @@
    */
 
   let remote = $derived(questions(activeSession()).find(q => q.kind === "settings"));
+  let destination = $derived(remote && !settingsAsk.asking ? remoteOf(activeSession()?.project ?? "") : null);
   let ask = $derived(conductor.asking !== null ? null : settingsAsk.asking ??
     (remote?.card && "settings" in remote.card ? remote.card.settings : null));
 
@@ -163,7 +165,7 @@
             ? "wants to change settings"
             : ask.harness.checked.previous === null
               ? "wants to add a harness"
-              : "wants to change a harness"}{/snippet}
+              : "wants to change a harness"}{#if destination} on <Plain text={destination} />{/if}{/snippet}
         {#if ask.harness !== null}
           {const shown = $derived(ask.harness)}
           {const changed = $derived(Math.max(
@@ -266,7 +268,7 @@
             <Plain text={ask.caller} /> is told you did not allow it.{:else if ask.harness === null}Makes the change
             now. It can be undone for {UNDO_FOR / 1000} seconds after.{:else if ask.harness.checked.previous === null}Writes
             the file, switched off. It can be taken back for {UNDO_FOR / 1000} seconds after.{:else}Writes the
-            changed file. It can be put back as it was for {UNDO_FOR / 1000} seconds after.{/if}{/snippet}
+            changed file. It can be put back as it was for {UNDO_FOR / 1000} seconds after.{/if}{#if destination} Undo is available on <Plain text={destination} />.{/if}{/snippet}
       </AskCard>
     </div>
   {/key}

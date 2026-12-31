@@ -821,7 +821,7 @@
 >
   {#if link.untrusted}
     {#key link.trustPlace}
-    {@const showing = questions(session).find(q => q.kind === "folder")}
+    {const showing = $derived(questions(session).find(q => q.kind === "folder"))}
     <div class="gate" data-testid="trust-gate">
       <div class="card" tabindex="-1" role="group" aria-labelledby="gate-{session.key}">
         <span class="badge"><Icon name="lock" size={16} /></span>
@@ -829,7 +829,7 @@
         {#if chatsFolder && chats.foreign.length > 0}
           <p data-testid="trust-foreign">
             Chord's chats folder, <code>{folder}</code>, holds files Chord did not write, which every chat
-            reads and which can run hooks and MCP servers on this machine: {chats.foreign.join(", ")}.
+            reads and which can run hooks and MCP servers on {#if remote}<Plain text={remote} />{:else}this machine{/if}: {chats.foreign.join(", ")}.
           </p>
           <p data-testid="trust-once">
             Trust and start lets this chat start with them once. Nothing is recorded, so each chat asks
@@ -838,7 +838,7 @@
         {:else}
           <p>
             {agent} has not been told that the files in <code><Plain text={link.trustPlace?.folder ?? folder} /></code> can be trusted. A trusted
-            folder's settings can run hooks and MCP servers on this machine, so trust it only if you know
+            folder's settings can run hooks and MCP servers on {#if remote}<Plain text={remote} />{:else}this machine{/if}, so trust it only if you know
             where its files came from.
           </p>
           {#if link.trustPlace}<p><TrustScope place={link.trustPlace} agent={session.agent} /></p>{/if}

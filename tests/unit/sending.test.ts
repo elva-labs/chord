@@ -180,7 +180,7 @@ describe("sending a session to another machine", () => {
     fake.integratedTrustStatus.mockResolvedValueOnce({ trusted: false, resolved: target, target, foreign: null });
     const went = moveTo(token, "d2");
     await settled();
-    expect(move()).toMatchObject({ phase: "asking", question: { text: expect.stringContaining("/real") } });
+    expect(move()).toMatchObject({ phase: "asking", question: { target: "/real", text: expect.stringContaining("Default") } });
     expect(fake.integratedTrust).not.toHaveBeenCalled();
     expect(fake.sessionHold).not.toHaveBeenCalled();
     answerMove(token, answer);
