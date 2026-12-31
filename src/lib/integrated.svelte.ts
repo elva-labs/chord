@@ -95,6 +95,7 @@ import {
   type ReviewTarget,
   type SignInOutcome,
 } from "$lib/core";
+import { restoreAttachedDraft } from "$lib/openOn.svelte";
 import { Conversation, waitsForTurn, type Command, type Message, type Part, type Ready, type Request, type Task } from "$lib/conversation.svelte";
 import { earlierAtStart, earlierOfFork, layEarlier, runFrom } from "$lib/earlier";
 import {
@@ -2507,6 +2508,7 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
       link.ranWith = { compactAt: snapshot.compactAt, compactsAsSet: snapshot.compactsAsSet };
       heardRanWith(hostOf(session.project), link.ranWith);
       session.status = "running";
+      restoreAttachedDraft(session);
       for (const body of before) deliver(key, link, body);
       const was = link.conversation.state;
       if (snapshot.needsUser !== undefined) hostQuestion(session, snapshot.needsUser);

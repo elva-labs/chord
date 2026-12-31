@@ -15,7 +15,7 @@ import { closeElsewhere, closeElsewhereIfMoved, elsewhere, host, leaveHosted, sh
 import { broughtForward } from "$lib/goingOn.svelte";
 import { bringUnsent, linkFor, dropKept, followHeldRun, handleOf } from "$lib/integrated.svelte";
 import { openOnOf } from "$lib/openable";
-import { atStart, readRelay } from "$lib/relay.svelte";
+import { atStart, readRelay, relay } from "$lib/relay.svelte";
 import { keepSpot } from "$lib/spot";
 import { besideProject, CHORD, hostOf } from "$lib/remotePath";
 import { holderOf } from "$lib/rowHolding";
@@ -57,8 +57,23 @@ export function recoverOpeningDrafts(saved: [string, string][]) {
 }
 
 function keepDraft() {
+  const entry = openOn.composer;
+  if (!entry) return;
   saveWords(drafts);
   openOn.composer = null;
+  // Adoption can also finish while the cancelled relay open unwinds.
+  for (const row of sessions.all)
+    if (row.token === entry.token && row.kind === "integrated" && handleOf(row.key)) restoreAttachedDraft(row);
+}
+
+/** A project can attach the run independently of the pick that saved
+    these words. Match both the device and the session before taking them. */
+export function restoreAttachedDraft(row: Session) {
+  const host = hostOf(row.project);
+  if (!host || !drafts.size) return;
+  const matches = (m: { machine: string | null }) => m.machine !== null && CHORD + m.machine === host;
+  const machine = machineLists.machines.find(matches) ?? relay.machines.find(matches);
+  if (machine) restoreOpeningDraft(row, draftKey(machine.device, row.token));
 }
 
 function restoreOpeningDraft(row: Session, key: string) {

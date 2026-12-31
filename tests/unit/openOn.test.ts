@@ -481,6 +481,30 @@ describe("opening a session on its machine", () => {
       }
     });
 
+    it("restores a cancelled pick’s draft when the project adopts its run", async () => {
+      const { adopt, resetClients } = await import("$lib/clients.svelte");
+      const run = running();
+      let release!: () => void;
+      fake.openGate = new Promise(r => { release = r; });
+      await watching({ run: run.split("#")[1] }, async () => {
+        const first = openOnMachine(one());
+        openOn.composer!.messages.push("Do not lose me");
+        closeElsewhere();
+        release();
+        await first;
+        await openProject(THERE, "background");
+        resetClients(null, true);
+        const how = adopt({ id: run, kind: "integrated", sessionId: "conv-relay", startedBy: { client: "studio", label: "Studio" },
+          about: { project: THERE, agent: "claude-code", token: "t-relay", kind: "integrated" } });
+        expect(how).toBe("adopted");
+        await vi.waitFor(() => expect(sessions.all.some(s => s.token === "t-relay" && handleOf(s.key) === run)).toBe(true));
+        const row = sessions.all.find(s => s.token === "t-relay")!;
+        const { openingDrafts } = await import("$lib/openOn.svelte");
+        expect(openingDrafts()).toEqual([]);
+        expect(linkFor(row.key).draft).toBe("Do not lose me");
+      });
+    });
+
     it("keeps words written before another session was picked", async () => {
       const run = running();
       let release!: () => void;
