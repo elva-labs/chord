@@ -675,3 +675,51 @@ test("a watched conversation opens at its tail and prepends the preceding page",
   await expect(thread).toContainText(/Earlier page[\s\S]*Current page/);
   await expect(thread.getByTestId("show-earlier-messages")).toHaveCount(0);
 });
+
+for (const queued of [false, true]) {
+  test(`Enter sends an image ${queued ? "after the waiting message" : "while the agent starts"}`, async ({ page }) => {
+    const row = await setup(page, studio("online", true));
+    await page.evaluate(() => { (window as unknown as StudioWindow).__integrated.holdReady = true; });
+    await row.click();
+    const field = page.getByTestId("composer-input");
+    await expect(field).toBeFocused();
+    if (queued) {
+      await field.fill("First");
+      await field.press("Enter");
+      await expect(page.getByTestId("opening-message")).toHaveText("First");
+    }
+    await page.evaluate(async () => {
+      const { sessions } = await import("/src/lib/sessions.svelte.ts" as string);
+      const { linkFor } = await import("/src/lib/integrated.svelte.ts" as string);
+      linkFor(sessions.active).images = [{ mediaType: "image/png", data: "iVBORw0KGgo=" }];
+    });
+    await field.fill("Look at this picture");
+    await field.press("Enter");
+    const sends = () => page.evaluate(() => (window as unknown as StudioWindow).__integrated.calls.filter(c => c.method === "send"));
+    if (queued) {
+      await expect(page.getByTestId("composer-held")).toContainText("after the waiting messages");
+      expect(await sends()).toEqual([]);
+    } else await expect.poll(sends).toHaveLength(1);
+    await page.evaluate(() => {
+      const w = window as unknown as StudioWindow;
+      w.__integrated.ready(w.__heldRows![0].run!);
+    });
+    await expect(field).toHaveValue("");
+    await expect.poll(sends).toMatchObject([
+      ...(queued ? [{ text: "First" }] : []),
+      { text: "Look at this picture", images: [{ mediaType: "image/png" }] },
+    ]);
+  });
+}
+
+test("shows the words waiting for the agent to start", async ({ page }) => {
+  const row = await setup(page, studio("online", true));
+  await page.evaluate(() => { (window as unknown as StudioWindow).__integrated.holdReady = true; });
+  await row.click();
+  const field = page.getByTestId("composer-input");
+  await expect(field).toBeFocused();
+  await field.fill("Words that wait");
+  await field.press("Enter");
+  await expect(page.getByTestId("opening-message")).toHaveText("Words that wait");
+  await expect(page.getByTestId("composer-held")).toBeVisible();
+});

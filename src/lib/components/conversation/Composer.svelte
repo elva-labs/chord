@@ -1232,7 +1232,7 @@
   });
 
   $effect(() => {
-    if (reading === 0 && held && !link.restarting && link.goingBack === null) {
+    if (reading === 0 && held && !link.opening && !link.restarting && link.goingBack === null) {
       held = false;
       if (link.backMissed === heldMissed) untrack(() => submit(true));
     }
@@ -1268,6 +1268,7 @@
     if (ready && !conversation.ready && link.handle === pending.handle) return;
     untrack(() => {
       const restore = () => {
+        held = false;
         link.draft = [...pending.messages, link.draft].filter(Boolean).join("\n\n");
         link.opening = null;
       };
@@ -1299,21 +1300,27 @@
   });
 
   function submit(again = false, after?: (went: boolean) => void): boolean {
-    if (stopping) return false;
-    if (link.opening || (ready && row?.fromMachineList && !conversation.ready && link.handle)) {
-      if (canQueueOpening(link.draft) && !link.images.length && !link.files.length && !link.mentions.length) {
-        if (!link.opening) {
-          if (!link.handle) return false;
-          link.opening = { handle: link.handle, messages: [], busy: false };
-        }
-        link.opening.messages.push(link.draft);
-        link.draft = "";
-        return true;
-      }
-      return false;
+    const deferred = (accepted = false) => {
+      after?.(false);
+      return accepted;
+    };
+    if (stopping) return deferred();
+    const rich = link.images.length || link.files.length || link.mentions.length || reading;
+    if (link.opening && rich) {
+      held = true;
+      heldMissed = link.backMissed;
+      heldJudged = false;
+      return deferred(true);
     }
-    if (hasWords && holdSend(sessionKey)) return false;
-    if (checking) return true;
+    if (link.opening || (!rich && ready && row?.fromMachineList && !conversation.ready && link.handle)) {
+      if (!canQueueOpening(link.draft) || !link.handle) return deferred();
+      link.opening ??= { handle: link.handle, messages: [], busy: false };
+      link.opening.messages.push(link.draft);
+      link.draft = "";
+      return deferred(true);
+    }
+    if (hasWords && holdSend(sessionKey)) return deferred();
+    if (checking) return deferred(true);
     if (ready && hasWords && !unlisted && checked !== link.draft) {
       checking = true;
       const slow = setTimeout(() => (checkingSlow = true), CHECKING_SAID_AFTER);
@@ -3019,7 +3026,11 @@
       Press ↑ to answer, or Enter again to send it.
     </p>
   {:else if link.opening}
+    {#each link.opening.messages as words}
+      <p class="hint" data-testid="opening-message"><Plain text={words} /></p>
+    {/each}
     <p class="hint" data-testid="composer-held">
+      {#if held}This message will send after the waiting messages.{/if}
       {conversation.ready ? "Sending the waiting messages…" : `Waiting for ${agent} to start…`}
     </p>
   {:else if held}
