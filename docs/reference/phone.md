@@ -599,11 +599,12 @@ A missing repeat does not establish that the step was skipped.
 |---|---|
 | `setup`, `host`, `phone` | The relay runner received the configuration, then installed the Mac or phone driver once it had the identity and, on the Mac, hosting. |
 | `disabled`, `bridge` | The feature was off, or the Android plugin was unavailable or returned an unreadable answer. |
-| `peer`, `hello` | The peer platform did not qualify, or the local greeting included both capabilities. |
+| `peer`, `hello` | At the greeting, the peer platform did not qualify or the local greeting included both capabilities. |
 | `no-repair`, `no-path`, `negotiated` | A greeting lacked frame repair, repair worked without direct paths, or both greetings agreed to both. |
 | `unviewed`, `viewing`, `no-session` | No conversation on this machine was selected, the phone selected one, or it lacked a negotiated session for that selection. Selection waits for the conversation follow and the first load of agent requests. |
 | `locked`, `background`, `sleep`, `network` | The phone was locked or in the background, the computer was going to sleep, or a network change or wake cancelled the attempt. |
-| `authority`, `wait` | Access changed or verification expired, or the next ask must wait for the rate limit or retry delay. A pending ask can proceed after a fresh verified read. |
+| `authority` | Access changed or verification is missing or expired. A pending ask can proceed after a fresh verified read. A device that cannot verify an older removal or a listed device's certificate never gets a verified read and stays on the relay. |
+| `wait` | The next ask must wait for the rate limit or retry delay. |
 | `offline`, `transport`, `untrusted` | Android lacked a default network or its capabilities, reported an ineligible transport, or failed a trust, validation, VPN or captive portal check. |
 | `interface`, `address`, `changed` | The phone could not use the interface or select one private address. `changed` means a snapshot or the attempt generation no longer matched. |
 | `busy`, `limited` | The Mac was occupied or had accepted an ask within ten seconds. |
