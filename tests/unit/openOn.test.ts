@@ -347,6 +347,25 @@ describe("opening a session on its machine", () => {
       }
     });
 
+    it("releases a missing move only when its destination lists the session", async () => {
+      const { arrivalListed } = await import("$lib/openOn.svelte");
+      const { machineLists } = await import("$lib/machineLists.svelte");
+      const list = vi.spyOn(machineLists, "machines", "get").mockReturnValue([]);
+      chordAccount.overview.movedAway = [{ token: "t-relay", machineId: "d-studio", machine: "Studio", at: NOW, stage: "done", kept: null }];
+      fake.rows = [];
+      fake.refuse = null;
+      try {
+        for (let i = 0; i < 6; i++) await openOnMachine(one());
+        expect(openingSaid(one())).toContain("past sessions");
+        expect(arrivalListed(one())).toBe(false);
+        list.mockReturnValue([{ ...machine(), rows: [held()] } as never]);
+        expect(arrivalListed(one())).toBe(true);
+      } finally {
+        list.mockRestore();
+        chordAccount.overview.movedAway = [];
+      }
+    });
+
     it("backs off a moved session after resets, also across a reconnect", async () => {
       fake.refuse = "connection reset";
       chordAccount.overview.movedAway = [

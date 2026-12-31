@@ -5,6 +5,7 @@
  * Only the host knows which conversation and run belong to the token.
  * The same host guards a resume against a simultaneous start.
  */
+import { machineLists } from "$lib/machineLists.svelte";
 import { tick } from "svelte";
 import { movedAwayOf, movedHost, movedMachineId } from "$lib/movedAway.svelte";
 import { onItsWay, onReattach } from "$lib/continuing.svelte";
@@ -22,6 +23,7 @@ import { observeHeld, takeQuestions, waitForHeldRun } from "$lib/sessionsHeld.sv
 import { goTo, isOpen, openProject, workspace } from "$lib/workspace.svelte";
 
 export const openOn = $state({
+  awaiting: {} as Record<string, { machine: string; seen?: object }>,
   /** Why opening failed with the machine there, by token. It waits to be
       asked again. */
   failed: {} as Record<string, string>,
@@ -131,6 +133,18 @@ export function openingSaid(one: ElsewhereSession): string | null {
   return (kind === "open" && lost.waits) || (kind === "looking" && lost.said) ? lost.why : null;
 }
 
+/** A delayed listing ends the wait only on the destination of this move. */
+export function arrivalListed(one: ElsewhereSession) {
+  const pending = openOn.awaiting[one.token];
+  const row = listedArrival(one);
+  return pending?.machine === one.machineId && !!row && row !== pending.seen;
+}
+
+function listedArrival(one: ElsewhereSession) {
+  return machineLists.machines.find(machine => machine.machine === one.machineId || machine.device === one.machineId)
+    ?.rows.find(row => row.token === one.token);
+}
+
 /** A pick waits for discovery. A session on its way here is shown with its
     line, and one whose machine is out of reach with why. */
 export function actionFor(one: ElsewhereSession): "wait" | "open" | "still" {
@@ -234,6 +248,7 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     return true;
   };
   delete openOn.failed[token];
+  delete openOn.awaiting[token];
   const attempt = { retry: false };
   attempts.set(token, attempt);
   const unwatch = watchFor(one, attempt);
@@ -258,8 +273,10 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
       // The claim can precede publication of the row. Retry with the same
       // backoff as a lost connection while this move stays on screen.
       if (followsMove) {
-        if ((streaks.get(token)?.count ?? 0) >= 5)
+        if ((streaks.get(token)?.count ?? 0) >= 5) {
+          openOn.awaiting[token] = { machine: one.machineId, seen: listedArrival(one) };
           throw new Error(`check the session in the project’s past sessions on ${name} and check folder trust there`);
+        }
         attempt.retry = true;
       }
       throw new Error(`${atStart(name)} ${followsMove ? "has not listed this session yet" : "no longer lists this session"}`);
@@ -367,6 +384,7 @@ onReattach(reattach);
 /** Test seam. */
 export function resetOpenOn() {
   for (const token of [...streaks.keys()]) forget(token);
+  openOn.awaiting = {};
   openOn.failed = {};
   openOn.lost = {};
   attempts.clear();
