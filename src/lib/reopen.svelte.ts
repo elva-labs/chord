@@ -15,11 +15,11 @@ import type { SessionKind } from "$lib/sessionKind.svelte";
 import { isProfileName } from "$lib/codexProfiles.svelte";
 import { firstRole, restoreFirstRole } from "$lib/sessionAgents.svelte";
 import { readsOnlyByHand, turnedByHand } from "$lib/readsOnly.svelte";
-import { isStoredHarness } from "$lib/harness.svelte";
+import { harnessAt, isStoredHarness } from "$lib/harness.svelte";
 import { pendingMove, recordMove } from "$lib/sessionMoves.svelte";
 import { heldHere, movedAwayOf } from "$lib/movedAway.svelte";
 import { conductor, cameBackOver, carryOver, desktopLinks, desktopStarters, startedFor, workOver } from "$lib/conductor.svelte";
-import { linkFor, handleOf, keptHandle, reattach, type Link } from "$lib/integrated.svelte";
+import { linkFor, linkOf, handleOf, keptHandle, reattach, type Link } from "$lib/integrated.svelte";
 import { earlierIdChanged } from "$lib/earlier.svelte";
 import { turnGoesOn } from "$lib/cutTurn.svelte";
 import { goOnAfterUpdate, stoppedForRestart } from "$lib/reconnect.svelte";
@@ -317,8 +317,11 @@ function activeOf(session: Session): { active?: number } {
 }
 
 function firstStart(row: Session) {
+  const link = row.kind === "integrated" ? linkOf(row.key) : null;
   return {
-    prompt: row.prompt, modeGiven: row.modeGiven, workflow: row.workflow, team: row.team,
+    prompt: row.prompt, workflow: row.workflow, team: row.team,
+    modeGiven: row.modeGiven ?? (link?.modeChosen ? link.conversation.settings.mode : null),
+    policy: link?.conversation.settings.policy ?? null,
     starter: startedFor(row.key), pluginPrompt: row.pluginPrompt ?? null, login: row.login ?? null,
     role: firstRole(row.key), readsOnly: readsOnlyByHand(row.key, null),
   };
@@ -327,7 +330,14 @@ function firstStart(row: Session) {
 /** A missing field cannot be treated as permission to use the harness defaults. */
 function restoreFirstStart(row: Session, first: Open["first"]): boolean {
   if (!first) return false;
-  const { prompt, modeGiven, team, starter, pluginPrompt, login, role, readsOnly } = first;
+  const { prompt, modeGiven, policy, team, starter, pluginPrompt, login, role, readsOnly } = first;
+  if (policy !== null) {
+    const choices = harnessAt(row.project, row.agent)?.conversationPolicies;
+    if (!policy || row.kind !== "integrated" || !choices?.some(choice => choice.id === policy.selected) ||
+        !choices.some(choice => choice.id === policy.effective) || typeof policy.readsOnly !== "boolean" ||
+        (policy.parentStanding !== null && (!Number.isInteger(policy.parentStanding) ||
+          policy.parentStanding < 0 || policy.parentStanding > 5))) return false;
+  }
   const workflow = storedWorkflow(first.workflow);
   if ([prompt, modeGiven, team, starter, pluginPrompt].some(value => value !== null && typeof value !== "string") ||
       (readsOnly !== null && typeof readsOnly !== "boolean") ||
@@ -337,6 +347,7 @@ function restoreFirstStart(row: Session, first: Open["first"]): boolean {
         (login.account !== null && typeof login.account !== "string"))) ||
       !restoreFirstRole(row.key, row.agent, role)) return false;
   Object.assign(row, { prompt, modeGiven, team, workflow });
+  if (policy) linkFor(row.key).conversation.settings.policy = policy;
   if (starter !== null) conductor.startedBy[row.key] = starter;
   if (pluginPrompt !== null) row.pluginPrompt = pluginPrompt;
   if (login) row.login = login;

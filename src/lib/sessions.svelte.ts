@@ -2928,8 +2928,8 @@ export function firstStartProblem(row: Session): string | null {
   if (!switches.agents && (agentOfRow(row.key, null) || row.team))
     return "Turn on agents and teams to start this session with its original role.";
   const harness = harnessAt(row.project, row.agent);
-  if (row.modeGiven !== null && (!row.modeGiven || (harness && (harness.conversationPolicies ||
-      !harness.modes.some(mode => mode.id === row.modeGiven && mode.startable)))))
+  if (row.modeGiven !== null && (!row.modeGiven || !harness || harness.conversationPolicies ||
+      !harness.modes.some(mode => mode.id === row.modeGiven && mode.startable)))
     return "Chord could not restore the original permission mode. Start a new session.";
   return null;
 }
