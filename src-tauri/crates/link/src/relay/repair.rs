@@ -65,6 +65,14 @@ pub(super) struct Repair {
 }
 
 impl Repair {
+    pub(super) fn awaiting_greeting(&self, client: bool) -> bool {
+        if client {
+            self.client.is_none()
+        } else {
+            self.host.is_none()
+        }
+    }
+
     pub fn greeting(&mut self, client: bool, line: &str) {
         let offer = if client {
             &mut self.client
@@ -80,6 +88,10 @@ impl Repair {
                 can(params, "directPath") && (!client || regular(params));
             greeting_for_repair(&value, client)
         });
+    }
+
+    pub(super) fn awaiting_direct_reply(&self) -> bool {
+        self.direct[1] && self.host.is_none()
     }
 
     pub fn direct(&self) -> bool {

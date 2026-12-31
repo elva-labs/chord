@@ -15,14 +15,21 @@ internal enum class LocalPermission { ALLOWED, FIRST, RETRY, SETTINGS }
 internal class LocalQuestion {
   private var device = ""
   private var free = false
+  private var viewing: ((String) -> Unit)? = null
 
-  fun view(view: String, changed: (String) -> Unit) {
+  /** A replacement activity can hear the page before the plugin attaches. */
+  fun follow(listener: ((String) -> Unit)?) {
+    viewing = listener
+    listener?.invoke(device)
+  }
+
+  fun view(view: String) {
     val next = view.drop(1)
     // A replacement activity starts empty while the relay can still hold a selection.
     if (device != next || view.isEmpty()) {
       device = next
       free = view.startsWith("+")
-      changed(device)
+      viewing?.invoke(device)
     } else if (!view.startsWith("+")) free = false
   }
 
@@ -56,28 +63,34 @@ internal data class LocalNetwork(
 }
 
 /** A Network can change properties without a change of handle. */
-internal fun localNetwork(manager: ConnectivityManager): LocalNetwork? = runCatching {
-  val network = manager.activeNetwork ?: return null
-  val caps = manager.getNetworkCapabilities(network) ?: return null
-  val trusted = listOf(
-    NetworkCapabilities.NET_CAPABILITY_TRUSTED, NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED,
-    NetworkCapabilities.NET_CAPABILITY_VALIDATED, NetworkCapabilities.NET_CAPABILITY_INTERNET,
-    NetworkCapabilities.NET_CAPABILITY_NOT_VPN
-  ).all { caps.hasCapability(it) } && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
-  if (!physicalNetwork(
-      caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI), caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
-      caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR), caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN), trusted
-    )) return null
-  val properties = manager.getLinkProperties(network) ?: return null
-  val iface = NetworkInterface.getByName(properties.interfaceName ?: return null) ?: return null
-  if (iface.index <= 0 || !iface.isUp || iface.isLoopback || iface.isPointToPoint || iface.isVirtual) return null
-  val address = localAddress(properties.linkAddresses.mapNotNull {
-    val ip = it.address as? Inet4Address ?: return@mapNotNull null
-    LocalAddress(ip, it.prefixLength)
-  }) ?: return null
-  val others = NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
-    .filterIsInstance<Inet4Address>().map { it.hostAddress ?: return null }.sorted()
-  val ip = address.ip.hostAddress ?: return null
-  if (ip !in others || manager.activeNetwork != network) return null
-  LocalNetwork(network.networkHandle, iface.index, address, others)
-}.getOrNull()
+internal fun localNetwork(manager: ConnectivityManager, blocked: (String) -> Unit = {}): LocalNetwork? {
+  fun stop(reason: String): LocalNetwork? {
+    blocked(reason)
+    return null
+  }
+  return runCatching {
+    val network = manager.activeNetwork ?: return stop("offline")
+    val caps = manager.getNetworkCapabilities(network) ?: return stop("offline")
+    val trusted = listOf(
+      NetworkCapabilities.NET_CAPABILITY_TRUSTED, NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED,
+      NetworkCapabilities.NET_CAPABILITY_VALIDATED, NetworkCapabilities.NET_CAPABILITY_INTERNET,
+      NetworkCapabilities.NET_CAPABILITY_NOT_VPN
+    ).all { caps.hasCapability(it) } && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+    if (!physicalNetwork(
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI), caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR), caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN), trusted
+      )) return stop(if (trusted) "transport" else "untrusted")
+    val properties = manager.getLinkProperties(network) ?: return stop("interface")
+    val iface = NetworkInterface.getByName(properties.interfaceName ?: return stop("interface")) ?: return stop("interface")
+    if (iface.index <= 0 || !iface.isUp || iface.isLoopback || iface.isPointToPoint || iface.isVirtual) return stop("interface")
+    val address = localAddress(properties.linkAddresses.mapNotNull {
+      val ip = it.address as? Inet4Address ?: return@mapNotNull null
+      LocalAddress(ip, it.prefixLength)
+    }) ?: return stop("address")
+    val others = NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
+      .filterIsInstance<Inet4Address>().map { it.hostAddress ?: return stop("address") }.sorted()
+    val ip = address.ip.hostAddress ?: return stop("address")
+    if (ip !in others || manager.activeNetwork != network) return stop("changed")
+    LocalNetwork(network.networkHandle, iface.index, address, others)
+  }.getOrElse { stop("interface") }
+}

@@ -1,6 +1,7 @@
 //! Driver configuration outlives connections. Access belongs to one identity.
 use super::*;
 use crate::relay::direct::driver::{Access, Setup};
+use crate::relay::journal::Direct;
 
 pub(super) enum Source {
     Platform(Setup),
@@ -34,6 +35,7 @@ impl<H: Hosts> Running<H> {
                 continue;
             }
             let Some(access) = self.authority.direct_access(self.account.clone(), me) else {
+                self.journal.direct(Direct::Authority);
                 continue;
             };
             if self.drivers.installed[index]
@@ -54,7 +56,12 @@ impl<H: Hosts> Running<H> {
                 #[cfg(any(test, feature = "test-support"))]
                 Source::Test(network) => Driver::testing(network.clone(), access, pending, wake),
             };
-            driver.journal = Some(self.journal.clone());
+            driver.record_in(self.journal.clone());
+            driver.note(if index == 1 {
+                Direct::Host
+            } else {
+                Direct::Phone
+            });
             if index == 1 {
                 self.host.install_direct(driver);
             } else {
@@ -81,6 +88,8 @@ impl<H: Hosts> Running<H> {
                 .is_some_and(|s| !matches!(s, Source::Platform(_)))
         {
             driver.select(session, now);
+        } else {
+            driver.note(Direct::Unviewed);
         }
     }
 
@@ -98,12 +107,26 @@ impl<H: Hosts> Running<H> {
             }
             Event::Viewing(device) => {
                 self.drivers.viewing = *device;
+                self.journal.direct(if device.is_some() {
+                    Direct::Viewing
+                } else {
+                    Direct::Unviewed
+                });
                 if let Some(driver) = &mut self.direct {
                     if let Some((&id, _)) = self.sessions.iter().find(|(_, h)| {
                         Some(h.peer) == *device && matches!(h.session, Owner::Negotiated(_))
                     }) {
+                        if self.drivers.locked {
+                            driver.note(Direct::Locked);
+                        }
+                        if self.drivers.background {
+                            driver.note(Direct::Background);
+                        }
                         driver.select(id, now);
                     } else {
+                        if device.is_some() {
+                            driver.note(Direct::NoSession);
+                        }
                         driver.deselect();
                     }
                 }
@@ -112,7 +135,7 @@ impl<H: Hosts> Running<H> {
                 self.drivers.locked = *locked;
                 if let Some(driver) = &mut self.direct {
                     if *locked {
-                        driver.cancel();
+                        driver.stop_for(Direct::Locked);
                         driver.change(Change::Background, now);
                     } else if !self.drivers.background {
                         driver.change(Change::Foreground, now);

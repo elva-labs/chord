@@ -320,6 +320,10 @@ fn desktops() -> Desktops {
 
 /// The desktops and an optional third machine on their account.
 fn desktops_beside(host: Option<&Machine>) -> Desktops {
+    desktops_with(host, |_| {})
+}
+
+fn desktops_with(host: Option<&Machine>, configure: impl FnOnce(&mut DeviceList)) -> Desktops {
     let ask = ask(1);
     let here = machine(0x41, &ask);
     let there = machine(0xd2, &ask);
@@ -331,7 +335,8 @@ fn desktops_beside(host: Option<&Machine>) -> Desktops {
         broker.allow(account(), host.id, "host-token");
         machines.push(host);
     }
-    let devices = listed(&machines);
+    let mut devices = listed(&machines);
+    configure(&mut devices);
     let scratch = Scratch::new("relay-desktops");
 
     let (served, sink, window) = desktop_hub();

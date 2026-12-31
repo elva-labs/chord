@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
 
-use super::{Endpoint, Link, Listening, Message, Ready, Record, LIFETIME};
+use super::{Direct, Endpoint, Link, Listening, Message, Ready, Record, LIFETIME};
 use crate::account_crypto::relay::SessionEnds;
 use crate::account_crypto::wire::{FrameHeader, Id};
 use crate::relay::paths::{Path, Paths, Stop};
@@ -147,13 +147,13 @@ pub struct Driver {
     access: Access,
     wake: Waker,
     generation: u64,
-    pub(crate) journal: Option<crate::relay::journal::Journal>,
     pub last_relay: Option<Id>,
     selected: Option<Id>,
     foreground: bool,
     client: bool,
     sleeping: bool,
     request: Option<Instant>,
+    reported_authority: bool,
     retry: Option<Instant>,
     asked_at: Option<Instant>,
     delay: Duration,
@@ -165,6 +165,21 @@ pub struct Driver {
 }
 
 impl Driver {
+    pub(crate) fn record_in(&mut self, journal: crate::relay::journal::Journal) {
+        self.endpoint.journal = Some(journal);
+    }
+
+    pub fn note(&self, reason: Direct) {
+        self.endpoint.note(reason);
+    }
+
+    pub fn stop_for(&mut self, reason: Direct) {
+        if self.current.is_some() {
+            self.note(reason);
+        }
+        self.cancel();
+    }
+
     fn new(
         endpoint: Endpoint,
         network: Box<dyn Network>,
@@ -180,7 +195,6 @@ impl Driver {
                 pending,
                 send: Box::new(wake),
             })),
-            journal: None,
             last_relay: None,
             selected: None,
             generation: 0,
@@ -188,6 +202,7 @@ impl Driver {
             client: false,
             sleeping: false,
             request: None,
+            reported_authority: false,
             retry: None,
             asked_at: None,
             delay: super::ASK_INTERVAL,
@@ -244,21 +259,36 @@ impl Driver {
             .min_by_key(|&(id, _)| (id <= driver.last_relay, id))
     }
 
-    pub fn accepts(&self, peer: Option<crate::account_crypto::wire::Platform>) -> bool {
-        self.network.accepts(peer)
-    }
-
-    pub fn advertise(&self, line: &str, client: bool) -> Option<String> {
+    pub fn advertise(
+        &self,
+        line: &str,
+        client: bool,
+        peer: Option<crate::account_crypto::wire::Platform>,
+    ) -> Option<String> {
         use crate::relay::repair::{greeting_for_repair, regular};
         let mut value: serde_json::Value = serde_json::from_str(line).ok()?;
+        let greeting = if client {
+            value["method"] == "hello" && regular(&value["params"])
+        } else {
+            value["result"]["protocol"].is_u64()
+        };
+        if !greeting {
+            return None;
+        }
+        if !self.network.accepts(peer) {
+            self.note(Direct::Peer);
+            return None;
+        }
         if !greeting_for_repair(&value, client) {
+            self.note(Direct::NoRepair);
             return None;
         }
         let params = &mut value[if client { "params" } else { "result" }];
-        if (client && !regular(params)) || crate::protocol::can(params, "directPath") {
+        if crate::protocol::can(params, "directPath") {
             return None;
         }
         params["can"].as_array_mut()?.push("directPath".into());
+        self.note(Direct::Hello);
         Some(value.to_string())
     }
 
@@ -268,6 +298,7 @@ impl Driver {
             self.request = None;
         }
         if self.current.is_some_and(|s| s.session == id) {
+            self.note(Direct::Session);
             if let Some(live) = &mut self.live {
                 if !tail.is_empty() {
                     live.tail = tail;
@@ -309,7 +340,10 @@ impl Driver {
             .map(|_| Instant::now() + (self.access.remaining)().unwrap_or_default());
         [
             self.until,
-            self.request.filter(|_| self.current.is_none()),
+            // An account read wakes the runner. A due request cannot
+            // make progress while its authority has expired.
+            self.request
+                .filter(|_| self.current.is_none() && (self.access.remaining)().is_some()),
             lease,
         ]
         .into_iter()
@@ -319,14 +353,18 @@ impl Driver {
 
     pub fn select(&mut self, id: Id, now: Instant) {
         if self.live.is_none() && self.current.is_some_and(|s| s.session != id) {
-            self.cancel();
+            self.stop_for(Direct::Replaced);
         }
         self.client = true;
         self.selected = Some(id);
         let staying = self.current.is_some_and(|s| s.session == id)
             && !self.live.as_ref().is_some_and(|live| live.leaving);
+        self.reported_authority = false;
         self.request = (self.foreground && !self.sleeping && !staying)
             .then_some(self.retry.max(self.next_ask()).unwrap_or(now));
+        if self.request.is_some_and(|at| at > now) {
+            self.note(Direct::Wait);
+        }
     }
 
     pub fn change(&mut self, change: Change, now: Instant) {
@@ -337,6 +375,14 @@ impl Driver {
             && self.generation == generation
         {
             return;
+        }
+        if self.current.is_some() {
+            self.note(match change {
+                Change::Sleep => Direct::Sleep,
+                Change::Network => Direct::Network,
+                Change::Background => Direct::Background,
+                Change::Foreground => Direct::Replaced,
+            });
         }
         self.generation = generation;
         match change {
@@ -373,7 +419,12 @@ impl Driver {
             test.linked.store(false, SeqCst);
         }
         self.endpoint.cancel();
-        if let Some(journal) = self.journal.as_ref().filter(|_| self.live.is_some()) {
+        if let Some(journal) = self
+            .endpoint
+            .journal
+            .as_ref()
+            .filter(|_| self.live.is_some())
+        {
             journal.record(crate::relay::journal::Event::DirectEnded);
         }
         self.current = None;
@@ -391,19 +442,19 @@ impl Driver {
         if self.current.is_some_and(|s| s.session == id)
             && !(self.live.is_some() && self.until.is_some())
         {
-            self.cancel();
+            self.stop_for(Direct::Session);
         }
     }
 
     pub fn invalidate(&mut self) {
         self.selected = None;
         self.request = None;
-        self.cancel();
+        self.stop_for(Direct::Relay);
     }
 
     pub fn revoke(&mut self, peer: Id) {
         if self.endpoint.lease.as_ref().is_some_and(|l| l.peer == peer) {
-            self.cancel();
+            self.stop_for(Direct::Authority);
         }
     }
 
@@ -447,6 +498,7 @@ impl Driver {
             if let Some(ask) = self.network.ask(&mut self.endpoint, ends) {
                 self.asked_at = Some(now);
                 paths.send_record(&ask, now)?;
+                self.note(Direct::Ask);
             } else {
                 self.failed(now);
             }
@@ -458,10 +510,16 @@ impl Driver {
             Record::Ask { .. }
                 if paths.session().keys().role() == crate::account_crypto::relay::Role::Host =>
             {
+                self.note(Direct::Ask);
                 if self.sleeping || self.current.is_some_and(|old| old.client != ends.client) {
+                    self.note(if self.sleeping {
+                        Direct::Sleep
+                    } else {
+                        Direct::Busy
+                    });
                     return Ok(());
                 }
-                self.cancel();
+                self.stop_for(Direct::Replaced);
                 if paths.linked() {
                     paths.failed(now)?;
                     paths.take_failure();
@@ -475,7 +533,11 @@ impl Driver {
                 }
             }
             Record::Offer { .. } if self.current == Some(ends) && self.endpoint.ask.is_some() => {
+                self.note(Direct::Offer);
                 self.ready = self.network.dial(&mut self.endpoint, ends, record);
+                if self.ready.is_some() {
+                    self.note(Direct::Dial);
+                }
                 if self.endpoint.ask.is_none() {
                     self.asked_at = Some(now);
                     if self.ready.is_none() {
@@ -483,7 +545,7 @@ impl Driver {
                     }
                 }
             }
-            _ => {}
+            _ => self.note(Direct::Stale),
         }
         Ok(())
     }
@@ -500,7 +562,7 @@ impl Driver {
         #[cfg(any(test, feature = "test-support"))]
         self.test_turn(paths, now)?;
         if self.access.epoch.load(std::sync::atomic::Ordering::Acquire) != self.generation {
-            self.cancel();
+            self.stop_for(Direct::Changed);
             paths.take_record();
             return Ok(None);
         }
@@ -508,24 +570,30 @@ impl Driver {
         if paths.linked() && !here {
             paths.failed(now)?;
         }
-        if (self.access.remaining)().is_none()
-            || self
-                .access
-                .local
-                .submit(Some(paths.peer()), || ())
-                .is_none()
-        {
+        let revoked = self
+            .access
+            .local
+            .submit(Some(paths.peer()), || ())
+            .is_none();
+        if revoked || (self.access.remaining)().is_none() {
+            let pending = self.selected == Some(paths.id()) && self.request.is_some();
+            if paths.take_record().is_some() || here || (pending && !self.reported_authority) {
+                if pending {
+                    self.reported_authority = true;
+                }
+                self.note(Direct::Authority);
+            }
             if here {
                 self.cancel();
                 paths.failed(now)?;
             }
-            if self.selected == Some(paths.id()) {
+            if revoked && self.selected == Some(paths.id()) {
                 self.request = None;
             }
-            paths.take_record();
             return Ok(None);
         }
         if here && self.until.is_some_and(|at| now >= at) {
+            self.note(Direct::Timeout);
             self.failed(now);
         }
         self.record(paths, now)?;
@@ -548,12 +616,14 @@ impl Driver {
             match Pin::new(offer).poll(cx) {
                 Poll::Pending => return Ok(None),
                 Poll::Ready(Err(_)) => {
+                    self.note(Direct::ListenFailed);
                     self.failed(now);
                     return Ok(None);
                 }
                 Poll::Ready(Ok(record)) => {
                     self.offer = None;
                     paths.send_record(&self.network.offer(record), now)?;
+                    self.note(Direct::Offer);
                 }
             }
         }
@@ -569,17 +639,23 @@ impl Driver {
                 .filter(|l| l.ends == ends && !*ready.stop.borrow());
             self.ready = None;
             let Some(link) = link else {
+                self.note(if self.client {
+                    Direct::DialFailed
+                } else {
+                    Direct::AcceptFailed
+                });
                 self.failed(now);
                 return Ok(None);
             };
             if self.endpoint.lease.as_ref().and_then(Lease::left).is_none()
                 || !sent.join(outbox, paths, now)?
             {
+                self.note(Direct::Join);
                 self.failed(now);
                 return Ok(None);
             }
             self.until = None;
-            if let Some(journal) = &self.journal {
+            if let Some(journal) = &self.endpoint.journal {
                 journal.record(crate::relay::journal::Event::DirectReady);
             }
             self.live = Some(Live {
@@ -607,15 +683,16 @@ impl Driver {
         };
         if !live.joined && paths.direct() {
             live.joined = true;
-            if let Some(journal) = &self.journal {
+            if let Some(journal) = &self.endpoint.journal {
                 journal.record(crate::relay::journal::Event::DirectJoined);
             }
         }
         if !paths.linked() {
-            if paths.failure_pending() {
+            if let Some(reason) = paths.failure_reason() {
+                self.note(reason);
                 self.failed(now);
             } else {
-                self.cancel();
+                self.stop_for(Direct::Finish);
             }
             return Ok(None);
         }
@@ -653,7 +730,8 @@ impl Driver {
         if paths.stopped().is_some() {
             return Ok(received);
         }
-        if paths.failure_pending() {
+        if let Some(reason) = paths.failure_reason() {
+            self.note(reason);
             self.failed(now);
             return Ok(received);
         }
@@ -665,10 +743,14 @@ impl Driver {
                         return Ok(received);
                     }
                 }
-                _ => closed = true,
+                _ => {
+                    self.endpoint.note(Direct::Write);
+                    closed = true;
+                }
             }
         }
         if closed {
+            self.note(Direct::Closed);
             if paths.linked() {
                 if let Err(stop) = paths.failed(now) {
                     // Both runners consult stopped() after delivering the lines.
@@ -712,6 +794,7 @@ impl Driver {
                 live.submit(message, cx)
             });
             if accepted != Some(true) {
+                self.note(Direct::Write);
                 paths.failed(now)?;
                 self.failed(now);
             }

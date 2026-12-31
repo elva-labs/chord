@@ -34,30 +34,60 @@ use crate::reports::{lock, network, Told, Unheard};
 struct System(PluginHandle<Wry>);
 
 /// The plugin reads the current default again at offer and bind time.
-pub(crate) fn direct() -> Option<chord_link::relay::direct::driver::Setup> {
+pub(crate) fn direct(
+    journal: chord_link::relay::journal::Journal,
+) -> Option<chord_link::relay::direct::driver::Setup> {
+    use chord_link::relay::journal::Direct;
+    use tauri::plugin::mobile::PluginInvokeError;
+    let failure = |error: PluginInvokeError| {
+        let PluginInvokeError::InvokeRejected(reason) = error else {
+            return Direct::Bridge;
+        };
+        match reason.message.as_deref() {
+            Some("disabled") => Direct::Disabled,
+            Some("locked") => Direct::Locked,
+            Some("denied") => Direct::Denied,
+            Some("offline") => Direct::Offline,
+            Some("untrusted") => Direct::Untrusted,
+            Some("transport") => Direct::Transport,
+            Some("interface") => Direct::Interface,
+            Some("address") => Direct::Address,
+            Some("changed") => Direct::Changed,
+            Some("deferred") => Direct::Deferred,
+            _ => Direct::Bridge,
+        }
+    };
+    let reads = journal.clone();
     use chord_link::relay::direct::driver::{Local, Setup};
     let app = crate::background_android::APP.get()?;
     let system = app.try_state::<System>()?.0.clone();
     let ask = system.clone();
     Some(Setup::phone(
         move || {
-            if !app.try_state::<crate::Phone>()?.gate.is_open() {
+            if !app
+                .try_state::<crate::Phone>()
+                .is_some_and(|p| p.gate.is_open())
+            {
+                reads.direct(Direct::Locked);
                 return None;
             }
             system
-                .run_mobile_plugin::<Option<Local>>("localNetwork", ())
+                .run_mobile_plugin::<Local>("localNetwork", ())
+                .map_err(|error| reads.direct(failure(error)))
                 .ok()
-                .flatten()
         },
         move |device| {
             if app
                 .try_state::<crate::Phone>()
                 .is_some_and(|phone| phone.gate.is_open())
             {
-                let _ = ask.run_mobile_plugin::<()>(
+                let result = ask.run_mobile_plugin::<()>(
                     "requestLocal",
                     serde_json::json!({"device":device.to_string()}),
                 );
+                journal.direct(result.map_or_else(failure, |_| Direct::Permission));
+            } else {
+                journal.direct(Direct::Locked);
             }
         },
     ))

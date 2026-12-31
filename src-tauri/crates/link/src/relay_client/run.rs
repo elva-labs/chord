@@ -1284,7 +1284,10 @@ impl<H: Hosts> Running<H> {
         match event {
             Event::EnableDirect(setup) => {
                 if crate::relay::direct::driver::ENABLED {
+                    self.journal.direct(crate::relay::journal::Direct::Setup);
                     self.configure(setup.host, direct::Source::Platform(setup));
+                } else {
+                    self.journal.direct(crate::relay::journal::Direct::Disabled);
                 }
                 Ok(Event::Direct)
             }
@@ -1923,10 +1926,14 @@ impl<H: Hosts> Running<H> {
             return;
         }
         let gap = held.session.session().has_gap();
+        let greeting = self.direct.is_some() && held.session.session().awaiting_direct_reply();
         let received = match held.session.receive(Path::Relay, header, body, now) {
             Ok(received) => received,
             Err(stop) => return self.stopped(header.session, stop),
         };
+        if greeting && !held.session.session().awaiting_direct_reply() {
+            self.journal.direct(held.session.session().direct_outcome());
+        }
         if self.direct.is_some() && matches!(&held.session, Owner::Relay(s) if s.negotiated()) {
             let mut held = self.sessions.remove(&header.session).unwrap();
             held.session = held.session.promote(&mut self.outbox, &self.sent);
@@ -1988,10 +1995,8 @@ impl<H: Hosts> Running<H> {
         let advertised = self
             .direct
             .as_ref()
-            .filter(|d| {
-                matches!(held.session, Owner::Relay(_)) && d.accepts(self.peers.platform(&peer))
-            })
-            .and_then(|d| d.advertise(line, true));
+            .filter(|_| matches!(&held.session, Owner::Relay(s) if s.awaiting_local_greeting()))
+            .and_then(|d| d.advertise(line, true, self.peers.platform(&peer)));
         match held.session.send(
             &Outgoing::Message(advertised.unwrap_or_else(|| line.to_string())),
             now,
@@ -2452,7 +2457,7 @@ impl<H: Hosts> Running<H> {
                 || !peers.newly_allowed(&self.peers).is_empty()
                 || !self.peers.newly_allowed(&peers).is_empty()
             {
-                driver.cancel();
+                driver.stop_for(crate::relay::journal::Direct::Authority);
             }
         }
         let allowed = |device: &Id| !withheld && peers.allowed(device).is_ok();

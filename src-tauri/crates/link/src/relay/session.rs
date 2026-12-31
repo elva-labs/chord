@@ -120,6 +120,26 @@ impl Session {
         }
     }
 
+    pub fn awaiting_local_greeting(&self) -> bool {
+        self.repair
+            .awaiting_greeting(self.keys.role() == Role::Client)
+    }
+
+    pub(crate) fn awaiting_direct_reply(&self) -> bool {
+        self.repair.awaiting_direct_reply()
+    }
+
+    pub fn direct_outcome(&self) -> super::journal::Direct {
+        use super::journal::Direct;
+        if self.negotiated() {
+            Direct::Negotiated
+        } else if self.repairing() {
+            Direct::NoPath
+        } else {
+            Direct::NoRepair
+        }
+    }
+
     pub fn negotiated(&self) -> bool {
         self.repair.direct()
     }

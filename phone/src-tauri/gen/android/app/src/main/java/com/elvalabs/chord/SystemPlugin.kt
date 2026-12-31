@@ -168,10 +168,17 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
     attach(activity as MainActivity)
   }
 
-  private fun attach(activity: MainActivity) {
-    shown = activity
+  private fun followView(activity: MainActivity) {
     activity.directEnabled = direct
-    activity.viewing = { device -> send(JSObject().put("kind", "viewing").put("device", device)) }
+    activity.localQuestion.follow(if (direct) { device ->
+      send(JSObject().put("kind", "viewing").put("device", device))
+    } else null)
+  }
+
+  private fun attach(activity: MainActivity) {
+    shown?.localQuestion?.follow(null)
+    shown = activity
+    followView(activity)
     activity.localGrant = { send(JSObject().put("kind", "localGrant")) }
     activity.window.decorView.viewTreeObserver.addOnWindowFocusChangeListener(focus)
     activity.shield(shield)
@@ -180,7 +187,6 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
   override fun onResume(activity: AppCompatActivity) {
     if (activity is MainActivity && activity !== shown) {
       attach(activity)
-      if (direct) activity.viewing?.invoke("")
       cover(activity)
     }
     send(JSObject().put("kind", "foreground").put("foreground", true))
@@ -210,6 +216,7 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
   override fun onDestroy(activity: AppCompatActivity) {
     if (activity !== shown) return
     activity.window.decorView.viewTreeObserver.removeOnWindowFocusChangeListener(focus)
+    shown?.localQuestion?.follow(null)
     shown = null
   }
 
@@ -248,17 +255,21 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
   @Command
   fun localNetwork(invoke: Invoke) {
     val activity = shown
-    if (!direct || activity == null || lockedSince || !activity.inFront()) return invoke.reject("Not in front")
+    if (!direct) return invoke.reject("disabled")
+    if (activity == null || lockedSince || !activity.inFront()) return invoke.reject("locked")
     val permission = activity.localState()
-    if (permission != LocalPermission.ALLOWED && permission != LocalPermission.FIRST) return invoke.reject("Denied")
-    val local = localNetwork(connectivity) ?: return invoke.reject("No local network")
+    if (permission != LocalPermission.ALLOWED && permission != LocalPermission.FIRST) return invoke.reject("denied")
+    var reason = "interface"
+    val local = localNetwork(connectivity) { reason = it } ?: return invoke.reject(reason)
     invoke.resolve(local.report(permission == LocalPermission.ALLOWED))
   }
 
   @Command
   fun requestLocal(invoke: Invoke) {
     val device = invoke.parseArgs(LocalArgs::class.java).device
-    if (direct && !lockedSince && localNetwork(connectivity) != null) shown?.askLocal(device)
+    if (!direct || lockedSince || localNetwork(connectivity) == null || shown?.askLocal(device) != true) {
+      return invoke.reject("deferred")
+    }
     invoke.resolve()
   }
 
@@ -314,7 +325,7 @@ class SystemPlugin(activity: Activity) : Plugin(activity) {
     val args = invoke.parseArgs(FollowArgs::class.java)
     channel = args.channel
     direct = args.direct
-    shown?.directEnabled = direct
+    shown?.let(::followView)
     localChanged(connectivity.activeNetwork)
     secured = keyguard.isDeviceSecure
     invoke.resolve()

@@ -584,6 +584,42 @@ delayed. Neither establishes where a frame went missing.
 the switch to sending over it and `direct-ended` its end. These entries
 contain no addresses or device names. The conversation shows no indicator.
 
+To trace a [direct connection](../direct-connections.md), compare the times
+on both devices. Look for `direct-negotiated` on both, `direct-viewing` on
+the phone, then `direct-ask` and `direct-offer` on both. The phone queues
+the ask and the Mac queues the offer. The other end records each on receipt.
+The Mac closes the listener after accepting proof or when the offer ends.
+
+Each additional category below has the prefix `direct-`. Each app records
+the same category at most once a minute while the journal is open, even
+across sessions. Several computers can contribute entries in that minute.
+A missing repeat does not establish that the step was skipped.
+
+| Category after `direct-` | What happened |
+|---|---|
+| `setup`, `host`, `phone` | The relay runner received the configuration, then installed the Mac or phone driver once it had the identity and, on the Mac, hosting. |
+| `disabled`, `bridge` | The feature was off, or the Android plugin was unavailable or returned an unreadable answer. |
+| `peer`, `hello` | At the greeting, the peer platform did not qualify or the local greeting included both capabilities. |
+| `no-repair`, `no-path`, `negotiated` | A greeting lacked frame repair, repair worked without direct paths, or both greetings agreed to both. |
+| `unviewed`, `viewing`, `no-session` | No conversation on this machine was selected, the phone selected one, or it lacked a negotiated session for that selection. Selection waits for the conversation follow and the first load of agent requests. |
+| `locked`, `background`, `sleep`, `network` | The phone was locked or in the background, the computer was going to sleep, or a network change or wake cancelled the attempt. |
+| `authority` | Access changed or verification is missing or expired. A pending ask can proceed after a fresh verified read. A device that cannot verify an older removal or a listed device's certificate never gets a verified read and stays on the relay. |
+| `wait` | The next ask must wait for the rate limit or retry delay. |
+| `offline`, `transport`, `untrusted` | Android lacked a default network or its capabilities, reported an ineligible transport, or failed a trust, validation, VPN or captive portal check. |
+| `interface`, `address`, `changed` | The phone could not use the interface or select one private address. `changed` means a snapshot or the attempt generation no longer matched. |
+| `busy`, `limited` | The Mac was occupied or had accepted an ask within ten seconds. |
+| `watch`, `route`, `bind` | The Mac could not monitor network changes or find a qualifying route and subnet. Either end can fail to bind the socket. |
+| `listen-failed`, `accept-failed` | The Mac stopped before producing an offer or after offering without completing the connection. |
+| `stale`, `invalid` | The record did not match a current attempt or the offered endpoint failed the phone's checks. |
+| `permission`, `deferred`, `denied` | Android's question was launched, the opportunity to ask passed, or permission had already been refused. |
+| `dial`, `dial-failed`, `connect` | The phone started a dial, the dial ended before ready, or TCP could not connect. |
+| `wrong-endpoint`, `handshake` | The Mac rejected the socket addresses or a candidate failed before delivering its proof. The listener can still accept another candidate. |
+| `tls`, `proof`, `timeout` | TLS failed, the proof or ready exchange failed, or the attempt expired. |
+| `join`, `leave`, `finish` | A switch to the link failed, the return to the relay timed out, or the link finished in order. |
+| `receipt`, `pong`, `write` | A receipt stopped advancing, a ping went unanswered, or a write failed or timed out. |
+| `closed`, `returned`, `lost` | The stream closed, the peer resumed sending on the relay without finishing, or the path failed without a more specific cause. |
+| `session`, `relay`, `replaced` | The session ended, relay service stopped, or a new selection, ask or resume replaced the attempt. |
+
 The client records `upload-stalled` after three seconds without
 upload progress and `upload-replay` when a new connection
 takes over with a batch still waiting.

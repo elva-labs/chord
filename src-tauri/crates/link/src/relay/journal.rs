@@ -1,18 +1,151 @@
 //! Bounded connection diagnostics. Entries contain fixed words, durations and counts.
 
+use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const LIMIT: usize = 32 * 1024;
 static WRITING: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
-pub struct Journal(PathBuf);
+pub struct Journal(PathBuf, Arc<Mutex<HashMap<Direct, Instant>>>);
+
+/// Fixed categories are also the only keys retained for rate limiting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Direct {
+    Disabled,
+    Setup,
+    Host,
+    Phone,
+    Peer,
+    Hello,
+    NoRepair,
+    NoPath,
+    Negotiated,
+    Viewing,
+    Unviewed,
+    NoSession,
+    Locked,
+    Background,
+    Sleep,
+    Network,
+    Authority,
+    Wait,
+    Bridge,
+    Offline,
+    Transport,
+    Untrusted,
+    Interface,
+    Address,
+    Denied,
+    Ask,
+    Busy,
+    Limited,
+    Watch,
+    Route,
+    Bind,
+    ListenFailed,
+    AcceptFailed,
+    DialFailed,
+    Offer,
+    Stale,
+    Changed,
+    Invalid,
+    Permission,
+    Deferred,
+    Dial,
+    Connect,
+    Tls,
+    WrongEndpoint,
+    Handshake,
+    Proof,
+    Timeout,
+    Join,
+    Closed,
+    Write,
+    Leave,
+    Receipt,
+    Pong,
+    Returned,
+    Lost,
+    Finish,
+    Session,
+    Relay,
+    Replaced,
+}
+
+impl Direct {
+    fn words(self) -> &'static str {
+        match self {
+            Self::Disabled => "direct-disabled",
+            Self::Setup => "direct-setup",
+            Self::Host => "direct-host",
+            Self::Phone => "direct-phone",
+            Self::Peer => "direct-peer",
+            Self::Hello => "direct-hello",
+            Self::NoRepair => "direct-no-repair",
+            Self::NoPath => "direct-no-path",
+            Self::Negotiated => "direct-negotiated",
+            Self::Viewing => "direct-viewing",
+            Self::Unviewed => "direct-unviewed",
+            Self::NoSession => "direct-no-session",
+            Self::Locked => "direct-locked",
+            Self::Background => "direct-background",
+            Self::Sleep => "direct-sleep",
+            Self::Network => "direct-network",
+            Self::Authority => "direct-authority",
+            Self::Wait => "direct-wait",
+            Self::Bridge => "direct-bridge",
+            Self::Offline => "direct-offline",
+            Self::Transport => "direct-transport",
+            Self::Untrusted => "direct-untrusted",
+            Self::Interface => "direct-interface",
+            Self::Address => "direct-address",
+            Self::Denied => "direct-denied",
+            Self::Ask => "direct-ask",
+            Self::Busy => "direct-busy",
+            Self::Limited => "direct-limited",
+            Self::Watch => "direct-watch",
+            Self::Route => "direct-route",
+            Self::ListenFailed => "direct-listen-failed",
+            Self::AcceptFailed => "direct-accept-failed",
+            Self::DialFailed => "direct-dial-failed",
+            Self::Bind => "direct-bind",
+            Self::Offer => "direct-offer",
+            Self::Stale => "direct-stale",
+            Self::Changed => "direct-changed",
+            Self::Invalid => "direct-invalid",
+            Self::Permission => "direct-permission",
+            Self::Deferred => "direct-deferred",
+            Self::Dial => "direct-dial",
+            Self::Connect => "direct-connect",
+            Self::Tls => "direct-tls",
+            Self::WrongEndpoint => "direct-wrong-endpoint",
+            Self::Handshake => "direct-handshake",
+            Self::Proof => "direct-proof",
+            Self::Timeout => "direct-timeout",
+            Self::Join => "direct-join",
+            Self::Closed => "direct-closed",
+            Self::Write => "direct-write",
+            Self::Leave => "direct-leave",
+            Self::Receipt => "direct-receipt",
+            Self::Pong => "direct-pong",
+            Self::Returned => "direct-returned",
+            Self::Lost => "direct-lost",
+            Self::Finish => "direct-finish",
+            Self::Session => "direct-session",
+            Self::Relay => "direct-relay",
+            Self::Replaced => "direct-replaced",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
+    Direct(Direct),
     DirectReady,
     DirectJoined,
     DirectEnded,
@@ -93,6 +226,7 @@ impl Event {
 
     fn words(self) -> &'static str {
         match self {
+            Self::Direct(reason) => reason.words(),
             Self::DirectReady => "direct-ready",
             Self::DirectJoined => "direct-joined",
             Self::DirectEnded => "direct-ended",
@@ -145,7 +279,7 @@ impl Event {
 
 impl Journal {
     pub fn new(folder: &Path) -> Self {
-        Self(folder.join("relay-events.log"))
+        Self(folder.join("relay-events.log"), Default::default())
     }
 
     pub fn clear(&self) -> io::Result<()> {
@@ -156,6 +290,26 @@ impl Journal {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             result => result,
         }
+    }
+
+    pub fn direct(&self, reason: Direct) {
+        self.direct_at(reason, Instant::now());
+    }
+
+    fn direct_at(&self, reason: Direct, now: Instant) {
+        let mut recent = self
+            .1
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if recent
+            .get(&reason)
+            .is_some_and(|at| now.duration_since(*at) < Duration::from_secs(60))
+        {
+            return;
+        }
+        recent.insert(reason, now);
+        drop(recent);
+        self.record(Event::Direct(reason));
     }
 
     pub fn record(&self, event: Event) {
@@ -224,6 +378,25 @@ impl Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_reasons_are_limited_independently_across_clones() {
+        let scratch = crate::scratch::Scratch::new("direct-journal");
+        let journal = Journal::new(scratch.path());
+        let now = Instant::now();
+        for _ in 0..100 {
+            journal.direct_at(Direct::Authority, now);
+            journal.clone().direct_at(Direct::NoPath, now);
+        }
+        journal.direct_at(Direct::Authority, now + Duration::from_secs(60));
+        let text = std::fs::read_to_string(&journal.0).unwrap();
+        assert_eq!(
+            text.lines()
+                .map(|line| line.split_once(' ').unwrap().1)
+                .collect::<Vec<_>>(),
+            ["direct-authority", "direct-no-path", "direct-authority"]
+        );
+    }
 
     #[test]
     fn a_peer_close_preserves_its_reason_in_the_fixed_journal_words() {

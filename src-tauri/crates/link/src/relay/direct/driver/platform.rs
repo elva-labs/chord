@@ -1,8 +1,13 @@
 //! A platform supplies one kind of socket. A fresh driver owns each identity.
 use super::*;
-#[cfg(any(test, target_os = "macos", target_os = "android"))]
+#[cfg(any(
+    test,
+    feature = "test-support",
+    target_os = "macos",
+    target_os = "android"
+))]
 use crate::account_crypto::wire::Platform;
-#[cfg(any(test, target_os = "android"))]
+#[cfg(any(test, feature = "test-support", target_os = "android"))]
 use crate::relay::direct::addresses::Address;
 use std::net::Ipv4Addr;
 
@@ -33,7 +38,7 @@ impl Setup {
         }
     }
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(feature = "test-support", target_os = "android"))]
     pub fn phone(
         read: impl Fn() -> Option<Local> + Send + Sync + 'static,
         prompt: impl Fn(Id) + Send + Sync + 'static,
@@ -65,10 +70,23 @@ impl Network for Mac {
     fn listen(&self, endpoint: &mut Endpoint, ends: SessionEnds, ask: Record) -> Option<Listening> {
         use crate::relay::direct::{addresses, transport};
         endpoint.select = |endpoint, _, phone| {
-            let changes = addresses::Changes::watch()?;
-            let binding = addresses::listener(phone)?;
+            let changes = addresses::Changes::watch().or_else(|| {
+                endpoint.note(Direct::Watch);
+                None
+            })?;
+            let binding = addresses::listener(phone).or_else(|| {
+                endpoint.note(Direct::Route);
+                None
+            })?;
+            let journal = endpoint.journal.clone();
             let valid = Arc::new(move || {
-                changes.unchanged() && addresses::listener(phone) == Some(binding)
+                let current = changes.unchanged() && addresses::listener(phone) == Some(binding);
+                if !current {
+                    if let Some(log) = &journal {
+                        log.direct(Direct::Changed);
+                    }
+                }
+                current
             });
             endpoint.valid = Some(valid.clone());
             Some(Box::new(move || {
@@ -92,7 +110,7 @@ pub struct Local {
     pub allowed: bool,
 }
 
-#[cfg(any(test, target_os = "android"))]
+#[cfg(any(test, feature = "test-support", target_os = "android"))]
 impl Local {
     fn interfaces<T>(
         &self,
@@ -128,14 +146,14 @@ impl Local {
     }
 }
 
-#[cfg(any(test, target_os = "android"))]
+#[cfg(any(test, feature = "test-support", target_os = "android"))]
 struct Android {
     read: Arc<dyn Fn() -> Option<Local> + Send + Sync>,
     prompt: Arc<dyn Fn(Id) + Send + Sync>,
     asked: Option<Local>,
 }
 
-#[cfg(any(test, target_os = "android"))]
+#[cfg(any(test, feature = "test-support", target_os = "android"))]
 impl Network for Android {
     fn accepts(&self, peer: Option<Platform>) -> bool {
         peer == Some(Platform::Macos)
@@ -143,7 +161,12 @@ impl Network for Android {
 
     fn ask(&mut self, endpoint: &mut Endpoint, ends: SessionEnds) -> Option<Record> {
         let local = (self.read)()?;
-        let ask = local.interfaces(|interfaces| endpoint.ask(ends, interfaces, local.index))?;
+        let ask = local
+            .interfaces(|interfaces| endpoint.ask(ends, interfaces, local.index))
+            .or_else(|| {
+                endpoint.note(Direct::Address);
+                None
+            })?;
         self.asked = Some(local);
         Some(ask)
     }
@@ -158,16 +181,24 @@ impl Network for Android {
         };
         let ask = endpoint.ask.as_ref()?;
         if ask.id != ask_id || ask.ends != ends || tokio::time::Instant::now() >= ask.until {
+            endpoint.note(Direct::Stale);
             return None;
         }
         let local = (self.read)()?;
         if self.asked.as_ref()? != &local {
+            endpoint.note(Direct::Changed);
             return None;
         }
         if !local.allowed {
-            local.interfaces(|interfaces| {
-                accepts_offer(interfaces, local.index, ask.binding, address).then_some(())
-            })?;
+            if local
+                .interfaces(|interfaces| {
+                    accepts_offer(interfaces, local.index, ask.binding, address).then_some(())
+                })
+                .is_none()
+            {
+                endpoint.note(Direct::Invalid);
+                return None;
+            }
             endpoint.lease.as_ref()?.left()?;
             endpoint.ask = None;
             (self.prompt)(ends.host);
@@ -175,9 +206,13 @@ impl Network for Android {
         }
         let read = self.read.clone();
         let asked = local.clone();
+        let journal = endpoint.journal.clone();
         local.interfaces(|interfaces| {
             endpoint.dial(ends, interfaces, local.index, offer, move |socket, _| {
                 if read()? != asked {
+                    if let Some(log) = &journal {
+                        log.direct(Direct::Changed);
+                    }
                     return None;
                 }
                 bind(socket, asked.handle)
@@ -197,7 +232,7 @@ fn bind(socket: &tokio::net::TcpSocket, handle: u64) -> Option<()> {
     (unsafe { android_setsocknetwork(handle, socket.as_raw_fd()) } == 0).then_some(())
 }
 
-#[cfg(all(test, not(target_os = "android")))]
+#[cfg(all(any(test, feature = "test-support"), not(target_os = "android")))]
 fn bind(_: &tokio::net::TcpSocket, _: u64) -> Option<()> {
     None
 }

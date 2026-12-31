@@ -15,6 +15,7 @@ use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 use tokio::time::{timeout_at, Instant};
 
 use crate::account_crypto::relay::SessionEnds;
+use crate::relay::journal::{Direct, Journal};
 use addresses::{accepts_offer, mac_address, phone_address, Binding, Interface};
 use records::{Record, MAX_SECONDS};
 use transport::{Report, Stream};
@@ -40,6 +41,7 @@ struct Ask {
 }
 
 struct Attempt {
+    journal: Option<Journal>,
     lease: Option<driver::Lease>,
     #[cfg(any(test, feature = "test-support"))]
     testing: Option<driver::TestNetwork>,
@@ -49,6 +51,12 @@ struct Attempt {
 }
 
 impl Attempt {
+    fn note(&self, reason: Direct) {
+        if let Some(journal) = &self.journal {
+            journal.direct(reason);
+        }
+    }
+
     fn current(&self) -> Option<()> {
         if let Some(lease) = &self.lease {
             lease.left()?;
@@ -103,6 +111,7 @@ fn select(_: &mut Endpoint, interfaces: &[Interface<'_>], phone: Ipv4Addr) -> Op
 }
 
 pub struct Endpoint {
+    journal: Option<Journal>,
     select: Select,
     valid: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     lease: Option<driver::Lease>,
@@ -118,6 +127,7 @@ pub struct Endpoint {
 impl Default for Endpoint {
     fn default() -> Self {
         Self {
+            journal: None,
             select,
             valid: None,
             lease: None,
@@ -139,6 +149,12 @@ impl Drop for Endpoint {
 }
 
 impl Endpoint {
+    fn note(&self, reason: Direct) {
+        if let Some(journal) = &self.journal {
+            journal.direct(reason);
+        }
+    }
+
     /// Retire the current generation. Its sockets are owned by the worker
     /// and a replacement waits for it to release them before binding.
     pub fn cancel(&mut self) {
@@ -209,6 +225,7 @@ impl Endpoint {
         if !(1..=MAX_SECONDS).contains(&seconds)
             || !accepts_offer(interfaces, default, ask.binding, address)
         {
+            self.note(Direct::Invalid);
             return None;
         }
         #[cfg(any(test, feature = "test-support"))]
@@ -231,7 +248,10 @@ impl Endpoint {
             .until
             .min(Instant::now() + Duration::from_secs(seconds.into()));
         self.start(ends, ask_id, until, move |attempt| async move {
-            let socket = transport::bound(ask.binding, bind_network)?;
+            let socket = transport::bound(ask.binding, bind_network).or_else(|| {
+                attempt.note(Direct::Bind);
+                None
+            })?;
             transport::dial(&attempt, socket, offer).await
         })
     }
@@ -247,7 +267,12 @@ impl Endpoint {
             return None;
         };
         let now = Instant::now();
-        if !self.idle() || self.next_ask.is_some_and(|next| now < next) {
+        if !self.idle() {
+            self.note(Direct::Busy);
+            return None;
+        }
+        if self.next_ask.is_some_and(|next| now < next) {
+            self.note(Direct::Limited);
             return None;
         }
         self.next_ask = Some(now + ASK_INTERVAL);
@@ -255,7 +280,10 @@ impl Endpoint {
         let (send_offer, offer) = oneshot::channel();
         let (send, counts) = oneshot::channel();
         let ready = self.start(ends, ask_id, now + LIFETIME, move |attempt| async move {
-            let (socket, address) = bind()?;
+            let (socket, address) = bind().or_else(|| {
+                attempt.note(Direct::Bind);
+                None
+            })?;
             let report = Report {
                 counts: Counts::default(),
                 send: Some(send),
@@ -263,7 +291,10 @@ impl Endpoint {
             attempt.current()?;
             transport::listen(
                 &attempt,
-                transport::open(socket)?,
+                transport::open(socket).or_else(|| {
+                    attempt.note(Direct::Bind);
+                    None
+                })?,
                 address,
                 send_offer,
                 report,
@@ -290,6 +321,7 @@ impl Endpoint {
         self.cancel();
         let (cancel, stop) = watch::channel(false);
         let attempt = Attempt {
+            journal: self.journal.clone(),
             lease: self.lease.clone(),
             #[cfg(any(test, feature = "test-support"))]
             testing: self.testing.clone(),
