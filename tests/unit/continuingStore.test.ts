@@ -949,6 +949,23 @@ describe("an arrival under a claim", () => {
     expect(JSON.parse(localStorage.getItem("chord.arrivals")!)).toEqual({ t1: "c1" });
   });
 
+  it("keeps a closed arrival in the row snapshot without the separate claim store", async () => {
+    stop = reopen();
+    listed(arrival("t1", "c1"));
+    await refreshArrived(true);
+    await vi.waitFor(() => expect(rows()).toEqual(["t1"]));
+    close(sessions.all[0].key);
+    flushSync();
+    expect(JSON.parse(localStorage.getItem("chord.open")!).arrivals).toEqual({ t1: "c1" });
+    stop();
+    localStorage.removeItem("chord.arrivals");
+    restarts();
+    stop = reopen();
+    await refreshArrived(true);
+    flushSync();
+    expect(rows()).toEqual([]);
+  });
+
   it("gets none once its row was on record, or was closed before it got there", async () => {
     stop = reopen();
     listed(arrival("t1", "c1"), arrival("t2", "c2"));

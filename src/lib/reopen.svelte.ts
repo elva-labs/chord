@@ -8,7 +8,7 @@ import { modelRecords, recordedHarness, restoreModels } from "$lib/sessionModels
 import { broughtForward, currentOf, hiddenConversations, wentOnFromConversation } from "$lib/goingOn.svelte";
 import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import { rowsRecorded } from "$lib/continuing.svelte";
+import { rowsRecorded, recordedArrivals, restoreArrivals } from "$lib/continuing.svelte";
 import { core, type HarnessId, type SessionFork } from "$lib/core";
 import { keepFork, startedForks, storedForks } from "$lib/forkStore.svelte";
 import type { SessionKind } from "$lib/sessionKind.svelte";
@@ -554,6 +554,7 @@ function read(): { open: Open[]; active: string | null } & Writer {
     if (raw === null) return none;
     const stored: unknown = JSON.parse(raw);
     if (typeof stored !== "object" || stored === null) return none;
+    restoreArrivals((stored as Record<string, unknown>).arrivals);
     const { open, unstarted, active, version, run } = stored as Record<string, unknown>;
     return {
       open: Array.isArray(open)
@@ -577,7 +578,7 @@ function read(): { open: Open[]; active: string | null } & Writer {
     the rows' waiting is older than the rows. Where each row runs is
     written as its project's machine names it, which every version reads.
     Answers whether the window has it stored, which the next start reads. */
-function write(open: Open[], active: string | null, { version, run }: Writer): boolean {
+function write(open: Open[], active: string | null, { version, run }: Writer, arrivals: Record<string, string> = {}): boolean {
   // An older window rejects an entire snapshot with an integrated row
   // without a conversation. Keep these starts beside its list.
   const entries = open.map(entry => ({ ...entry, startIn: entry.startIn === null ? null : pathOn(entry.startIn) }));
@@ -585,6 +586,7 @@ function write(open: Open[], active: string | null, { version, run }: Writer): b
   const rows = {
     open: entries.filter(entry => entry.kind !== "integrated" || entry.id !== null),
     ...(unstarted.length ? { unstarted } : {}),
+    ...(Object.keys(arrivals).length ? { arrivals } : {}),
     active,
     waiting: true,
     ...(version === null ? {} : { version }),
@@ -1099,6 +1101,7 @@ export function reopen(
         ],
         kept ? active : shown,
         writer,
+        untrack(() => recordedArrivals(new Set(recorded.map(row => row.key)))),
       );
       if (stored) untrack(() => rowsRecorded(new Set(recorded.map((session) => session.key))));
       writeShells([...keptShells(), ...heldShells.filter(shell => isRemote(shell.ptyId))]);

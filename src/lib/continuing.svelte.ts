@@ -673,6 +673,20 @@ function readTaken(): Record<string, string> {
 }
 let taken = readTaken();
 
+export function restoreArrivals(saved: unknown) {
+  if (saved && typeof saved === "object" && !Array.isArray(saved))
+    for (const [token, claim] of Object.entries(saved))
+      if (typeof claim === "string") taken[token] = claim;
+}
+
+/** A snapshot records the arrival together with its row or explicit close. */
+export function recordedArrivals(keys: ReadonlySet<string>) {
+  const arrivals = { ...taken };
+  for (const [token, { claim, key }] of unrecorded)
+    if (keys.has(key) || byKey(key) === null) arrivals[token] = claim;
+  return arrivals;
+}
+
 /** The claim each session came in under in this window, by token, also one
     whose row is not on the record yet or whose arrival the core let go of. */
 const cameUnder = new Map<string, string | null>();

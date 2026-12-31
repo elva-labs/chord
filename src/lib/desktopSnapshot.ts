@@ -1,7 +1,7 @@
 import type { SessionStoreData } from "$lib/core";
 
 type Row = { token?: string; id: string | null; project: string };
-type Rows = { unstarted?: Row[]; open: Row[]; run?: string; savedAt?: number; partial?: boolean };
+type Rows = { arrivals?: Record<string, string>; unstarted?: Row[]; open: Row[]; run?: string; savedAt?: number; partial?: boolean };
 export type Snapshot = { rows: Rows; waiting: Record<string, unknown>; models?: unknown; limits?: Record<string, { readsOnly?: boolean; mode?: string; most?: string }>; starters?: Record<string, string>; links?: Record<string, boolean> };
 
 export function installedWindow(dev: boolean, fake: boolean) {
@@ -48,7 +48,7 @@ function retain(previous: Snapshot, next: Snapshot, loaded: Set<string | null>):
       if (Array.isArray(entry) && typeof entry[0] === "string") models.set(entry[0], entry);
   }
   return {
-    rows: { ...next.rows, ...(unstarted.length ? { unstarted } : {}), open: [...next.rows.open, ...absent] },
+    rows: { ...next.rows, ...(previous.rows.arrivals ? { arrivals: { ...previous.rows.arrivals, ...next.rows.arrivals } } : {}), ...(unstarted.length ? { unstarted } : {}), open: [...next.rows.open, ...absent] },
     waiting: { ...Object.fromEntries(waiting), ...next.waiting },
     models: [...models.values()],
     starters: next.starters,
