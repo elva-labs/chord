@@ -17,3 +17,7 @@ description = "The TODOs in the code, and notes to self, per project."
 [[source.plugin]]
 name = "git"
 description = "The branch, what changed, the stashes and a graph of the log."
+
+[[source.plugin]]
+name = "github"
+description = "A session's pull requests and those of the sessions it started, with their checks and reviews, and the reviews asked of you, from gh. Watches one for its session when asked."
