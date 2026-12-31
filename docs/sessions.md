@@ -137,6 +137,8 @@ on the chosen computer first.
 Select a session to [open its live
 conversation](reference/sessions.md#opening-a-session-on-its-machine)
 where it runs. Both windows can follow and answer the same turn.
+You can write while the agent starts. The latest messages appear first.
+Find reads the remaining pages.
 An asleep or offline machine shows its last list dimmed. You can open the conversation once the machine returns.
 
 To bring a session to this machine, choose Move here in the menu of the

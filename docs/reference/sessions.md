@@ -1534,6 +1534,10 @@ them, who spoke, when, the line a stretch of work folds into and a step's
 verb, are not looked in. Case is ignored unless the words looked for hold
 a capital.
 
+Opening Find reads any remaining pages. The bar says “Looking…” until
+the search covers them. Closing Find or leaving the session stops it
+from asking for more pages.
+
 The bar opens over the top of the thread with the count, such as 2 of 7,
 or No matches in the warning colour, which it does not say while earlier
 messages are still being read, and buttons for the match before, the
@@ -4457,11 +4461,14 @@ move](#after-a-session-goes-on-on-another-machine) reconnects by itself.
 Chord finds the session by its token among [the sessions the
 machine holds](../remote.md#the-sessions-a-machine-holds). For an integrated
 conversation on the computer’s live list, Chord uses that row and reads
-the project details in the background. The most recent messages appear
+the project details in the background. It checks the host for pending
+desktop questions once attached. When the listed run has ended, Chord
+checks the list on the host once. The most recent messages appear
 first. Show earlier messages reads the preceding part.
 
 You can write while the computer connects or starts the agent. Enter
-queues plain messages in order. Commands wait in the field for you to
+queues plain messages in order. You can see the waiting messages until
+they go. Reloading the window returns them to the draft. Commands wait in the field for you to
 send once the conversation opens. Chord checks the run before sending.
 Cancelling or a failed connection keeps the words as a draft in this
 window for the next opening. An integrated session opens with focus in
