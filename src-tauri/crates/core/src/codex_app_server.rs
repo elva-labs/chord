@@ -5080,23 +5080,30 @@ impl Driver for AppServer {
         Ok(line)
     }
 
-    fn answer(
+    fn answer_checked(
         &mut self,
         request: &str,
         choice: Choice,
         _message: Option<&str>,
-    ) -> Result<String, String> {
+        commit: &dyn Fn() -> Result<(), crate::integrated::Unused>,
+    ) -> Result<String, crate::integrated::Unused> {
         let asked = self
             .asked
             .get(request)
             .ok_or("the agent is not waiting on that request")?;
         let result = asked.answer(choice)?;
         let line = json!({ "id": asked.id, "result": result }).to_string();
+        commit()?;
         self.asked.remove(request);
         Ok(line)
     }
 
-    fn reply(&mut self, request: &str, answers: Option<&[Vec<String>]>) -> Result<String, String> {
+    fn reply_checked(
+        &mut self,
+        request: &str,
+        answers: Option<&[Vec<String>]>,
+        commit: &dyn Fn() -> Result<(), crate::integrated::Unused>,
+    ) -> Result<String, crate::integrated::Unused> {
         let asked = self
             .asked
             .get(request)
@@ -5107,6 +5114,7 @@ impl Driver for AppServer {
                 None => json!({ "action": "decline", "content": null }),
             };
             let line = json!({ "id": asked.id, "result": result }).to_string();
+            commit()?;
             self.asked.remove(request);
             return Ok(line);
         }
@@ -5116,11 +5124,9 @@ impl Driver for AppServer {
         let mut by_question = Map::new();
         if let Some(answers) = answers {
             if answers.len() != ids.len() {
-                return Err(format!(
-                    "{} answers for {} questions",
-                    answers.len(),
-                    ids.len()
-                ));
+                return Err(
+                    format!("{} answers for {} questions", answers.len(), ids.len()).into(),
+                );
             }
             for ((id, answer), options) in ids.iter().zip(answers).zip(options) {
                 let answer: Vec<&str> = answer
@@ -5129,19 +5135,21 @@ impl Driver for AppServer {
                     .filter(|a| !a.is_empty())
                     .collect();
                 if answer.is_empty() {
-                    return Err(format!("no answer to question {id}"));
+                    return Err(format!("no answer to question {id}").into());
                 }
                 if let Some(options) = options {
                     if let Some(other) = answer.iter().find(|a| !options.iter().any(|o| o == *a)) {
                         return Err(format!(
                             "{other:?} is not one of the options of question {id}"
-                        ));
+                        )
+                        .into());
                     }
                 }
                 by_question.insert(id.clone(), json!({ "answers": answer }));
             }
         }
         let line = json!({ "id": asked.id, "result": { "answers": by_question } }).to_string();
+        commit()?;
         self.asked.remove(request);
         Ok(line)
     }

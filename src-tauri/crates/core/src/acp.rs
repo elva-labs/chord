@@ -4281,7 +4281,12 @@ impl AcpDriver {
     /// The option the user chose goes back. Cancelling stops the turn, and
     /// every other request that waits is answered cancelled with it. The
     /// protocol takes no words with a refusal.
-    fn permission_line(&mut self, request: &str, choice: Choice) -> Result<String, String> {
+    fn permission_line(
+        &mut self,
+        request: &str,
+        choice: Choice,
+        commit: &dyn Fn() -> Result<(), crate::integrated::Unused>,
+    ) -> Result<String, crate::integrated::Unused> {
         let Some(Asked {
             id,
             asking:
@@ -4305,6 +4310,7 @@ impl AcpDriver {
             .answer(choice)
             .ok_or_else(|| format!("{} did not offer that choice", self.profile.label))?;
         let line = acp_rpc::answer(id, answer);
+        commit()?;
         let switches = *switches;
         if choice == Choice::Allow {
             if let Some(p) = pending.as_ref().filter(|p| p.may_write) {
@@ -4618,37 +4624,47 @@ impl Driver for AcpDriver {
         self.review_requested(text);
     }
 
-    fn answer_or_refuse(
+    fn answer_or_refuse_checked(
         &mut self,
         request: &str,
         choice: Choice,
         _message: Option<&str>,
-    ) -> Result<(String, Option<String>), String> {
+        commit: &dyn Fn() -> Result<(), crate::integrated::Unused>,
+    ) -> Result<(String, Option<String>), crate::integrated::Unused> {
         if choice == Choice::Allow {
             if let Some(reason) = self.approval_held(request) {
-                return Ok((self.permission_line(request, Choice::Deny)?, Some(reason)));
+                return Ok((
+                    self.permission_line(request, Choice::Deny, commit)?,
+                    Some(reason),
+                ));
             }
         }
-        Ok((self.permission_line(request, choice)?, None))
+        Ok((self.permission_line(request, choice, commit)?, None))
     }
 
-    fn answer(
+    fn answer_checked(
         &mut self,
         request: &str,
         choice: Choice,
         _message: Option<&str>,
-    ) -> Result<String, String> {
+        commit: &dyn Fn() -> Result<(), crate::integrated::Unused>,
+    ) -> Result<String, crate::integrated::Unused> {
         if choice == Choice::Allow {
             if let Some(reason) = self.approval_held(request) {
-                return Err(reason);
+                return Err(reason.into());
             }
         }
-        self.permission_line(request, choice)
+        self.permission_line(request, choice, commit)
     }
 
     /// The answers go back by the values the form gave for the labels
     /// picked; none declines it.
-    fn reply(&mut self, request: &str, answers: Option<&[Vec<String>]>) -> Result<String, String> {
+    fn reply_checked(
+        &mut self,
+        request: &str,
+        answers: Option<&[Vec<String>]>,
+        commit: &dyn Fn() -> Result<(), crate::integrated::Unused>,
+    ) -> Result<String, crate::integrated::Unused> {
         let Some(Asked {
             id,
             asking: Asking::Question { form, questions },
@@ -4661,6 +4677,7 @@ impl Driver for AcpDriver {
             None => asks::declined(),
         };
         let line = acp_rpc::answer(id, answer);
+        commit()?;
         self.asked.remove(request);
         Ok(line)
     }

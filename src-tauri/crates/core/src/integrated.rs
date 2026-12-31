@@ -1895,29 +1895,54 @@ pub trait Driver: Send {
         None
     }
 
-    /// Settle a permission in one check. A driver that has to deny an
-    /// approval returns the denial line and its explanation together.
+    /// Call commit after validating the complete answer and before consuming
+    /// the request. A failed commit leaves it available for another answer.
+    fn answer_checked(
+        &mut self,
+        request: &str,
+        choice: Choice,
+        message: Option<&str>,
+        commit: &dyn Fn() -> Result<(), Unused>,
+    ) -> Result<String, Unused>;
+    fn reply_checked(
+        &mut self,
+        request: &str,
+        answers: Option<&[Vec<String>]>,
+        commit: &dyn Fn() -> Result<(), Unused>,
+    ) -> Result<String, Unused>;
+
+    fn answer_or_refuse_checked(
+        &mut self,
+        request: &str,
+        choice: Choice,
+        message: Option<&str>,
+        commit: &dyn Fn() -> Result<(), Unused>,
+    ) -> Result<(String, Option<String>), Unused> {
+        self.answer_checked(request, choice, message, commit)
+            .map(|line| (line, None))
+    }
+
     fn answer_or_refuse(
         &mut self,
         request: &str,
         choice: Choice,
         message: Option<&str>,
     ) -> Result<(String, Option<String>), String> {
-        self.answer(request, choice, message)
-            .map(|line| (line, None))
+        Ok(self.answer_or_refuse_checked(request, choice, message, &|| Ok(()))?)
     }
 
-    /// The line that answers a permission request.
     fn answer(
         &mut self,
         request: &str,
         choice: Choice,
         message: Option<&str>,
-    ) -> Result<String, String>;
+    ) -> Result<String, String> {
+        Ok(self.answer_checked(request, choice, message, &|| Ok(()))?)
+    }
 
-    /// The line that answers a question, each answer the labels picked or
-    /// the user's own words; None declines to answer.
-    fn reply(&mut self, request: &str, answers: Option<&[Vec<String>]>) -> Result<String, String>;
+    fn reply(&mut self, request: &str, answers: Option<&[Vec<String>]>) -> Result<String, String> {
+        Ok(self.reply_checked(request, answers, &|| Ok(()))?)
+    }
 
     /// The line that settles a question, or a page offered to open, with
     /// the user's message written just before it, in place of an answer:
@@ -7116,7 +7141,7 @@ pub(crate) struct Put<'a> {
 
 /// Why an answer was not used.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Unused {
+pub enum Unused {
     /// The request it is for is no longer open.
     Over,
     /// Not now, and the request is still open.
@@ -7127,6 +7152,12 @@ pub(crate) enum Unused {
 
 /// What an answer to a request that is no longer open is told.
 pub(crate) const OVER: &str = "the agent is not waiting on that request any more";
+
+impl From<&str> for Unused {
+    fn from(why: &str) -> Self {
+        Self::Refused(why.into())
+    }
+}
 
 impl From<String> for Unused {
     fn from(why: String) -> Self {
@@ -7189,19 +7220,21 @@ pub(crate) fn give(
             };
             settle(
                 &live,
-                |tracker| open(tracker).and_then(|()| commit()).map(|()| answered),
-                |driver| driver.answer_or_refuse(request, choice, message),
+                |tracker| open(tracker).map(|()| answered),
+                |driver| driver.answer_or_refuse_checked(request, choice, message, &commit),
             )
         }
         Given::Answers(answers) => settle(
             &live,
             |tracker| {
                 open(tracker)?;
-                let event = replied(tracker, request, answers)?;
-                commit()?;
-                Ok(event)
+                Ok(replied(tracker, request, answers)?)
             },
-            |driver| driver.reply(request, answers).map(|line| (line, None)),
+            |driver| {
+                driver
+                    .reply_checked(request, answers, &commit)
+                    .map(|line| (line, None))
+            },
         ),
     }
 }
@@ -7543,7 +7576,7 @@ fn call_named(input: &Value, description: Option<&str>) -> String {
 fn settle(
     live: &Live,
     answered: impl FnOnce(&Tracker) -> Result<Event, Unused>,
-    line: impl FnOnce(&mut dyn Driver) -> Result<(String, Option<String>), String>,
+    line: impl FnOnce(&mut dyn Driver) -> Result<(String, Option<String>), Unused>,
 ) -> Result<(), Unused> {
     let went = {
         let mut machine = live.machine.lock().expect("machine lock");
@@ -9489,11 +9522,27 @@ pub(crate) mod tests {
             Ok(format!("steer {message} {text}"))
         }
 
-        fn answer(&mut self, of: &str, choice: Choice, _: Option<&str>) -> Result<String, String> {
+        fn answer_checked(
+            &mut self,
+            of: &str,
+            choice: Choice,
+            _: Option<&str>,
+            commit: &dyn Fn() -> Result<(), Unused>,
+        ) -> Result<String, Unused> {
+            commit()?;
             Ok(format!("answer {of} {choice:?}"))
         }
 
-        fn reply(&mut self, request: &str, _: Option<&[Vec<String>]>) -> Result<String, String> {
+        fn reply_checked(
+            &mut self,
+            request: &str,
+            answers: Option<&[Vec<String>]>,
+            commit: &dyn Fn() -> Result<(), Unused>,
+        ) -> Result<String, Unused> {
+            if answers == Some(&[]) {
+                return Err("no answers".into());
+            }
+            commit()?;
             Ok(format!("reply {request}"))
         }
 

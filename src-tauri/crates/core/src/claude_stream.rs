@@ -3638,12 +3638,13 @@ impl Driver for Stream {
         .to_string())
     }
 
-    fn answer(
+    fn answer_checked(
         &mut self,
         request: &str,
         choice: Choice,
         message: Option<&str>,
-    ) -> Result<String, String> {
+        commit: &dyn Fn() -> Result<(), crate::integrated::Unused>,
+    ) -> Result<String, crate::integrated::Unused> {
         let asked = self
             .asked
             .get(request)
@@ -3666,10 +3667,6 @@ impl Driver for Stream {
                 "message": said.unwrap_or("The user declined this."),
             }),
             Choice::Cancel => {
-                // The turn this stops ends as interrupted, not as failed.
-                self.interrupting = self.turn;
-                self.line_due = false;
-                self.told = self.turn;
                 json!({
                     "behavior": "deny",
                     "message": said.unwrap_or("The user declined this and stopped the turn."),
@@ -3677,6 +3674,12 @@ impl Driver for Stream {
                 })
             }
         };
+        commit()?;
+        if choice == Choice::Cancel {
+            self.interrupting = self.turn;
+            self.line_due = false;
+            self.told = self.turn;
+        }
         self.asked.remove(request);
         Ok(json!({
             "type": "control_response",
@@ -3685,7 +3688,12 @@ impl Driver for Stream {
         .to_string())
     }
 
-    fn reply(&mut self, request: &str, answers: Option<&[Vec<String>]>) -> Result<String, String> {
+    fn reply_checked(
+        &mut self,
+        request: &str,
+        answers: Option<&[Vec<String>]>,
+        commit: &dyn Fn() -> Result<(), crate::integrated::Unused>,
+    ) -> Result<String, crate::integrated::Unused> {
         let input = self
             .questions
             .get(request)
@@ -3698,11 +3706,9 @@ impl Driver for Stream {
             Some(answers) => {
                 let asked = questions(input);
                 if answers.len() != asked.len() {
-                    return Err(format!(
-                        "{} answers for {} questions",
-                        answers.len(),
-                        asked.len()
-                    ));
+                    return Err(
+                        format!("{} answers for {} questions", answers.len(), asked.len()).into(),
+                    );
                 }
                 let mut by_question = serde_json::Map::new();
                 for (question, answer) in asked.iter().zip(answers) {
@@ -3712,7 +3718,7 @@ impl Driver for Stream {
                         .filter(|a| !a.is_empty())
                         .collect();
                     if answer.is_empty() {
-                        return Err(format!("no answer to {:?}", question.question));
+                        return Err(format!("no answer to {:?}", question.question).into());
                     }
                     by_question.insert(question.question.clone(), json!(answer.join(", ")));
                 }
@@ -3721,6 +3727,7 @@ impl Driver for Stream {
                 json!({ "behavior": "allow", "updatedInput": updated })
             }
         };
+        commit()?;
         self.questions.remove(request);
         Ok(json!({
             "type": "control_response",

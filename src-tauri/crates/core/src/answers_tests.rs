@@ -699,6 +699,27 @@ fn a_window_that_names_the_mark_answers_only_the_request_put_with_it() {
 }
 
 #[test]
+fn a_driver_refusal_preserves_undo_and_the_open_question() {
+    let place = Place::new("answer-validation");
+    let asking = asking_with(&place, &Account::new(), "question q1\n");
+    let file = crate::home::dir(&place.home).join("moved-here.json");
+    std::fs::write(&file, r#"{"t-1":{"goingBack":false}}"#).unwrap();
+    let mark = asking.mark("q1");
+    let reply = |answers| {
+        asking
+            .core
+            .integrated_reply(&asking.run, "q1", answers, Some(&mark))
+    };
+    assert!(reply(Some(&[])).is_err());
+    assert!(file.exists());
+    assert_eq!(asking.mark("q1"), mark);
+    assert!(used(&place, 0).is_empty());
+    reply(None).unwrap();
+    assert!(!file.exists());
+    asking.end();
+}
+
+#[test]
 fn a_page_is_never_allowed_by_an_answer_left_in_the_account() {
     let place = Place::new("answer-page");
     let account = Account::new();

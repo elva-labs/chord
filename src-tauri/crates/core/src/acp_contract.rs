@@ -490,30 +490,43 @@ impl Driver for Checked {
         line
     }
 
-    fn answer_or_refuse(
+    fn answer_or_refuse_checked(
         &mut self,
         request: &str,
         choice: Choice,
         message: Option<&str>,
-    ) -> Result<(String, Option<String>), String> {
-        let (line, held) = self.inner.answer_or_refuse(request, choice, message)?;
+        commit: &dyn Fn() -> Result<(), crate::integrated::Unused>,
+    ) -> Result<(String, Option<String>), crate::integrated::Unused> {
+        let (line, held) = self
+            .inner
+            .answer_or_refuse_checked(request, choice, message, commit)?;
         self.sent(&line);
         Ok((line, held))
     }
 
-    fn answer(
+    fn answer_checked(
         &mut self,
         request: &str,
         choice: Choice,
         message: Option<&str>,
-    ) -> Result<String, String> {
-        let line = self.inner.answer(request, choice, message);
-        self.line(line)
+        commit: &dyn Fn() -> Result<(), crate::integrated::Unused>,
+    ) -> Result<String, crate::integrated::Unused> {
+        let line = self
+            .inner
+            .answer_checked(request, choice, message, commit)?;
+        self.sent(&line);
+        Ok(line)
     }
 
-    fn reply(&mut self, request: &str, answers: Option<&[Vec<String>]>) -> Result<String, String> {
-        let line = self.inner.reply(request, answers);
-        self.line(line)
+    fn reply_checked(
+        &mut self,
+        request: &str,
+        answers: Option<&[Vec<String>]>,
+        commit: &dyn Fn() -> Result<(), crate::integrated::Unused>,
+    ) -> Result<String, crate::integrated::Unused> {
+        let line = self.inner.reply_checked(request, answers, commit)?;
+        self.sent(&line);
+        Ok(line)
     }
 
     fn reply_in_chat(&mut self, request: &str) -> Result<String, String> {
