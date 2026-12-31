@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { remoteOf } from "$lib/secrets.svelte";
+  import { activeSession } from "$lib/sessions.svelte";
+  import { answerThere, claimLocal, questions } from "$lib/desktopQuestions.svelte";
   import { fromAction } from "svelte/attachments";
   import { onDestroy, untrack } from "svelte";
   import Plain from "$lib/components/conversation/Plain.svelte";
@@ -34,10 +37,14 @@
    * so a click or key meant for what was there before answers nothing.
    */
 
-  let ask = $derived(conductor.asking !== null ? null : settingsAsk.asking);
+  let remote = $derived(questions(activeSession()).find(q => q.kind === "settings"));
+  let destination = $derived(remote && !settingsAsk.asking ? remoteOf(activeSession()?.project ?? "") : null);
+  let ask = $derived(conductor.asking !== null ? null : settingsAsk.asking ??
+    (remote?.card && "settings" in remote.card ? remote.card.settings : null));
 
+  let identity = $derived(ask && !settingsAsk.asking ? remote?.mark : ask);
   let over = $state<HTMLDivElement | null>(null);
-  const giveBack = keepsKeyboard(() => ask, () => over);
+  const giveBack = keepsKeyboard(() => identity, () => over);
   /** A session's own ask floats in the place the undo shows in. */
   let floating = $derived(conductor.asking !== null && askDockedIn() === null);
   let undo = $derived(settingsAsk.undo);
@@ -49,7 +56,7 @@
   let armed = $state(false);
   let settling: ReturnType<typeof setTimeout> | null = null;
   $effect(() => {
-    const now = ask;
+    const now = identity;
     untrack(() => {
       if (settling !== null) clearTimeout(settling);
       settling = null;
@@ -69,7 +76,9 @@
 
   /** Gives the answer, and the keyboard back to where it goes from an ask. */
   function answered(answer: () => void) {
-    answer();
+    const row = activeSession();
+    if (settingsAsk.asking) claimLocal(settingsAsk.asking, answer === allowChange, answer);
+    else if (remote && row) void answerThere(row, remote, answer === allowChange ? "allow" : "deny");
     giveBack();
   }
 
@@ -138,7 +147,7 @@
 </script>
 
 {#if ask !== null}
-  {#key ask}
+  {#key identity}
     <div class="over" bind:this={over} data-card {@attach windowDialog(decline, { floats: true })} {@attach fromAction(coversBrowser)} {@attach fromAction(aboveFoot)} {@attach escapeGivesBack}>
       <AskCard
         class="floating"
@@ -157,7 +166,7 @@
             ? "wants to change settings"
             : ask.harness.checked.previous === null
               ? "wants to add a harness"
-              : "wants to change a harness"}{/snippet}
+              : "wants to change a harness"}{#if destination} on <Plain text={destination} />{/if}{/snippet}
         {#if ask.harness !== null}
           {const shown = $derived(ask.harness)}
           {const changed = $derived(Math.max(
@@ -260,7 +269,7 @@
             <Plain text={ask.caller} /> is told you did not allow it.{:else if ask.harness === null}Makes the change
             now. It can be undone for {UNDO_FOR / 1000} seconds after.{:else if ask.harness.checked.previous === null}Writes
             the file, switched off. It can be taken back for {UNDO_FOR / 1000} seconds after.{:else}Writes the
-            changed file. It can be put back as it was for {UNDO_FOR / 1000} seconds after.{/if}{/snippet}
+            changed file. It can be put back as it was for {UNDO_FOR / 1000} seconds after.{/if}{#if destination} Undo is available on <Plain text={destination} />.{/if}{/snippet}
       </AskCard>
     </div>
   {/key}

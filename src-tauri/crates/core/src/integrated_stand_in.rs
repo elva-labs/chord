@@ -92,9 +92,10 @@ while IFS= read -r step || [ -n "$step" ]; do
     "record "*) printf '%s\n' "${step#record }" >> "$FAKE_CLAUDE_TRANSCRIPT" ;;
     "await "*) while [ ! -e "$dir/${step#await }" ]; do sleep 0.05; done ;;
     "drain") while IFS= read -r got <&3; do printf '%s\n' "$got" >> "$dir/stdin"; done ;;
-    "linger")
+    "arm")
       trap 'echo yes > "$dir/termed"; exit 0' TERM
-      while :; do sleep 1 & wait $!; done ;;
+      echo armed > "$dir/armed" ;;
+    "linger") while :; do sleep 1 & wait $!; done ;;
   esac
 done < "$scenario"
 "#;
@@ -1815,8 +1816,9 @@ fn an_agent_that_has_ended_names_no_session_before_it_is_reaped() {
 fn a_session_that_lingers_is_asked_to_end_before_it_is_killed() {
     // The agent ends what it left running in the background when it is
     // asked to end; killed outright, it cannot.
-    let h = start_keeping("linger", &format!("{READY}\nlinger"), short_graces());
+    let h = start_keeping("linger", &format!("arm\n{READY}\nlinger"), short_graces());
     h.until_type("ready");
+    assert!(h.dir.join("armed").exists());
     let end = h.stop();
     assert!(h.dir.join("termed").exists(), "asked to end first");
     assert_eq!(end["clean"], true);
@@ -3427,14 +3429,33 @@ fn of_two_clients_answering_one_question_the_first_wins_and_is_named() {
     let h = start("two-answers", &scenario);
     h.until_type("ready");
     h.send("ask me");
-    h.until_type("questionAsked");
+    let events = h.until_type("questionAsked");
+    let mark = events
+        .iter()
+        .find(|e| e["type"] == "questionAsked")
+        .unwrap()["mark"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let answering: Vec<_> = ["studio", "laptop"]
         .into_iter()
         .map(|label| {
             let (sessions, id) = (Arc::clone(&h.sessions), h.id.clone());
+            let mark = mark.clone();
             std::thread::spawn(move || {
-                crate::caller::acting(Some(computer(label)), || {
-                    reply(&sessions, &id, "q1", Some(&[vec!["Red".into()]]))
+                crate::caller::acting(Some(computer(label)), || -> Result<(), String> {
+                    Ok(give(
+                        &sessions,
+                        &id,
+                        "q1",
+                        Given::Answers(Some(&[vec!["Red".into()]])),
+                        Some(&Put {
+                            mark: &mark,
+                            mailed: false,
+                            opens: true,
+                        }),
+                        || Ok(()),
+                    )?)
                 })
                 .map(|()| label)
             })

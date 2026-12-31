@@ -5,6 +5,7 @@
  * Only the host knows which conversation and run belong to the token.
  * The same host guards a resume against a simultaneous start.
  */
+import { machineLists } from "$lib/machineLists.svelte";
 import { tick } from "svelte";
 import { movedAwayOf, movedHost, movedMachineId } from "$lib/movedAway.svelte";
 import { onItsWay, onReattach } from "$lib/continuing.svelte";
@@ -18,10 +19,11 @@ import { keepSpot } from "$lib/spot";
 import { hostOf } from "$lib/remotePath";
 import { holderOf } from "$lib/rowHolding";
 import { byKey, close, closeHere, followTerminal, isLive, movedForward, reopened, rowOfToken, sessions, type Session } from "$lib/sessions.svelte";
-import { waitForHeldRun } from "$lib/sessionsHeld.svelte";
+import { observeHeld, takeQuestions, waitForHeldRun } from "$lib/sessionsHeld.svelte";
 import { goTo, isOpen, openProject, workspace } from "$lib/workspace.svelte";
 
 export const openOn = $state({
+  awaiting: {} as Record<string, { machine: string; seen?: number }>,
   /** Why opening failed with the machine there, by token. It waits to be
       asked again. */
   failed: {} as Record<string, string>,
@@ -131,6 +133,18 @@ export function openingSaid(one: ElsewhereSession): string | null {
   return (kind === "open" && lost.waits) || (kind === "looking" && lost.said) ? lost.why : null;
 }
 
+/** A delayed listing ends the wait only on the destination of this move. */
+export function arrivalListed(one: ElsewhereSession) {
+  const pending = openOn.awaiting[one.token];
+  const row = listedArrival(one);
+  return pending?.machine === one.machineId && row?.generation !== undefined && row.generation !== pending.seen;
+}
+
+function listedArrival(one: ElsewhereSession) {
+  return machineLists.machines.find(machine => machine.machine === one.machineId || machine.device === one.machineId)
+    ?.rows.find(row => row.token === one.token);
+}
+
 /** A pick waits for discovery. A session on its way here is shown with its
     line, and one whose machine is out of reach with why. */
 export function actionFor(one: ElsewhereSession): "wait" | "open" | "still" {
@@ -177,6 +191,7 @@ async function followHeld(path: string, held: SessionHereRow, run: string): Prom
     terminal ? "terminal" : "integrated", null, true, held.token,
   );
   row.fromMachineList = { ...held, run };
+  takeQuestions(row, row.fromMachineList);
   if (!existing) {
     row.title = held.title ?? row.title;
     row.profile = held.profile;
@@ -234,10 +249,12 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     return true;
   };
   delete openOn.failed[token];
+  delete openOn.awaiting[token];
   const attempt = { retry: false };
   attempts.set(token, attempt);
   const unwatch = watchFor(one, attempt);
   let path: string | null = null;
+  let watching: ReturnType<typeof observeHeld> | undefined;
   try {
     const opened = await core().relayOpen(offered.device);
     if (!current()) return null;
@@ -249,16 +266,27 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     }
     if (followsMove && opened.host !== movedHost(home))
       throw new Error("the session’s machine could not be identified");
+    watching = observeHeld(opened.host, token);
     const { rows } = await core().sessionsHeld(opened.host);
     if (!current()) return null;
-    let held = rows.find((row) => row.token === token);
+    let held = watching.read(rows.find((row) => row.token === token));
     if (!held) {
       // The claim can precede publication of the row. Retry with the same
       // backoff as a lost connection while this move stays on screen.
-      if (followsMove) attempt.retry = true;
+      if (followsMove) {
+        if ((streaks.get(token)?.count ?? 0) >= 5) {
+          openOn.awaiting[token] = { machine: one.machineId, seen: listedArrival(one)?.generation };
+          throw new Error(`check the session in the project’s past sessions on ${name} and check folder trust there`);
+        }
+        attempt.retry = true;
+      }
       throw new Error(`${atStart(name)} ${followsMove ? "has not listed this session yet" : "no longer lists this session"}`);
     }
     if (hostOf(held.project) !== opened.host) throw new Error("the project is on another machine");
+    if (held.startError && !held.run && !held.terminal && !held.conversation && !held.needsTrust) {
+      openingFailed(token, `Couldn't open ${name}: ${held.startError.replace(/\.$/, "")}.`);
+      return null;
+    }
     if (held.terminal && held.run === null)
       throw new Error(`this terminal session needs to be started on ${name}`);
     // The project is opened for this session alone, whose row stays where
@@ -267,6 +295,19 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     path = await openProject(held.project, "background");
     if (!current()) return null;
     if (path === null) throw new Error(workspace.error ?? `${atStart(name)} couldn't open its project`);
+    held = watching.read(held);
+    if (!held || held.project !== path) throw new Error("the session is no longer available");
+    if (held.needsTrust && !held.run) {
+      const row = holderOf({ ...held, project: path }) ?? reopened(path, held.conversation, held.harness,
+        held.cwd, held.model, held.harnessAccount, "integrated", null, true, token);
+      row.title = held.title;
+      row.fromMachineList = held;
+      takeQuestions(row, held);
+      forget(token);
+      keepSpot(token);
+      goTo(row.key);
+      return row;
+    }
     let run = held.run;
     if (run === null) {
       if (!held.conversation) throw new Error("the session has no conversation to resume");
@@ -283,7 +324,9 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
       if (!current()) return null;
     }
     if (!isOpen(path) || !run?.startsWith(`${opened.host}#`)) throw new Error("the session is no longer available");
-    const row = await followHeld(path, held, run);
+    const latest = watching.read(held);
+    if (!latest || latest.project !== path) throw new Error("the session is no longer available");
+    const row = await followHeld(path, latest, latest.run ?? run);
     if (!current()) return null;
     if (followsMove) {
       for (const previous of [...sessions.all]) {
@@ -311,6 +354,7 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     );
     return null;
   } finally {
+    watching?.stop();
     unwatch();
     if (attempts.get(token) === attempt) attempts.delete(token);
     // A pick given up leaves no project behind that no row leads to; one
@@ -342,6 +386,7 @@ onReattach(reattach);
 /** Test seam. */
 export function resetOpenOn() {
   for (const token of [...streaks.keys()]) forget(token);
+  openOn.awaiting = {};
   openOn.failed = {};
   openOn.lost = {};
   attempts.clear();

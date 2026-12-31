@@ -103,6 +103,8 @@ const fake = {
     return { outcome: "back", machine: null, left: null, conversation: false, files: false };
   }),
   accountStayHere: async () => {},
+  integratedTrustStatus: vi.fn(async () => ({ trusted: true, resolved: PROJECT, target: PROJECT, foreign: null })),
+  integratedTrust: vi.fn(async () => {}),
   accountContinueChecks: async () => ({ ...checks(), project: PROJECT }),
   onAccountContinueProgress: async () => () => {},
   accountMovedHere: vi.fn(async () => listed),
@@ -159,6 +161,64 @@ afterEach(() => {
 });
 
 describe("sending a session to another machine", () => {
+  it("leaves a checkout without a known folder to its arrival card", async () => {
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: { ...checks(), project: PROJECT, trustConfig: "" } });
+    await moveTo(token, "d2");
+    expect(fake.integratedTrustStatus).not.toHaveBeenCalled();
+  });
+
+  it("does not send a login directory to an older destination", async () => {
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: { ...checks(), project: PROJECT, trustFolder: PROJECT } });
+    await moveTo(token, "d2");
+    expect(fake.integratedTrustStatus).not.toHaveBeenCalled();
+  });
+
+  it.each(["go", "cancel"] as const)("asks before holding and binds trust to the shown folder: %s", async answer => {
+    const target = "chord://m2/real";
+    const project = "/checkout";
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: { ...checks(), project, trustConfig: "/there/login", trustFolder: project } });
+    fake.integratedTrustStatus.mockResolvedValueOnce({ trusted: false, resolved: target, target, foreign: null });
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(move()).toMatchObject({ phase: "asking", question: { target: "/real", text: expect.stringContaining("Default") } });
+    expect(fake.integratedTrust).not.toHaveBeenCalled();
+    expect(fake.sessionHold).not.toHaveBeenCalled();
+    answerMove(token, answer);
+    await settled();
+    expect(await went).toBe(answer === "go");
+    if (answer === "go") expect(fake.integratedTrust).toHaveBeenCalledWith(expect.objectContaining({ expected: target, configDir: "/there/login", project: "chord://m2/checkout" }));
+    else expect(fake.integratedTrust).not.toHaveBeenCalled();
+  });
+
+  it("pins the checkout returned by the destination through the hold and move", async () => {
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id",
+      checks: { ...checks(), project: "/chosen", trustFolder: "/chosen", trustConfig: "" } });
+    await moveTo(token, "d2");
+    const requests = fake.sessionTakeIn.mock.calls.map(([, request]) => request).filter(request => !request.arrival);
+    expect(requests.slice(1).map(request => request.folder)).toEqual(["/chosen", "/chosen"]);
+  });
+
+  it("checks the existing destination checkout and login before an offer exists", async () => {
+    row.startIn = PROJECT + "/pkg";
+    const folder = "/work/checkout";
+    fake.sessionsHeld.mockResolvedValueOnce({ rows: [], projects: [
+      { path: folder, name: "checkout", identity: workspace.open[0].identity!, inactive: true },
+    ] });
+    const preview = { state: "checks" as const, device: "d2-id", checks: null, prerequisites: [], trustConfig: "/remote/login" };
+    fake.sessionTakeIn.mockResolvedValueOnce(preview).mockResolvedValueOnce(preview);
+    const target = "chord://m2" + folder;
+    const mapped = target + "/pkg";
+    fake.integratedTrustStatus.mockResolvedValueOnce({ trusted: false, target: mapped, resolved: mapped, moveFolder: mapped, foreign: null } as never);
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(fake.integratedTrustStatus).toHaveBeenCalledWith(expect.objectContaining({ project: target, moveFrom: expect.objectContaining({ projectRoot: PROJECT, folder: row.startIn }), configDir: preview.trustConfig }));
+    expect(move()).toMatchObject({ question: { target: folder + "/pkg" } });
+    expect(fake.sessionHold.mock.calls.map(([, request]) => request)).toEqual([expect.objectContaining({ check: true })]);
+    answerMove(token, "cancel");
+    expect(await went).toBe(false);
+    expect(fake.integratedTrust).not.toHaveBeenCalled();
+  });
+
   it("uses the destination's open checkout before cloning when the machine list is missing", async () => {
     const folder = "/work/checkout";
     fake.sessionsHeld.mockResolvedValueOnce({ rows: [], projects: [

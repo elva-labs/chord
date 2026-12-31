@@ -78,7 +78,9 @@ impl Core {
         if request.starts_with("conduct-") {
             self.conduct_choice(run, request, &given, put, true)
         } else {
-            give(&self.integrated, run, request, given, Some(put))
+            give(&self.integrated, run, request, given, Some(put), || {
+                self.goes_on_here(run).map_err(Unused::Busy)
+            })
         }
     }
 
@@ -95,15 +97,15 @@ impl Core {
     /// Gives the run `id` an answer that names the one time its request was
     /// put.
     pub(crate) fn integrated_answer_put(&self, id: &str, sent: &Sent) -> Result<(), String> {
-        self.goes_on_here(id)?;
         let put = Put {
             mark: sent.mark,
             mailed: false,
             opens: sent.signed.is_none(),
         };
-        let (Some((answer, signed)), Some(taken)) = (sent.signed, &self.integrated.taken) else {
+        let Some((answer, signed)) = sent.signed else {
             return Ok(self.give_answer(id, sent.request, sent.given, &put)?);
         };
+        let taken = self.integrated.taken.as_ref().ok_or(NOT_TOLD)?;
         if crate::caller::device().as_ref() != Some(&signed.from) || !names(answer, signed) {
             return Err(NOT_ITS_OWN.into());
         }
@@ -133,6 +135,7 @@ impl Core {
         }
         // The phone hears of one that can't be used now, and has the
         // request to answer again.
+
         self.use_answer(taken, id, answer, sent.request, sent.given, &put)
             .map_err(|unused| {
                 if matches!(unused, Unused::Busy(_)) {
@@ -289,7 +292,9 @@ impl Core {
             }
         }
         // One on its way back to the machine it came from may stay after all.
-        if self.goes_on_here(&reply.answer.run).is_err() {
+        if self.home().is_some_and(|home| {
+            crate::held_moves::check_returning(home, Some(session), None).is_err()
+        }) {
             return Ok(Stands::Waits);
         }
         let signed = Signed {

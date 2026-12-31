@@ -1057,6 +1057,24 @@ impl Hub {
         }
         let question: crate::conduct_questions::Question =
             serde_json::from_value(params["question"].clone()).map_err(|e| e.to_string())?;
+        let window_card = matches!(
+            question.kind,
+            crate::conduct_questions::Kind::Settings
+                | crate::conduct_questions::Kind::Trust
+                | crate::conduct_questions::Kind::Folder
+        );
+        if window_card {
+            // Only our own window can publish a card that outlives a tool
+            // call, including a start that has yet to get a run.
+            if Some(owner) != self.here_id()
+                || question.call != id
+                || !id.starts_with("desktop-")
+                || question.card.is_none()
+            {
+                return Ok(Value::Null);
+            }
+            return core.put_question(owner, question);
+        }
         let owns = || {
             self.lock().open.get(id).is_some_and(|call| {
                 call.conductor == owner

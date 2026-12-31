@@ -1094,8 +1094,9 @@ the directory it calls from.
 
 ### A call that waits on the user
 
-A caller whose conversation opens on the phone can be answered
-[there](reference/phone.md#starts-and-review-rounds) or at the computer.
+An integrated session’s start or extra review round can be answered in its
+conversation on [another desktop](reference/sessions.md#opening-a-session-on-its-machine)
+or [a phone](reference/phone.md#starts-and-review-rounds).
 The window gives each question its own id, including those waiting
 behind another. The host keeps the choices while the question is open.
 It takes the first answer and tells the window, which checks that the

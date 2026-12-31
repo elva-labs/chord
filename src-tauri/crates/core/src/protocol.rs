@@ -476,6 +476,11 @@ struct SignInParams {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct IntegratedTrustParams {
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        not(target_env = "musl")
+    ))]
+    move_from: Option<crate::account_here::MoveFrom>,
     expected: Option<PathBuf>,
     agent: String,
     project: PathBuf,
@@ -1561,6 +1566,13 @@ fn run(
         }
         "integrated_trust_status" => {
             let p: IntegratedTrustParams = parse(params)?;
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows", target_os = "linux"),
+                not(target_env = "musl")
+            ))]
+            if let Some(source) = p.move_from {
+                return source.trust_status(core, &p.agent, &p.project, p.config_dir.as_deref());
+            }
             core.integrated_trust_status(
                 &p.agent,
                 p.cwd.as_deref().unwrap_or(&p.project),
@@ -1569,6 +1581,9 @@ fn run(
         }
         "integrated_trust" => {
             let p: IntegratedTrustParams = parse(params)?;
+            if crate::caller::current().is_some() && p.expected.is_none() {
+                return Err("Remote trust requires the folder shown to the user".into());
+            }
             core.integrated_trust(
                 &p.agent,
                 p.cwd.as_deref().unwrap_or(&p.project),
@@ -4264,6 +4279,27 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        not(target_env = "musl")
+    ))]
+    #[test]
+    fn move_trust_maps_the_source_folder_before_asking_the_harness() {
+        let home = crate::scratch::Scratch::new("move-trust-folder");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+        let root = home.join("repo");
+        let _repo = crate::hook::tests::repository(&root);
+        let folder = root.join("app/src");
+        std::fs::create_dir_all(&folder).unwrap();
+        let args = json!({"agent":"claude-code", "project":root.join("app"),
+            "moveFrom":{"projectRoot":r"C:\code\app","folder":r"C:\code\app\src","platform":"windows"}});
+        let status = dispatch(&core, "integrated_trust_status", args, no_output).unwrap();
+        assert_eq!(
+            status["resolved"],
+            json!(dunce::canonicalize(folder).unwrap())
+        );
+    }
+
     #[test]
     fn worktree_trust_records_only_the_folder_confirmed_over_the_wire() {
         let home = crate::scratch::Scratch::new("trust-target");
@@ -4303,6 +4339,15 @@ mod tests {
 
         // A window that did not send a target only showed the worktree.
         let mut old = json!({"agent": "codex", "project": tree, "configDir": home.join("old")});
+        assert!(dispatch_by(
+            &core,
+            "integrated_trust",
+            old.clone(),
+            Some(Default::default()),
+            no_output
+        )
+        .is_err());
+        assert_eq!(status(&old)["trusted"], false);
         trust(old.clone()).unwrap();
         assert_eq!(status(&old)["trusted"], true);
         old["project"] = json!(other);

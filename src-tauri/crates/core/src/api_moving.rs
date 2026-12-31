@@ -13,7 +13,7 @@ impl Core {
     /// Work starts in the run `id`: a session that moved here goes on here
     /// from now on, whichever device asked for it, and is not moved back.
     /// Refuses where it is on its way back already.
-    pub(super) fn goes_on_here(&self, id: &str) -> Result<(), String> {
+    pub(crate) fn goes_on_here(&self, id: &str) -> Result<(), String> {
         #[cfg(all(
             any(target_os = "macos", target_os = "windows", target_os = "linux"),
             not(target_env = "musl")

@@ -1920,8 +1920,9 @@ export async function installFakeCore(
             unsaidForks.set(started.id, { project: options.project, id, ...forked, at: options.forked?.at ?? Date.now() });
           return started;
         },
-        integratedTrustStatus: async ({ agent, cwd, project }: Parameters<FakeIntegrated["trust"]>[0]) => {
-          const resolved = cwd ?? project;
+        integratedTrustStatus: async ({ agent, cwd, project, moveFrom }: Parameters<FakeIntegrated["trust"]>[0] & { moveFrom?: { folder: string } }) => {
+          const moveFolder = moveFrom && (window as unknown as { __moveFolders?: Record<string, string> }).__moveFolders?.[moveFrom.folder];
+          const resolved = moveFolder ?? cwd ?? project;
           const foreign = integrated().everyStart.has(resolved) ? ["foreign"] : null;
           const target = integrated().trustTargets.get(resolved) ?? resolved;
           const scope = agent === "codex"
@@ -1930,7 +1931,7 @@ export async function installFakeCore(
               ? "covers the project and all its worktrees, including later ones."
               : "covers the repository, its current and future worktrees, and the folders inside them.";
           const worktree = target === resolved ? null : { inside: false, scope };
-          return { resolved, target, worktree, foreign, trusted: !foreign && !integrated().untrusted.has(resolved) };
+          return { resolved, moveFolder, target, worktree, foreign, trusted: !foreign && !integrated().untrusted.has(resolved) };
         },
         integratedTrust: async (options: Parameters<FakeIntegrated["trust"]>[0]) =>
           integrated().trust(options),
@@ -4730,7 +4731,7 @@ export async function installFakeCore(
         sessionTakeIn: async (host: string, request: { token: string; folder?: string; claim?: string; cancel?: boolean; arrival?: boolean }) => {
           accountCalls.push(["takeIn", host, request]);
           const w = window as unknown as {
-            __takeIn?: Record<string, { state?: string; lines?: unknown[]; unlisted?: boolean; signedOut?: boolean; notesOn?: boolean; prerequisites?: unknown[] }>;
+            __takeIn?: Record<string, { project?: string; state?: string; lines?: unknown[]; unlisted?: boolean; signedOut?: boolean; notesOn?: boolean; prerequisites?: unknown[] }>;
             __taking?: unknown;
             __checksWait?: boolean;
             __takenIn?: { outcome: { outcome: string } };
@@ -4741,8 +4742,8 @@ export async function installFakeCore(
           const there = w.__takeIn?.[host];
           if (there?.state !== undefined) return { state: there.state };
           if (request.claim === undefined)
-            return { state: "checks", device: `id-${host}`, takesCommandResults: true, notesOn: there?.notesOn, signedOut: there?.signedOut, prerequisites: there?.prerequisites, checks: there?.unlisted ? null : {
-              token: request.token, project: request.folder,
+            return { state: "checks", device: `id-${host}`, takesCommandResults: true, notesOn: there?.notesOn, signedOut: there?.signedOut, prerequisites: there?.prerequisites, trustConfig: "", checks: there?.unlisted ? null : {
+              token: request.token, project: request.folder ?? there?.project, trustConfig: "", trustFolder: request.folder ?? there?.project,
               lines: request.folder ? there?.lines?.filter(line => (line as {kind: string}).kind !== "noProject") ?? [] : there?.lines ?? [],
             } };
           if (request.cancel) return { state: "ended", outcome: { outcome: "cancelled", step: "files", left: null } };

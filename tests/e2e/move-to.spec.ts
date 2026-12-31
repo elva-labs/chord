@@ -149,6 +149,33 @@ async function moveToJuniper(page: Page) {
   await page.getByTestId("session-menu-move-to-d-juniper").click();
 }
 
+test("shows direction controls and spaces in the folder being trusted", async ({ page }) => {
+  await setup(page);
+  await set(page, { __takeIn: { [HOST]: { project: "/Users/ada/harbor-map" } } });
+  await agent(page, (agent, path) => {
+    agent.untrusted.add(path);
+    agent.trustTargets.set(path, path + "/a  b\u202efile");
+  }, THERE);
+  await moveToJuniper(page);
+  const target = dialog(page).getByTestId("move-trust-target");
+  await expect(target.getByTestId("unseen-character")).toBeVisible();
+  expect(await target.textContent()).toContain("/a  b");
+});
+
+test("an untrusted move waits for explicit trust on the sending desktop", async ({ page }) => {
+  await setup(page);
+  await set(page, { __takeIn: { [HOST]: { project: "/Users/ada/harbor-map" } } });
+  await agent(page, (agent, path) => agent.untrusted.add(path), THERE);
+  await moveToJuniper(page);
+  await expect(dialog(page)).toBeInViewport();
+  await expect(dialog(page).getByTestId("move-trust-target").locator(".plain")).toHaveText("/Users/ada/harbor-map");
+  await expect(dialog(page).getByTestId("move-trust-target")).toHaveCSS("white-space", "pre-wrap");
+  expect(await calls(page, "sessionHold")).toEqual([]);
+  await dialog(page).getByRole("button", { name: "Trust and move" }).click();
+  await expect(dialog(page)).toBeHidden();
+  await expect.poll(() => calls(page, "sessionHold")).not.toEqual([]);
+});
+
 test("Move to names each machine, greys the ones that cannot take it, and says why", async ({ page }) => {
   await setup(page);
   const machines = await openMenu(page);
@@ -516,6 +543,19 @@ for (const look of ["modern", "terminal"]) {
     expect((await calls(page, "takeIn")).find(([, , request]) => (request as {claim?: string}).claim)?.[2]).toMatchObject({ folder });
   });
 }
+
+test("before an offer exists the destination checkout can ask for trust without holding the source", async ({ page }) => {
+  await setup(page, "over", false);
+  const folder = THERE.slice(HOST.length);
+  await set(page, {
+    __takeIn: { [HOST]: { unlisted: true, prerequisites: [] } },
+    __heldProjects: { [HOST]: [{ path: folder, name: "checkout", identity: IDENTITY, inactive: true }] },
+  });
+  await agent(page, (agent, path) => agent.untrusted.add(path), THERE);
+  await moveToJuniper(page);
+  await expect(dialog(page).getByTestId("move-trust-target").locator(".plain")).toHaveText(folder);
+  expect(await calls(page, "sessionHold")).toEqual([]);
+});
 
 test("a move checks the destination for an open checkout before cloning", async ({page}) => {
   await setup(page, "over", false);

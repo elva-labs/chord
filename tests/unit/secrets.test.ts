@@ -125,6 +125,16 @@ describe("the asks", () => {
     expect(JSON.stringify(secrets)).not.toContain("abc\"");
   });
 
+  it("removes a question answered on another desktop and reports a late answer", async () => {
+    const { flash, resetFlash } = await import("$lib/flash.svelte");
+    requested(ask());
+    refuse = "This ask has ended.";
+    expect(await answerSecret(secrets.asks[0], null)).toBe(false);
+    expect(secrets.asks).toEqual([]);
+    expect(flash.text).toBe(refuse);
+    resetFlash();
+  });
+
   it("says which machine a remote ask's value goes to", () => {
     relay.names.devbox = "devbox";
     expect(remoteOf("chord://devbox/home/ada/dev/demo")).toBe("devbox");

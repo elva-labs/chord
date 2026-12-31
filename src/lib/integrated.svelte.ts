@@ -189,6 +189,7 @@ import {
   onCurrent,
   onMovedForward,
   startUnsettled,
+  firstStartProblem,
   toldAtStart,
   toldFor,
   compactsAt,
@@ -207,6 +208,7 @@ import {
 } from "$lib/sessions.svelte";
 import { orchestratorPrompt, startsOnly } from "$lib/workflowInstructions";
 import { workflowNamed } from "$lib/workflows.svelte";
+import { sayError } from "$lib/flash.svelte";
 import { trustPlace, trustStatus, type TrustPlace } from "$lib/trust";
 import { launchWithTrust, LiveRun } from "$lib/delegatedStart";
 import type { AgentSetting, AgentValues, HarnessId } from "$lib/core";
@@ -2160,7 +2162,7 @@ function trustOptions(session: Session) {
 /** Confirm the folder shown and retry the original start. */
 export async function trust(key: string): Promise<void> {
   const session = byKey(key);
-  if (session === null || session.kind !== "integrated") return;
+  if (session === null || session.kind !== "integrated" || firstStartProblem(session)) return;
   const link = linkFor(key);
   if (link.busy || !link.untrusted) return;
   link.busy = true;
@@ -2289,7 +2291,7 @@ function startsOver(key: string, session: Session, link: Link) {
     the window drew of it stays, and goes on. */
 export async function resume(key: string): Promise<void> {
   const session = byKey(key);
-  if (session === null || session.kind !== "integrated") return;
+  if (session === null || session.kind !== "integrated" || firstStartProblem(session)) return;
   const link = linkFor(key);
   if (link.handle !== null || link.busy) return;
   if (kept.has(key) && (await tookUpKept(key))) return;
@@ -4428,7 +4430,14 @@ export function openPage(key: string, request: string, page: string) {
   const link = links.get(key);
   const handle = link?.handle ?? null;
   if (link === undefined || handle === null) return;
-  const mark = markOf(link, request);
+  const current = link.conversation.open.find(one => one.request === request);
+  if (current?.answering) return;
+  if (!current || current.asked.type !== "permissionAsked" ||
+      (current.asked.page !== undefined && current.asked.page !== page)) {
+    sayError("This question has already been answered or closed.");
+    return;
+  }
+  const mark = current.asked.mark;
   answeredHere(key);
   link.conversation.answering(request, true);
   core()
@@ -4437,7 +4446,10 @@ export function openPage(key: string, request: string, page: string) {
       // Only the run that asked takes the answer, and only for the request
       // whose page opened.
       () => {
-        if (markOf(link, request) !== mark) return;
+        if (!link.conversation.open.includes(current) || markOf(link, request) !== mark) {
+          sayError("This question has already been answered or closed.");
+          return;
+        }
         if (link.handle === handle) answer(key, request, "allow");
         else link.conversation.answering(request, false);
       },
@@ -4544,6 +4556,7 @@ const ANSWERED_ELSEWHERE_MS = 1000;
     closes the request with no error; where none comes, it shows. Nothing
     is said on a request put in the place of the one answered. */
 function answerRefused(link: Link, request: string, mark: string | undefined, error: string) {
+  if (error.includes(NOT_WAITING)) sayError("This question has already been answered or closed.");
   if (markOf(link, request) !== mark) return;
   if (!error.includes(NOT_WAITING)) {
     link.conversation.answering(request, false, error);

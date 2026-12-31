@@ -92,7 +92,7 @@
   import { continuing, rowHere, thereOf } from "$lib/continuing.svelte";
   import MoveTag from "$lib/components/MoveTag.svelte";
   import { apart, lookAgain } from "$lib/relay.svelte";
-  import { actionFor, machineAway, OPEN_WAIT, openingFailed, openOn, openOnMachine } from "$lib/openOn.svelte";
+  import { actionFor, arrivalListed, machineAway, OPEN_WAIT, openingFailed, openOn, openOnMachine } from "$lib/openOn.svelte";
   import { openOnOf } from "$lib/openable";
   import { opensThere, sendingAway } from "$lib/sending.svelte";
   import {
@@ -182,7 +182,7 @@
     const action = actionFor(session);
     const stays =
       elsewhere.at?.mode === "still" &&
-      (openOn.failed[session.token] !== undefined ||
+      ((openOn.failed[session.token] !== undefined && !arrivalListed(session)) ||
         openOn.lost[session.token]?.waits === true ||
         continuing.moves[session.token] !== undefined);
     untrack(() => {

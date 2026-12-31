@@ -116,10 +116,24 @@ pub struct TeamRun {
     pub at: i64,
 }
 
+/// Only the prompt is shared. Values go directly to the secret service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretPrompt {
+    pub id: String,
+    pub name: String,
+    pub why: String,
+}
+
 /// One session a machine holds, as the window reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeldRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_error: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_trust: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_gate: Option<String>,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub team_run: Option<TeamRun>,
     #[serde(default, skip_serializing)]
@@ -128,6 +142,10 @@ pub struct HeldRow {
     pub team_words: Option<String>,
     #[serde(skip_deserializing, skip_serializing_if = "Vec::is_empty")]
     pub conduct: Vec<crate::conduct_questions::Open>,
+    #[serde(skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    pub desktop_questions: Vec<crate::conduct_questions::Open>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_asks: Vec<SecretPrompt>,
     #[serde(default, skip_serializing)]
     pub briefing_from: Option<String>,
     pub token: String,
@@ -305,7 +323,12 @@ pub fn headless(
                 team_run: None,
                 team_step: None,
                 team_words: None,
+                start_error: None,
+                needs_trust: false,
+                trust_gate: None,
                 conduct: vec![],
+                desktop_questions: vec![],
+                secret_asks: vec![],
                 briefing_from: None,
                 last_line: None,
                 requests: vec![],
@@ -380,7 +403,12 @@ pub fn headless(
                 team_run: None,
                 team_step: None,
                 team_words: None,
+                start_error: None,
+                needs_trust: false,
+                trust_gate: None,
                 conduct: vec![],
+                desktop_questions: vec![],
+                secret_asks: vec![],
                 briefing_from: None,
                 last_line: None,
                 requests: vec![],
@@ -470,9 +498,12 @@ pub(crate) fn for_phone<'a>(
             .is_some_and(|run| !listed.contains(run.lead.as_str()))
     };
     if chat_tokens.is_empty()
-        && !rows
-            .iter()
-            .any(|row| row.starter.as_deref().is_some_and(is_chat) || led_unseen(row))
+        && !rows.iter().any(|row| {
+            !row.desktop_questions.is_empty()
+                || !row.secret_asks.is_empty()
+                || row.starter.as_deref().is_some_and(is_chat)
+                || led_unseen(row)
+        })
     {
         return std::borrow::Cow::Borrowed(rows);
     }
@@ -481,6 +512,13 @@ pub(crate) fn for_phone<'a>(
             .filter(|row| !chat_tokens.contains(row.token.as_str()))
             .cloned()
             .map(|mut row| {
+                if !row.desktop_questions.is_empty() && row.conduct.is_empty() {
+                    row.waits_for = chord_link::wait_line::WaitLine::of(
+                        "Answer on the computer running this session.",
+                    );
+                }
+                row.desktop_questions.clear();
+                row.secret_asks.clear();
                 if row.starter.as_deref().is_some_and(is_chat) {
                     row.starter = None;
                 }
@@ -871,7 +909,12 @@ mod tests {
             team_run: None,
             team_step: None,
             team_words: None,
+            start_error: None,
+            needs_trust: false,
+            trust_gate: None,
             conduct: vec![],
+            desktop_questions: vec![],
+            secret_asks: vec![],
             briefing_from: None,
             last_line: None,
             requests: vec![],
@@ -953,14 +996,19 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(read.run, None);
+        assert!(read.start_error.is_none() && !read.needs_trust);
         assert!(!read.unread && !read.terminal);
         assert_eq!((read.waits, &read.waits_for), (None, &None));
         assert!(!serde_json::to_string(&read).unwrap().contains("waitsFor"));
         let mut both = row("t", "/p");
+        both.start_error = Some("Trust this folder".into());
+        both.needs_trust = true;
         both.waits = Some(Waits::Permission);
         both.waits_for = WaitLine::of("Wants to run cargo test");
         let written = serde_json::to_value(&both).unwrap();
         assert_eq!(written["waits"], "permission");
+        assert_eq!(written["startError"], "Trust this folder");
+        assert_eq!(written["needsTrust"], true);
         assert_eq!(written["waitsFor"], "Wants to run cargo test");
         assert_eq!(written["harnessAccount"], serde_json::Value::Null);
     }

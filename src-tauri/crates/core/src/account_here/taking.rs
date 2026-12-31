@@ -59,6 +59,9 @@ pub enum TakenIn {
         checks: Option<Box<ContinueChecks>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         prerequisites: Option<Vec<CheckLine>>,
+        /// The selected login on this computer, available before an offer.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        trust_config: Option<String>,
         signed_out: bool,
         notes_on: bool,
         /// The messages of other devices are taken in as such, which the
@@ -215,6 +218,7 @@ impl AccountHere {
                 .transpose()?
                 .map(Box::new);
             let mut signed_out = false;
+            let mut trust_config = None;
             let prerequisites = asked.harness.as_deref().map(|id| {
                 let account = asked
                     .account
@@ -224,15 +228,17 @@ impl AccountHere {
                 let (lines, dir) =
                     self.inner
                         .agent_checks(Some(id), account, asked.version.as_ref());
-                if let (Some((dir, _)), Some(agent)) =
+                if let (Some((dir, config)), Some(agent)) =
                     (dir, self.inner.settings.registry().adapter_for(id))
                 {
+                    trust_config = Some(config);
                     signed_out = agent.signed_out_for_move(&dir, &crate::env::environment().vars);
                 }
                 lines
             });
             return Ok(TakenIn::Checks {
                 prerequisites,
+                trust_config,
                 signed_out,
                 notes_on: self.inner.settings.load().settings.notes_on,
                 device,

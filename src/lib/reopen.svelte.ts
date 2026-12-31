@@ -8,22 +8,26 @@ import { modelRecords, recordedHarness, restoreModels } from "$lib/sessionModels
 import { broughtForward, currentOf, hiddenConversations, wentOnFromConversation } from "$lib/goingOn.svelte";
 import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import { rowsRecorded } from "$lib/continuing.svelte";
+import { rowsRecorded, recordedArrivals, restoreArrivals } from "$lib/continuing.svelte";
 import { core, type HarnessId, type SessionFork } from "$lib/core";
 import { keepFork, startedForks, storedForks } from "$lib/forkStore.svelte";
 import type { SessionKind } from "$lib/sessionKind.svelte";
 import { isProfileName } from "$lib/codexProfiles.svelte";
-import { isStoredHarness } from "$lib/harness.svelte";
+import { firstRole, restoreFirstRole } from "$lib/sessionAgents.svelte";
+import { readsOnlyByHand, turnedByHand } from "$lib/readsOnly.svelte";
+import { harnessAt, isStoredHarness } from "$lib/harness.svelte";
 import { pendingMove, recordMove } from "$lib/sessionMoves.svelte";
 import { heldHere, movedAwayOf } from "$lib/movedAway.svelte";
-import { cameBackOver, carryOver, desktopLinks, desktopStarters, startedFor, workOver } from "$lib/conductor.svelte";
-import { linkFor, handleOf, keptHandle, reattach, type Link } from "$lib/integrated.svelte";
+import { conductor, cameBackOver, carryOver, desktopLinks, desktopStarters, startedFor, workOver } from "$lib/conductor.svelte";
+import { linkFor, linkOf, handleOf, keptHandle, reattach, type Link } from "$lib/integrated.svelte";
 import { earlierIdChanged } from "$lib/earlier.svelte";
 import { turnGoesOn } from "$lib/cutTurn.svelte";
 import { goOnAfterUpdate, stoppedForRestart } from "$lib/reconnect.svelte";
 import { holdWaiting, waitingFor } from "$lib/terminalWork.svelte";
 import { pluginStarted, pluginStartOf, type PluginStart } from "$lib/pluginStarts.svelte";
 import {
+  firstStartProblem,
+  storedWorkflow,
   loadWaiting,
   waitingRecord,
   checkWaitingStore,
@@ -112,6 +116,9 @@ interface KeptShell {
 
 /** A row as it is remembered: enough to resume it where it ran. */
 interface Open {
+  first?: ReturnType<typeof firstStart>;
+  startError?: string;
+  trustPlace?: import("$lib/trust").TrustPlace;
   project: string;
   /** None for a session never prompted, whose harness gives it an id only
       with its first prompt: it comes back to start a new conversation. */
@@ -309,11 +316,51 @@ function activeOf(session: Session): { active?: number } {
   return at === null ? {} : { active: at };
 }
 
+function firstStart(row: Session) {
+  const link = row.kind === "integrated" ? linkOf(row.key) : null;
+  return {
+    prompt: row.prompt, workflow: row.workflow, team: row.team,
+    modeGiven: (link?.modeChosen ? link.conversation.settings.mode : null) ?? row.modeGiven,
+    policy: link?.conversation.settings.policy ?? null,
+    starter: startedFor(row.key), pluginPrompt: row.pluginPrompt ?? null, login: row.login ?? null,
+    role: firstRole(row.key), readsOnly: readsOnlyByHand(row.key, null),
+  };
+}
+
+/** A missing field cannot be treated as permission to use the harness defaults. */
+function restoreFirstStart(row: Session, first: Open["first"]): boolean {
+  if (!first) return false;
+  const { prompt, modeGiven, policy, team, starter, pluginPrompt, login, role, readsOnly } = first;
+  if (policy !== null) {
+    const choices = harnessAt(row.project, row.agent)?.conversationPolicies;
+    if (!policy || row.kind !== "integrated" || !choices?.some(choice => choice.id === policy.selected) ||
+        !choices.some(choice => choice.id === policy.effective) || typeof policy.readsOnly !== "boolean" ||
+        (policy.parentStanding !== null && (!Number.isInteger(policy.parentStanding) ||
+          policy.parentStanding < 0 || policy.parentStanding > 5))) return false;
+  }
+  const workflow = storedWorkflow(first.workflow);
+  if ([prompt, modeGiven, team, starter, pluginPrompt].some(value => value !== null && typeof value !== "string") ||
+      (readsOnly !== null && typeof readsOnly !== "boolean") ||
+      (first.workflow !== null && !workflow) ||
+      (login !== null && (!login || login.harness !== row.agent || typeof login.folder !== "string" ||
+        typeof login.defaultFolder !== "string" || (login.directory !== null && typeof login.directory !== "string") ||
+        (login.account !== null && typeof login.account !== "string"))) ||
+      !restoreFirstRole(row.key, row.agent, role)) return false;
+  Object.assign(row, { prompt, modeGiven, team, workflow });
+  if (policy) linkFor(row.key).conversation.settings.policy = policy;
+  if (starter !== null) conductor.startedBy[row.key] = starter;
+  if (pluginPrompt !== null) row.pluginPrompt = pluginPrompt;
+  if (login) row.login = login;
+  if (readsOnly !== null) turnedByHand(row.key, null, readsOnly, role.note !== null);
+  return true;
+}
+
 function record(session: Session): Open {
   const moved = heldHere(session) || (session.removedHere !== undefined && session.status === "dormant");
   return {
     project: session.project,
     id: session.id,
+    ...(session.id === null && session.status === "failed" && session.firstRestored !== false ? { first: firstStart(session) } : {}),
     agent: session.agent,
     startIn: session.startIn,
     model: session.model,
@@ -324,6 +371,11 @@ function record(session: Session): Open {
     ...(session.profile !== null ? { profile: session.profile } : {}),
     ...(session.accountNamed ? { named: true } : {}),
     kind: session.kind,
+    ...(session.status === "failed" ? {
+      token: session.token,
+      startError: session.error || "The session could not start.",
+      trustPlace: session.kind === "integrated" && linkFor(session.key).untrusted ? linkFor(session.key).trustPlace : undefined,
+    } : {}),
     ...(moved ? { token: session.token, removedHere: session.removedHere } : {}),
     ...(session.detached === undefined ? {} : { detached: session.detached, token: session.token }),
     ...(session.following ? { following: true, token: session.token } : {}),
@@ -401,6 +453,7 @@ export function recoverySnapshot(): string {
 }
 
 function onRecord(session: Session): boolean {
+  if (session.status === "failed") return !session.questionRow?.needsTrust;
   if (heldHere(session) && (session.id !== null || session.kind === "terminal")) return true;
   // What waits to be said outlives the run it waited for.
   if (waitingFor(session.key).length > 0 && (session.id !== null || session.kind === "terminal")) return true;
@@ -442,7 +495,7 @@ function isOpenEntry(entry: unknown): entry is Open {
   } = entry as Record<string, unknown>;
   return (
     typeof project === "string" &&
-    (typeof id === "string" || (id === null && kind !== "integrated")) &&
+    (typeof id === "string" || (id === null && (kind !== "integrated" || typeof (entry as Open).startError === "string"))) &&
     isStoredHarness(agent) &&
     (startIn === null || typeof startIn === "string") &&
     (model === null || typeof model === "string") &&
@@ -546,10 +599,11 @@ function read(): { open: Open[]; active: string | null } & Writer {
     if (raw === null) return none;
     const stored: unknown = JSON.parse(raw);
     if (typeof stored !== "object" || stored === null) return none;
-    const { open, active, version, run } = stored as Record<string, unknown>;
+    restoreArrivals((stored as Record<string, unknown>).arrivals);
+    const { open, unstarted, active, version, run } = stored as Record<string, unknown>;
     return {
       open: Array.isArray(open)
-        ? open.filter(isOpenEntry).map((entry) => ({
+        ? open.concat(Array.isArray(unstarted) ? unstarted : []).filter(isOpenEntry).map((entry) => ({
             ...entry,
             startIn: entry.startIn === null ? null : besideProject(entry.project, entry.startIn),
           }))
@@ -569,9 +623,15 @@ function read(): { open: Open[]; active: string | null } & Writer {
     the rows' waiting is older than the rows. Where each row runs is
     written as its project's machine names it, which every version reads.
     Answers whether the window has it stored, which the next start reads. */
-function write(open: Open[], active: string | null, { version, run }: Writer): boolean {
+function write(open: Open[], active: string | null, { version, run }: Writer, arrivals: Record<string, string> = {}): boolean {
+  // An older window rejects an entire snapshot with an integrated row
+  // without a conversation. Keep these starts beside its list.
+  const entries = open.map(entry => ({ ...entry, startIn: entry.startIn === null ? null : pathOn(entry.startIn) }));
+  const unstarted = entries.filter(entry => entry.kind === "integrated" && entry.id === null);
   const rows = {
-    open: open.map((entry) => ({ ...entry, startIn: entry.startIn === null ? null : pathOn(entry.startIn) })),
+    open: entries.filter(entry => entry.kind !== "integrated" || entry.id !== null),
+    ...(unstarted.length ? { unstarted } : {}),
+    ...(Object.keys(arrivals).length ? { arrivals } : {}),
     active,
     waiting: true,
     ...(version === null ? {} : { version }),
@@ -847,7 +907,7 @@ export function reopen(
     const protectedIds = new Set<string>();
     for (const entry of saved) {
       const extra = entry as Open & { unread?: boolean; draft?: unknown; question?: unknown };
-      if (entry.detached === true || entry.ran || entry.cut || entry.handle || entry.pty || isWords(entry.waiting) || extra.unread || extra.draft || extra.question || marks[entry.id!] || Object.keys(drafts).some(key => key.startsWith(`${entry.id}\n`))) {
+      if (entry.startError || entry.detached === true || entry.ran || entry.cut || entry.handle || entry.pty || isWords(entry.waiting) || extra.unread || extra.draft || extra.question || marks[entry.id!] || Object.keys(drafts).some(key => key.startsWith(`${entry.id}\n`))) {
         protectedIds.add(entry.id!); continue;
       }
       if (entry.active !== undefined) {
@@ -869,7 +929,7 @@ export function reopen(
     // row is given now.
     const held = entry.token && hostOf(entry.project) === null && movedAwayOf(entry.token);
     const removed = typeof entry.removedHere === "number" && hostOf(entry.project) === null;
-    const running = recovery || held || removed || (entry.following && entry.token)
+    const running = recovery || typeof entry.startError === "string" || held || removed || (entry.following && entry.token)
       ? entry.token ?? null
       : entry.kind === "integrated" && entry.handle && entry.id !== null
         ? (entry.token ?? sessions.tokens[entry.id]?.token ?? entry.id)
@@ -931,6 +991,23 @@ export function reopen(
     // A window reloaded while the core still runs the session takes it up
     // where it is; after a restart there is nothing to take up, and the
     // row waits to be resumed like any other.
+    if (typeof entry.startError === "string") {
+      row.status = "failed";
+      if (row.id === null) {
+        row.firstRestored = restoreFirstStart(row, entry.first);
+        if (!row.firstRestored) {
+          row.error = firstStartProblem(row);
+          return;
+        }
+      }
+      row.error = entry.startError;
+      if (row.kind === "integrated" && typeof entry.trustPlace?.folder === "string") {
+        const link = linkFor(row.key);
+        link.trustPlace = entry.trustPlace;
+        link.untrusted = true;
+      }
+      return;
+    }
     const end = ended.get(row.token);
     if (end) {
       Object.assign(row, end);
@@ -1076,8 +1153,9 @@ export function reopen(
         ],
         kept ? active : shown,
         writer,
+        untrack(() => recordedArrivals(new Set(recorded.map(row => row.key)))),
       );
-      untrack(() => rowsRecorded(new Set(stored ? recorded.map((session) => session.key) : [])));
+      if (stored) untrack(() => rowsRecorded(new Set(recorded.map((session) => session.key))));
       writeShells([...keptShells(), ...heldShells.filter(shell => isRemote(shell.ptyId))]);
     });
   });

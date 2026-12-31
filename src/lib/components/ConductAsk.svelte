@@ -4,6 +4,7 @@
   import { coversBrowser } from "$lib/browser.svelte";
   import { aboveFoot } from "$lib/aboveFoot.svelte";
   import { escapeGivesBack, keepsKeyboard } from "$lib/floatingKeyboard.svelte";
+  import { claimLocal } from "$lib/desktopQuestions.svelte";
   import { answerConduct, conductor } from "$lib/conductor.svelte";
   import { askDockedIn } from "$lib/docked.svelte";
   import ConductCard from "$lib/components/ConductCard.svelte";
@@ -44,7 +45,8 @@
 
   /** The answer that starts nothing, as the card gives it. */
   function refuse() {
-    if (armed && shown !== null && answerConduct(shown, "no")) giveBack();
+    const ask = shown;
+    if (armed && ask) claimLocal(ask, false, () => { if (answerConduct(ask, "no")) giveBack(); });
   }
 
   onDestroy(() => {

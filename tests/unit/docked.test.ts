@@ -1142,6 +1142,31 @@ describe("a request asked before Chord restarted", () => {
         expect(link.conversation.open).toEqual([]);
       });
 
+    it("opens a page only once while its browser is starting", async () => {
+      const { session, handle } = await docked("Sign in");
+      permission(handle, "first", "https://one.example");
+      const opening = Promise.withResolvers<void>();
+      const open = vi.fn(() => opening.promise);
+      seam().openUrl = open;
+      openPage(session.key, "r-1", "https://one.example");
+      openPage(session.key, "r-1", "https://one.example");
+      expect(open).toHaveBeenCalledTimes(1);
+      opening.resolve();
+      await settle();
+    });
+
+    it("does not open a stale page for a replacement request", async () => {
+      const { session, handle } = await docked("Sign in");
+      permission(handle, "first", "https://one.example");
+      permission(handle, "second", "https://two.example");
+      const open = vi.fn(async () => {});
+      seam().openUrl = open;
+      openPage(session.key, "r-1", "https://one.example");
+      expect(open).not.toHaveBeenCalled();
+      expect(answers()).toEqual([]);
+      expect(linkFor(session.key).conversation.open[0].asked.mark).toBe("second");
+    });
+
     it("lets no server go on for a page opened for the request before it", async () => {
       const { session, handle } = await docked("Sign in");
       permission(handle, "m1", "https://one.example");

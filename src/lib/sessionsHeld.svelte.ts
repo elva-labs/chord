@@ -9,6 +9,8 @@
  * clock; and one that machine says was read there is marked read here.
  */
 
+import { gateId, type Card } from "$lib/desktopQuestions.svelte";
+import { asksFor, cancelled, requested } from "$lib/secrets.svelte";
 import { core, type RunState, type SessionHereRow, type SessionsHeldChanges } from "$lib/core";
 import { runs, stepNow, workingOf } from "$lib/runs.svelte";
 import { memberWords, stepOf, waitingOnYou } from "$lib/runSteps";
@@ -21,7 +23,7 @@ import { sharedStarter } from "$lib/senders.svelte";
 import { hostOf } from "$lib/remotePath";
 import { holderOf } from "$lib/rowHolding";
 import { elsewhere, rowOf } from "$lib/elsewhere.svelte";
-import { effortNow, followHeldRun, linkOf, modeNow, readsOnlyNext, runIdOf, waitsFor, waitsOn } from "$lib/integrated.svelte";
+import { effortNow, linkFor, followHeldRun, linkOf, modeNow, readsOnlyNext, runIdOf, waitsFor, waitsOn } from "$lib/integrated.svelte";
 import { byKey, byToken, closeHere, checkRestoredWaiting, knownActive, lastActive, markRead, markUnread, rowOfToken, rowStarter, sessions, type Session } from "$lib/sessions.svelte";
 
 /** The tokens of sessions of projects on other machines marked read here
@@ -69,15 +71,25 @@ export function heldRowOf(session: Session): SessionHereRow {
   const active = working && (working.lead || team?.members?.some(m => working.member(m.agent)));
   const briefingFrom = pendingBriefingFrom(session);
   const owner = rowStarter(session);
+  const folder = linkOf(session.key)?.trustPlace;
   const approval = session.needsUser && team && waitingOnYou(team) !== null;
   return {
     ...row,
+    ...(!hostOf(session.project) && asksFor(session.token).length ? {
+      secretAsks: asksFor(session.token).map(({ request: { id, name, why } }) => ({ id, name, why })),
+    } : {}),
+    ...(session.status === "failed" ? {
+      startError: session.error || "The session could not start.",
+      trustGate: folder ? gateId(folder) : undefined,
+      needsTrust: linkOf(session.key)?.untrusted === true,
+      lastLine: session.error,
+    } : {}),
     ...(team && working ? {
       teamStep: active || step === "done" ? step : null,
       teamWords: memberWords(team, step ?? stepOf(team, working), session.token, row.running),
     } : {}),
     ...(briefingFrom ? { briefingFrom } : {}),
-    ...(session.note || session.notice ? { lastLine: session.note ?? session.notice } : {}),
+    ...(session.status !== "failed" && (session.note || session.notice) ? { lastLine: session.note ?? session.notice } : {}),
     detached: session.detached,
     starter: owner === null ? null : sharedStarter(row.starter ?? owner),
     run: runIdOf(session),
@@ -88,8 +100,8 @@ export function heldRowOf(session: Session): SessionHereRow {
     ...(inEarlier(session, knownActive(session) ?? 0) ? { earlier: true } : {}),
     inactive: inactive.get(drawnIn(session)),
     terminal: session.kind !== "integrated",
-    waits: approval ? null : waitsOn(session),
-    waitsFor: approval ? null : waitsFor(session),
+    waits: session.status === "failed" ? (linkOf(session.key)?.untrusted ? "permission" : null) : approval ? null : waitsOn(session),
+    waitsFor: session.status === "failed" ? session.error : approval ? null : waitsFor(session),
     effort: effortNow(session),
     profile: session.profile,
     readsOnly: readsOnlyNext(session),
@@ -118,7 +130,10 @@ export async function followReadMarks(): Promise<() => void> {
     stops.push(await core().onSessionsHeld(heardFrom));
     stops.push(
       await core().onRemoteState((news) => {
-        if (news.state === "connected" && !news.resumed) forget(news.host);
+        if (news.state === "connected" && !news.resumed) {
+          forget(news.host);
+          for (const row of sessions.all) if (hostOf(row.project) === news.host) refreshQuestions(row);
+        }
       }),
     );
     stops.push(await core().onChildStopped(request => {
@@ -169,13 +184,81 @@ export function waitForHeldRun(host: string, project: string, token: string): Pr
   });
 }
 
+/** Observe replacements and withdrawals even before the project has a row. */
+const observers = new Set<(changes: SessionsHeldChanges) => void>();
+export function observeHeld(host: string, token: string) {
+  let latest: SessionHereRow | null | undefined;
+  const receive = (news: SessionsHeldChanges) => {
+    if (news.host !== host) return;
+    if (news.gone.includes(token)) latest = null;
+    latest = news.rows.find(row => row.token === token) ?? latest;
+  };
+  observers.add(receive);
+  return {
+    read: (snapshot?: SessionHereRow) => latest === undefined ? snapshot : latest,
+    stop: () => observers.delete(receive),
+  };
+}
+
+const refreshing = new WeakMap<Session, object>();
+/** An update that came while reading wins over the snapshot. */
+export function refreshQuestions(row: Session) {
+  const host = hostOf(row.project);
+  if (!host || row.kind !== "integrated") return;
+  const generation = {};
+  refreshing.set(row, generation);
+  const previous = row.questionRow;
+  void core().sessionsHeld(host).then(({ rows }) => {
+    if (refreshing.get(row) !== generation || byKey(row.key) !== row || row.questionRow !== previous) return;
+    const held = rows.find(one => one.token === row.token && one.project === row.project);
+    if (held) takeQuestions(row, held);
+    else if (previous) heardFrom({ host, rows: [], gone: [row.token] });
+  }).catch(() => {});
+}
+
+/** The same cards arrive with the opening snapshot and later changes. */
+export function takeQuestions(session: Session, held: SessionHereRow) {
+  refreshing.delete(session);
+  const gate = held.desktopQuestions?.find(q => q.kind === "folder" && q.session === held.token)?.card as Card | undefined;
+  const previous = session.questionRow;
+  session.questionRow = held;
+  if (session.fromMachineList) session.fromMachineList = held;
+  if (held.needsTrust && !held.run) {
+    const link = linkFor(session.key);
+    link.untrusted = !!gate && "folder" in gate;
+    if (gate && "folder" in gate) link.trustPlace = gate.folder;
+    session.status = "failed";
+    session.error = held.startError ?? "The folder is not trusted yet.";
+  } else if (previous?.needsTrust) {
+    linkFor(session.key).untrusted = false;
+    session.error = held.startError ?? null;
+  }
+  for (const ask of held.secretAsks ?? [])
+    requested({ ...ask, session: held.token, cwd: held.project });
+  for (const ask of previous?.secretAsks ?? [])
+    if (!held.secretAsks?.some(one => one.id === ask.id)) cancelled(ask.id);
+}
+
 /** Takes what another machine says of the sessions it holds: when each
     last had a turn, and which were read there since they were unread. A
     machine that keeps no unread, such as one with no window, never marks
     one read this way. */
 function heardFrom({ rows, gone, host }: SessionsHeldChanges) {
+  for (const receive of observers) receive({ rows, gone, host });
   if (host !== undefined) {
-    for (const token of gone) theirs.delete(theirKey(host, token));
+    for (const token of gone) {
+      theirs.delete(theirKey(host, token));
+      const row = rowOfToken(token, s => hostOf(s.project) === host);
+      if (row) {
+        refreshing.delete(row);
+        for (const ask of row.questionRow?.secretAsks ?? []) cancelled(ask.id);
+        if (row.questionRow?.needsTrust) closeHere(row.key);
+        else {
+          row.questionRow = undefined;
+          row.fromMachineList = undefined;
+        }
+      }
+    }
   }
   for (const row of rows) {
     if (host && hostOf(row.project) === host) for (const accept of starting) accept(row);
@@ -184,6 +267,8 @@ function heardFrom({ rows, gone, host }: SessionsHeldChanges) {
     const was = key === null ? undefined : theirs.get(key);
     if (key !== null) theirs.set(key, { lastTurn: row.lastTurn, unread: row.unread });
     const session = holderOf({ ...row, from: row.briefingFrom, byHand: row.detached });
+    if (host && session && session.project === row.project && hostOf(row.project) === host && row.token === session.token)
+      takeQuestions(session, row);
     if (host && !row.terminal && row.run && hostOf(row.run) === host &&
         session?.kind === "integrated" && session.project === row.project && !linkOf(session.key)?.busy) {
       void followHeldRun(session, row.run, row.conversation, true, { agent: row.harness, account: row.harnessAccount });

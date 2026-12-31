@@ -259,7 +259,7 @@ pub struct Core {
     phone_starts: phone::Starts,
     team_summaries: Mutex<phone_approvals::Summaries>,
     /// The sessions held, as other devices are told of them.
-    sessions_held: Arc<crate::sessions_held::Kept>,
+    pub(crate) sessions_held: Arc<crate::sessions_held::Kept>,
 }
 
 /// One start in the chats folder the user let go: of the agent, under the
@@ -4735,8 +4735,17 @@ impl Core {
                 },
             );
         }
-        self.goes_on_here(id)?;
-        crate::integrated::answer(&self.integrated, id, request, choice, message)
+        Ok(crate::integrated::give(
+            &self.integrated,
+            id,
+            request,
+            crate::integrated::Given::Choice(choice, message),
+            None,
+            || {
+                self.goes_on_here(id)
+                    .map_err(crate::integrated::Unused::Busy)
+            },
+        )?)
     }
 
     /// Answers a question the session asked; None declines. `mark` as in
@@ -4759,8 +4768,17 @@ impl Core {
                 },
             );
         }
-        self.goes_on_here(id)?;
-        crate::integrated::reply(&self.integrated, id, request, answers)
+        Ok(crate::integrated::give(
+            &self.integrated,
+            id,
+            request,
+            crate::integrated::Given::Answers(answers),
+            None,
+            || {
+                self.goes_on_here(id)
+                    .map_err(crate::integrated::Unused::Busy)
+            },
+        )?)
     }
 
     /// Switches the session's model, mode or effort, whether it reads only,
@@ -5809,7 +5827,7 @@ impl Core {
         self.held_snapshot()
     }
 
-    fn held_rows(&self) -> Vec<crate::sessions_held::HeldRow> {
+    pub(crate) fn held_rows(&self) -> Vec<crate::sessions_held::HeldRow> {
         match self.sessions_held.told_by_window() {
             Some(mut rows) => {
                 crate::sessions_held::one_each(&mut rows, || {
@@ -5827,16 +5845,20 @@ impl Core {
         let mut rows = self.held_rows();
         let questions = self.questions.lock().unwrap();
         for row in &mut rows {
-            row.conduct = questions
+            (row.desktop_questions, row.conduct) = questions
                 .iter()
                 .filter(|q| {
                     !row.terminal
                         && row.token == q.question.session
-                        && row.run.as_ref() == Some(&q.run)
+                        && (row.run.as_ref() == Some(&q.run) || q.question.matches_gate(row))
                 })
                 .cloned()
-                .collect();
-            if let Some(q) = row.conduct.first() {
+                .partition(|q| q.question.card.is_some());
+            if let Some(q) = row
+                .conduct
+                .first()
+                .or_else(|| row.desktop_questions.first())
+            {
                 row.waits = Some(crate::sessions_held::Waits::Permission);
                 row.waits_for = chord_link::wait_line::WaitLine::of(&q.question.line);
             }
@@ -6111,6 +6133,9 @@ impl Core {
         }
         if row.unsettled {
             return Err(crate::sessions_held::UNREADABLE.into());
+        }
+        if row.needs_trust {
+            return Err("Answer the folder trust question before starting this session.".into());
         }
         if row.terminal {
             return Err("this terminal session must be started on its machine".into());
@@ -7037,7 +7062,11 @@ impl Core {
 
     /// The names of the secrets each session here holds.
     pub fn secret_names(&self) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
-        Ok(self.secrets()?.names())
+        let secrets = self.secrets()?;
+        if crate::caller::current().is_none() {
+            secrets.replay_prompts();
+        }
+        Ok(secrets.names())
     }
 
     /// `text` with every value `session` holds put as its placeholder.
@@ -13508,13 +13537,17 @@ pub(crate) mod tests {
             let file = moved_here(&home, false);
             params["id"] = started.id.clone().into();
             params["session"] = started.id.clone().into();
-            // What the agent makes of it does not matter: the session went
-            // on here before it was handed over.
-            let _ = crate::protocol::dispatch_by(&core, method, params, Some(phone()), |_| {
+            let result = crate::protocol::dispatch_by(&core, method, params, Some(phone()), |_| {
                 Box::new(|_: &[u8]| true)
             });
-            assert!(!file.exists(), "{method}");
-            assert!(core.move_back("t-held").is_err());
+            if matches!(method, "integrated_answer" | "integrated_reply") {
+                // Neither request exists. The rejected answer leaves Undo intact.
+                assert!(result.is_err(), "{method}");
+                assert!(file.exists(), "{method}");
+            } else {
+                assert!(!file.exists(), "{method}");
+                assert!(core.move_back("t-held").is_err());
+            }
             crate::integrated::stop(&core.integrated, &started.id).unwrap();
         }
     }

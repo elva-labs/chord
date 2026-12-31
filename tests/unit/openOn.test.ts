@@ -1,3 +1,7 @@
+import { answerThere, questions, type Published } from "$lib/desktopQuestions.svelte";
+import { asksFor, cancelled } from "$lib/secrets.svelte";
+import { dockedFor } from "$lib/docked.svelte";
+import { flash, resetFlash } from "$lib/flash.svelte";
 import { fakeIntegrated } from "../fakeIntegrated";
 import { withLoginCore } from "../fakeLogins";
 import { flushSync } from "svelte";
@@ -9,13 +13,15 @@ const THERE = `${STUDIO}/Users/sam/chord`;
 
 import { adopt } from "$lib/clients.svelte";
 import { stopStarted } from "$lib/conductor.svelte";
-import { followReadMarks } from "$lib/sessionsHeld.svelte";
+import { followReadMarks, observeHeld, refreshQuestions } from "$lib/sessionsHeld.svelte";
 import type { SessionsHeldChanges } from "$lib/core";
 
+let listingChanged: (change: import("$lib/core").MachineChanges) => void;
 let heldChanged: (changes: SessionsHeldChanges) => void;
 let heardRead: (event: { token: string; turn?: number | null; host?: string }) => void;
 
 const fake = {
+  answer: vi.fn(async (..._args: unknown[]) => {}),
   calls: [] as string[],
   agent: fakeIntegrated(),
   refuse: null as string | null,
@@ -28,6 +34,8 @@ const fake = {
 vi.mock("$lib/core", async (actual) => ({
   ...(await actual<typeof import("$lib/core")>()),
   core: () => withLoginCore({
+    machineLists: async () => ({seq: 1, known:true, machines:[{...machine(),projects:[],rows:[held()]}]}),
+    onMachineListsChanged: async (listener: typeof listingChanged) => { listingChanged = listener; return () => {}; },
     relayOpen: async (device: string) => {
       fake.calls.push(`open ${device}`);
       if (fake.openGate !== null) await fake.openGate;
@@ -57,6 +65,7 @@ vi.mock("$lib/core", async (actual) => ({
     },
     ptyReattach: async (id: string) => { fake.calls.push("attached " + id); return null; },
     resize: async () => {},
+    integratedAnswer: fake.answer,
     integratedStop: async (id: string) => fake.agent.stop(id),
     runEnd: async () => { fake.calls.push("end run"); },
     integratedSnapshot: async (id: string) => {
@@ -338,6 +347,28 @@ describe("opening a session on its machine", () => {
         vi.advanceTimersByTime(1);
         expect(lost().waits).toBe(false);
         expect(openingSaid(one())).toBeNull();
+      }
+    });
+
+    it("releases a missing move only when its destination lists the session", async () => {
+      const { arrivalListed } = await import("$lib/openOn.svelte");
+      const { machineLists } = await import("$lib/machineLists.svelte");
+      const stopList = (await import("$lib/machineLists.svelte")).followMachineLists();
+      chordAccount.overview.movedAway = [{ token: "t-relay", machineId: "d-studio", machine: "Studio", at: NOW, stage: "done", kept: null }];
+      fake.rows = [];
+      fake.refuse = null;
+      try {
+        for (let i = 0; i < 6; i++) await openOnMachine(one());
+        expect(openingSaid(one())).toContain("past sessions");
+        expect(arrivalListed(one())).toBe(false);
+        expect(machineLists.machines[0].rows).toHaveLength(1);
+        listingChanged({seq:2, known:true, machines:[], removed:[]});
+        expect(arrivalListed(one())).toBe(false);
+        listingChanged({seq:3, known:true, machines:[{...machine(), projects:[], rows:[held()], gone:[]} as never], removed:[]});
+        expect(arrivalListed(one())).toBe(true);
+      } finally {
+        stopList();
+        chordAccount.overview.movedAway = [];
       }
     });
 
@@ -637,6 +668,106 @@ describe("opening a session on its machine", () => {
     expect(openOn.failed["t-relay"]).toContain("account unavailable");
     expect(elsewhere.at?.mode).toBe("still");
     expect(sessions.all).toEqual([]);
+  });
+
+  const question = (kind: Published["kind"]): Published => ({
+    call: "call", session: "t-relay", request: "conduct-1", mark: "unique", kind,
+    title: "Claude wants to start a session", caller: "Claude", fact: "In /project.", prompt: "Check changes",
+    project: "/project", from: "/project", account: null, harness: null, line: "", worktree: false,
+    choices: [{ choice: "allow", label: "Allow once", remembers: null, message: false }],
+  });
+
+  it.each(["start", "round", "gate", "trust", "settings"] as const)("binds the remote %s card to one showing", async kind => {
+    fake.answer.mockClear();
+    const run = running();
+    const q = question(kind);
+    fake.rows[1].conduct = [q];
+    const stop = await followReadMarks();
+    const row = (await openOnMachine(one()))!;
+    expect(questions(row)).toEqual([q]);
+    if (kind !== "settings") expect(dockedFor(row.key)).toMatchObject([{ kind: "conduct", id: q.mark }]);
+    await answerThere(row, q, "deny");
+    expect(fake.answer).not.toHaveBeenCalled();
+    resetFlash();
+    await answerThere(row, q, "allow");
+    expect(fake.answer).toHaveBeenCalledWith(run, q.request, "allow", undefined, q.mark);
+    heldChanged({ host: STUDIO, rows: [held({ run, conduct: [{ ...q, mark: "new" }] })], gone: [] });
+    await answerThere(row, q, "allow");
+    expect(fake.answer).toHaveBeenCalledTimes(1);
+    expect(flash.text).toContain("already");
+    expect(questions(row)[0].mark).toBe("new");
+    heldChanged({ host: STUDIO, rows: [held({ run })], gone: [] });
+    expect(questions(row)).toEqual([]);
+    resetFlash();
+    stop();
+  });
+
+  it("restores only a remote secret prompt and removes it when answered elsewhere", async () => {
+    const run = running();
+    const prompt = { id: "request-only", name: "ACCESS_KEY", why: "Read a report" };
+    fake.rows[1].secretAsks = [prompt];
+    const stop = await followReadMarks();
+    try {
+      const row = (await openOnMachine(one()))!;
+      expect(asksFor(row.token).map(ask => ask.request)).toEqual([{ ...prompt, session: row.token, cwd: THERE }]);
+      expect(dockedFor(row.key)).toMatchObject([{ kind: "secret" }]);
+      heldChanged({ host: STUDIO, rows: [held({ run })], gone: [] });
+      expect(asksFor(row.token)).toEqual([]);
+    } finally {
+      cancelled(prompt.id);
+      stop();
+    }
+  });
+
+  it("uses a withdrawal during project opening instead of the earlier snapshot", async () => {
+    const stop = await followReadMarks();
+    const watch = observeHeld(STUDIO, "t-relay");
+    heldChanged({ host: STUDIO, rows: [], gone: ["t-relay"] });
+    expect(watch.read(held())).toBeNull();
+    watch.stop();
+    stop();
+  });
+
+  it("waits for the trust card and clears it on a fresh empty snapshot", async () => {
+    const stop = await followReadMarks();
+    fake.rows = [held({ needsTrust: true, startError: "Trust required" })];
+    const row = (await openOnMachine(one()))!;
+    expect(row.status).toBe("failed");
+    expect(fake.calls.some(call => call.startsWith("resume"))).toBe(false);
+    const q = question("folder");
+    q.card = { folder: (await import("$lib/trust")).trustPlace("/folder") };
+    heldChanged({ host: STUDIO, rows: [{ ...fake.rows[0], desktopQuestions: [q] }], gone: [] });
+    expect(questions(row)).toEqual([q]);
+    fake.rows = [];
+    refreshQuestions(row);
+    await vi.waitFor(() => expect(sessions.all).not.toContain(row));
+    stop();
+  });
+
+  it("opens a folder gate without resuming until the host takes the answer", async () => {
+    fake.answer.mockClear();
+    const q = question("folder");
+    q.card = { folder: (await import("$lib/trust")).trustPlace("/folder") };
+    fake.rows = [held({ needsTrust: true, startError: "Not trusted", desktopQuestions: [q] })];
+    const row = (await openOnMachine(one()))!;
+    expect(row.status).toBe("failed");
+    expect(fake.calls.some(call => call.startsWith("resume"))).toBe(false);
+    await answerThere(row, q, "allow");
+    expect(fake.answer).toHaveBeenCalledWith(STUDIO + "#folder-" + q.request, q.request, "allow", undefined, q.mark);
+  });
+
+  it("retries a failed conversation on its own machine", async () => {
+    fake.rows[0].startError = "Agent missing";
+    expect(await openOnMachine(one())).not.toBeNull();
+    expect(fake.calls).toContain(`resume ${THERE} t-relay`);
+  });
+
+  it("reports the host start failure without a conversation", async () => {
+    fake.rows[0].conversation = null;
+    fake.rows[0].startError = "Agent missing";
+    expect(await openOnMachine(one())).toBeNull();
+    expect(openOn.failed["t-relay"]).toContain("Agent missing");
+    expect(fake.calls.some(call => call.startsWith("resume"))).toBe(false);
   });
 
   it("never resumes an unlisted session from history", async () => {

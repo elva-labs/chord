@@ -15,6 +15,7 @@
  * its machine, and can be undone until its first message there.
  */
 import { windowStorage } from "$lib/windowStorage";
+import { isMac, isWindows } from "$lib/platform";
 import { untrack } from "svelte";
 import { OWN_LABEL } from "$lib/accounts.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
@@ -47,7 +48,8 @@ import { apart, atStart, readRelay, relay } from "$lib/relay.svelte";
 import { harnessLabel } from "$lib/harness.svelte";
 import { forgetReturned, machineLists } from "$lib/machineLists.svelte";
 import { destinationHint, cloneHint, identityOf, prepareProject, projectAt } from "$lib/sessionProject.svelte";
-import { hostOf, pathOn } from "$lib/remotePath";
+import { moveTrust } from "$lib/moveTrust";
+import { besideProject, hostOf, pathOn } from "$lib/remotePath";
 import { byKey, closeHere, isLive, lastActive, leftToStart, rowOfToken, wake, type Session } from "$lib/sessions.svelte";
 import { askedWhere, checkSource, endHold, HoldFailure, holdOn } from "$lib/sourceHold.svelte";
 import { goTo } from "$lib/workspace.svelte";
@@ -538,6 +540,15 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
   let folder: string | undefined;
   let cloned: string | undefined;
   let notes: boolean | undefined;
+  const checkTrust = (host: string, destination: string, config?: string, map = false) => {
+    const project = besideProject(host, destination);
+    if (hostOf(project) !== host) throw new Error("The project is on another machine.");
+    const cwd = row.startIn ?? row.cwd;
+    return moveTrust(project, row.agent, account ?? row.account, name, config,
+      map && cwd && cwd !== row.project
+        ? { projectRoot: row.project, folder: cwd, platform: isWindows() ? "windows" : isMac() ? "macos" : "linux" }
+        : undefined);
+  };
   const withClone = (text: string) => cloned ? `${text} The project was cloned to ${cloned} on ${name}.` : text;
   for (let rounds = 1; ; rounds++) {
     const ran = isLive(row);
@@ -545,13 +556,15 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
     let question: Question | null = null;
     let outcome: ContinueOutcome | null = null;
     let trouble: string | null = null;
+    let trust: Awaited<ReturnType<typeof moveTrust>> = null;
     let holdFailed = false;
     let held = false;
     let holding = false;
     let offered = { claim: "", target: "" };
     try {
       const { host } = await core().relayOpen(device);
-      let first = await core().sessionTakeIn(host, { token, account, folder, ...await agentOf(row) });
+      const agent = await agentOf(row);
+      let first = await core().sessionTakeIn(host, { token, account, folder, ...agent });
       if (first.state === "older") throw new Error(`${atStart(name)} needs a newer Chord before it can take sessions.`);
       if (first.state === "server") throw new Error(`${atStart(name)} is a server, which cannot take sessions yet.`);
       if (first.state !== "checks") throw new Error(`${atStart(name)} did not say whether it can take it.`);
@@ -583,10 +596,18 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
           throw new Error("Cancelled");
         }
         folder = pathOn(path);
-        first = await core().sessionTakeIn(host, { token, account, folder });
+        first = await core().sessionTakeIn(host, { token, account, folder, ...agent });
         if (first.state !== "checks") throw new Error("The machine could not check the project.");
       }
+      folder ??= first.checks?.project ?? undefined;
       question ??= ways(first.checks?.lines ?? [], "sends");
+      // Before the source publishes its offer only the matched checkout
+      // and the destination's agent prerequisites are available.
+      const destination = first.checks === null && !cloned ? folder : first.checks?.trustFolder;
+      if (!question && destination && !cancelled(token)) {
+        trust = await checkTrust(host, destination, first.checks === null ? first.trustConfig : first.checks.trustConfig, first.checks === null);
+        question = trust?.question ?? null;
+      }
       if (question === null && !cancelled(token)) {
         // The end of a process updates changedAt, the fallback for a
         // session whose history has no time for its last turn.
@@ -598,6 +619,10 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
         if (claim !== undefined && !cancelled(token)) {
           const checks = await checksThere(host, name, token, account, folder);
           question = ways(checks.lines, "held");
+          if (!question && checks.trustFolder && !cancelled(token)) {
+            trust = await checkTrust(host, checks.trustFolder, checks.trustConfig);
+            question = trust?.question ?? null;
+          }
           if (question === null && !cancelled(token)) {
             const warnings = checks.lines.filter((line) => line.level === "warn").map((line) => line.id).concat([...accepted]);
             outcome = await takenIn(host, { token, claim, account, warnings, folder });
@@ -646,7 +671,14 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
         delete continuing.to[token];
         return false;
       }
-      if (typeof answer === "object") account = answer.account;
+      if (trust && answer === "go") {
+        try {
+          await trust.grant();
+        } catch (error) {
+          fail(token, words(error));
+          return false;
+        }
+      } else if (typeof answer === "object") account = answer.account;
       else for (const id of question.ids) accepted.add(id);
       rounds = 0;
       continue;

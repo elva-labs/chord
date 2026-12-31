@@ -21,6 +21,7 @@ export interface Still {
 /** Something the user settles before a session moves. */
 export interface Question {
   title?: string;
+  target?: string;
   consequence?: string;
   clone?: string;
   left?: { files: LeftOutFile[]; more: number };

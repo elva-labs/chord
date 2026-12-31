@@ -1,3 +1,4 @@
+import { windowStorage } from "$lib/windowStorage";
 import { flushSync, tick } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -124,7 +125,7 @@ function checks(lines: ContinueCheckLine[] = []): ContinueChecks {
     machine: "Juniper",
     harness: "claude-code",
     harnessAccount: null,
-    project: PROJECT,
+    project: PROJECT, trustFolder: PROJECT, trustConfig: "",
     into: "checkout",
     places: [],
     lines,
@@ -145,6 +146,8 @@ const NO_ACCOUNT: ContinueCheckLine = { kind: "noAccount", account: "Side projec
 let progress: ((said: ContinueProgress) => void) | null = null;
 const heldAs: { state: string }[] = [];
 const fake = {
+  integratedTrustStatus: vi.fn(async () => ({ trusted: true, resolved: PROJECT, target: PROJECT, foreign: null })),
+  integratedTrust: vi.fn(async () => {}),
   accountContinueChecks: vi.fn(async (_token: string, _folders: string[], _into: null, _account: string | null, _now?: boolean) => checks()),
   accountContinue: vi.fn(async (_choice: ContinueChoice, _attempt: string): Promise<ContinueOutcome> => DONE),
   accountContinueCancel: vi.fn(async () => {}),
@@ -227,7 +230,8 @@ describe("moving a session here", () => {
   it("holds its machine, reads what it sent, and goes on under its token with nothing asked", async () => {
     showElsewhere("t1");
     const session = (await moveHere("t1"))!;
-    expect(fake.sessionHold.mock.invocationCallOrder[0]).toBeLessThan(fake.accountContinueChecks.mock.invocationCallOrder[0]);
+    expect(fake.sessionHold.mock.invocationCallOrder[0]).toBeLessThan(fake.accountContinueChecks.mock.invocationCallOrder[1]);
+    expect(fake.accountContinueChecks.mock.invocationCallOrder[0]).toBeLessThan(fake.sessionHold.mock.invocationCallOrder[0]);
     expect(fake.accountContinueChecks.mock.calls[0][4]).toBe(true);
     const choice = fake.accountContinue.mock.calls[0][0];
     expect(choice).toMatchObject({ token: "t1", into: null, account: null });
@@ -279,11 +283,55 @@ describe("moving a session here", () => {
     expect(nextMoveQuestion()).toBeNull();
   });
 
-  it("asks about a file left behind after releasing the machine, and goes on past it", async () => {
+  it("asks the local core to map the working folder before an offer", async () => {
+    vi.spyOn(machineLists, "machines", "get").mockReturnValue([{
+      machine: ONE.machineId, platform: "linux", rows: [{ ...ONE, project: "/there", cwd: "/there/pkg", identity: workspace.open[0].identity }],
+    } as never]);
+    fake.accountContinueChecks.mockRejectedValueOnce("That session is not on another machine");
+    await moveHere("t1");
+    expect(fake.integratedTrustStatus).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      project: PROJECT, moveFrom: { projectRoot: "/there", folder: "/there/pkg", platform: "linux" },
+    }));
+  });
+
+  it("pins the active checkout through both checks and the move", async () => {
+    workspace.open.unshift({ ...workspace.open[0], path: "/inactive", repository: "/inactive" });
+    fake.accountContinueChecks.mockRejectedValueOnce("That session is not on another machine");
+    await moveHere("t1");
+    expect(fake.integratedTrustStatus).toHaveBeenCalledWith(expect.objectContaining({ project: PROJECT }));
+    expect(fake.accountContinueChecks.mock.calls.map(call => call[1])).toEqual([[PROJECT], [PROJECT]]);
+    expect(fake.accountContinue.mock.calls[0][0].folders).toEqual([PROJECT]);
+  });
+
+  it("cancels a trust question before any source hold or grant", async () => {
+    fake.accountContinueChecks.mockRejectedValueOnce("That session is not on another machine");
+    fake.integratedTrustStatus.mockResolvedValueOnce({ trusted: false, target: "/shown", resolved: "/shown", foreign: null });
+    const going = moveHere("t1");
+    await vi.waitFor(() => expect(move()?.phase).toBe("asking"));
+    answerMove("t1", "cancel");
+    expect(await going).toBeNull();
+    expect(fake.sessionHold).not.toHaveBeenCalled();
+    expect(fake.integratedTrust).not.toHaveBeenCalled();
+    expect(fake.accountContinue).not.toHaveBeenCalled();
+  });
+
+  it("keeps the source running while asking to trust the destination and checks again", async () => {
+    fake.integratedTrustStatus.mockResolvedValueOnce({ trusted: false, target: "/real", resolved: "/real", foreign: null });
+    const going = moveHere("t1");
+    await vi.waitFor(() => expect(move()?.phase).toBe("asking"));
+    expect(fake.sessionHold).not.toHaveBeenCalled();
+    expect(fake.integratedTrust).not.toHaveBeenCalled();
+    answerMove("t1", "go");
+    expect(await going).not.toBeNull();
+    expect(fake.integratedTrust).toHaveBeenCalledWith(expect.objectContaining({ expected: "/real" }));
+    expect(fake.integratedTrustStatus).toHaveBeenCalledTimes(3);
+  });
+
+  it("asks about a file left behind before holding the machine, and goes on past it", async () => {
     fake.accountContinueChecks.mockResolvedValue(checks([TOO_LARGE]));
     const going = moveHere("t1");
     await vi.waitFor(() => expect(move()?.phase).toBe("asking"));
-    expect(fake.sessionHold.mock.calls.at(-1)?.[1].cancel).toBe(true);
+    expect(fake.sessionHold).not.toHaveBeenCalled();
     answerMove("t1", "go");
     expect(await going).not.toBeNull();
     expect(fake.accountContinue.mock.calls[0][0].warnings).toContain(TOO_LARGE.id);
@@ -312,7 +360,7 @@ describe("moving a session here", () => {
   });
 
   it("lets the machine go while it asks about what only its latest showed", async () => {
-    fake.accountContinueChecks.mockResolvedValue(checks([TOO_LARGE]));
+    fake.accountContinueChecks.mockResolvedValueOnce(checks()).mockResolvedValue(checks([TOO_LARGE]));
     const going = moveHere("t1");
     await vi.waitFor(() => expect(move()?.phase).toBe("asking"));
     expect(fake.sessionHold.mock.calls.at(-1)?.[1].cancel).toBe(true);
@@ -322,7 +370,7 @@ describe("moving a session here", () => {
   });
 
   it("asks nothing once it was cancelled as its machine was let go", async () => {
-    fake.accountContinueChecks.mockResolvedValue(checks([TOO_LARGE]));
+    fake.accountContinueChecks.mockResolvedValueOnce(checks()).mockResolvedValue(checks([TOO_LARGE]));
     fake.sessionHold.mockImplementation(async (_host, request) => {
       if (request.cancel) cancelMove("t1");
       return { state: request.cancel ? "released" : "held" };
@@ -905,6 +953,49 @@ describe("an arrival under a claim", () => {
     await refreshArrived(true);
     await settled();
     expect(rows()).toEqual(["t1"]);
+  });
+
+  it("records the claim with the failed row only after the open list can be written", async () => {
+    listed(arrival("t1", "c1"));
+    await refreshArrived(true);
+    await vi.waitFor(() => expect(rows()).toEqual(["t1"]));
+    const row = sessions.all[0];
+    row.status = "failed";
+    row.error = "The folder is not trusted yet.";
+    const write = windowStorage.setItem.bind(windowStorage);
+    const blocked = vi.spyOn(windowStorage, "setItem").mockImplementation((key, value) => {
+      if (key === "chord.open") throw new Error("storage full");
+      write(key, value);
+    });
+    try {
+      stop = reopen();
+      flushSync();
+      expect(blocked).toHaveBeenCalledWith("chord.open", expect.stringContaining(row.error));
+      expect(localStorage.getItem("chord.arrivals")).toBeNull();
+    } finally {
+      blocked.mockRestore();
+    }
+    row.error = "The agent could not start.";
+    flushSync();
+    expect(localStorage.getItem("chord.open")).toContain(row.error);
+    expect(JSON.parse(localStorage.getItem("chord.arrivals")!)).toEqual({ t1: "c1" });
+  });
+
+  it("keeps a closed arrival in the row snapshot without the separate claim store", async () => {
+    stop = reopen();
+    listed(arrival("t1", "c1"));
+    await refreshArrived(true);
+    await vi.waitFor(() => expect(rows()).toEqual(["t1"]));
+    close(sessions.all[0].key);
+    flushSync();
+    expect(JSON.parse(localStorage.getItem("chord.open")!).arrivals).toEqual({ t1: "c1" });
+    stop();
+    localStorage.removeItem("chord.arrivals");
+    restarts();
+    stop = reopen();
+    await refreshArrived(true);
+    flushSync();
+    expect(rows()).toEqual([]);
   });
 
   it("gets none once its row was on record, or was closed before it got there", async () => {

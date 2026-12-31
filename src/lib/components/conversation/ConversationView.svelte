@@ -54,7 +54,8 @@
   import { backOf, canGoBack, closeBack, markedOf, openBack, unrested } from "$lib/rewind.svelte";
   import { actionOf, describe } from "$lib/keys.svelte";
   import { stepsGist, workflows } from "$lib/workflows.svelte";
-  import { agentMissing, close, profileGone, resumeWithout, resumeWithoutProfile, type Session } from "$lib/sessions.svelte";
+  import { answerThere, claimLocal, questions } from "$lib/desktopQuestions.svelte";
+  import { agentMissing, close, firstStartProblem, profileGone, resumeWithout, resumeWithoutProfile, type Session } from "$lib/sessions.svelte";
   import { dismissedOutages } from "$lib/reviewers.svelte";
   import { openReviewer, openRemoteMachines, openSetup } from "$lib/settings.svelte";
   import { senderOf } from "$lib/senders.svelte";
@@ -613,6 +614,13 @@
     });
   });
 
+  function answerFolder(allow: boolean, remote: ReturnType<typeof questions>[number] | undefined) {
+    if (remote) return void answerThere(session, remote, allow ? "allow" : "deny");
+    if (session.questionRow?.needsTrust) return;
+    const here = () => allow ? void trust(session.key) : close(session.key);
+    if (link.trustPlace) claimLocal(link.trustPlace, allow, here);
+    else here();
+  }
   /** Chord gives a chat its folder's trust while the folder holds only
       what Chord wrote, so a chat that asks names what else it holds. */
   let chatsFolder = $derived(isChatsFolder(folder));
@@ -717,7 +725,9 @@
   let stoppedFrom = $derived(elsewhere(conversation.ended?.by));
 
   /** Why the session is over, in a sentence. */
+  let blockedStart = $derived(firstStartProblem(session));
   let why = $derived.by(() => {
+    if (blockedStart) return blockedStart;
     if (away !== null) return away;
     // The workflow it followed is lost: the error says so, and what to do.
     if (session.workflowLost !== null && session.error !== null) return session.error;
@@ -811,7 +821,9 @@
   data-testid="conversation"
   data-session={session.key}
 >
-  {#if link.untrusted}
+  {#if link.untrusted && !blockedStart}
+    {const showing = $derived(questions(session).find(q => q.kind === "folder"))}
+    {#key showing?.mark ?? link.trustPlace}
     <div class="gate" data-testid="trust-gate">
       <div class="card" tabindex="-1" role="group" aria-labelledby="gate-{session.key}">
         <span class="badge"><Icon name="lock" size={16} /></span>
@@ -819,7 +831,7 @@
         {#if chatsFolder && chats.foreign.length > 0}
           <p data-testid="trust-foreign">
             Chord's chats folder, <code>{folder}</code>, holds files Chord did not write, which every chat
-            reads and which can run hooks and MCP servers on this machine: {chats.foreign.join(", ")}.
+            reads and which can run hooks and MCP servers on {#if remote}<Plain text={remote} />{:else}this machine{/if}: {chats.foreign.join(", ")}.
           </p>
           <p data-testid="trust-once">
             Trust and start lets this chat start with them once. Nothing is recorded, so each chat asks
@@ -828,19 +840,20 @@
         {:else}
           <p>
             {agent} has not been told that the files in <code><Plain text={link.trustPlace?.folder ?? folder} /></code> can be trusted. A trusted
-            folder's settings can run hooks and MCP servers on this machine, so trust it only if you know
+            folder's settings can run hooks and MCP servers on {#if remote}<Plain text={remote} />{:else}this machine{/if}, so trust it only if you know
             where its files came from.
           </p>
           {#if link.trustPlace}<p><TrustScope place={link.trustPlace} agent={session.agent} /></p>{/if}
         {/if}
         <div class="buttons">
-          <button class="primary" tabindex="0" disabled={link.busy} onclick={() => trust(session.key)} data-testid="trust-folder"
+          <button class="primary" tabindex="0" disabled={link.busy} onclick={() => answerFolder(true, showing)} data-testid="trust-folder"
             >Trust and start</button
           >
-          <button tabindex="0" onclick={() => close(session.key)} data-testid="trust-not-now">Not now</button>
+          <button tabindex="0" onclick={() => answerFolder(false, showing)} data-testid="trust-not-now">Not now</button>
         </div>
       </div>
     </div>
+    {/key}
   {:else if conversation.notLoggedIn}
     <div class="gate" data-testid="login-gate" data-state={remote !== null ? "remote" : !profile.login ? "terminal" : link.signIn.phase}>
       <div class="card" tabindex="-1" role="group" aria-labelledby="gate-{session.key}">
@@ -991,7 +1004,9 @@
             ><Plain text={why} />{#if away !== null || stoppedFrom !== null}<small class="why-more">Resume picks up the conversation where it ended.</small
               >{/if}</span
           >
-          {#if session.workflowLost !== null}
+          {#if blockedStart}
+            <!-- Only the original start can enforce this row’s limits. -->
+          {:else if session.workflowLost !== null}
             <!-- The workflow this session followed is gone with its copy:
                  going on without one is the user's to say. -->
             <button class="primary" tabindex="0" disabled={link.busy} onclick={() => resumeWithout(session.key)} data-testid="resume-without-workflow"

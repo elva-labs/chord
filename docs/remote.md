@@ -360,9 +360,23 @@ A request can also come with a line of
 at most 160 characters saying for what: the question, or what its agent wants
 to do with the command or file it names, worded as the ask card words it. As
 that line may hold a command or a path, it goes only over the encrypted
-connection and is in no record the account's service keeps. A terminal's row
-has no such line. A question left at the end of a conversation turn names
-the turn and has no request id. Opening it reports the turn as seen.
+connection and is in no record the account's service keeps. A failed start uses the
+same line for its reason, including a terminal that could not start.
+The optional `startError` and `needsTrust` fields let another desktop
+distinguish a failed start from a sleeping session. Only an outstanding
+decision sets a permission wait. The phone shows the reason for a
+failed start and directs desktop questions to the session's computer.
+A running terminal has no such line. A question left at the end of a
+conversation turn names the turn and has no request id. Opening it reports the turn as seen.
+
+Open start and review cards travel with the session list and its updates.
+Desktop cards for settings and trust travel separately from the choices a
+phone understands. A trust card shown before a run starts belongs to one
+showing on the waiting row and checkout. Each answer names the question and its mark.
+The host checks the offered choice and closes the question before telling
+its window to act. A secret prompt carries only its name, reason and id.
+The value goes directly over the sealed connection to the computer
+holding the request. It never enters the session list or answer mailbox.
 
 The computer recognises a phone by its verified Android or iOS platform
 on the relay or by `phoneList` in its greeting. This includes older phone

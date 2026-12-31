@@ -29,8 +29,12 @@ test("an idle session says why it cannot start on its computer", async ({ page }
   const waitsFor = "A conversation could not be read.";
   await open(page, {
     inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "studio")],
-    sessions: [session("idle", "Checkout", { live: false, waitsFor })],
+    sessions: [session("idle", "Checkout", { live: false, waitsFor }),
+      session("terminal", "Shell", { live: false, terminal: true, waitsFor: "Executable missing" })],
   });
+  const terminal = rowNamed(page, "Shell");
+  await expect(terminal.locator("em")).toHaveText("Executable missing");
+  await expect(terminal.locator("em")).toBeVisible();
   const row = rowNamed(page, "Checkout");
   await expect(row.locator("em")).toHaveText(waitsFor);
   await expect(row.locator("em")).toBeVisible();

@@ -29,7 +29,7 @@
 import { windowStorage } from "$lib/windowStorage";
 import { SvelteMap } from "svelte/reactivity";
 import { untrack } from "svelte";
-import { accounts, known, OWN_LABEL } from "$lib/accounts.svelte";
+import { accounts, dirFor, known, OWN_LABEL } from "$lib/accounts.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { keepLine } from "$lib/continuedLines";
 import {
@@ -52,6 +52,7 @@ import { LARGE } from "$lib/goingOn.svelte";
 import { arrivedLogin, loginUnread, readLoginStore, sessionDir } from "$lib/logins.svelte";
 import { switches } from "$lib/switches.svelte";
 import { broughtBack, movedAwayOf, movedMachineId } from "$lib/movedAway.svelte";
+import { moveTrust } from "$lib/moveTrust";
 import { questionOf, toldLine, type Question } from "$lib/moveWords";
 import { openOnOf } from "$lib/openable";
 import { apart, apartAtStart } from "$lib/relay.svelte";
@@ -165,8 +166,6 @@ const invoked = new Map<string, string>();
 let listing = 0;
 
 export const words = (error: unknown) => String(error).replace(/^Error: /, "");
-
-const folders = () => workspace.open.map((project) => project.path);
 
 /** Identify a session by its home as well as its token. */
 export function thereOf(token: string): ElsewhereSession | null {
@@ -340,6 +339,8 @@ export async function moveHere(token: string): Promise<Session | null> {
   const accepted = new Set<string>();
   let account: string | null = null;
   let cloned: string | undefined;
+  let checkout: string | undefined;
+  const folders = () => checkout ? [checkout] : workspace.open.map(project => project.path);
   const withClone = (text: string) => cloned ? `${text} The project was cloned to ${cloned}.` : text;
   let rounds = 0;
   const describeClone = () => {
@@ -352,10 +353,10 @@ export async function moveHere(token: string): Promise<Session | null> {
     continuing.moves[token] = { phase: "moving", count: null, total: null, cancelling: false, late: false };
   };
   /** Asks what stands in the way; whether the move goes on. */
-  const settled = async (question: Question): Promise<boolean> => {
+  const settled = async (question: Question, requiresTrust: boolean): Promise<boolean> => {
     const explained = await explainSwitch(question, one, switches.notes);
     const answer = cancelled(token) ? "cancel" : await ask(token, { ...explained, clone: cloned && withClone("").trim() }, one);
-    if (answer === "cancel") {
+    if (answer === "cancel" || (requiresTrust && answer !== "go")) {
       delete continuing.moves[token];
       return false;
     }
@@ -366,6 +367,7 @@ export async function moveHere(token: string): Promise<Session | null> {
   // A cancel holds while the machine is let go and between two rounds.
   while (!givenUp(token)) {
     begin();
+    let trust: Awaited<ReturnType<typeof moveTrust>> = null;
     let release = true;
     let question: Question | null = null;
     let stop = () => {};
@@ -375,19 +377,22 @@ export async function moveHere(token: string): Promise<Session | null> {
       const ways = (lines: ContinueChecks["lines"], stage: "sends" | "held") =>
         questionOf(lines, one, accepted, stage, otherAccount);
       const access = openOnOf(one);
-      const source = machineLists.machines.find(m => m.machine === one.machineId)?.rows.find(r => r.token === token);
+      const home = machineLists.machines.find(m => m.machine === one.machineId);
+      const source = home?.rows.find(r => r.token === token);
       const login = source ? source.harnessAccount : one.harnessAccount;
       if (access?.kind === "open" && account === null && login && !known(login)) {
         question = ways([{ kind: "noAccount", account: login, id: "account", level: "refuse", text: "" }], "sends");
       }
+      const identity = sourceOf(token, one.machineId) ?? identityOf(one.project);
+      if (identity) checkout ??= projectAt(identity, null);
       if (access?.kind === "open" && !question) {
-        const identity = sourceOf(token, one.machineId) ??
-          identityOf(one.project);
-        if (identity && !projectAt(identity, null)) {
+        if (identity && !checkout) {
           const { host } = await core().relayOpen(access.device);
           await checkSource(token, host);
           if (cancelled(token)) break;
-          if (!await prepareProject(token, identity, undefined, undefined, path => { cloned = path; })) break;
+          const prepared = await prepareProject(token, identity, undefined, undefined, path => { cloned = path; });
+          if (!prepared) break;
+          checkout = prepared;
         } else if (!identity && (elsewhere.listed?.session.token === token || hostOf(one.project) !== null)) {
           throw new Error("This project has no git remote.");
         }
@@ -398,12 +403,45 @@ export async function moveHere(token: string): Promise<Session | null> {
             ? access.line : `${machine} must be awake and reachable to move this session.`) };
         return null;
       }
+      if (!question) {
+        // A live session may not have published a transferable copy yet.
+        const preview = await core().accountContinueChecks(token, folders(), null, account, true).catch(error => {
+          if (words(error) === "That session is not on another machine") return null;
+          throw error;
+        });
+        if (cancelled(token)) break;
+        if (!preview && checkout && !cloned) {
+          const harness = source?.harness ?? one.harness;
+          const selected = account ?? login;
+          if (harness && (selected === OWN_LABEL || known(selected))) {
+            trust = await moveTrust(checkout, harness, selected, "this computer", dirFor(selected, harness),
+              source?.cwd && source.cwd !== source.project
+                ? { projectRoot: source.project, folder: source.cwd, platform: home?.platform ?? "unknown" }
+                : undefined);
+            question = trust?.question ?? null;
+          }
+        }
+        if (preview) {
+          checkout ??= preview.project ?? undefined;
+          question = ways(preview.lines, "sends");
+          if (!question && preview.trustFolder && preview.harness) {
+            trust = await moveTrust(preview.trustFolder, preview.harness, account ?? preview.harnessAccount, "this computer", preview.trustConfig);
+            question = trust?.question ?? null;
+          }
+        }
+      }
+      if (cancelled(token)) break;
       if (question === null) {
         const claim = await holdSource(one, () => cancelled(token));
         if (cancelled(token) || claim === undefined) break;
         const checks = await core().accountContinueChecks(token, folders(), null, account, true);
         if (cancelled(token)) break;
+        checkout ??= checks.project ?? undefined;
         question = ways(checks.lines, "held");
+        if (!question && checks.trustFolder && checks.harness) {
+          trust = await moveTrust(checks.trustFolder, checks.harness, account ?? checks.harnessAccount, "this computer", checks.trustConfig);
+          question = trust?.question ?? null;
+        }
         if (question === null) {
           stop = await core().onAccountContinueProgress((progress) => {
             const move = continuing.moves[token];
@@ -453,9 +491,18 @@ export async function moveHere(token: string): Promise<Session | null> {
       await releaseSource(token, release);
     }
     if (givenUp(token)) break;
-    if (!(await settled(question))) {
+    if (!(await settled(question, trust !== null))) {
       void reattach(one);
       return null;
+    }
+    if (trust) {
+      try {
+        await trust.grant();
+      } catch (error) {
+        fail(token, machine, words(error));
+        void reattach(one);
+        return null;
+      }
     }
   }
   // Every way out of the loop above is a cancel before the core began.
@@ -642,6 +689,20 @@ function readTaken(): Record<string, string> {
   }
 }
 let taken = readTaken();
+
+export function restoreArrivals(saved: unknown) {
+  if (saved && typeof saved === "object" && !Array.isArray(saved))
+    for (const [token, claim] of Object.entries(saved))
+      if (typeof claim === "string") taken[token] = claim;
+}
+
+/** A snapshot records the arrival together with its row or explicit close. */
+export function recordedArrivals(keys: ReadonlySet<string>) {
+  const arrivals = { ...taken };
+  for (const [token, { claim, key }] of unrecorded)
+    if (keys.has(key) || byKey(key) === null) arrivals[token] = claim;
+  return arrivals;
+}
 
 /** The claim each session came in under in this window, by token, also one
     whose row is not on the record yet or whose arrival the core let go of. */

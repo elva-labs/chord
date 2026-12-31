@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { shareQuestions } from "$lib/shareQuestions.svelte";
+  import { desktopChoice } from "$lib/desktopQuestions.svelte";
   import { historyDue, readQuietNext } from "$lib/projects.svelte";
   import { onMount, tick, untrack } from "svelte";
   import { cubicOut } from "svelte/easing";
@@ -259,6 +261,8 @@
 
   // The order the sessions were last on screen in, which go to lists.
   const onScreenToken = $derived(tokenOnScreen());
+  shareQuestions();
+
   $effect(() => {
     const token = onScreenToken;
     untrack(() => cameOnScreen(token));
@@ -360,7 +364,7 @@
       })
       .then((unlisten) => offs.push(unlisten));
     core()
-      .onConductAsking(news => { conductChoice(news); heardAsking(news); })
+      .onConductAsking(news => { desktopChoice(news); conductChoice(news); heardAsking(news); })
       .then((unlisten) => offs.push(unlisten));
     core()
       .onBrowserFocused(() => {

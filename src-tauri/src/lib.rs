@@ -566,7 +566,7 @@ chord_core::api::StartHold { kept: None, most: most_mode.clone(), precaution: fa
 }
 
 fn name_trust_paths(host: &str, status: &mut Value) {
-    for key in ["resolved", "target"] {
+    for key in ["resolved", "target", "moveFolder"] {
         if let Some(path) = status[key].as_str() {
             status[key] = json!(with_host(host, path));
         }
@@ -576,6 +576,7 @@ fn name_trust_paths(host: &str, status: &mut Value) {
 /// Reads the folder trust record on the machine that would start the session.
 #[tauri::command]
 async fn integrated_trust_status(
+    move_from: Option<chord_core::account_here::MoveFrom>,
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
     agent: String,
@@ -590,15 +591,18 @@ async fn integrated_trust_status(
         Route::Local(cwd) => cwd,
     });
     blocking(move || match route(&project) {
-        Route::Local(project) => core.integrated_trust_status(
+        Route::Local(project) => match move_from {
+            Some(source) => source.trust_status(&core, &agent, Path::new(&project), config_dir.as_deref()),
+            None => core.integrated_trust_status(
             &agent,
             Path::new(cwd.as_deref().unwrap_or(&project)),
             config_dir.as_deref(),
         ),
+        },
         Route::Remote { host, rest } => {
             let mut status = remotes.connection(&host)?.call(
                 "integrated_trust_status",
-                json!({ "agent": agent, "project": rest, "cwd": cwd, "configDir": config_dir }),
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "configDir": config_dir, "moveFrom": move_from }),
             )?;
             name_trust_paths(&host, &mut status);
             Ok(status)

@@ -39,7 +39,7 @@ import {
 import { SvelteSet } from "svelte/reactivity";
 import { accountToStart, dirFor, loadPicked, missingHarness, names, pickAccount } from "$lib/accounts.svelte";
 import { loadPickedProfiles, profileOf, profileToStartHeard, profilesKnown, readProfiles } from "$lib/codexProfiles.svelte";
-import { agentStartsAt, loadPickedAgents, ownStartsAt, runsAsOn } from "$lib/sessionAgents.svelte";
+import { agentOfRow, agentStartsAt, loadPickedAgents, ownStartsAt, runsAsOn } from "$lib/sessionAgents.svelte";
 import { HARNESS_DEFAULT, commandModel } from "$lib/models";
 import { catalogName, resolvedModel } from "$lib/modelCatalog.svelte";
 import { orchestratorPrompt } from "$lib/workflowInstructions";
@@ -60,6 +60,7 @@ import { cameBack, forgetSeen, usedOnScreen } from "$lib/seen.svelte";
 import {
   HARNESSES,
   capsOf,
+  harnessAt,
   harnessDescriptor,
   harnessLabel,
   harnessProfile,
@@ -165,6 +166,8 @@ export interface Session {
   /** Opened from a host list. A resumed conversation may start a fresh
       run here while its list row remains on the host. */
   fromMachineList?: SessionHereRow;
+  /** Questions from the host, including for runs this window started. */
+  questionRow?: SessionHereRow;
   /** The move whose shortcut is hidden here. Undo still needs the source. */
   removedHere?: number;
   ptyId: string | null;
@@ -315,6 +318,8 @@ export interface Session {
       agent has it, never a wider one. Null where the starter's mode is not
       known, and for a session the user started. */
   modeGiven: string | null;
+  /** Whether a failed first start came back with its instructions and limits intact. */
+  firstRestored?: boolean;
   /** For a terminal run, the permission mode its hooks last said it runs
       in. Null until they say, and for an agent whose hooks do not, as
       Codex's do not. */
@@ -2916,6 +2921,19 @@ export interface Told {
     default. */
 export const STARTED_CACHE = "5m";
 
+/** Settings and the host's available modes can change while a retry waits. */
+export function firstStartProblem(row: Session): string | null {
+  if (row.id !== null || row.firstRestored === undefined) return null;
+  if (!row.firstRestored) return "Chord could not restore the original instructions and permissions. Start a new session.";
+  if (!switches.agents && (agentOfRow(row.key, null) || row.team))
+    return "Turn on agents and teams to start this session with its original role.";
+  const harness = harnessAt(row.project, row.agent);
+  if (row.modeGiven !== null && (!row.modeGiven || !harness || harness.conversationPolicies ||
+      !harness.modes.some(mode => mode.id === row.modeGiven && mode.startable)))
+    return "Chord could not restore the original permission mode. Start a new session.";
+  return null;
+}
+
 /**
  * What the agent behind a starting row is told of its workflow, the same
  * for a terminal and an integrated start: a resumed row left to follow what
@@ -2926,6 +2944,11 @@ export const STARTED_CACHE = "5m";
 export async function toldAtStart(key: string): Promise<Told | null> {
   let session = byKey(key);
   if (session === null || session.status !== "starting") return null;
+  const problem = firstStartProblem(session);
+  if (problem) {
+    failed(key, problem);
+    return null;
+  }
   const resumed = session.resumedFrom;
   if (pending.delete(key) && resumed !== null) {
     await workflowsKnown();

@@ -1,3 +1,5 @@
+import { flushSync } from "svelte";
+import { reopen } from "$lib/reopen.svelte";
 import { dismissedOutages, reviewerOutages } from "$lib/reviewers.svelte";
 import { pluginMark } from "$lib/pluginStarts.svelte";
 import { resetHints, wasShown } from "$lib/hints.svelte";
@@ -620,6 +622,64 @@ describe("a row at rest whose conversation went cold and large", () => {
     expect(readsOnlyByHand("another", next.sessionId!)).toBe(true);
   });
 
+  async function failedLead(
+    agent: HarnessId,
+    quit: boolean,
+    pick: (key: string, handle: string) => Promise<void>,
+    damage?: (first: Record<string, unknown>) => void,
+  ) {
+    const { workspace } = await import("$lib/workspace.svelte");
+    const open = workspace.open;
+    workspace.open = [{ path: PROJECT, name: "demo", repository: null, isGit: false }];
+    onTestFinished(() => { workspace.open = open; });
+    const end = reopen();
+    let row;
+    try {
+      const { session, key, handle } = await started({ agent });
+      row = session;
+      await pick(key, handle);
+      const seam = (window as unknown as { __CHORD_CORE__: { integratedStart: () => Promise<unknown> } }).__CHORD_CORE__;
+      vi.spyOn(seam, "integratedStart").mockRejectedValueOnce(new Error("Offline"));
+      lead(key, "Review");
+      await vi.waitFor(() => expect(session.status).toBe("failed"));
+      expect(session.id).toBeNull();
+      flushSync();
+    } finally { end(); }
+    if (!quit) return row;
+    if (damage) {
+      const saved = JSON.parse(localStorage.getItem("chord.open")!);
+      damage(saved.unstarted[0].first);
+      localStorage.setItem("chord.open", JSON.stringify(saved));
+    }
+    resetSessions();
+    resetIntegrated();
+    resetConductor();
+    const stop = reopen();
+    flushSync();
+    stop();
+    return sessions.all[0];
+  }
+
+  it.each([false, true])("retries a failed team start in the Plan mode picked before speaking, quit=%s", async quit => {
+    adoptLastChosen({ "claude-code": { mode: "auto" } });
+    onTestFinished(resetLastChosen);
+    const row = await failedLead("claude-code", quit, async key => {
+      await configure(key, { mode: "plan" });
+      expect(conversationOf(key).settings.mode).toBe("plan");
+    });
+    await resume(row.key);
+    expect(fake.calls.filter(call => call.method === "start").at(-1)).toMatchObject({ options: { mode: "plan" } });
+  });
+
+  it("retries a failed team start in the Plan mode picked over its starter's, after a quit", async () => {
+    const row = await failedLead("claude-code", true, async key => {
+      sessions.all.find(session => session.key === key)!.modeGiven = "auto";
+      await configure(key, { mode: "plan" });
+    });
+    await resume(row.key);
+    expect(fake.calls.filter(call => call.method === "start").at(-1)).toMatchObject({ options: { mode: "plan" } });
+  });
+
   describe("a harness whose permissions Chord judges", () => {
     const agent = "judged";
     beforeEach(() => {
@@ -630,6 +690,33 @@ describe("a row at rest whose conversation went cold and large", () => {
       ] });
       onTestFinished(resetHarnesses);
       onTestFinished(resetModes);
+    });
+
+    it.each([false, true])("retries a failed team start with the picked policy and parent limit, quit=%s", async quit => {
+      const row = await failedLead(agent, quit, async (key, handle) => {
+        fake.emit(handle, { type: "conversationPolicy", policy: {
+          selected: "askFirst", effective: "askFirst", parentStanding: 1, readsOnly: false,
+        } });
+        await configure(key, { policy: "plan" });
+        expect(conversationOf(key).settings.policy?.selected).toBe("plan");
+      });
+      await resume(row.key);
+      expect(fake.calls.filter(call => call.method === "start").at(-1)).toMatchObject({
+        options: { policy: { selected: "plan", parentStanding: 1 } },
+      });
+    });
+
+    it.each([
+      ["missing policy", { policy: undefined }],
+      ["missing parent limit", { policy: { selected: "plan", effective: "plan", readsOnly: false } }],
+      ["unknown policy", { policy: { selected: "unknown", effective: "plan", parentStanding: 1, readsOnly: false } }],
+    ] as const)("refuses a retry with a damaged first start (%s)", async (_, damage) => {
+      const row = await failedLead(agent, true, async key => {
+        await configure(key, { policy: "plan" });
+      }, first => Object.assign(first, damage));
+      await resume(row.key);
+      expect(row.error).toContain("could not restore");
+      expect(fake.calls.filter(call => call.method === "start")).toHaveLength(1);
     });
 
     it("keeps the selected policy through a restart, even while reading only", async () => {

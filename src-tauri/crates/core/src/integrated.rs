@@ -1895,29 +1895,54 @@ pub trait Driver: Send {
         None
     }
 
-    /// Settle a permission in one check. A driver that has to deny an
-    /// approval returns the denial line and its explanation together.
+    /// Call commit after validating the complete answer and before consuming
+    /// the request. A failed commit leaves it available for another answer.
+    fn answer_checked(
+        &mut self,
+        request: &str,
+        choice: Choice,
+        message: Option<&str>,
+        commit: &dyn Fn() -> Result<(), Unused>,
+    ) -> Result<String, Unused>;
+    fn reply_checked(
+        &mut self,
+        request: &str,
+        answers: Option<&[Vec<String>]>,
+        commit: &dyn Fn() -> Result<(), Unused>,
+    ) -> Result<String, Unused>;
+
+    fn answer_or_refuse_checked(
+        &mut self,
+        request: &str,
+        choice: Choice,
+        message: Option<&str>,
+        commit: &dyn Fn() -> Result<(), Unused>,
+    ) -> Result<(String, Option<String>), Unused> {
+        self.answer_checked(request, choice, message, commit)
+            .map(|line| (line, None))
+    }
+
     fn answer_or_refuse(
         &mut self,
         request: &str,
         choice: Choice,
         message: Option<&str>,
     ) -> Result<(String, Option<String>), String> {
-        self.answer(request, choice, message)
-            .map(|line| (line, None))
+        Ok(self.answer_or_refuse_checked(request, choice, message, &|| Ok(()))?)
     }
 
-    /// The line that answers a permission request.
     fn answer(
         &mut self,
         request: &str,
         choice: Choice,
         message: Option<&str>,
-    ) -> Result<String, String>;
+    ) -> Result<String, String> {
+        Ok(self.answer_checked(request, choice, message, &|| Ok(()))?)
+    }
 
-    /// The line that answers a question, each answer the labels picked or
-    /// the user's own words; None declines to answer.
-    fn reply(&mut self, request: &str, answers: Option<&[Vec<String>]>) -> Result<String, String>;
+    fn reply(&mut self, request: &str, answers: Option<&[Vec<String>]>) -> Result<String, String> {
+        Ok(self.reply_checked(request, answers, &|| Ok(()))?)
+    }
 
     /// The line that settles a question, or a page offered to open, with
     /// the user's message written just before it, in place of an answer:
@@ -3059,7 +3084,26 @@ impl Tracker {
 
     /// Whether the request is still open as `put` names it and takes what
     /// was given.
+    fn check_showing(&self, request: &str, given: &Given, put: Option<&Put>) -> Result<(), Unused> {
+        if let Some(put) = put {
+            return self.still_put(request, given, put);
+        }
+        if crate::caller::current().is_none() {
+            return Ok(());
+        }
+        self.validate_offer(request, given, None)
+    }
+
     fn still_put(&self, request: &str, given: &Given, put: &Put) -> Result<(), Unused> {
+        self.validate_offer(request, given, Some(put))
+    }
+
+    fn validate_offer(
+        &self,
+        request: &str,
+        given: &Given,
+        put: Option<&Put>,
+    ) -> Result<(), Unused> {
         let asked = self
             .asking
             .iter()
@@ -3069,12 +3113,12 @@ impl Tracker {
         else {
             return Err(Unused::Over);
         };
-        if mark.as_deref() != Some(put.mark) {
+        if mark.as_deref() != put.map(|showing| showing.mark) {
             return Err(Unused::Over);
         }
         let refused = |why: &str| Err(Unused::Refused(why.into()));
         match (asked, given) {
-            (Event::PermissionAsked { page: Some(_), .. }, _) if !put.opens => {
+            (Event::PermissionAsked { page: Some(_), .. }, _) if put.is_some_and(|p| !p.opens) => {
                 refused("that page is opened on the machine that shows it")
             }
             (Event::PermissionAsked { choices, .. }, Given::Choice(choice, _)) => {
@@ -3086,7 +3130,7 @@ impl Tracker {
             }
             (Event::QuestionAsked { questions, .. }, Given::Answers(answers)) => {
                 let secret = questions.iter().any(|question| question.secret);
-                if put.mailed && secret && answers.is_some() {
+                if put.is_some_and(|p| p.mailed) && secret && answers.is_some() {
                     refused("an answer to a secret question is never taken from the account")
                 } else {
                     Ok(())
@@ -7060,6 +7104,7 @@ pub fn answer(
         request,
         Given::Choice(choice, message),
         None,
+        || Ok(()),
     )?)
 }
 
@@ -7073,7 +7118,14 @@ pub fn reply(
     request: &str,
     answers: Option<&[Vec<String>]>,
 ) -> Result<(), String> {
-    Ok(give(sessions, id, request, Given::Answers(answers), None)?)
+    Ok(give(
+        sessions,
+        id,
+        request,
+        Given::Answers(answers),
+        None,
+        || Ok(()),
+    )?)
 }
 
 /// The one time a request was put to the user that an answer is for.
@@ -7089,7 +7141,7 @@ pub(crate) struct Put<'a> {
 
 /// Why an answer was not used.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Unused {
+pub enum Unused {
     /// The request it is for is no longer open.
     Over,
     /// Not now, and the request is still open.
@@ -7100,6 +7152,12 @@ pub(crate) enum Unused {
 
 /// What an answer to a request that is no longer open is told.
 pub(crate) const OVER: &str = "the agent is not waiting on that request any more";
+
+impl From<&str> for Unused {
+    fn from(why: &str) -> Self {
+        Self::Refused(why.into())
+    }
+}
 
 impl From<String> for Unused {
     fn from(why: String) -> Self {
@@ -7140,13 +7198,13 @@ pub(crate) fn give(
     request: &str,
     given: Given,
     put: Option<&Put>,
+    commit: impl Fn() -> Result<(), Unused>,
 ) -> Result<(), Unused> {
     let live = sessions.get(id)?;
-    if let Some(answered) = answer_restored(sessions, id, &live, request, given, put) {
+    if let Some(answered) = answer_restored(sessions, id, &live, request, given, put, &commit) {
         return answered;
     }
-    let open =
-        |tracker: &Tracker| put.map_or(Ok(()), |put| tracker.still_put(request, &given, put));
+    let open = |tracker: &Tracker| tracker.check_showing(request, &given, put);
     match given {
         Given::Choice(choice, message) => {
             let said = message
@@ -7163,7 +7221,7 @@ pub(crate) fn give(
             settle(
                 &live,
                 |tracker| open(tracker).map(|()| answered),
-                |driver| driver.answer_or_refuse(request, choice, message),
+                |driver| driver.answer_or_refuse_checked(request, choice, message, &commit),
             )
         }
         Given::Answers(answers) => settle(
@@ -7172,7 +7230,11 @@ pub(crate) fn give(
                 open(tracker)?;
                 Ok(replied(tracker, request, answers)?)
             },
-            |driver| driver.reply(request, answers).map(|line| (line, None)),
+            |driver| {
+                driver
+                    .reply_checked(request, answers, &commit)
+                    .map(|line| (line, None))
+            },
         ),
     }
 }
@@ -7247,16 +7309,15 @@ fn answer_restored(
     request: &str,
     given: Given,
     put: Option<&Put>,
+    commit: &dyn Fn() -> Result<(), Unused>,
 ) -> Option<Result<(), Unused>> {
     let (asked, said) = {
         let mut machine = live.machine.lock().expect("machine lock");
         if machine.moving() {
             return Some(Err(Unused::Busy(moving::MOVING.into())));
         }
-        if let Some(put) = put {
-            if let Err(unused) = machine.tracker.still_put(request, &given, put) {
-                return Some(Err(unused));
-            }
+        if let Err(unused) = machine.tracker.check_showing(request, &given, put) {
+            return Some(Err(unused));
         }
         let Some(asked) = machine.tracker.restored(request).cloned() else {
             // A restored id no harness knows: the request was settled.
@@ -7285,6 +7346,9 @@ fn answer_restored(
         }
         match restored_answer(&asked, &given) {
             Ok(said) => {
+                if let Err(why) = commit() {
+                    return Some(Err(why));
+                }
                 machine.answering.push(request.to_string());
                 (asked, said)
             }
@@ -7512,7 +7576,7 @@ fn call_named(input: &Value, description: Option<&str>) -> String {
 fn settle(
     live: &Live,
     answered: impl FnOnce(&Tracker) -> Result<Event, Unused>,
-    line: impl FnOnce(&mut dyn Driver) -> Result<(String, Option<String>), String>,
+    line: impl FnOnce(&mut dyn Driver) -> Result<(String, Option<String>), Unused>,
 ) -> Result<(), Unused> {
     let went = {
         let mut machine = live.machine.lock().expect("machine lock");
@@ -9458,11 +9522,27 @@ pub(crate) mod tests {
             Ok(format!("steer {message} {text}"))
         }
 
-        fn answer(&mut self, of: &str, choice: Choice, _: Option<&str>) -> Result<String, String> {
+        fn answer_checked(
+            &mut self,
+            of: &str,
+            choice: Choice,
+            _: Option<&str>,
+            commit: &dyn Fn() -> Result<(), Unused>,
+        ) -> Result<String, Unused> {
+            commit()?;
             Ok(format!("answer {of} {choice:?}"))
         }
 
-        fn reply(&mut self, request: &str, _: Option<&[Vec<String>]>) -> Result<String, String> {
+        fn reply_checked(
+            &mut self,
+            request: &str,
+            answers: Option<&[Vec<String>]>,
+            commit: &dyn Fn() -> Result<(), Unused>,
+        ) -> Result<String, Unused> {
+            if answers == Some(&[]) {
+                return Err("no answers".into());
+            }
+            commit()?;
             Ok(format!("reply {request}"))
         }
 

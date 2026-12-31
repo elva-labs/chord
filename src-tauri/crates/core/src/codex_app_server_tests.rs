@@ -1672,9 +1672,16 @@ fn a_question_takes_options_words_and_secrets_and_a_reply_by_id() {
             .is_err(),
         "a reply, not a permission"
     );
+    let request = key(&driver, "5");
     assert!(driver
-        .reply(&key(&driver, "5"), Some(&[vec!["Red".into()]]))
+        .reply_checked(&request, Some(&[vec!["Red".into()]]), &|| panic!(
+            "invalid answers cannot commit a move"
+        ))
         .is_err());
+    let refused = driver.reply_checked(&request, None, &|| {
+        Err(crate::integrated::Unused::Busy("going back".into()))
+    });
+    assert!(matches!(refused, Err(crate::integrated::Unused::Busy(_))));
     let error = driver
         .reply(
             &key(&driver, "5"),

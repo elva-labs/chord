@@ -806,7 +806,14 @@ export type IntegratedTrustOptions = Pick<
   "agent" | "project" | "cwd" | "configDir"
 >;
 
+export interface MoveFrom {
+  projectRoot: string;
+  folder: string;
+  platform: string;
+}
+
 export interface IntegratedTrustStatus {
+  moveFolder?: string | null;
   trusted: boolean;
   resolved: string;
   foreign: string[] | null;
@@ -1855,7 +1862,8 @@ export interface ConductQuestion {
   worktree: boolean;
   account: string | null;
   harness: string | null;
-  kind: "start" | "round" | "gate";
+  kind: "start" | "round" | "gate" | "settings" | "trust" | "folder";
+  card?: unknown;
   caller?: string;
   title: string;
   fact: string;
@@ -3680,6 +3688,8 @@ export interface ContinuePlace {
 
 /** The checks of another machine's session, for its card. */
 export interface ContinueChecks {
+  trustConfig?: string;
+  trustFolder?: string;
   remote?: string;
   token: string;
   machineId: string;
@@ -3768,7 +3778,7 @@ export type MovedBack =
     device id an offer to it names, before it is given a claim; then how
     far it is, and how it ended. `older` and `server` cannot take one in. */
 export type TakenIn =
-  | { state: "checks"; device: string; checks: ContinueChecks | null; prerequisites?: ContinueCheckLine[]; signedOut?: boolean; notesOn?: boolean; takesMessages?: boolean; takesCommandResults?: boolean; takesNotes?: boolean }
+  | { state: "checks"; device: string; checks: ContinueChecks | null; prerequisites?: ContinueCheckLine[]; trustConfig?: string; signedOut?: boolean; notesOn?: boolean; takesMessages?: boolean; takesCommandResults?: boolean; takesNotes?: boolean }
   | { state: "working"; progress: ContinueProgress | null; late: boolean }
   | { state: "ended"; outcome: ContinueOutcome }
   | { state: "failed"; reason: string }
@@ -3921,6 +3931,12 @@ export interface HeldSessionFields {
 }
 
 export interface SessionHereRow extends HeldSessionFields {
+  startError?: string;
+  needsTrust?: boolean;
+  trustGate?: string;
+  conduct?: (ConductQuestion & { mark: string })[];
+  desktopQuestions?: (ConductQuestion & { mark: string })[];
+  secretAsks?: Pick<SecretRequest, "id" | "name" | "why">[];
   teamStep?: string | null;
   teamWords?: string | null;
   briefingFrom?: string;
@@ -4758,7 +4774,7 @@ export interface Core {
       not trust. */
   integratedStart(options: IntegratedStartOptions): Promise<IntegratedStarted>;
   /** Reads trust and resolves the folder on the project machine. */
-  integratedTrustStatus(options: IntegratedTrustOptions): Promise<IntegratedTrustStatus>;
+  integratedTrustStatus(options: IntegratedTrustOptions & { moveFrom?: MoveFrom }): Promise<IntegratedTrustStatus>;
   /** Confirms the target shown on the card. Older hosts only know the working folder. */
   integratedTrust(options: IntegratedTrustOptions & { expected?: string }): Promise<void>;
   /** Runs the agent's own sign-in for an account on this machine, which

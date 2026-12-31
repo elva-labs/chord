@@ -441,6 +441,11 @@ end the record can name a conversation the session has since
 conversation the session has now, unless the user opened the earlier one by
 hand.
 
+A session whose first start failed before it had a conversation keeps its
+prompt, workflow, team, role and permission limits. Trusting its folder or
+trying again uses that same start. A row whose instructions or limits
+cannot be restored says why and offers no retry.
+
 An automatic start uses the conversation the session has now. Where the links
 between the session's conversations do not say which that is, the start
 waits while the core settles it. The core first looks for the briefing at
@@ -4147,6 +4152,17 @@ row gives its place to it. Each arrival gives a session its row once: one cut
 off before its row was saved gets it at the next start, and one you close
 stays closed until the session comes here again.
 
+A session waiting for folder trust keeps its row and its question across
+a restart. A failed start keeps its row and the reason it stopped. Both
+appear on your other computers when the destination runs a version
+that lists failed starts. A failed start alone asks for no permission.
+Opening a failed conversation tries to resume it on its computer.
+A terminal must start there first.
+
+After five retries without a row, the sending computer points you to
+the project's past sessions and folder trust on the destination. Leave
+the session selected to open it when the destination lists it.
+
 A move that waits for the account has its row in its own project
 while that project is open and in use, or else in the
 project in use its checkout lies in. Any other, one whose project is not
@@ -4216,6 +4232,15 @@ messages go along and are sent there. The dialog asks before the move goes on wh
   account there can be used instead, unless it is the one missing. Signing
   in to another account has to be done on that machine;
 - placing the conversation replaces an older copy the agent has there.
+
+In either direction Chord keeps the selected checkout throughout the
+move. It maps the session’s working folder into that checkout and checks
+trust there as soon as the folder and login are known. The dialog on the computer you are using
+names the target, login and computer. **Trust and move** grants trust
+only after the destination checks the target again. Cancel at this
+check leaves the original run alive. A checkout that has yet to be
+created or an older destination that cannot identify the login leaves
+the trust check to startup on arrival.
 
 What can be asked is asked before the session stops. Anything found once
 it has stopped is asked after it was let go again, so it can be used here
@@ -4436,8 +4461,16 @@ A session running in a terminal opens that same terminal here.
 
 Even in the middle of a turn, both windows follow the same run. Chord
 reads the conversation and the run's current state, then follows its
-events. You can send a message, answer a question or interrupt from either
-window. Both show the result and see the run end. A message sent during
+events. With current versions on both desktops, an integrated session
+shows the same cards for starts, extra review rounds, settings changes,
+folder trust, opening a page and requests for secrets. Settings and their
+Undo belong to the computer running the session. Answer a terminal
+session's start or settings question on that computer.
+
+The first answer the host accepts closes the card. Opening a page starts
+the local browser before the server receives the answer. Two people
+acting at once can both open the page. Both windows see the run end.
+A message sent during
 a turn waits for its turn. A pending question or permission can be
 answered here even after this app restarts. Sessions the other window
 started under this session do not appear under its row here.

@@ -283,7 +283,7 @@
       who={agent}
       {armed}
       id="dock-{sessionKey}"
-      testid={entry.ask.round !== null ? "round-dock" : "conduct-ask"}
+      testid={entry.ask.round !== null || entry.ask.remote?.kind === "round" || entry.ask.remote?.kind === "gate" ? "round-dock" : "conduct-ask"}
       aside={waiting}
       bind:element={dock}
       {onAnswered}

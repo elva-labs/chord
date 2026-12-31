@@ -38,6 +38,11 @@ async function listed(page: Page, chordVersion: string, state: "online" | "updat
   );
 }
 
+/** What the machine was asked to do. The window also reads its list of
+    sessions for the questions of the one on screen. */
+const asked = async (page: Page) =>
+  (await remoteCalls(page)).filter(call => !call.startsWith("sessions_held "));
+
 const toast = (page: Page) => page.getByTestId("machine-toast");
 
 test.describe("an update waiting on a machine", () => {
@@ -111,11 +116,11 @@ test.describe("restarting a machine for an update", () => {
     await expect(page.getByTestId("restart-cancel")).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(sheet).toHaveCount(0);
-    expect(await remoteCalls(page)).toEqual([]);
+    expect(await asked(page)).toEqual([]);
 
     await page.getByTestId("machine-toast-restart").click();
     await page.getByTestId("restart-confirm").click();
-    expect(await remoteCalls(page)).toEqual([`restart ${HOST}`]);
+    expect(await asked(page)).toEqual([`restart ${HOST}`]);
     await expect(toast(page)).toContainText("Restarting Chord on lab");
     await expect(page.getByTestId("machine-toast-progress")).toHaveText("Stopping 1 session");
     await expect(toast(page).locator("button")).toHaveCount(0);
@@ -207,7 +212,7 @@ test.describe("a machine this app cannot use", () => {
     await page.getByTestId("blocked-restart").click();
     await expect(page.getByTestId("restart")).toBeVisible();
     await page.getByTestId("restart-confirm").click();
-    expect(await remoteCalls(page)).toEqual([`restart ${HOST}`]);
+    expect(await asked(page)).toEqual([`restart ${HOST}`]);
     await expect(page.getByTestId("session-off")).toHaveText("Restarting");
     await expect(page.getByTestId("session-blocked")).toHaveCount(0);
 
@@ -237,7 +242,7 @@ test.describe("a machine this app cannot use", () => {
     await expect(toast(page)).toContainText("Chord on lab is too old");
     await expect(toast(page).getByTestId("update-command")).toHaveText("brew upgrade chord-remote");
     await page.getByTestId("machine-toast-try").click();
-    expect(await remoteCalls(page)).toEqual([`retry ${HOST}`]);
+    expect(await asked(page)).toEqual([`retry ${HOST}`]);
     await listed(page, "0.8.2", "update");
     await page.getByTestId("blocked-show").click();
     await expect(page.getByTestId("settings-heading")).toHaveText("Your machines");

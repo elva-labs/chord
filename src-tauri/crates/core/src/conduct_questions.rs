@@ -11,6 +11,9 @@ pub enum Kind {
     Start,
     Round,
     Gate,
+    Settings,
+    Trust,
+    Folder,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +26,9 @@ pub struct Offer {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Question {
+    /// Only the desktop card's display data. The window retains the action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<Value>,
     pub request: String,
     pub call: String,
     pub session: String,
@@ -62,6 +68,19 @@ pub struct Open {
 /// Keys name the conductor, call and single showing, in that order.
 pub(crate) type Receipts = std::collections::HashMap<(String, String, String), Choice>;
 
+impl Question {
+    pub(crate) fn matches_gate(&self, row: &crate::sessions_held::HeldRow) -> bool {
+        self.kind == Kind::Folder
+            && row.needs_trust
+            && !row.terminal
+            && row.run.is_none()
+            && self.from == row.project
+            && self.session == row.token
+            && row.trust_gate.as_deref().is_some_and(|gate| {
+                self.card.as_ref().and_then(|card| card["gate"].as_str()) == Some(gate)
+            })
+    }
+}
 impl Core {
     pub(crate) fn claim_question(
         &self,
@@ -108,10 +127,18 @@ impl Core {
         question: Question,
     ) -> Result<Value, String> {
         let mut open = self.questions.lock().unwrap();
-        let Some(run) = self.live_run(&question.session) else {
+        let run = if question.kind == Kind::Folder {
+            // The folder gate precedes a run. Address this showing alone.
+            format!("folder-{}", question.request)
+        } else if let Some(run) = self.live_run(&question.session) {
+            run
+        } else {
             return Ok(Value::Null);
         };
-        if !question.request.starts_with("conduct-")
+        if matches!(question.kind, Kind::Settings | Kind::Trust | Kind::Folder)
+            != question.card.is_some()
+            || question.choices.is_empty()
+            || !question.request.starts_with("conduct-")
             || question.choices.iter().any(|o| {
                 o.message
                     || !matches!(o.choice, Choice::Allow | Choice::Deny | Choice::AllowAlways)
@@ -127,8 +154,10 @@ impl Core {
         {
             return Err("already asking".into());
         }
-        if let Some(host) = &self.integrated.notifications {
-            let _ = host.conduct(&run, &question.session, &question.request, &question.line);
+        if question.card.is_none() {
+            if let Some(host) = &self.integrated.notifications {
+                let _ = host.conduct(&run, &question.session, &question.request, &question.line);
+            }
         }
         open.push(Open {
             question,
@@ -237,7 +266,15 @@ impl Core {
             .position(|q| q.run == run && q.question.request == request && q.mark == put.mark)
             .ok_or(Unused::Over)?;
         let q = &open[at];
-        if self.live_run(&q.question.session).as_deref() != Some(run) {
+        if q.question.kind == Kind::Folder {
+            if !self
+                .held_rows()
+                .iter()
+                .any(|row| q.question.matches_gate(row))
+            {
+                return Err(Unused::Over);
+            }
+        } else if self.live_run(&q.question.session).as_deref() != Some(run) {
             return Err(Unused::Over);
         }
         let Given::Choice(choice, None) = given else {
@@ -249,6 +286,7 @@ impl Core {
             ));
         }
         if take {
+            self.goes_on_here(run).map_err(Unused::Busy)?;
             let q = open.remove(at);
             self.keep_choice(&q, *choice);
             drop(open);

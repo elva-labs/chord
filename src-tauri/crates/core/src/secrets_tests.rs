@@ -319,10 +319,23 @@ fn a_given_secret_answers_with_its_name_and_never_its_value() {
 }
 
 #[test]
-fn a_declined_ask_says_so_and_holds_nothing() {
+fn a_reload_replays_only_unanswered_prompts() {
     let bench = bench("declined");
+    bench.ask("first", "tok", "FIRST");
+    let prompt = bench.events(SECRET_REQUEST)[0].clone();
+    bench.secrets.replay_prompts();
+    assert_eq!(bench.events(SECRET_REQUEST), [prompt.clone(), prompt]);
+    bench.secrets.give("first", None).unwrap();
+    bench.secrets.replay_prompts();
+    assert_eq!(bench.events(SECRET_REQUEST).len(), 2);
+}
+
+#[test]
+fn decline_closes_the_prompt() {
+    let bench = bench("declined-close");
     bench.ask("k-1", "tok", "DB_PASSWORD");
     bench.secrets.give("k-1", None).unwrap();
+    assert_eq!(bench.events(SECRET_CANCEL), [json!({"id":"k-1"})]);
     assert_eq!(
         content(&bench.answer("k-1").unwrap()),
         declined("DB_PASSWORD")
@@ -632,9 +645,11 @@ fn a_session_s_secrets_go_a_grace_after_its_last_process_ends() {
     bench.secrets.bind("pty-3", "other");
     bench.hold("tok", "DB_PASSWORD", CANARY);
     bench.hold("other", "API_TOKEN", "token-value");
+    let mut closed = bench.events(SECRET_CANCEL);
+    assert_eq!(closed.len(), 2);
     bench.ask("k-1", "tok", "SECOND");
     bench.secrets.ended("pty-1");
-    std::thread::sleep(Duration::from_millis(700));
+    assert!(lock(&bench.secrets.bound).holds("tok"));
     assert_eq!(bench.secrets.names().len(), 2, "another process holds it");
     bench.secrets.ended("pty-2");
     assert_eq!(bench.secrets.names().len(), 2, "kept through the grace");
@@ -647,10 +662,11 @@ fn a_session_s_secrets_go_a_grace_after_its_last_process_ends() {
         bench.secrets.names(),
         BTreeMap::from([("other".to_string(), vec!["API_TOKEN".to_string()])])
     );
-    assert_eq!(bench.events(SECRET_CANCEL), [json!({ "id": "k-1" })]);
+    closed.push(json!({"id":"k-1"}));
+    assert_eq!(bench.events(SECRET_CANCEL), closed);
     // A process that was never bound changes nothing.
     bench.secrets.ended("pty-9");
-    std::thread::sleep(Duration::from_millis(700));
+    assert!(lock(&bench.secrets.bound).holds("other"));
     assert_eq!(bench.secrets.names().len(), 1);
 }
 
