@@ -153,6 +153,7 @@ pub struct Driver {
     client: bool,
     sleeping: bool,
     request: Option<Instant>,
+    reported_authority: bool,
     retry: Option<Instant>,
     asked_at: Option<Instant>,
     delay: Duration,
@@ -201,6 +202,7 @@ impl Driver {
             client: false,
             sleeping: false,
             request: None,
+            reported_authority: false,
             retry: None,
             asked_at: None,
             delay: super::ASK_INTERVAL,
@@ -352,6 +354,7 @@ impl Driver {
         self.selected = Some(id);
         let staying = self.current.is_some_and(|s| s.session == id)
             && !self.live.as_ref().is_some_and(|live| live.leaving);
+        self.reported_authority = false;
         self.request = (self.foreground && !self.sleeping && !staying)
             .then_some(self.retry.max(self.next_ask()).unwrap_or(now));
         if self.request.is_some_and(|at| at > now) {
@@ -568,10 +571,11 @@ impl Driver {
             .submit(Some(paths.peer()), || ())
             .is_none();
         if revoked || (self.access.remaining)().is_none() {
-            if paths.take_record().is_some()
-                || here
-                || (self.selected == Some(paths.id()) && self.request.is_some())
-            {
+            let pending = self.selected == Some(paths.id()) && self.request.is_some();
+            if paths.take_record().is_some() || here || (pending && !self.reported_authority) {
+                if pending {
+                    self.reported_authority = true;
+                }
                 self.note(Direct::Authority);
             }
             if here {

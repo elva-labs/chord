@@ -442,6 +442,24 @@ fn no_negotiated_queue_changes_any_shared_frame_or_its_order() {
 }
 
 #[test]
+fn a_pending_request_reports_expired_authority_only_once() {
+    let mut end = End::new(greeted().0);
+    end.driver.access.remaining = Arc::new(|| None);
+    end.driver.select(end.paths.id(), Instant::now());
+    let scratch = crate::scratch::Scratch::new("pending-authority");
+    let log = scratch.path().join("relay-events.log");
+    // A fresh journal on each turn excludes rate limiting from this check.
+    for _ in 0..10 {
+        end.driver
+            .record_in(crate::relay::journal::Journal::new(scratch.path()));
+        end.step();
+    }
+    let text = std::fs::read_to_string(log).unwrap();
+    assert_eq!(text.lines().count(), 1);
+    assert!(text.trim_end().ends_with(" direct-authority"));
+}
+
+#[test]
 fn only_regular_repair_greetings_gain_one_capability() {
     let end = End::new(greeted().0);
     for (client, line) in [
