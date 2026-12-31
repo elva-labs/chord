@@ -325,8 +325,10 @@ fn shell(front: &mut Front, dir: &Path) -> String {
 /// An integrated session on the stand-in, ready, and through a turn where
 /// `turn` says.
 fn agent(front: &mut Front, dir: &Path, turn: bool) -> String {
-    let trust = json!({ "agent": "claude-code", "project": dir });
-    front.call("integrated_trust", trust);
+    let mut trust = json!({ "agent": "claude-code", "project": dir });
+    let status = front.call("integrated_trust_status", trust.clone());
+    trust["expected"] = status["result"]["target"].clone();
+    assert!(front.call("integrated_trust", trust).get("error").is_none());
     let start = json!({ "agent": "claude-code", "project": dir, "model": "haiku" });
     let started = front.call("integrated_start", start);
     let id = started["result"]["id"]
@@ -542,7 +544,7 @@ fn two_computers_share_one_session_and_one_terminal() {
     let request = asked["request"].as_str().unwrap().to_string();
     let replied = laptop.call(
         "integrated_reply",
-        json!({ "id": int, "request": request, "answers": [["Blue"]] }),
+        json!({ "id": int, "request": request, "mark": asked["mark"], "answers": [["Blue"]] }),
     );
     assert!(replied.get("error").is_none(), "{replied}");
     let heard = studio
@@ -557,7 +559,7 @@ fn two_computers_share_one_session_and_one_terminal() {
     // The first's own answer, too late, is refused.
     let late = studio.call(
         "integrated_reply",
-        json!({ "id": int, "request": request, "answers": [["Red"]] }),
+        json!({ "id": int, "request": request, "mark": asked["mark"], "answers": [["Red"]] }),
     );
     assert!(late.get("error").is_some(), "{late}");
     studio
@@ -575,8 +577,13 @@ fn a_second_computer_is_told_what_the_first_started_with_what_its_start_said() {
     let mut studio = home.front();
     studio.hello_as("studio");
     let dir = home.dir.to_path_buf();
-    let trust = json!({ "agent": "claude-code", "project": dir });
-    studio.call("integrated_trust", trust);
+    let mut trust = json!({ "agent": "claude-code", "project": dir });
+    let status = studio.call("integrated_trust_status", trust.clone());
+    trust["expected"] = status["result"]["target"].clone();
+    assert!(studio
+        .call("integrated_trust", trust)
+        .get("error")
+        .is_none());
     let about = json!({ "token": "tok-1", "project": dir, "title": "Write the tests" });
     let start = json!({ "agent": "claude-code", "project": dir, "about": about });
     let started = studio.call("integrated_start", start);

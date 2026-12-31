@@ -324,12 +324,13 @@ while read -r line; do :; done
             .unwrap_err();
         assert!(refused.starts_with("untrusted:"), "{refused}");
         assert!(!account.exists(), "made before the trust check");
-        connection
-            .call(
-                "integrated_trust",
-                json!({ "agent": "claude-code", "project": dir.path() }),
-            )
-            .unwrap();
+        let mut trust = json!({ "agent": "claude-code", "project": dir.path() });
+        assert!(connection.call("integrated_trust", trust.clone()).is_err());
+        trust["expected"] = connection
+            .call("integrated_trust_status", trust.clone())
+            .unwrap()["target"]
+            .clone();
+        connection.call("integrated_trust", trust).unwrap();
         let state = std::fs::read_to_string(home.join(".claude.json")).unwrap();
         assert!(state.contains("hasTrustDialogAccepted"), "{state}");
         let started = connection.call("integrated_start", start).unwrap();
