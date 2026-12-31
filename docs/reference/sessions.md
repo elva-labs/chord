@@ -4439,10 +4439,11 @@ The move stops before the session is interrupted.
 
 A click or Enter on a session on another computer opens its live
 conversation on the machine that holds it. After 300 milliseconds the
-conversation's place shows a line such as “Opening on Studio…” with
-Cancel. Chord runs no checks for moving it here. Finding the machine,
-connecting and opening the conversation share a 20-second limit. When
-time runs out, the line says so.
+conversation's place shows what Chord is waiting for, such as
+“Connecting to Studio…” or “Starting the agent on Studio…”, with Cancel.
+Chord runs no checks for moving it here. Finding the machine, connecting
+and opening the conversation share a 20-second limit. When time runs out,
+the line says so.
 
 Cancel, Escape, choosing another session or switching panes stops the
 switch. A project can finish opening in the background. Once Chord has
@@ -4454,9 +4455,17 @@ again once the machine is back. A [row kept after a
 move](#after-a-session-goes-on-on-another-machine) reconnects by itself.
 
 Chord finds the session by its token among [the sessions the
-machine holds](../remote.md#the-sessions-a-machine-holds) and opens the
-project it names on that computer. An
-integrated session opens with focus in its composer.
+machine holds](../remote.md#the-sessions-a-machine-holds). For an integrated
+conversation on the computer’s live list, Chord uses that row and reads
+the project details in the background. The most recent messages appear
+first. Show earlier messages reads the preceding part.
+
+You can write while the computer connects or starts the agent. Enter
+queues plain messages in order. Commands wait in the field for you to
+send once the conversation opens. Chord checks the run before sending.
+Cancelling or a failed connection keeps the words as a draft in this
+window for the next opening. An integrated session opens with focus in
+its composer.
 A session running in a terminal opens that same terminal here.
 
 Even in the middle of a turn, both windows follow the same run. Chord

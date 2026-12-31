@@ -1,6 +1,6 @@
 import { conversationBegan } from "$lib/firstConversations";
 import { hintSettled } from "$lib/hints.svelte";
-import { sessionDir, savedLogin } from "$lib/logins.svelte";
+import { sessionDir, savedLogin, loginUnread, readLoginStore } from "$lib/logins.svelte";
 import { reviewTakeovers } from "$lib/reviewTakeovers.svelte";
 import { heldHere } from "$lib/movedAway.svelte";
 import { allWhole, apart } from "$lib/historyImages";
@@ -258,6 +258,8 @@ export type SignInState =
 export class Link {
   /** Absent on a core that leaves briefing to its window. */
   briefing?: { message: string | null; returned?: string };
+  /** Plain messages submitted while the machine was opening. */
+  opening = $state<{ handle: string; messages: string[]; busy: boolean } | null>(null);
   sendOnArrival = $state(false);
   settlingChoice: Promise<void> | null = null;
   /** The settings of a draft arriving from another machine, until its first start. */
@@ -2325,7 +2327,7 @@ export type Reattached = "up" | "gone" | "failed";
 /** A change of conversation or ownership takes effect with the snapshot.
     Reading the same run again keeps its ownership. `of` is the harness and
     the account a conversation the row moves to is kept under. */
-type Attachment = { conversation?: string; following?: boolean; of?: { agent: HarnessId; account: string | null } };
+type Attachment = { held?: boolean; conversation?: string; following?: boolean; of?: { agent: HarnessId; account: string | null } };
 
 /** Rows on another machine whose session could not be taken up because
     the machine was out of reach, by row key: the handle it may still run
@@ -2421,6 +2423,10 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
     link.announced = null;
     try {
       const snapshotting = core().integratedSnapshot(handle);
+      const picked = byKey(key);
+      const opening = attachment.held && picked && hostOf(picked.project)
+        ? { login: loginUnread(picked) ? readLoginStore(picked.project) : Promise.resolve() }
+        : undefined;
       // A token's start can reach us before the host reports its new id.
       // Only a briefing from this row can account for a different ready id.
       const announced = following || wentOn(key) ? await snapshotting : null;
@@ -2439,7 +2445,7 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
         row === null || thread.earlier !== null || thread.entries.length > 0
           ? null
           : again === null
-            ? layEarlier(row, thread, runFrom(snapshotting), undefined, spoken)
+            ? layEarlier(row, thread, runFrom(snapshotting), undefined, spoken, null, opening)
             : layEarlier({ ...row, resumedFrom: again.from }, thread, runFrom(snapshotting), undefined, true, again);
       const snapshot = await snapshotting;
       const session = byKey(key);
@@ -2453,7 +2459,10 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
         (snapshot.ready === null && session.id !== null && session.token === session.id)
       )
         throw new Error(ANOTHER_SESSION);
-      await earlier;
+      // A held run can take input once its snapshot confirms its identity.
+      // History prepends above events received while it was in flight.
+      if (opening && again === null) void earlier?.catch(error => thread.unread(message(error)));
+      else await earlier;
       if (byKey(key) !== session) throw new Error(ANOTHER_SESSION);
       // Even the events preceding the snapshot belong to this run.
       if (snapshot.briefing) {
@@ -2589,7 +2598,7 @@ export async function followElsewhere(key: string, handle: string, conversation?
 export function followHeldRun(row: Session, handle: string, conversation: string | null, following = true, of?: Attachment["of"]): Promise<Reattached> {
   const link = linkFor(row.key);
   if (link.takingUp === handle && link.attaching !== null) return link.attaching;
-  const attachment = { conversation: conversation ?? undefined, following: link.handle === handle ? undefined : following, of };
+  const attachment = { held: true, conversation: conversation ?? undefined, following: link.handle === handle ? undefined : following, of };
   if (link.handle === null) return reattach(row.key, handle, conversation !== null, attachment);
   if (link.handle === handle && (conversation === null || row.id === conversation)) return Promise.resolve("up");
   return layAgain(row.key, handle, null, true, attachment);
@@ -2762,6 +2771,10 @@ type Unsent = Pick<Link, "draft" | "images" | "mentions" | "files" | "mixedDraft
 function takeDraft(key: string): Unsent {
   const link = links.get(key);
   if (link === undefined) return { draft: "", images: [], mentions: [], files: [], mixedDraft: false, teamWaiting: null };
+  if (link.opening) {
+    link.draft = [...link.opening.messages, link.draft].filter(Boolean).join("\n\n");
+    link.opening = null;
+  }
   const { draft, images, mentions, files, mixedDraft, teamWaiting } = link;
   Object.assign(link, { draft: "", images: [], mentions: [], files: [] });
   return { draft, images, mentions, files, mixedDraft, teamWaiting };

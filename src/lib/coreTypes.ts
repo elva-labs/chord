@@ -1606,6 +1606,7 @@ export interface IntegratedSnapshot {
     gives no end is left open, as one that may still run. `cut` says the
     start of the conversation was left out, it being too long to hold. */
 export interface IntegratedHistory {
+  part?: { ids: string[]; before: boolean; missing: boolean; shortened: boolean };
   items: { at: number; model?: string; event: IntegratedEventBody }[];
   cut: boolean;
 }
@@ -1659,6 +1660,8 @@ export interface IntegratedWentBack {
     id, the project, the folder under it the session ran in, and the
     account's configuration directory. */
 export interface IntegratedHistoryOptions extends HistoryOf {
+  /** An empty request reads the tail. Older hosts return the whole record. */
+  part?: { before?: string };
   /** It goes on from its notes whatever its size and rest, as one does
       that goes on by itself once a usage limit resets. */
   always?: boolean;

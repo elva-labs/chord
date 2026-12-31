@@ -12,17 +12,60 @@ import { onItsWay, onReattach } from "$lib/continuing.svelte";
 import { core, type ElsewhereSession, type SessionHereRow } from "$lib/core";
 import { closeElsewhere, closeElsewhereIfMoved, elsewhere, host, leaveHosted, showElsewhere } from "$lib/elsewhere.svelte";
 import { broughtForward } from "$lib/goingOn.svelte";
-import { bringUnsent, dropKept, followHeldRun, handleOf } from "$lib/integrated.svelte";
+import { bringUnsent, linkFor, dropKept, followHeldRun, handleOf } from "$lib/integrated.svelte";
 import { openOnOf } from "$lib/openable";
 import { atStart, readRelay } from "$lib/relay.svelte";
 import { keepSpot } from "$lib/spot";
-import { hostOf } from "$lib/remotePath";
+import { besideProject, CHORD, hostOf } from "$lib/remotePath";
 import { holderOf } from "$lib/rowHolding";
 import { byKey, close, closeHere, followTerminal, isLive, movedForward, reopened, rowOfToken, sessions, type Session } from "$lib/sessions.svelte";
 import { observeHeld, takeQuestions, waitForHeldRun } from "$lib/sessionsHeld.svelte";
-import { goTo, isOpen, openProject, workspace } from "$lib/workspace.svelte";
+import { goTo, isOpen, openProject, showHeldProject, workspace } from "$lib/workspace.svelte";
+
+export interface OpeningDraft {
+  token: string;
+  device: string;
+  draft: string;
+  messages: string[];
+}
+
+// Cancellation and failure return submitted words to the field. A retry
+// must never send a previous attempt's messages by itself.
+const drafts = new Map<string, string>();
+
+const draftKey = (device: string, token: string) => JSON.stringify([device, token]);
+
+function keepDraft() {
+  const entry = openOn.composer;
+  if (!entry) return;
+  const text = [...entry.messages, entry.draft].filter(Boolean).join("\n\n");
+  const key = draftKey(entry.device, entry.token);
+  if (text) drafts.set(key, text);
+  else drafts.delete(key);
+  openOn.composer = null;
+}
+
+function restoreOpeningDraft(row: Session, key: string) {
+  const draft = drafts.get(key);
+  if (!draft || row.kind !== "integrated") return;
+  const link = linkFor(row.key);
+  link.draft = [link.draft, draft].filter(Boolean).join("\n\n");
+  drafts.delete(key);
+}
+
+export function canQueueOpening(text: string) {
+  return text.trim() !== "" && !/^[!/]/.test(text.trimStart());
+}
+
+export function queueOpening(entry: OpeningDraft) {
+  if (!canQueueOpening(entry.draft)) return;
+  entry.messages.push(entry.draft);
+  entry.draft = "";
+}
 
 export const openOn = $state({
+  step: "",
+  composer: null as OpeningDraft | null,
   awaiting: {} as Record<string, { machine: string; seen?: number }>,
   /** Why opening failed with the machine there, by token. It waits to be
       asked again. */
@@ -223,6 +266,21 @@ async function followHeld(path: string, held: SessionHereRow, run: string): Prom
   return row;
 }
 
+/** Watch rows use the machine's own paths and run ids. Only a live watch
+    of the device we reached can stand in for a new listing. */
+function watched(host: string, device: string, token: string): (SessionHereRow & { projectName: string }) | undefined {
+  const machine = machineLists.machines.find(m => m.device === device && m.state === "online" && host === CHORD + m.machine);
+  const row = machine?.rows.find(r => r.token === token);
+  if (!row || row.waits === "unknown" || row.running === null || row.terminal || row.needsTrust || !row.conversation) return;
+  if (row.cwd && hostOf(row.cwd) && hostOf(row.cwd) !== host) return;
+  return {
+    ...row, waits: row.waits, running: row.running,
+    project: besideProject(host, row.project),
+    cwd: row.cwd && besideProject(host, row.cwd),
+    run: row.run && (hostOf(row.run) ? row.run : host + "#" + row.run),
+  };
+}
+
 /** Opens the machine of the other machine's session `one` through the
     relay, opens its project there, and selects the session in it. Answers
     the row selected, or null with why kept by `openingFailed`. */
@@ -250,6 +308,12 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
   };
   delete openOn.failed[token];
   delete openOn.awaiting[token];
+  openOn.step = `Connecting to ${name}…`;
+  const listed = followsMove ? undefined : watched(CHORD + one.machineId, offered.device, token);
+  keepDraft();
+  const key = draftKey(offered.device, token);
+  if (listed) openOn.composer = { token, device: offered.device, draft: drafts.get(key) ?? "", messages: [] };
+  const composer = openOn.composer;
   const attempt = { retry: false };
   attempts.set(token, attempt);
   const unwatch = watchFor(one, attempt);
@@ -267,9 +331,11 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     if (followsMove && opened.host !== movedHost(home))
       throw new Error("the session’s machine could not be identified");
     watching = observeHeld(opened.host, token);
-    const { rows } = await core().sessionsHeld(opened.host);
+    openOn.step = `Reading sessions on ${name}…`;
+    const known = followsMove ? undefined : watched(opened.host, offered.device, token);
+    const found = known ?? (await core().sessionsHeld(opened.host)).rows.find(row => row.token === token);
     if (!current()) return null;
-    let held = watching.read(rows.find((row) => row.token === token));
+    let held = watching.read(found);
     if (!held) {
       // The claim can precede publication of the row. Retry with the same
       // backoff as a lost connection while this move stays on screen.
@@ -292,7 +358,9 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     // The project is opened for this session alone, whose row stays where
     // it is, unless the user has it open already.
     if (!isOpen(held.project)) host(held.project);
-    path = await openProject(held.project, "background");
+    openOn.step = `Opening the project on ${name}…`;
+    const deferred = known && !workspace.open.some(project => project.path === known.project);
+    path = deferred ? held.project : await openProject(held.project, "background");
     if (!current()) return null;
     if (path === null) throw new Error(workspace.error ?? `${atStart(name)} couldn't open its project`);
     held = watching.read(held);
@@ -312,10 +380,12 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     if (run === null) {
       if (!held.conversation) throw new Error("the session has no conversation to resume");
       try {
+        openOn.step = `Starting the agent on ${name}…`;
         run = (await core().sessionsHeldResume(path, token)).id;
       } catch (error) {
         if (!current()) return null;
         if (!/runs already|being started again|session already running:/.test(String(error))) throw error;
+        openOn.step = `Waiting for the agent on ${name}…`;
         const started = await waitForHeldRun(opened.host, held.project, token);
         if (!started) throw new Error("the session is still starting");
         held = started;
@@ -323,11 +393,24 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
       }
       if (!current()) return null;
     }
-    if (!isOpen(path) || !run?.startsWith(`${opened.host}#`)) throw new Error("the session is no longer available");
+    if ((!deferred && !isOpen(path)) || !run?.startsWith(`${opened.host}#`)) throw new Error("the session is no longer available");
     const latest = watching.read(held);
     if (!latest || latest.project !== path) throw new Error("the session is no longer available");
-    const row = await followHeld(path, latest, latest.run ?? run);
-    if (!current()) return null;
+    openOn.step = `Reading the live conversation on ${name}…`;
+    const following = latest.run ?? run;
+    if (hostOf(following) !== opened.host) throw new Error("the run is on another machine");
+    const row = await followHeld(path, latest, following);
+    if (deferred) showHeldProject(path, known.projectName);
+    const confirmed = watching.read(latest);
+    if (!confirmed || confirmed.project !== path || (confirmed.run && confirmed.run !== following))
+      throw new Error("the session changed while opening");
+    if (!current()) {
+      if (composer && openOn.composer === composer) {
+        keepDraft();
+        restoreOpeningDraft(row, key);
+      }
+      return null;
+    }
     if (followsMove) {
       for (const previous of [...sessions.all]) {
         if (previous.token !== token || !hostOf(previous.project) || hostOf(previous.project) === opened.host) continue;
@@ -338,6 +421,17 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     }
     forget(token);
     keepSpot(token);
+    if (composer && openOn.composer === composer && row.kind === "integrated") {
+      const link = linkFor(row.key);
+      const same = listed && row.id === listed.conversation && row.agent === listed.harness && row.project === listed.project
+        && (!listed.run || listed.run === following) && row.account === listed.harnessAccount;
+      if (same && composer.messages.length && !link.opening && !link.draft && !link.images.length && !link.files.length) {
+        link.opening = { handle: following, messages: composer.messages, busy: false };
+        composer.messages = [];
+      }
+      keepDraft();
+    }
+    restoreOpeningDraft(row, key);
     goTo(row.key);
     if (held.unread) void core().sessionsHeldRead(path, token, held.lastTurn).catch(() => {});
     return row;
@@ -356,7 +450,10 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
   } finally {
     watching?.stop();
     unwatch();
-    if (attempts.get(token) === attempt) attempts.delete(token);
+    if (attempts.get(token) === attempt) {
+      attempts.delete(token);
+      if (composer && openOn.composer === composer) keepDraft();
+    }
     // A pick given up leaves no project behind that no row leads to; one
     // that is opening now may be opening the same project.
     if (elsewhere.at?.mode !== "opening") leaveHosted(path);
@@ -390,4 +487,6 @@ export function resetOpenOn() {
   openOn.failed = {};
   openOn.lost = {};
   attempts.clear();
+  openOn.composer = null;
+  drafts.clear();
 }

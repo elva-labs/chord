@@ -54,3 +54,41 @@ it("keeps a page that could not be read at all, and says why", async () => {
   expect(conversation.earlierMore).toBeNull();
  } finally {w.__CHORD_CORE__=previous;resetGoingOn();}
 });
+
+it("reads the remote tail and retries a changed cursor without duplicating the tail", async () => {
+  resetGoingOn();
+  adoptWorkflows(undefined);
+  going.lineage.c2 = "c1";
+  const reads: unknown[] = [];
+  let changed = true;
+  const w = window as unknown as { __CHORD_CORE__?: unknown };
+  const previous = w.__CHORD_CORE__;
+  w.__CHORD_CORE__ = {
+    integratedHistory: async ({session, part}: {session: string; part: {before?: string}}) => {
+      reads.push([session, part.before]);
+      const tail = session === "c2" && !part.before;
+      const id = tail ? "last" : session;
+      return {
+        items: [{at: 1, event: {type: "text", block: id, text: id, done: true, parent: null}}],
+        cut: tail, part: {ids: [id], before: tail, missing: !!part.before && changed},
+      };
+    },
+  };
+  try {
+    const thread = new Conversation();
+    const row = {id:"c2", project:"chord://host/p", agent:"claude-code", account:null, startIn:null} as Session;
+    await layEarlier(row, thread, null, undefined, true, null, {login: Promise.resolve()});
+    expect(reads).toEqual([["c2", undefined]]);
+    await thread.earlierMore!();
+    expect(thread.earlierMoreWhy).toContain("changed");
+    expect(thread.entries).toHaveLength(1);
+    changed = false;
+    await thread.earlierMore!();
+    await thread.earlierMore!();
+    expect(thread.earlierMore).toBeNull();
+    expect(reads.slice(1)).toEqual([["c2", "last"], ["c2", "last"], ["c1", undefined]]);
+  } finally {
+    w.__CHORD_CORE__ = previous;
+    resetGoingOn();
+  }
+});

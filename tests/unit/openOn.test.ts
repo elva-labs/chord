@@ -453,6 +453,34 @@ describe("opening a session on its machine", () => {
     });
   });
 
+  it("uses the watched run and keeps the project out of the way until its snapshot", async () => {
+    const { followMachineLists, machineLists } = await import("$lib/machineLists.svelte");
+    const stop = followMachineLists();
+    const run = running();
+    let release!: () => void;
+    fake.snapshotGate = new Promise(resolve => { release = resolve; });
+    try {
+      await vi.waitFor(() => expect(machineLists.ready).toBe(true));
+      listingChanged({
+        seq: 2, known: true, removed: [],
+        machines: [{ ...machine(), state: "online", projects: [], rows: [
+          held({ run: run.split("#")[1], project: "/Users/sam/chord", cwd: "/Users/sam/chord/sub" }),
+        ] }],
+      });
+      const opening = openOnMachine(one());
+      await vi.waitFor(() => expect(fake.calls).toContain(`snapshot ${run}`));
+      expect(workspace.open).toHaveLength(0);
+      expect(fake.calls).toEqual(["open d-studio", `snapshot ${run}`]);
+      release();
+      const row = await opening;
+      expect(row?.startIn).toBe(THERE + "/sub");
+      expect(workspace.active).toBe(THERE);
+    } finally {
+      release();
+      stop();
+    }
+  });
+
   it.each(["idle", "running"] as const)("follows the host window's %s run by token without starting again", async (turn) => {
     const run = running();
     if (turn === "running") fake.agent.startTurn(run);

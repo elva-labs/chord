@@ -238,6 +238,16 @@ export async function refreshProject(path: string): Promise<void> {
   }
 }
 
+/** A watched project already has a name and a path. Once its session
+    is attached, fill in the repository details and store independently. */
+export function showHeldProject(path: string, name: string) {
+  if (workspace.open.some(project => project.path === path)) return;
+  workspace.open.push({ path, name, repository: null, isGit: false });
+  save();
+  void refreshProject(path);
+  void ensureSessionStore(path);
+}
+
 /**
  * Opens a folder, or brings it forward if it is already open.
  *

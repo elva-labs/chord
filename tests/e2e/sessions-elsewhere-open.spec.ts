@@ -1,7 +1,7 @@
 import { listMachines } from "./machineFixtures";
 import { expect, test, type Page } from "@playwright/test";
 import type { FakeIntegrated } from "../fakeIntegrated";
-import type { SessionHereRow } from "../../src/lib/core";
+import type { MachineList, SessionHereRow } from "../../src/lib/core";
 import { installFakeCore, remoteCalls, startNew } from "./fake";
 
 const CHORD = "/home/ada/chord";
@@ -49,6 +49,28 @@ const heldSession: SessionHereRow = {
   running: false, cwd: null, starter: null, run: null, model: null, mode: null, unread: false,
   terminal: false, waits: null, effort: null, profile: null, readsOnly: false,
 };
+
+/** Publish the same raw paths and ids as the machine's watch. */
+async function publish(page: Page) {
+  await page.evaluate(() => {
+    const w = window as unknown as StudioWindow & { __setMachineLists: (machines: MachineList[]) => void };
+    const machines: MachineList[] = JSON.parse(localStorage.getItem("fake.machineLists")!);
+    const machine = machines.find(m => m.machine === "m-studio")!;
+    machine.rows = w.__heldRows!.map(row => ({
+      ...row, project: row.project.replace(/^chord:\/\/[^/]+/, ""), run: row.run?.split("#").at(-1) ?? null,
+    }));
+    w.__setMachineLists(machines);
+  });
+}
+
+async function holdRelay(page: Page) {
+  await page.evaluate(() => {
+    const w = window as unknown as { __relayOpenHold: Promise<void>; releaseRelay: () => void };
+    w.__relayOpenHold = new Promise(resolve => { w.releaseRelay = resolve; });
+  });
+}
+
+const releaseRelay = (page: Page) => page.evaluate(() => (window as unknown as { releaseRelay(): void }).releaseRelay());
 
 async function tellOverview(page: Page) {
   await page.evaluate(
@@ -169,21 +191,21 @@ test("Cancel returns to the previous view and ignores discovery", async ({ page 
   expect(await remoteCalls(page)).not.toContain("relay open d-studio");
 });
 
-test("returning to a local session while the project opens leaves it in front", async ({ page }) => {
-  const row = await setup(page, studio("online", true), [THERE]);
+test("returning to a local session while connecting leaves it in front", async ({ page }) => {
+  const row = await setup(page, studio("online", true));
+  await holdRelay(page);
   await page.getByTestId("start-agent").click();
   await startNew(page);
   const local = page.getByTestId("composer-input");
   await local.fill("Keep this draft");
   await row.click();
-  await page.waitForFunction((path) => (window as unknown as { __describing: (path: string) => boolean }).__describing(path), THERE);
+  await expect(page.getByTestId("opening-input")).toBeFocused();
   await expect(page.getByTestId("elsewhere-opening")).toBeVisible();
   await expect(local).toBeHidden();
-  await expect(page.getByTestId("elsewhere-opening")).toBeFocused();
   await expect(page.getByTestId("away-view")).toHaveCount(0);
   await page.getByTestId("session-row").click();
   await expect(page.getByTestId("elsewhere-opening")).toHaveCount(0);
-  await page.evaluate((path) => (window as unknown as { __describe: (path: string) => void }).__describe(path), THERE);
+  await releaseRelay(page);
   // The project opened for the session alone goes with the pick.
   await expect.poll(() => openProjects(page)).toEqual([CHORD]);
   await expect(local).toBeFocused();
@@ -224,6 +246,7 @@ test("a session mid-turn in Studio's own window shares its run, questions and me
     agent.startTurn(id);
     return id;
   }, STUDIO);
+  await publish(page);
   await row.click();
   const thread = page.getByTestId("conversation");
   await expect(thread).toContainText("The first check passed.");
@@ -275,6 +298,11 @@ test("a session mid-turn in Studio's own window shares its run, questions and me
 
 test("a host without sessions_held needs an update and never starts a copy", async ({ page }) => {
   const row = await setup(page, studio("online", true));
+  await page.evaluate(() => {
+    const w = window as unknown as StudioWindow;
+    w.__heldRows![0].conversation = null;
+  });
+  await publish(page);
   await page.evaluate(() => { delete (window as unknown as StudioWindow).__heldRows; });
   await row.click();
   await expect(page.getByTestId("move-text")).toContainText("Studio needs Chord updated");
@@ -286,6 +314,7 @@ test("a host without sessions_held needs an update and never starts a copy", asy
 test("a stopped terminal stays where it is without starting a conversation", async ({ page }) => {
   const row = await setup(page, studio("online", true));
   await page.evaluate(() => { (window as unknown as StudioWindow).__heldRows![0].terminal = true; });
+  await publish(page);
   await row.click();
   await expect(page.getByTestId("move-text")).toContainText("terminal session");
   expect(await remoteCalls(page)).not.toContain("sessions_held_resume t-relay");
@@ -300,6 +329,7 @@ test("a missing terminal says so and another press attaches to the original pty"
     held.terminal = true;
     held.run = run;
   }, run);
+  await publish(page);
   await row.click();
   await expect(page.getByTestId("move-text")).toContainText("the terminal could not be opened");
   await page.evaluate((run) => localStorage.setItem("fake.remotePtys", JSON.stringify([run])), run);
@@ -338,6 +368,7 @@ async function studioTurn(page: Page, permission = false) {
     if (permission) agent.ask(id, "Bash", { command: "ls src" });
     return id;
   }, { host: STUDIO, permission });
+  await publish(page);
   await row.click();
   return run;
 }
@@ -396,13 +427,14 @@ test("Enter twice keeps the opening in front and Escape cancels it", async ({ pa
 });
 
 test("switching panes while opening leaves the keyboard in the other pane", async ({ page }) => {
-  const row = await setup(page, studio("online", true), [THERE]);
+  const row = await setup(page, studio("online", true));
+  await holdRelay(page);
   await row.click();
   await expect(page.getByTestId("elsewhere-cancel")).toBeVisible();
   await page.keyboard.press("ControlOrMeta+1");
   const nav = page.getByTestId("sessions-nav");
   await expect(nav).toBeFocused();
-  await page.evaluate((path) => (window as unknown as { __describe: (path: string) => void }).__describe(path), THERE);
+  await releaseRelay(page);
   await expect(page.getByTestId("elsewhere-opening")).toHaveCount(0);
   // The project opened for the session alone goes with the pick.
   await expect.poll(() => openProjects(page)).toEqual([CHORD]);
@@ -412,7 +444,8 @@ test("switching panes while opening leaves the keyboard in the other pane", asyn
 
 test("one deadline includes discovery and opening, with no flash on a quick pick", async ({ page }) => {
   await page.clock.install();
-  const row = await setup(page, looking(), [THERE]);
+  const row = await setup(page, looking());
+  await holdRelay(page);
   await page.clock.pauseAt(new Date(Date.now() + 60_000));
   await row.click();
   const opening = page.getByTestId("elsewhere-opening");
@@ -424,13 +457,11 @@ test("one deadline includes discovery and opening, with no flash on a quick pick
   await expect(opening.getByRole("status")).toHaveText("Opening on Studio…");
   await page.clock.fastForward(19_000);
   await found(page);
-  await expect.poll(() => page.evaluate((path) => (window as unknown as {
-    __describing: (path: string) => boolean;
-  }).__describing(path), THERE)).toBe(true);
+  await expect(opening.getByRole("status")).toHaveText("Connecting to Studio…");
   await noChecks(page);
   await page.clock.fastForward(700);
   await expect(page.getByTestId("move-text")).toContainText("timed out");
-  await page.evaluate((path) => (window as unknown as { __describe: (path: string) => void }).__describe(path), THERE);
+  await releaseRelay(page);
   // The project opened for the session alone goes with the pick.
   await expect.poll(() => openProjects(page)).toEqual([CHORD]);
   await expect(page.getByTestId("away-view")).toBeVisible();
@@ -499,6 +530,7 @@ test("answers Studio's start question in the open conversation", async ({ page }
     };
     return id;
   }, STUDIO);
+  await publish(page);
   await row.click();
   const card = page.getByTestId("conduct-ask");
   await expect(card).toBeInViewport();
@@ -532,6 +564,7 @@ for (const kind of ["folder", "settings"] as const) {
           : { settings: { caller: "Claude", changes: [], theme: null, css: null, ground: null, harness: null, reason: null } },
       }];
     }, { host: STUDIO, kind });
+    await publish(page);
     await row.click();
     const card = page.getByTestId(kind === "folder" ? "trust-gate" : "settings-ask");
     await expect(card).toBeInViewport();
@@ -550,3 +583,95 @@ for (const kind of ["folder", "settings"] as const) {
     await expect(answer).toBeEnabled();
   });
 }
+
+test("messages written during opening go in order before project and history finish", async ({ page }) => {
+  const row = await setup(page, studio("online", true), [THERE]);
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      __CHORD_CORE__: {
+        sessionsHeldResume: (...args: string[]) => Promise<unknown>;
+        integratedHistory: () => Promise<unknown>;
+      };
+      releaseStart(): void;
+      releaseHistory(): void;
+    };
+    (window as unknown as StudioWindow).__integrated.holdReady = true;
+    const resume = w.__CHORD_CORE__.sessionsHeldResume;
+    w.__CHORD_CORE__.sessionsHeldResume = async (...args) => {
+      await new Promise<void>(resolve => { w.releaseStart = resolve; });
+      return resume(...args);
+    };
+    w.__CHORD_CORE__.integratedHistory = () => new Promise(resolve => {
+      w.releaseHistory = () => resolve({ items: [{ at: 1, event: { type: "text", block: "old", text: "Earlier reply", parent: null, done: true } }], cut: false });
+    });
+  });
+  await row.click();
+  const field = page.getByTestId("opening-input");
+  await expect(field).toBeFocused();
+  await expect(page.getByRole("status").filter({ hasText: "Starting the agent on Studio" })).toBeVisible();
+  for (const text of ["First", "Second"]) {
+    await field.fill(text);
+    await field.press("Enter");
+  }
+  await expect(page.getByTestId("opening-queued")).toHaveText("2 waiting to send");
+  const sends = () => page.evaluate(() => (window as unknown as StudioWindow).__integrated.calls.filter(c => c.method === "send"));
+  expect(await sends()).toEqual([]);
+  await page.evaluate(() => (window as unknown as { releaseStart(): void }).releaseStart());
+  await expect(page.getByTestId("composer-held")).toBeVisible();
+  expect(await sends()).toEqual([]);
+  await page.evaluate(() => {
+    const w = window as unknown as StudioWindow;
+    w.__integrated.ready(w.__heldRows![0].run!);
+  });
+  await expect(page.getByTestId("user-message")).toHaveCount(2);
+  expect(await sends()).toMatchObject([{ text: "First" }, { text: "Second" }]);
+  await page.waitForFunction(() => "releaseHistory" in window);
+  await page.evaluate(path => {
+    const w = window as unknown as { releaseHistory(): void; __describe(path: string): void };
+    w.releaseHistory();
+    w.__describe(path);
+  }, THERE);
+  await expect(page.getByTestId("conversation")).toContainText("Earlier reply");
+  await expect(page.getByTestId("user-message")).toHaveCount(2);
+  expect(await sends()).toHaveLength(2);
+});
+
+test("a failed connection returns queued words as a draft on retry", async ({ page }) => {
+  const row = await setup(page, studio("online", true));
+  await holdRelay(page);
+  await row.click();
+  const field = page.getByTestId("opening-input");
+  await field.fill("Keep this");
+  await field.press("Enter");
+  await page.evaluate(() => localStorage.setItem("fake.relayOpenFails", "not reachable"));
+  await releaseRelay(page);
+  await expect(page.getByTestId("move-text")).toContainText("not reachable");
+  await page.evaluate(() => localStorage.removeItem("fake.relayOpenFails"));
+  await row.click();
+  await expect(page.getByTestId("composer-input")).toHaveValue("Keep this");
+  await expect(page.getByTestId("user-message")).toHaveCount(0);
+});
+
+test("a watched conversation opens at its tail and prepends the preceding page", async ({ page }) => {
+  const row = await setup(page, studio("online", true));
+  await page.evaluate(() => {
+    const w = window as unknown as { __CHORD_CORE__: { integratedHistory(options: { part?: { before?: string } }): Promise<unknown> } };
+    w.__CHORD_CORE__.integratedHistory = async ({ part }) => {
+      const first = part?.before === "tail";
+      const block = first ? "head" : "tail";
+      const text = first ? "Earlier page" : part ? "Current page" : "Unbounded read";
+      return {
+        items: [{ at: first ? 1 : 2, event: { type: "text", block, text, parent: null, done: true } }],
+        cut: !first,
+        part: { ids: [block], before: !first, missing: false, shortened: false },
+      };
+    };
+  });
+  await row.click();
+  const thread = page.getByTestId("conversation");
+  await expect(thread.getByText("Current page", { exact: true })).toBeInViewport();
+  await expect(thread).not.toContainText("Earlier page");
+  await thread.getByTestId("show-earlier-messages").click();
+  await expect(thread).toContainText(/Earlier page[\s\S]*Current page/);
+  await expect(thread.getByTestId("show-earlier-messages")).toHaveCount(0);
+});
