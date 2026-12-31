@@ -1569,6 +1569,9 @@ fn run(
         }
         "integrated_trust" => {
             let p: IntegratedTrustParams = parse(params)?;
+            if crate::caller::current().is_some() && p.expected.is_none() {
+                return Err("Remote trust requires the folder shown to the user".into());
+            }
             core.integrated_trust(
                 &p.agent,
                 p.cwd.as_deref().unwrap_or(&p.project),
@@ -4303,6 +4306,15 @@ mod tests {
 
         // A window that did not send a target only showed the worktree.
         let mut old = json!({"agent": "codex", "project": tree, "configDir": home.join("old")});
+        assert!(dispatch_by(
+            &core,
+            "integrated_trust",
+            old.clone(),
+            Some(Default::default()),
+            no_output
+        )
+        .is_err());
+        assert_eq!(status(&old)["trusted"], false);
         trust(old.clone()).unwrap();
         assert_eq!(status(&old)["trusted"], true);
         old["project"] = json!(other);
