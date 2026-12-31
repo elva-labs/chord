@@ -51,7 +51,6 @@ describe("the words", () => {
       openSettings: "Open settings",
       settingsFailed: "The settings did not open. Open them from the phone's home screen.",
       keysUnread: "The phone's keystore did not answer just now. Nothing was changed. Try again in a moment.",
-      keyKept: "Its key is kept in the Android Keystore.",
       madeFor: "for Android",
       noticesIn: "Android",
       openNoticeSettings: "Open system settings",

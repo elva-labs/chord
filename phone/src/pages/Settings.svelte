@@ -132,7 +132,6 @@
           <small class="one">
             {self ? addedDate(self.added) : '…'}{self?.addedBy ? `, from ${status.data?.devices.find(d => d.id === self.addedBy)?.name ?? 'a desktop'}` : ''}{self ? '.' : ''}
           </small>
-          <small class="next">{says.keyKept}</small>
         </span>
       </div>
       {#if offers().notifications && status.data?.notifications !== null}
@@ -288,10 +287,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  small.next {
-    margin-top: 0;
   }
 
   .avatar.waiting {

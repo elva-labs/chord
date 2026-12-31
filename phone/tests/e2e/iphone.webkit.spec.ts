@@ -122,7 +122,6 @@ test("Settings says what an iPhone has and offers notifications", async ({ page 
   await open(page, signedIn());
   await page.getByTestId("settings-button").click();
   const settings = page.getByTestId("settings");
-  await expect(settings).toContainText("Its key is kept in the iPhone keychain.");
   await expect(settings).toContainText(/for iPhone\./);
   await expect(settings).not.toContainText("Android");
   await page.getByTestId("settings-notifications").click();
