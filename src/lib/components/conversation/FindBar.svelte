@@ -61,9 +61,20 @@
 
   /** Nothing is said to be missing while earlier messages are still
       being read. */
-  let none = $derived(finder.query !== "" && finder.total === 0 && conversation.earlier !== "loading");
+  let counted = $state<number | null>(null);
+  const looking = $derived(conversation.earlier === "loading" || conversation.earlierMore !== null ||
+    (finder.query !== "" && !finder.total && counted !== conversation.revision));
+  const none = $derived(finder.query !== "" && finder.total === 0 && !looking);
+
+  // Each completed page asks for the next only while this bar is in view.
+  $effect(() => {
+    if (!active || !open || conversation.earlierMoreLoading || conversation.earlierMoreWhy !== null) return;
+    const more = conversation.earlierMore;
+    if (more) untrack(() => void more());
+  });
 
   let label = $derived.by(() => {
+    if (looking) return conversation.earlierMoreWhy === null ? "Looking…" : "Search incomplete";
     if (finder.query === "" || finder.total === null) return "";
     if (finder.total === 0) return none ? "No matches" : "";
     return `${finder.current + 1} of ${finder.total}`;
@@ -127,7 +138,9 @@
       from the top of the view. */
   async function count() {
     const start = wanted ?? (finder.current < 0 ? { key: null, entry: thread?.topRow() ?? null } : null);
+    const revision = conversation.revision;
     if (!(await finder.search(start))) return;
+    counted = revision;
     if (start === null) {
       paintSoon();
       return;

@@ -129,7 +129,11 @@ export function layEarlier(
       const read = async (one: string, part?: { before?: string }) => {
         const source = of(one);
         const found = await core().integratedHistory({ ...source, imagesApart: true, ...(part && { part }) });
-        return found && { ...found, items: found.items.map(item => ({ ...withImagesOf(item, source), conversationId: one })) };
+        return found && {
+          ...found,
+          cut: found.cut && !found.part?.before,
+          items: found.items.map(item => ({ ...withImagesOf(item, source), conversationId: one })),
+        };
       };
       const verifying = id !== null && (whole.length > 1 || run instanceof Promise)
         ? core().historyLineage?.(of(id)).catch(() => [])

@@ -556,7 +556,7 @@ test.describe("find in a long conversation", () => {
     await expect(page.getByTestId("jump-latest")).toHaveCount(0);
   });
 
-  test("says nothing while earlier messages are read, and goes to the first match once they come", async ({ page }) => {
+  test("shows the search is in progress until earlier messages arrive and brings the first match into view", async ({ page }) => {
     const now = Date.now();
     await installFakeCore(page, {
       open: [PROJECT],
@@ -575,7 +575,7 @@ test.describe("find in a long conversation", () => {
     await page.getByTestId("composer-input").focus();
     await findChord(page);
     await page.getByTestId("conversation-find-input").fill("haystack");
-    await expect(page.getByTestId("conversation-find-count")).toHaveText("");
+    await expect(page.getByTestId("conversation-find-count")).toHaveText("Looking…");
     await agent(page, `f.releaseHistory();`);
     // No match stands below the view, at the foot, so it comes round to
     // the first, which is brought into view and filled.

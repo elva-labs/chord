@@ -676,6 +676,47 @@ test("a watched conversation opens at its tail and prepends the preceding page",
   await expect(thread.getByTestId("show-earlier-messages")).toHaveCount(0);
 });
 
+test("Find reads earlier pages only while open and counts the whole conversation", async ({ page }) => {
+  const row = await setup(page, studio("online", true));
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      __CHORD_CORE__: { integratedHistory(o: { part?: { before?: string } }): Promise<unknown> };
+      releaseMiddle(): void;
+    };
+    w.__CHORD_CORE__.integratedHistory = async ({ part }) => {
+      const block = !part?.before ? "tail" : part.before === "tail" ? "middle" : "head";
+      if (block === "middle") await new Promise<void>(resolve => { w.releaseMiddle = resolve; });
+      const text = { head: "Needle early", middle: "Between", tail: "Current page" }[block];
+      return {
+        items: [{ at: 1, event: { type: "text", block, text, parent: null, done: true } }],
+        cut: block !== "head",
+        part: { ids: [block], before: block !== "head", missing: false, shortened: false },
+      };
+    };
+  });
+  await row.click();
+  const thread = page.getByTestId("conversation");
+  await expect(thread).toContainText("Current page");
+  const input = page.getByTestId("conversation-find-input");
+  const count = page.getByTestId("conversation-find-count");
+  await page.keyboard.press("ControlOrMeta+f");
+  await input.fill("Needle");
+  await expect(count).toHaveText("Looking…");
+  await page.waitForFunction(() => "releaseMiddle" in window);
+  await input.press("Escape");
+  await expect(input).toBeHidden();
+  await page.evaluate(() => (window as unknown as { releaseMiddle(): void }).releaseMiddle());
+  await expect(thread).toContainText("Between");
+  await expect(thread.getByTestId("show-earlier-messages")).toBeEnabled();
+  await expect(thread).not.toContainText("Needle early");
+  await page.keyboard.press("ControlOrMeta+f");
+  await input.fill("Needle");
+  await expect(count).toHaveText("1 of 1");
+  await expect(thread).toContainText("Needle early");
+  await input.fill("Missing");
+  await expect(count).toHaveText("No matches");
+});
+
 for (const queued of [false, true]) {
   test(`Enter sends an image ${queued ? "after the waiting message" : "while the agent starts"}`, async ({ page }) => {
     const row = await setup(page, studio("online", true));
@@ -722,4 +763,16 @@ test("shows the words waiting for the agent to start", async ({ page }) => {
   await field.press("Enter");
   await expect(page.getByTestId("opening-message")).toHaveText("Words that wait");
   await expect(page.getByTestId("composer-held")).toBeVisible();
+});
+
+test("a tail with earlier pages does not say the start cannot be shown", async ({ page }) => {
+  const row = await setup(page, studio("online", true));
+  await page.evaluate(() => {
+    const w = window as unknown as { __CHORD_CORE__: { integratedHistory(o: unknown): Promise<unknown> } };
+    w.__CHORD_CORE__.integratedHistory = async () => ({ items: [{ at: 2, event: { type: "text", block: "tail", text: "Current page", parent: null, done: true } }],
+      cut: true, part: { ids: ["tail"], before: true, missing: false, shortened: false } });
+  });
+  await row.click();
+  await expect(page.getByTestId("show-earlier-messages")).toBeVisible();
+  await expect(page.getByTestId("earlier-cut")).toHaveCount(0);
 });

@@ -79,6 +79,7 @@ it("reads the remote tail and retries a changed cursor without duplicating the t
     const row = {id:"c2", project:"chord://host/p", agent:"claude-code", account:null, startIn:null} as Session;
     await layEarlier(row, thread, null, undefined, true, null, {login: Promise.resolve()});
     expect(reads).toEqual([["c2", undefined]]);
+    expect(thread.earlierCut).toBe(false);
     await thread.earlierMore!();
     expect(thread.earlierMoreWhy).toContain("changed");
     expect(thread.entries).toHaveLength(1);
