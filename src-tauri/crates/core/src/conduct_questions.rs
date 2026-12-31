@@ -277,6 +277,7 @@ impl Core {
             ));
         }
         if take {
+            self.goes_on_here(run).map_err(Unused::Busy)?;
             let q = open.remove(at);
             self.keep_choice(&q, *choice);
             drop(open);

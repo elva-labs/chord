@@ -513,6 +513,12 @@ fn an_answer_has_its_session_go_on_here_and_waits_while_that_is_on_its_way_back(
     let account = Account::new();
     let asking = asking(&place, &account);
     let file = crate::home::dir(&place.home).join("moved-here.json");
+    std::fs::write(&file, r#"{"t-1":{"goingBack":false}}"#).unwrap();
+    assert!(asking
+        .core
+        .integrated_answer(&asking.run, "p1", Choice::Allow, None, Some("stale"))
+        .is_err());
+    assert!(file.exists());
     std::fs::write(&file, r#"{"t-1":{"goingBack":true}}"#).unwrap();
     leave(&account, M1, asking.allows());
     visit(&asking.core);

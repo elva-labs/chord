@@ -7060,6 +7060,7 @@ pub fn answer(
         request,
         Given::Choice(choice, message),
         None,
+        || Ok(()),
     )?)
 }
 
@@ -7073,7 +7074,14 @@ pub fn reply(
     request: &str,
     answers: Option<&[Vec<String>]>,
 ) -> Result<(), String> {
-    Ok(give(sessions, id, request, Given::Answers(answers), None)?)
+    Ok(give(
+        sessions,
+        id,
+        request,
+        Given::Answers(answers),
+        None,
+        || Ok(()),
+    )?)
 }
 
 /// The one time a request was put to the user that an answer is for.
@@ -7140,9 +7148,10 @@ pub(crate) fn give(
     request: &str,
     given: Given,
     put: Option<&Put>,
+    commit: impl Fn() -> Result<(), Unused>,
 ) -> Result<(), Unused> {
     let live = sessions.get(id)?;
-    if let Some(answered) = answer_restored(sessions, id, &live, request, given, put) {
+    if let Some(answered) = answer_restored(sessions, id, &live, request, given, put, &commit) {
         return answered;
     }
     let open =
@@ -7162,7 +7171,7 @@ pub(crate) fn give(
             };
             settle(
                 &live,
-                |tracker| open(tracker).map(|()| answered),
+                |tracker| open(tracker).and_then(|()| commit()).map(|()| answered),
                 |driver| driver.answer_or_refuse(request, choice, message),
             )
         }
@@ -7170,7 +7179,9 @@ pub(crate) fn give(
             &live,
             |tracker| {
                 open(tracker)?;
-                Ok(replied(tracker, request, answers)?)
+                let event = replied(tracker, request, answers)?;
+                commit()?;
+                Ok(event)
             },
             |driver| driver.reply(request, answers).map(|line| (line, None)),
         ),
@@ -7247,6 +7258,7 @@ fn answer_restored(
     request: &str,
     given: Given,
     put: Option<&Put>,
+    commit: &dyn Fn() -> Result<(), Unused>,
 ) -> Option<Result<(), Unused>> {
     let (asked, said) = {
         let mut machine = live.machine.lock().expect("machine lock");
@@ -7285,6 +7297,9 @@ fn answer_restored(
         }
         match restored_answer(&asked, &given) {
             Ok(said) => {
+                if let Err(why) = commit() {
+                    return Some(Err(why));
+                }
                 machine.answering.push(request.to_string());
                 (asked, said)
             }

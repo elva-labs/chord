@@ -78,7 +78,9 @@ impl Core {
         if request.starts_with("conduct-") {
             self.conduct_choice(run, request, &given, put, true)
         } else {
-            give(&self.integrated, run, request, given, Some(put))
+            give(&self.integrated, run, request, given, Some(put), || {
+                self.goes_on_here(run).map_err(Unused::Busy)
+            })
         }
     }
 
@@ -102,7 +104,7 @@ impl Core {
         };
         let (Some((answer, signed)), Some(taken)) = (sent.signed, &self.integrated.taken) else {
             self.check_answer(id, sent.request, &sent.given, &put)?;
-            self.goes_on_here(id)?;
+
             return Ok(self.give_answer(id, sent.request, sent.given, &put)?);
         };
         if crate::caller::device().as_ref() != Some(&signed.from) || !names(answer, signed) {
@@ -134,7 +136,7 @@ impl Core {
         }
         // The phone hears of one that can't be used now, and has the
         // request to answer again.
-        self.goes_on_here(id)?;
+
         self.use_answer(taken, id, answer, sent.request, sent.given, &put)
             .map_err(|unused| {
                 if matches!(unused, Unused::Busy(_)) {
@@ -291,7 +293,9 @@ impl Core {
             }
         }
         // One on its way back to the machine it came from may stay after all.
-        if self.goes_on_here(&reply.answer.run).is_err() {
+        if self.home().is_some_and(|home| {
+            crate::held_moves::check_returning(home, Some(session), None).is_err()
+        }) {
             return Ok(Stands::Waits);
         }
         let signed = Signed {
