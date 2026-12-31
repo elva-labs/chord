@@ -497,3 +497,26 @@ for (const twice of [false, true]) {
     await expect(queued(page)).toHaveCount(0);
   });
 }
+
+for (const second of [false, true]) {
+  test(`an edited secret check leaves the next Enter queued ${second ? "with" : "without"} a second send-now press`, async ({ page }) => {
+    await open(page);
+    await busy(page);
+    await page.evaluate(() => { Object.assign(window, { __secretSwapPlan: { hold: true } }); });
+    await input(page).fill("urgent");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => "__secretSwapRelease" in window);
+    if (second) await page.keyboard.press(SEND_NOW);
+    await input(page).fill("later on");
+    await page.evaluate(() => {
+      const w = window as unknown as { __secretSwapPlan?: unknown; __secretSwapRelease(): void };
+      delete w.__secretSwapPlan;
+      w.__secretSwapRelease();
+    });
+    await expect(page.getByText("The message changed while Chord checked it for a secret", { exact: false })).toBeVisible();
+    await input(page).press("Enter");
+    await expect(queued(page)).toHaveText(/later on/);
+    expect((await calls(page)).filter(c => c.method === "sendNow")).toEqual([]);
+    expect((await calls(page)).filter(c => c.method === "send" && c.text === "urgent")).toEqual([]);
+  });
+}

@@ -623,7 +623,7 @@
   /** The message as last checked for held values, which goes as it is. */
   let checked: string | null = null;
   /** A check of the message is out to the core: Enter waits on it. */
-  let checking = $state(false);
+  let checking = $state<{ after?: (went: boolean) => void } | null>(null);
   /** The check has been out long enough to say so under the field. */
   let checkingSlow = $state(false);
   /** How long a check is out before the field says it is checking. */
@@ -1304,7 +1304,11 @@
       after?.(false);
       return accepted;
     };
-    if (checking) return true;
+    if (checking) {
+      // Send now can join the check started by an ordinary Enter.
+      checking.after ??= after;
+      return true;
+    }
     // A new submission supersedes any deferred Enter on this field.
     held = false;
     if (stopping) return deferred();
@@ -1324,14 +1328,15 @@
     }
     if (hasWords && holdSend(sessionKey)) return deferred();
     if (ready && hasWords && !unlisted && checked !== link.draft) {
-      checking = true;
+      checking = { after };
       const slow = setTimeout(() => (checkingSlow = true), CHECKING_SAID_AFTER);
       void checkDraft(link.draft).then((ok) => {
-        checking = false;
+        const finish = checking?.after;
+        checking = null;
         clearTimeout(slow);
         checkingSlow = false;
         if (ok === null) {
-          after?.(false);
+          finish?.(false);
           return;
         }
         link.draft = ok.text;
@@ -1343,7 +1348,7 @@
           link.draft += ok.rest;
           void tick().then(grow);
         }
-        after?.(went);
+        finish?.(went);
       });
       return true;
     }
