@@ -361,6 +361,9 @@ export class Link {
       by this run or a run it resumed, so its agent has kept nothing of it
       to read. */
   unspoken = false;
+  /** A snapshot confirms input before the first history page supplies
+      the calls and turns to which live events belong. */
+  readingThread: { handle: string; thread: Conversation; events: IntegratedEventBody[] } | null = null;
   /** Events heard while a snapshot is on its way. */
   held: IntegratedEventBody[] | null = null;
   /** The run whose snapshot was laid and the place among its events the
@@ -768,6 +771,11 @@ function heardAnswer(link: Link, body: IntegratedEventBody) {
 }
 
 function deliver(key: string, link: Link, body: IntegratedEventBody) {
+  const reading = link.readingThread;
+  if (reading && reading.handle === link.handle && reading.thread === link.conversation && body.type !== "ready") {
+    reading.events.push(body);
+    return;
+  }
   if (body.type === "rewound") {
     wentBack(key, link, body);
     return;
@@ -2460,9 +2468,8 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
       )
         throw new Error(ANOTHER_SESSION);
       // A held run can take input once its snapshot confirms its identity.
-      // History prepends above events received while it was in flight.
-      if (opening && again === null) void earlier?.catch(error => thread.unread(message(error)));
-      else await earlier;
+      const background = opening && again === null ? earlier : null;
+      if (!background) await earlier;
       if (byKey(key) !== session) throw new Error(ANOTHER_SESSION);
       // Even the events preceding the snapshot belong to this run.
       if (snapshot.briefing) {
@@ -2531,6 +2538,16 @@ export function reattach(key: string, handle: string, spoken = true, attachment:
       if (!snapshot.briefing && snapshot.ready !== null) briefingKept(key, snapshot.ready.sessionId);
       void rejoined(key);
       kept.delete(key);
+      if (background) {
+        const reading = link.readingThread = { handle, thread, events: [] as IntegratedEventBody[] };
+        // The history wait resolves once, on completion or at its deadline.
+        void background.catch(error => thread.unread(message(error))).then(() => {
+          if (link.readingThread !== reading) return;
+          link.readingThread = null;
+          if (byKey(key) !== session || link.conversation !== thread || link.handle !== handle) return;
+          for (const body of reading.events) deliver(key, link, body);
+        });
+      }
       for (const body of after) deliver(key, link, body);
       if (link.conversation.settings.policy?.effective === "auto" || reviewerOutages.has(hostOf(session.project)))
         void restoreOutage(session.project);

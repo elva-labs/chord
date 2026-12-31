@@ -453,6 +453,57 @@ describe("opening a session on its machine", () => {
     });
   });
 
+
+  describe("opening from a watched row", () => {
+    async function watching(over: Partial<SessionHereRow>, body: () => Promise<void>) {
+      const { followMachineLists, machineLists } = await import("$lib/machineLists.svelte");
+      const stop = followMachineLists();
+      try {
+        await vi.waitFor(() => expect(machineLists.ready).toBe(true));
+        listingChanged({ seq: 2, known: true, removed: [], machines: [{ ...machine(), state: "online", projects: [],
+          rows: [held({ project: "/Users/sam/chord", ...over })] }] });
+        await body();
+      } finally { stop(); }
+    }
+    it.each(["before", "after"])("joins a tool and its child once when history arrives %s the deadline", async when => {
+      const run = running();
+      fake.agent.startTurn(run);
+      let give!: () => void;
+      fake.agent.history = () => new Promise(resolve => {
+        give = () => resolve({ items: [
+          { at: 1, event: { type: "turnStarted", messages: [] } },
+          { at: 2, event: { type: "toolStarted", call: "c1", parent: null, name: "Task", kind: "agent" } },
+        ], cut: false });
+      });
+      await watching({ run: run.split("#")[1] }, async () => {
+        vi.useFakeTimers();
+        try {
+          const row = (await openOnMachine(one()))!;
+          const thread = conversationOf(row.key);
+          await vi.advanceTimersByTimeAsync(0);
+          heard({ id: run, type: "text", parent: "c1", block: "child", text: "Nested", done: true });
+          heard({ id: run, type: "toolFinished", call: "c1", parent: null, error: false, output: "ok", truncated: false, changes: [] });
+          heard({ id: run, type: "text", parent: null, block: "main", text: "Main", done: false });
+          const parts = () => thread.entries.flatMap(e => e.kind === "agent" ? e.parts : []);
+          expect(parts()).toHaveLength(0);
+          if (when === "after") {
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(parts()).toMatchObject([{ text: "Main" }]);
+          }
+          give();
+          await vi.advanceTimersByTimeAsync(5000);
+          expect(thread.earlier).toBe("read");
+          expect(parts()).toMatchObject([
+            { kind: "tool", done: true, result: "ok", parts: [{ text: "Nested" }] },
+            { text: "Main" },
+          ]);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+    });
+  });
+
   it("uses the watched run and keeps the project out of the way until its snapshot", async () => {
     const { followMachineLists, machineLists } = await import("$lib/machineLists.svelte");
     const stop = followMachineLists();
@@ -567,7 +618,7 @@ describe("opening a session on its machine", () => {
     const stop = fake.agent.subscribe(heard);
     fake.agent.end(first, true);
     stop();
-    expect(conversationOf(row.key).ended).not.toBeNull();
+    await vi.waitFor(() => expect(conversationOf(row.key).ended).not.toBeNull());
     const next = running();
     fake.agent.startTurn(next);
     expect((await openOnMachine(one()))?.key).toBe(row.key);

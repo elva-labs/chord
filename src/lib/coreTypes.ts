@@ -1561,6 +1561,8 @@ export interface CurrentPlan {
     the order sent, a running one with its output so far, absent from a
     core that does not say. */
 export interface IntegratedSnapshot {
+  /** When the host took the snapshot, on the transcript clock. */
+  capturedAt?: number;
   needsUser?: TurnQuestion | null;
   /** Supplied on a phone connection for command offers in this run. */
   phoneFolder?: string | null;

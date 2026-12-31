@@ -1979,3 +1979,38 @@ describe("a phone's message that waits on its machine", () => {
     expect(conversation.messages[M1]).toMatchObject({ state: "dropped", error: "the phone it came from was removed" });
   });
 });
+
+function overlappingTurn(sameId: boolean, recordedAt = 10) {
+  const { fake, id } = played();
+  const thread = new Conversation(() => 500);
+  thread.restore({ ...fake.snapshot(id), capturedAt: 9 });
+  thread.sending("m1", "Hello there");
+  thread.apply({ type: "message", message: "m1", state: "sent", error: null, text: null, images: [] }, 10);
+  thread.apply({ type: "turnStarted", messages: ["m1"] }, 11);
+  thread.apply({ type: "text", block: "b1", text: "Reply", parent: null, done: true }, 12);
+  const message = sameId ? "m1" : "step-1";
+  const block = sameId ? "b1" : "step-2";
+  thread.lay({ cut: false, items: [
+    { at: 1, event: { type: "text", block: "old", text: "Old", parent: null, done: true } },
+    { at: recordedAt, event: { type: "message", message, state: "sent", error: null, text: "Hello there", images: [] } },
+    { at: recordedAt + 1, event: { type: "turnStarted", messages: [message] } },
+    { at: recordedAt + 2, event: { type: "text", block, text: "Reply", parent: null, done: true } },
+  ] }, { at: 0, since: null });
+  return thread.entries.map(entry => {
+    if (entry.kind === "user") return thread.messages[entry.message].text;
+    if (entry.kind === "agent") return entry.parts.map(part => part.kind === "text" ? part.text : part.kind).join("|");
+    return entry.kind;
+  });
+}
+
+it("lays a live turn once when history uses its message and block ids", () => {
+  expect(overlappingTurn(true)).toEqual(["Old", "Hello there", "Reply"]);
+});
+
+it("lays a live turn once when Antigravity assigns its own step ids", () => {
+  expect(overlappingTurn(false)).toEqual(["Old", "Hello there", "Reply"]);
+});
+
+it("keeps an identical exchange recorded before the snapshot on the host clock", () => {
+  expect(overlappingTurn(false, 3)).toEqual(["Old", "Hello there", "Reply", "Hello there", "Reply"]);
+});
