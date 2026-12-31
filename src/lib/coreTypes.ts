@@ -1608,7 +1608,7 @@ export interface IntegratedSnapshot {
     gives no end is left open, as one that may still run. `cut` says the
     start of the conversation was left out, it being too long to hold. */
 export interface IntegratedHistory {
-  part?: { ids: string[]; before: boolean; missing: boolean; shortened: boolean };
+  part?: { ids: string[]; before: boolean; after: boolean; missing: boolean; shortened: boolean };
   items: { at: number; model?: string; event: IntegratedEventBody }[];
   cut: boolean;
 }
