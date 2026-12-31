@@ -671,6 +671,15 @@ describe("a row at rest whose conversation went cold and large", () => {
     expect(fake.calls.filter(call => call.method === "start").at(-1)).toMatchObject({ options: { mode: "plan" } });
   });
 
+  it("retries a failed team start in the Plan mode picked over its starter's, after a quit", async () => {
+    const row = await failedLead("claude-code", true, async key => {
+      sessions.all.find(session => session.key === key)!.modeGiven = "auto";
+      await configure(key, { mode: "plan" });
+    });
+    await resume(row.key);
+    expect(fake.calls.filter(call => call.method === "start").at(-1)).toMatchObject({ options: { mode: "plan" } });
+  });
+
   describe("a harness whose permissions Chord judges", () => {
     const agent = "judged";
     beforeEach(() => {

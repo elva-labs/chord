@@ -320,7 +320,7 @@ function firstStart(row: Session) {
   const link = row.kind === "integrated" ? linkOf(row.key) : null;
   return {
     prompt: row.prompt, workflow: row.workflow, team: row.team,
-    modeGiven: row.modeGiven ?? (link?.modeChosen ? link.conversation.settings.mode : null),
+    modeGiven: (link?.modeChosen ? link.conversation.settings.mode : null) ?? row.modeGiven,
     policy: link?.conversation.settings.policy ?? null,
     starter: startedFor(row.key), pluginPrompt: row.pluginPrompt ?? null, login: row.login ?? null,
     role: firstRole(row.key), readsOnly: readsOnlyByHand(row.key, null),
