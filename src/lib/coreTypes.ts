@@ -806,7 +806,14 @@ export type IntegratedTrustOptions = Pick<
   "agent" | "project" | "cwd" | "configDir"
 >;
 
+export interface MoveFrom {
+  projectRoot: string;
+  folder: string;
+  platform: string;
+}
+
 export interface IntegratedTrustStatus {
+  moveFolder?: string | null;
   trusted: boolean;
   resolved: string;
   foreign: string[] | null;
@@ -4767,7 +4774,7 @@ export interface Core {
       not trust. */
   integratedStart(options: IntegratedStartOptions): Promise<IntegratedStarted>;
   /** Reads trust and resolves the folder on the project machine. */
-  integratedTrustStatus(options: IntegratedTrustOptions): Promise<IntegratedTrustStatus>;
+  integratedTrustStatus(options: IntegratedTrustOptions & { moveFrom?: MoveFrom }): Promise<IntegratedTrustStatus>;
   /** Confirms the target shown on the card. Older hosts only know the working folder. */
   integratedTrust(options: IntegratedTrustOptions & { expected?: string }): Promise<void>;
   /** Runs the agent's own sign-in for an account on this machine, which

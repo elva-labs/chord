@@ -1920,8 +1920,9 @@ export async function installFakeCore(
             unsaidForks.set(started.id, { project: options.project, id, ...forked, at: options.forked?.at ?? Date.now() });
           return started;
         },
-        integratedTrustStatus: async ({ agent, cwd, project }: Parameters<FakeIntegrated["trust"]>[0]) => {
-          const resolved = cwd ?? project;
+        integratedTrustStatus: async ({ agent, cwd, project, moveFrom }: Parameters<FakeIntegrated["trust"]>[0] & { moveFrom?: { folder: string } }) => {
+          const moveFolder = moveFrom && (window as unknown as { __moveFolders?: Record<string, string> }).__moveFolders?.[moveFrom.folder];
+          const resolved = moveFolder ?? cwd ?? project;
           const foreign = integrated().everyStart.has(resolved) ? ["foreign"] : null;
           const target = integrated().trustTargets.get(resolved) ?? resolved;
           const scope = agent === "codex"
@@ -1930,7 +1931,7 @@ export async function installFakeCore(
               ? "covers the project and all its worktrees, including later ones."
               : "covers the repository, its current and future worktrees, and the folders inside them.";
           const worktree = target === resolved ? null : { inside: false, scope };
-          return { resolved, target, worktree, foreign, trusted: !foreign && !integrated().untrusted.has(resolved) };
+          return { resolved, moveFolder, target, worktree, foreign, trusted: !foreign && !integrated().untrusted.has(resolved) };
         },
         integratedTrust: async (options: Parameters<FakeIntegrated["trust"]>[0]) =>
           integrated().trust(options),

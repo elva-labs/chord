@@ -4228,8 +4228,9 @@ messages go along and are sent there. The dialog asks before the move goes on wh
   in to another account has to be done on that machine;
 - placing the conversation replaces an older copy the agent has there.
 
-In either direction Chord checks trust when the destination can name
-the working folder and login. The dialog on the computer you are using
+In either direction Chord keeps the selected checkout throughout the
+move. It maps the session’s working folder into that checkout and checks
+trust there as soon as the folder and login are known. The dialog on the computer you are using
 names the target, login and computer. **Trust and move** grants trust
 only after the destination checks the target again. Cancel at this
 check leaves the original run alive. A checkout that has yet to be

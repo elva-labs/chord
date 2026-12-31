@@ -283,6 +283,17 @@ describe("moving a session here", () => {
     expect(nextMoveQuestion()).toBeNull();
   });
 
+  it("asks the local core to map the working folder before an offer", async () => {
+    vi.spyOn(machineLists, "machines", "get").mockReturnValue([{
+      machine: ONE.machineId, platform: "linux", rows: [{ ...ONE, project: "/there", cwd: "/there/pkg", identity: workspace.open[0].identity }],
+    } as never]);
+    fake.accountContinueChecks.mockRejectedValueOnce("That session is not on another machine");
+    await moveHere("t1");
+    expect(fake.integratedTrustStatus).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      project: PROJECT, moveFrom: { projectRoot: "/there", folder: "/there/pkg", platform: "linux" },
+    }));
+  });
+
   it("pins the active checkout through both checks and the move", async () => {
     workspace.open.unshift({ ...workspace.open[0], path: "/inactive", repository: "/inactive" });
     fake.accountContinueChecks.mockRejectedValueOnce("That session is not on another machine");

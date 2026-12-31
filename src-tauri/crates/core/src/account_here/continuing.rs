@@ -3505,6 +3505,40 @@ fn resolved(path: &Path) -> PathBuf {
     }
 }
 
+/// The source paths available before the session publishes its offer.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveFrom {
+    project_root: String,
+    folder: String,
+    platform: Platform,
+}
+
+impl MoveFrom {
+    pub fn trust_status(
+        &self,
+        core: &crate::Core,
+        agent: &str,
+        project: &Path,
+        config: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        let repo = crate::git::workdir(project).unwrap_or_else(|_| project.to_owned());
+        let origin = Origin {
+            project_root: self.project_root.clone(),
+            folder: self.folder.clone(),
+            platform: self.platform,
+            home: String::new(),
+        };
+        let (_, folder) = folder_here(&origin, None, project, &repo, &repo, false);
+        if !folder.is_dir() {
+            return Ok(serde_json::json!({"moveFolder": null}));
+        }
+        let mut status = core.integrated_trust_status(agent, &folder, config)?;
+        status["moveFolder"] = serde_json::json!(folder);
+        Ok(status)
+    }
+}
+
 /// The project's folder and the session's folder here, for a session that
 /// ran in `origin` with its checkout at `worktree` from the repository's
 /// root, its work in `checkout`, laid there already or not yet.

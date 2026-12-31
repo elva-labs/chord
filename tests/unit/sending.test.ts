@@ -199,6 +199,7 @@ describe("sending a session to another machine", () => {
   });
 
   it("checks the existing destination checkout and login before an offer exists", async () => {
+    row.startIn = PROJECT + "/pkg";
     const folder = "/work/checkout";
     fake.sessionsHeld.mockResolvedValueOnce({ rows: [], projects: [
       { path: folder, name: "checkout", identity: workspace.open[0].identity!, inactive: true },
@@ -206,10 +207,12 @@ describe("sending a session to another machine", () => {
     const preview = { state: "checks" as const, device: "d2-id", checks: null, prerequisites: [], trustConfig: "/remote/login" };
     fake.sessionTakeIn.mockResolvedValueOnce(preview).mockResolvedValueOnce(preview);
     const target = "chord://m2" + folder;
-    fake.integratedTrustStatus.mockResolvedValueOnce({ trusted: false, target, resolved: target, foreign: null });
+    const mapped = target + "/pkg";
+    fake.integratedTrustStatus.mockResolvedValueOnce({ trusted: false, target: mapped, resolved: mapped, moveFolder: mapped, foreign: null } as never);
     const went = moveTo(token, "d2");
     await settled();
-    expect(fake.integratedTrustStatus).toHaveBeenCalledWith(expect.objectContaining({ project: target, configDir: preview.trustConfig }));
+    expect(fake.integratedTrustStatus).toHaveBeenCalledWith(expect.objectContaining({ project: target, moveFrom: expect.objectContaining({ projectRoot: PROJECT, folder: row.startIn }), configDir: preview.trustConfig }));
+    expect(move()).toMatchObject({ question: { target: folder + "/pkg" } });
     expect(fake.sessionHold.mock.calls.map(([, request]) => request)).toEqual([expect.objectContaining({ check: true })]);
     answerMove(token, "cancel");
     expect(await went).toBe(false);

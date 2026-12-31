@@ -377,7 +377,8 @@ export async function moveHere(token: string): Promise<Session | null> {
       const ways = (lines: ContinueChecks["lines"], stage: "sends" | "held") =>
         questionOf(lines, one, accepted, stage, otherAccount);
       const access = openOnOf(one);
-      const source = machineLists.machines.find(m => m.machine === one.machineId)?.rows.find(r => r.token === token);
+      const home = machineLists.machines.find(m => m.machine === one.machineId);
+      const source = home?.rows.find(r => r.token === token);
       const login = source ? source.harnessAccount : one.harnessAccount;
       if (access?.kind === "open" && account === null && login && !known(login)) {
         question = ways([{ kind: "noAccount", account: login, id: "account", level: "refuse", text: "" }], "sends");
@@ -413,7 +414,10 @@ export async function moveHere(token: string): Promise<Session | null> {
           const harness = source?.harness ?? one.harness;
           const selected = account ?? login;
           if (harness && (selected === OWN_LABEL || known(selected))) {
-            trust = await moveTrust(checkout, harness, selected, "this computer", dirFor(selected, harness));
+            trust = await moveTrust(checkout, harness, selected, "this computer", dirFor(selected, harness),
+              source?.cwd && source.cwd !== source.project
+                ? { projectRoot: source.project, folder: source.cwd, platform: home?.platform ?? "unknown" }
+                : undefined);
             question = trust?.question ?? null;
           }
         }

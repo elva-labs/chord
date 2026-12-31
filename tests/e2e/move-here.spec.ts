@@ -438,6 +438,19 @@ const leftOut = {
   text: "tides.sqlite stays on Juniper.",
 };
 
+test("Move here asks for the mapped working folder before an offer exists", async ({ page }) => {
+  const folder = CHORD + "/pkg";
+  await setup(page, {
+    held: { ...heldSession, cwd: THERE + "/pkg" },
+    fake: { __continueChecks: {}, __moveFolders: { "/Users/ada/chord/pkg": folder } },
+  });
+  await page.evaluate(path => (window as unknown as { __integrated: FakeIntegrated }).__integrated.untrusted.add(path), folder);
+  await openLive(page);
+  await moveFromTag(page);
+  await expect(dialog(page).getByTestId("move-trust-target").locator(".plain")).toHaveText(folder);
+  expect(await named(page, "sessionHold")).toHaveLength(0);
+});
+
 test("a file left behind is asked about, and Move without goes on", async ({ page }) => {
   await setup(page, { fake: { __continueChecks: { [tide.token]: checks([leftOut]) } } });
   await openLive(page);

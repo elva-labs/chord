@@ -2440,6 +2440,7 @@ fn read_host_name() -> String {
 mod afterwards;
 #[path = "account_here/continuing.rs"]
 mod continuing;
+pub use continuing::MoveFrom;
 mod conversations;
 #[path = "account_here/elsewhere.rs"]
 mod elsewhere;

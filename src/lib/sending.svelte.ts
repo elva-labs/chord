@@ -15,6 +15,7 @@
  * its machine, and can be undone until its first message there.
  */
 import { windowStorage } from "$lib/windowStorage";
+import { isMac, isWindows } from "$lib/platform";
 import { untrack } from "svelte";
 import { OWN_LABEL } from "$lib/accounts.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
@@ -539,10 +540,14 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
   let folder: string | undefined;
   let cloned: string | undefined;
   let notes: boolean | undefined;
-  const checkTrust = (host: string, destination: string, config?: string) => {
+  const checkTrust = (host: string, destination: string, config?: string, map = false) => {
     const project = besideProject(host, destination);
     if (hostOf(project) !== host) throw new Error("The project is on another machine.");
-    return moveTrust(project, row.agent, account ?? row.account, name, config);
+    const cwd = row.startIn ?? row.cwd;
+    return moveTrust(project, row.agent, account ?? row.account, name, config,
+      map && cwd && cwd !== row.project
+        ? { projectRoot: row.project, folder: cwd, platform: isWindows() ? "windows" : isMac() ? "macos" : "linux" }
+        : undefined);
   };
   const withClone = (text: string) => cloned ? `${text} The project was cloned to ${cloned} on ${name}.` : text;
   for (let rounds = 1; ; rounds++) {
@@ -600,7 +605,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
       // and the destination's agent prerequisites are available.
       const destination = first.checks === null && !cloned ? folder : first.checks?.trustFolder;
       if (!question && destination && !cancelled(token)) {
-        trust = await checkTrust(host, destination, first.checks === null ? first.trustConfig : first.checks.trustConfig);
+        trust = await checkTrust(host, destination, first.checks === null ? first.trustConfig : first.checks.trustConfig, first.checks === null);
         question = trust?.question ?? null;
       }
       if (question === null && !cancelled(token)) {
