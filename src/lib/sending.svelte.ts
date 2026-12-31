@@ -47,7 +47,8 @@ import { apart, atStart, readRelay, relay } from "$lib/relay.svelte";
 import { harnessLabel } from "$lib/harness.svelte";
 import { forgetReturned, machineLists } from "$lib/machineLists.svelte";
 import { destinationHint, cloneHint, identityOf, prepareProject, projectAt } from "$lib/sessionProject.svelte";
-import { hostOf, pathOn } from "$lib/remotePath";
+import { moveTrust } from "$lib/moveTrust";
+import { besideProject, hostOf, pathOn } from "$lib/remotePath";
 import { byKey, closeHere, isLive, lastActive, leftToStart, rowOfToken, wake, type Session } from "$lib/sessions.svelte";
 import { askedWhere, checkSource, endHold, HoldFailure, holdOn } from "$lib/sourceHold.svelte";
 import { goTo } from "$lib/workspace.svelte";
@@ -545,6 +546,7 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
     let question: Question | null = null;
     let outcome: ContinueOutcome | null = null;
     let trouble: string | null = null;
+    let trust: Awaited<ReturnType<typeof moveTrust>> = null;
     let holdFailed = false;
     let held = false;
     let holding = false;
@@ -587,6 +589,13 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
         if (first.state !== "checks") throw new Error("The machine could not check the project.");
       }
       question ??= ways(first.checks?.lines ?? [], "sends");
+      const destination = folder ?? first.checks?.project;
+      if (!question && destination && !cancelled(token)) {
+        const project = besideProject(host, destination);
+        if (hostOf(project) !== host) throw new Error("The project is on another machine.");
+        trust = await moveTrust(project, row.agent, account ?? row.account, name);
+        question = trust?.question ?? null;
+      }
       if (question === null && !cancelled(token)) {
         // The end of a process updates changedAt, the fallback for a
         // session whose history has no time for its last turn.
@@ -646,7 +655,14 @@ export async function moveTo(token: string, device: string): Promise<boolean> {
         delete continuing.to[token];
         return false;
       }
-      if (typeof answer === "object") account = answer.account;
+      if (trust && answer === "go") {
+        try {
+          await trust.grant();
+        } catch (error) {
+          fail(token, words(error));
+          return false;
+        }
+      } else if (typeof answer === "object") account = answer.account;
       else for (const id of question.ids) accepted.add(id);
       rounds = 0;
       continue;

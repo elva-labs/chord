@@ -145,6 +145,8 @@ const NO_ACCOUNT: ContinueCheckLine = { kind: "noAccount", account: "Side projec
 let progress: ((said: ContinueProgress) => void) | null = null;
 const heldAs: { state: string }[] = [];
 const fake = {
+  integratedTrustStatus: vi.fn(async () => ({ trusted: true, resolved: PROJECT, target: PROJECT, foreign: null })),
+  integratedTrust: vi.fn(async () => {}),
   accountContinueChecks: vi.fn(async (_token: string, _folders: string[], _into: null, _account: string | null, _now?: boolean) => checks()),
   accountContinue: vi.fn(async (_choice: ContinueChoice, _attempt: string): Promise<ContinueOutcome> => DONE),
   accountContinueCancel: vi.fn(async () => {}),

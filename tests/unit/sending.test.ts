@@ -103,6 +103,8 @@ const fake = {
     return { outcome: "back", machine: null, left: null, conversation: false, files: false };
   }),
   accountStayHere: async () => {},
+  integratedTrustStatus: vi.fn(async () => ({ trusted: true, resolved: PROJECT, target: PROJECT, foreign: null })),
+  integratedTrust: vi.fn(async () => {}),
   accountContinueChecks: async () => ({ ...checks(), project: PROJECT }),
   onAccountContinueProgress: async () => () => {},
   accountMovedHere: vi.fn(async () => listed),
@@ -159,6 +161,23 @@ afterEach(() => {
 });
 
 describe("sending a session to another machine", () => {
+  it.each(["go", "cancel"] as const)("asks before holding and binds trust to the shown folder: %s", async answer => {
+    const target = "chord://m2/real";
+    const project = "/checkout";
+    fake.sessionTakeIn.mockResolvedValueOnce({ state: "checks", device: "d2-id", checks: { ...checks(), project } });
+    fake.integratedTrustStatus.mockResolvedValueOnce({ trusted: false, resolved: target, target, foreign: null });
+    const went = moveTo(token, "d2");
+    await settled();
+    expect(move()).toMatchObject({ phase: "asking", question: { text: expect.stringContaining("/real") } });
+    expect(fake.integratedTrust).not.toHaveBeenCalled();
+    expect(fake.sessionHold).not.toHaveBeenCalled();
+    answerMove(token, answer);
+    await settled();
+    expect(await went).toBe(answer === "go");
+    if (answer === "go") expect(fake.integratedTrust).toHaveBeenCalledWith(expect.objectContaining({ expected: target, project: "chord://m2/checkout" }));
+    else expect(fake.integratedTrust).not.toHaveBeenCalled();
+  });
+
   it("uses the destination's open checkout before cloning when the machine list is missing", async () => {
     const folder = "/work/checkout";
     fake.sessionsHeld.mockResolvedValueOnce({ rows: [], projects: [

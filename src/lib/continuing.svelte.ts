@@ -52,6 +52,7 @@ import { LARGE } from "$lib/goingOn.svelte";
 import { arrivedLogin, loginUnread, readLoginStore, sessionDir } from "$lib/logins.svelte";
 import { switches } from "$lib/switches.svelte";
 import { broughtBack, movedAwayOf, movedMachineId } from "$lib/movedAway.svelte";
+import { moveTrust } from "$lib/moveTrust";
 import { questionOf, toldLine, type Question } from "$lib/moveWords";
 import { openOnOf } from "$lib/openable";
 import { apart, apartAtStart } from "$lib/relay.svelte";
@@ -366,6 +367,7 @@ export async function moveHere(token: string): Promise<Session | null> {
   // A cancel holds while the machine is let go and between two rounds.
   while (!givenUp(token)) {
     begin();
+    let trust: Awaited<ReturnType<typeof moveTrust>> = null;
     let release = true;
     let question: Question | null = null;
     let stop = () => {};
@@ -404,6 +406,10 @@ export async function moveHere(token: string): Promise<Session | null> {
         const checks = await core().accountContinueChecks(token, folders(), null, account, true);
         if (cancelled(token)) break;
         question = ways(checks.lines, "held");
+        if (!question && checks.project && checks.harness) {
+          trust = await moveTrust(checks.project, checks.harness, account ?? checks.harnessAccount, "this computer");
+          question = trust?.question ?? null;
+        }
         if (question === null) {
           stop = await core().onAccountContinueProgress((progress) => {
             const move = continuing.moves[token];
@@ -456,6 +462,15 @@ export async function moveHere(token: string): Promise<Session | null> {
     if (!(await settled(question))) {
       void reattach(one);
       return null;
+    }
+    if (trust) {
+      try {
+        await trust.grant();
+      } catch (error) {
+        fail(token, machine, words(error));
+        void reattach(one);
+        return null;
+      }
     }
   }
   // Every way out of the loop above is a cancel before the core began.

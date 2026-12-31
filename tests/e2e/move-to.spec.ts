@@ -149,6 +149,19 @@ async function moveToJuniper(page: Page) {
   await page.getByTestId("session-menu-move-to-d-juniper").click();
 }
 
+test("an untrusted move waits for explicit trust on the sending desktop", async ({ page }) => {
+  await setup(page);
+  await set(page, { __takeIn: { [HOST]: { project: "/Users/ada/harbor-map" } } });
+  await agent(page, (agent, path) => agent.untrusted.add(path), THERE);
+  await moveToJuniper(page);
+  await expect(dialog(page)).toBeInViewport();
+  await expect(dialog(page)).toContainText("/Users/ada/harbor-map");
+  expect(await calls(page, "sessionHold")).toEqual([]);
+  await dialog(page).getByRole("button", { name: "Trust and move" }).click();
+  await expect(dialog(page)).toBeHidden();
+  await expect.poll(() => calls(page, "sessionHold")).not.toEqual([]);
+});
+
 test("Move to names each machine, greys the ones that cannot take it, and says why", async ({ page }) => {
   await setup(page);
   const machines = await openMenu(page);

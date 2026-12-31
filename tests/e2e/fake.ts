@@ -4730,7 +4730,7 @@ export async function installFakeCore(
         sessionTakeIn: async (host: string, request: { token: string; folder?: string; claim?: string; cancel?: boolean; arrival?: boolean }) => {
           accountCalls.push(["takeIn", host, request]);
           const w = window as unknown as {
-            __takeIn?: Record<string, { state?: string; lines?: unknown[]; unlisted?: boolean; signedOut?: boolean; notesOn?: boolean; prerequisites?: unknown[] }>;
+            __takeIn?: Record<string, { project?: string; state?: string; lines?: unknown[]; unlisted?: boolean; signedOut?: boolean; notesOn?: boolean; prerequisites?: unknown[] }>;
             __taking?: unknown;
             __checksWait?: boolean;
             __takenIn?: { outcome: { outcome: string } };
@@ -4742,7 +4742,7 @@ export async function installFakeCore(
           if (there?.state !== undefined) return { state: there.state };
           if (request.claim === undefined)
             return { state: "checks", device: `id-${host}`, takesCommandResults: true, notesOn: there?.notesOn, signedOut: there?.signedOut, prerequisites: there?.prerequisites, checks: there?.unlisted ? null : {
-              token: request.token, project: request.folder,
+              token: request.token, project: request.folder ?? there?.project,
               lines: request.folder ? there?.lines?.filter(line => (line as {kind: string}).kind !== "noProject") ?? [] : there?.lines ?? [],
             } };
           if (request.cancel) return { state: "ended", outcome: { outcome: "cancelled", step: "files", left: null } };
