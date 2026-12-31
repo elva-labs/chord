@@ -170,6 +170,26 @@ Use a test account, a signed Mac app with hosting on and a paired phone.
 Read the [connection records](reference/phone.md#connection-records)
 on both.
 
+For a single trace, put both devices on the same private Wi-Fi without a
+VPN. Use builds with direct connection records at both ends. Leave the
+phone on the list for a minute so repeated categories can appear again.
+Note the time, open a quiet conversation on the Mac from the phone and
+allow local network access when asked. Keep it open for at least 30 seconds.
+With the phone connected by USB and debugging authorized, run on the Mac
+
+```sh
+grep ' direct-' ~/.chord/remote/relay-events.log
+adb shell am broadcast -n com.elvalabs.chord/.RelayDiagnosticsReceiver -a com.elvalabs.chord.RELAY_DIAGNOSTICS
+adb logcat -d -v raw -s ChordRelay:I '*:S' | grep ' direct-'
+```
+
+Compare journal timestamps with the time of opening. Logcat can include
+older copies. Negotiation can precede opening the conversation. Look for
+`direct-viewing` on the phone and `direct-ask`, `direct-offer`,
+`direct-ready` and `direct-joined` on both. When a step is missing, keep
+the surrounding categories from both ends. A port check after the offer
+can miss a successful connection.
+
 1. Start with a fresh install on Android 17 and a private home network.
    The list alone must leave the Mac without a listener. Open a conversation
    with an agent request visible. Answer it. Repeat with the keyboard up
