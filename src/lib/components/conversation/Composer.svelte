@@ -1304,6 +1304,9 @@
       after?.(false);
       return accepted;
     };
+    if (checking) return true;
+    // A new submission supersedes any deferred Enter on this field.
+    held = false;
     if (stopping) return deferred();
     const rich = link.images.length || link.files.length || link.mentions.length || reading;
     if (link.opening && rich) {
@@ -1320,7 +1323,6 @@
       return deferred(true);
     }
     if (hasWords && holdSend(sessionKey)) return deferred();
-    if (checking) return deferred(true);
     if (ready && hasWords && !unlisted && checked !== link.draft) {
       checking = true;
       const slow = setTimeout(() => (checkingSlow = true), CHECKING_SAID_AFTER);

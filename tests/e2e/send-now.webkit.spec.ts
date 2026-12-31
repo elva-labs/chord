@@ -477,3 +477,23 @@ for (const look of ["modern", "terminal"] as const) {
   });
 }
 
+
+for (const twice of [false, true]) {
+  test(`send now survives ${twice ? "a repeated press" : "one press"} during the secret check`, async ({ page }) => {
+    await open(page);
+    await busy(page);
+    await page.evaluate(() => { Object.assign(window, { __secretSwapPlan: { hold: true } }); });
+    await input(page).fill("urgent");
+    await page.keyboard.press(SEND_NOW);
+    await page.waitForFunction(() => "__secretSwapRelease" in window);
+    if (twice) await page.keyboard.press(SEND_NOW);
+    await page.evaluate(() => {
+      const w = window as unknown as { __secretSwapPlan?: unknown; __secretSwapRelease(): void };
+      delete w.__secretSwapPlan;
+      w.__secretSwapRelease();
+    });
+    await expect.poll(async () => (await calls(page)).filter(c => c.method === "sendNow")).toHaveLength(1);
+    expect((await calls(page)).filter(c => c.method === "send" && c.text === "urgent")).toHaveLength(1);
+    await expect(queued(page)).toHaveCount(0);
+  });
+}

@@ -829,3 +829,31 @@ for (const withFind of [true, false]) {
     }
   });
 }
+
+const sends = (page: Page) => page.evaluate(() => (window as unknown as StudioWindow).__integrated.calls.filter(c => c.method === "send").map(c => c.text));
+test("unfinished words are not sent by an earlier held image", async ({ page }) => {
+  const row = await setup(page, studio("online", true));
+  await page.evaluate(() => { (window as unknown as StudioWindow).__integrated.holdReady = true; });
+  await row.click();
+  const field = page.getByTestId("composer-input");
+  await expect(field).toBeFocused();
+  await field.fill("First");
+  await field.press("Enter");
+  const images = (on: boolean) => page.evaluate(async (on) => {
+    const { sessions } = await import("/src/lib/sessions.svelte.ts" as string);
+    const { linkFor } = await import("/src/lib/integrated.svelte.ts" as string);
+    linkFor(sessions.active).images = on ? [{ mediaType: "image/png", data: "iVBORw0KGgo=" }] : [];
+  }, on);
+  await images(true);
+  await field.fill("Second");
+  await field.press("Enter");
+  await expect(page.getByTestId("composer-held")).toContainText("after the waiting messages");
+  await images(false);
+  await field.press("Enter");
+  await expect(page.getByTestId("opening-message")).toHaveCount(2);
+  await field.fill("not finis");
+  await page.evaluate(() => { const w = window as unknown as StudioWindow; w.__integrated.ready(w.__heldRows![0].run!); });
+  await expect(page.getByTestId("composer-held")).toHaveCount(0);
+  await expect(field).toHaveValue("not finis");
+  expect(await sends(page)).toEqual(["First", "Second"]);
+});
