@@ -18,7 +18,7 @@ import { keepSpot } from "$lib/spot";
 import { hostOf } from "$lib/remotePath";
 import { holderOf } from "$lib/rowHolding";
 import { byKey, close, closeHere, followTerminal, isLive, movedForward, reopened, rowOfToken, sessions, type Session } from "$lib/sessions.svelte";
-import { takeQuestions, waitForHeldRun } from "$lib/sessionsHeld.svelte";
+import { observeHeld, takeQuestions, waitForHeldRun } from "$lib/sessionsHeld.svelte";
 import { goTo, isOpen, openProject, workspace } from "$lib/workspace.svelte";
 
 export const openOn = $state({
@@ -238,6 +238,7 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
   attempts.set(token, attempt);
   const unwatch = watchFor(one, attempt);
   let path: string | null = null;
+  let watching: ReturnType<typeof observeHeld> | undefined;
   try {
     const opened = await core().relayOpen(offered.device);
     if (!current()) return null;
@@ -249,9 +250,10 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     }
     if (followsMove && opened.host !== movedHost(home))
       throw new Error("the session’s machine could not be identified");
+    watching = observeHeld(opened.host, token);
     const { rows } = await core().sessionsHeld(opened.host);
     if (!current()) return null;
-    let held = rows.find((row) => row.token === token);
+    let held = watching.read(rows.find((row) => row.token === token));
     if (!held) {
       // The claim can precede publication of the row. Retry with the same
       // backoff as a lost connection while this move stays on screen.
@@ -263,7 +265,6 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
       throw new Error(`${atStart(name)} ${followsMove ? "has not listed this session yet" : "no longer lists this session"}`);
     }
     if (hostOf(held.project) !== opened.host) throw new Error("the project is on another machine");
-    const gate = held.needsTrust && !held.run && held.desktopQuestions?.some(q => q.kind === "folder" && q.session === token);
     if (held.startError && !held.run && !held.terminal && !held.conversation && !held.needsTrust) {
       openingFailed(token, `Couldn't open ${name}: ${held.startError.replace(/\.$/, "")}.`);
       return null;
@@ -276,7 +277,9 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     path = await openProject(held.project, "background");
     if (!current()) return null;
     if (path === null) throw new Error(workspace.error ?? `${atStart(name)} couldn't open its project`);
-    if (gate) {
+    held = watching.read(held);
+    if (!held || held.project !== path) throw new Error("the session is no longer available");
+    if (held.needsTrust && !held.run) {
       const row = holderOf({ ...held, project: path }) ?? reopened(path, held.conversation, held.harness,
         held.cwd, held.model, held.harnessAccount, "integrated", null, true, token);
       row.title = held.title;
@@ -302,7 +305,9 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
       if (!current()) return null;
     }
     if (!isOpen(path) || !run?.startsWith(`${opened.host}#`)) throw new Error("the session is no longer available");
-    const row = await followHeld(path, held, run);
+    const latest = watching.read(held);
+    if (!latest || latest.project !== path) throw new Error("the session is no longer available");
+    const row = await followHeld(path, latest, latest.run ?? run);
     if (!current()) return null;
     if (followsMove) {
       for (const previous of [...sessions.all]) {
@@ -330,6 +335,7 @@ export async function openOnMachine(one: ElsewhereSession): Promise<Session | nu
     );
     return null;
   } finally {
+    watching?.stop();
     unwatch();
     if (attempts.get(token) === attempt) attempts.delete(token);
     // A pick given up leaves no project behind that no row leads to; one

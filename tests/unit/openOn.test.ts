@@ -13,7 +13,7 @@ const THERE = `${STUDIO}/Users/sam/chord`;
 
 import { adopt } from "$lib/clients.svelte";
 import { stopStarted } from "$lib/conductor.svelte";
-import { followReadMarks } from "$lib/sessionsHeld.svelte";
+import { followReadMarks, observeHeld, refreshQuestions } from "$lib/sessionsHeld.svelte";
 import type { SessionsHeldChanges } from "$lib/core";
 
 let heldChanged: (changes: SessionsHeldChanges) => void;
@@ -692,6 +692,31 @@ describe("opening a session on its machine", () => {
       cancelled(prompt.id);
       stop();
     }
+  });
+
+  it("uses a withdrawal during project opening instead of the earlier snapshot", async () => {
+    const stop = await followReadMarks();
+    const watch = observeHeld(STUDIO, "t-relay");
+    heldChanged({ host: STUDIO, rows: [], gone: ["t-relay"] });
+    expect(watch.read(held())).toBeNull();
+    watch.stop();
+    stop();
+  });
+
+  it("waits for the trust card and clears it on a fresh empty snapshot", async () => {
+    const stop = await followReadMarks();
+    fake.rows = [held({ needsTrust: true, startError: "Trust required" })];
+    const row = (await openOnMachine(one()))!;
+    expect(row.status).toBe("failed");
+    expect(fake.calls.some(call => call.startsWith("resume"))).toBe(false);
+    const q = question("folder");
+    q.card = { folder: (await import("$lib/trust")).trustPlace("/folder") };
+    heldChanged({ host: STUDIO, rows: [{ ...fake.rows[0], desktopQuestions: [q] }], gone: [] });
+    expect(questions(row)).toEqual([q]);
+    fake.rows = [];
+    refreshQuestions(row);
+    await vi.waitFor(() => expect(sessions.all).not.toContain(row));
+    stop();
   });
 
   it("opens a folder gate without resuming until the host takes the answer", async () => {

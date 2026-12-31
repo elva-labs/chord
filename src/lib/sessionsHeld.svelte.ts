@@ -184,27 +184,48 @@ export function waitForHeldRun(host: string, project: string, token: string): Pr
   });
 }
 
+/** Observe replacements and withdrawals even before the project has a row. */
+const observers = new Set<(changes: SessionsHeldChanges) => void>();
+export function observeHeld(host: string, token: string) {
+  let latest: SessionHereRow | null | undefined;
+  const receive = (news: SessionsHeldChanges) => {
+    if (news.host !== host) return;
+    if (news.gone.includes(token)) latest = null;
+    latest = news.rows.find(row => row.token === token) ?? latest;
+  };
+  observers.add(receive);
+  return {
+    read: (snapshot?: SessionHereRow) => latest === undefined ? snapshot : latest,
+    stop: () => observers.delete(receive),
+  };
+}
+
+const refreshing = new WeakMap<Session, object>();
 /** An update that came while reading wins over the snapshot. */
 export function refreshQuestions(row: Session) {
   const host = hostOf(row.project);
   if (!host || row.kind !== "integrated") return;
+  const generation = {};
+  refreshing.set(row, generation);
   const previous = row.fromMachineList;
   void core().sessionsHeld(host).then(({ rows }) => {
-    if (byKey(row.key) !== row || row.fromMachineList !== previous) return;
+    if (refreshing.get(row) !== generation || byKey(row.key) !== row || row.fromMachineList !== previous) return;
     const held = rows.find(one => one.token === row.token && one.project === row.project);
     if (held) takeQuestions(row, held);
+    else if (previous) heardFrom({ host, rows: [], gone: [row.token] });
   }).catch(() => {});
 }
 
 /** The same cards arrive with the opening snapshot and later changes. */
 export function takeQuestions(session: Session, held: SessionHereRow) {
+  refreshing.delete(session);
   const gate = held.desktopQuestions?.find(q => q.kind === "folder" && q.session === held.token)?.card as Card | undefined;
   const previous = session.fromMachineList;
   session.fromMachineList = held;
-  if (gate && "folder" in gate && held.needsTrust && !held.run) {
+  if (held.needsTrust && !held.run) {
     const link = linkFor(session.key);
-    link.untrusted = true;
-    link.trustPlace = gate.folder;
+    link.untrusted = !!gate && "folder" in gate;
+    if (gate && "folder" in gate) link.trustPlace = gate.folder;
     session.status = "failed";
     session.error = held.startError ?? "The folder is not trusted yet.";
   } else if (previous?.needsTrust) {
@@ -222,11 +243,13 @@ export function takeQuestions(session: Session, held: SessionHereRow) {
     machine that keeps no unread, such as one with no window, never marks
     one read this way. */
 function heardFrom({ rows, gone, host }: SessionsHeldChanges) {
+  for (const receive of observers) receive({ rows, gone, host });
   if (host !== undefined) {
     for (const token of gone) {
       theirs.delete(theirKey(host, token));
       const row = rowOfToken(token, s => hostOf(s.project) === host);
       if (row) {
+        refreshing.delete(row);
         for (const ask of row.fromMachineList?.secretAsks ?? []) cancelled(ask.id);
         if (row.fromMachineList?.needsTrust) closeHere(row.key);
         else row.fromMachineList = undefined;
