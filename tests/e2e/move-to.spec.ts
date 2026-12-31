@@ -149,6 +149,19 @@ async function moveToJuniper(page: Page) {
   await page.getByTestId("session-menu-move-to-d-juniper").click();
 }
 
+test("shows direction controls and spaces in the folder being trusted", async ({ page }) => {
+  await setup(page);
+  await set(page, { __takeIn: { [HOST]: { project: "/Users/ada/harbor-map" } } });
+  await agent(page, (agent, path) => {
+    agent.untrusted.add(path);
+    agent.trustTargets.set(path, path + "/a  b\u202efile");
+  }, THERE);
+  await moveToJuniper(page);
+  const target = dialog(page).getByTestId("move-trust-target");
+  await expect(target.getByTestId("unseen-character")).toBeVisible();
+  expect(await target.textContent()).toContain("/a  b");
+});
+
 test("an untrusted move waits for explicit trust on the sending desktop", async ({ page }) => {
   await setup(page);
   await set(page, { __takeIn: { [HOST]: { project: "/Users/ada/harbor-map" } } });
