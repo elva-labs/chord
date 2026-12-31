@@ -254,6 +254,16 @@ describe("keeping the record", () => {
     expect(heldRowOf(forProject(A)[0]).detached).toBe(true);
   });
 
+  it("keeps a failed first start outside the list read by older versions", () => {
+    const start = { project: A, id: null, token: "new", agent: "claude-code", kind: "integrated",
+      startIn: null, model: null, startError: "Folder unavailable" };
+    localStorage.setItem(KEY, JSON.stringify({ open: [], unstarted: [start] }));
+    stop = reopen();
+    flushSync();
+    expect(forProject(A)[0]).toMatchObject({ status: "failed", token: "new" });
+    expect(record()).toMatchObject({ open: [], unstarted: [start] });
+  });
+
   it("keeps a failed arrival and its reason on both lists after restart", async () => {
     const { heldRowOf } = await import("$lib/sessionsHeld.svelte");
     localStorage.setItem(KEY, JSON.stringify({ open: [

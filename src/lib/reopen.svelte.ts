@@ -408,7 +408,7 @@ export function recoverySnapshot(): string {
 }
 
 function onRecord(session: Session): boolean {
-  if (session.status === "failed") return true;
+  if (session.status === "failed") return !session.fromMachineList?.needsTrust;
   if (heldHere(session) && (session.id !== null || session.kind === "terminal")) return true;
   // What waits to be said outlives the run it waited for.
   if (waitingFor(session.key).length > 0 && (session.id !== null || session.kind === "terminal")) return true;
@@ -554,10 +554,10 @@ function read(): { open: Open[]; active: string | null } & Writer {
     if (raw === null) return none;
     const stored: unknown = JSON.parse(raw);
     if (typeof stored !== "object" || stored === null) return none;
-    const { open, active, version, run } = stored as Record<string, unknown>;
+    const { open, unstarted, active, version, run } = stored as Record<string, unknown>;
     return {
       open: Array.isArray(open)
-        ? open.filter(isOpenEntry).map((entry) => ({
+        ? open.concat(Array.isArray(unstarted) ? unstarted : []).filter(isOpenEntry).map((entry) => ({
             ...entry,
             startIn: entry.startIn === null ? null : besideProject(entry.project, entry.startIn),
           }))
@@ -578,8 +578,13 @@ function read(): { open: Open[]; active: string | null } & Writer {
     written as its project's machine names it, which every version reads.
     Answers whether the window has it stored, which the next start reads. */
 function write(open: Open[], active: string | null, { version, run }: Writer): boolean {
+  // An older window rejects an entire snapshot with an integrated row
+  // without a conversation. Keep these starts beside its list.
+  const entries = open.map(entry => ({ ...entry, startIn: entry.startIn === null ? null : pathOn(entry.startIn) }));
+  const unstarted = entries.filter(entry => entry.kind === "integrated" && entry.id === null);
   const rows = {
-    open: open.map((entry) => ({ ...entry, startIn: entry.startIn === null ? null : pathOn(entry.startIn) })),
+    open: entries.filter(entry => entry.kind !== "integrated" || entry.id !== null),
+    ...(unstarted.length ? { unstarted } : {}),
     active,
     waiting: true,
     ...(version === null ? {} : { version }),
@@ -877,7 +882,7 @@ export function reopen(
     // row is given now.
     const held = entry.token && hostOf(entry.project) === null && movedAwayOf(entry.token);
     const removed = typeof entry.removedHere === "number" && hostOf(entry.project) === null;
-    const running = recovery || entry.startError || held || removed || (entry.following && entry.token)
+    const running = recovery || typeof entry.startError === "string" || held || removed || (entry.following && entry.token)
       ? entry.token ?? null
       : entry.kind === "integrated" && entry.handle && entry.id !== null
         ? (entry.token ?? sessions.tokens[entry.id]?.token ?? entry.id)
