@@ -1094,7 +1094,7 @@ the directory it calls from.
 
 ### A call that waits on the user
 
-A start or an extra review round can be answered in the caller's
+An integrated session’s start or extra review round can be answered in its
 conversation on [another desktop](reference/sessions.md#opening-a-session-on-its-machine)
 or [a phone](reference/phone.md#starts-and-review-rounds).
 The window gives each question its own id, including those waiting
