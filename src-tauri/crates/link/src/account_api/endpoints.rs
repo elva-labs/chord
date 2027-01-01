@@ -68,7 +68,11 @@ impl ApiClient<'_> {
     /// `GET /v1/account/keys`, with the rotation statements for every epoch
     /// above `after_epoch`, or all of them.
     pub fn account_keys(&self, after_epoch: Option<u32>) -> Result<AccountKeys, Error> {
-        self.call(Call::get("account/keys".into()).query("after_epoch", after_epoch))
+        self.call(
+            Call::get("account/keys".into())
+                .query("after_epoch", after_epoch)
+                .listing(),
+        )
     }
 
     /// `PUT /v1/account/keys`, made by the first machine. Another machine
