@@ -150,3 +150,4 @@ import "./move";
 import "./sessions";
 import "./tools";
 import "./stills";
+import "./server";
