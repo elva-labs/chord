@@ -9,7 +9,7 @@ const { port } = devPort();
 if ([port, phonePort()].includes(1420)) throw new Error("Choose a dedicated recording port");
 const baseURL = `http://localhost:${port}`;
 export default defineConfig({
-  testMatch: "scenes.ts",
+  testMatch: process.env.CHORD_TAKES ? "minute.ts" : "scenes.ts",
   workers: 1,
   preserveOutput: "failures-only",
   reporter: "list",

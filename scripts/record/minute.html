@@ -1,0 +1,269 @@
+<!doctype html>
+<meta charset="utf-8" />
+<canvas width="1920" height="1080"></canvas>
+<script>
+  const canvas = document.querySelector("canvas"),
+    c = canvas.getContext("2d");
+  const shots = {},
+    points = {};
+  const mint = "#c9fff3",
+    ink = "#1b4c58";
+  const ease = (x) => (1 - Math.cos(Math.PI * Math.min(1, Math.max(0, x)))) / 2;
+  function box(x, y, w, h, r = 28) {
+    c.beginPath();
+    c.roundRect(x, y, w, h, r);
+  }
+  function panel(key, x, y, w, h, sx = 0, sy = 0, sw = 1060, sh = 650, phone = false) {
+    c.save();
+    box(x, y, w, h, phone ? 42 : 25);
+    c.shadowColor = "#00182988";
+    c.shadowBlur = 52;
+    c.shadowOffsetY = 22;
+    c.fillStyle = "#101416";
+    c.fill();
+    c.shadowColor = "transparent";
+    if (phone) {
+      c.lineWidth = 20;
+      c.strokeStyle = "#121315";
+      c.stroke();
+    }
+    c.clip();
+    c.drawImage(shots[key], sx * 2, sy * 2, sw * 2, sh * 2, x, y, w, h);
+    c.restore();
+    return ([a, b]) => [x + ((a - sx) * w) / sw, y + ((b - sy) * h) / sh];
+  }
+  function mark(t, size = 310) {
+    const opacity = c.globalAlpha;
+    c.save();
+    c.translate(960, 591);
+    c.scale(size / 1024, size / 1024);
+    c.translate(-512, -512);
+    for (const [i, d] of paths.entries()) {
+      const path = new Path2D(d);
+      c.fillStyle = i ? "#ff96b4" : "white";
+      c.strokeStyle = c.fillStyle;
+      c.lineWidth = 14;
+      c.setLineDash([3500]);
+      c.lineDashOffset = 3500 * (1 - ease((t - i * 3) / 23));
+      c.stroke(path);
+      c.globalAlpha = opacity * ease((t - 14) / 12);
+      c.fill(path);
+      c.globalAlpha = opacity;
+    }
+    c.restore();
+  }
+  function ripple([x, y], t) {
+    if (t < 0 || t > 15) return;
+    c.save();
+    c.globalAlpha = 1 - t / 16;
+    c.lineWidth = 5;
+    c.strokeStyle = "#0b827b";
+    c.fillStyle = "#2cb5a955";
+    c.beginPath();
+    c.arc(x, y, 12 + t * 2.7, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.restore();
+  }
+  function pointer(a, b, t, duration, click) {
+    const e = ease(t / duration);
+    const x = a[0] + (b[0] - a[0]) * e,
+      y = a[1] + (b[1] - a[1]) * e;
+    ripple(b, t - click);
+    c.save();
+    c.translate(x, y);
+    const path = new Path2D("M0 0 L3 43 L14 33 L23 52 L32 48 L23 29 L38 28 Z");
+    c.lineJoin = "round";
+    c.strokeStyle = "white";
+    c.lineWidth = 5;
+    c.stroke(path);
+    c.fillStyle = "#13191e";
+    c.fill(path);
+    c.restore();
+  }
+  function privateMessage(t) {
+    const x = 385 + 1150 * ease((t - 16) / 55);
+    c.strokeStyle = "#a5ddd4";
+    c.lineWidth = 4;
+    c.setLineDash([9, 19]);
+    c.beginPath();
+    c.moveTo(385, 590);
+    c.lineTo(1535, 590);
+    c.stroke();
+    c.setLineDash([]);
+    for (const [left, y, w, h] of [
+      [191, 296, 388, 588],
+      [1240, 397, 590, 386],
+    ]) {
+      box(left, y, w, h, 42);
+      c.fillStyle = ink;
+      c.fill();
+      c.stroke();
+    }
+    box(330, 842, 110, 7);
+    c.fillStyle = mint;
+    c.fill();
+    box(1415, 810, 240, 9);
+    c.fill();
+    const sealed = x > 580 && x < 1240;
+    box(x - 162, 523, 324, 134, 25);
+    c.fillStyle = sealed ? "#10364b" : "#e6f4ff";
+    c.fill();
+    c.font = "bold 44px ui-monospace, monospace";
+    c.fillStyle = sealed ? mint : ink;
+    c.fillText(sealed ? ["9f·a2·7c", "e1·04·bd", "3a·f8·51"][Math.floor(t / 3) % 3] : "Add dark", x, 606);
+  }
+  function draw(i, t, copy) {
+    const bg = c.createLinearGradient(0, 0, 1620, 1120);
+    bg.addColorStop(0, "#3f9188");
+    bg.addColorStop(0.52, ink);
+    bg.addColorStop(1, "#0f3550");
+    c.fillStyle = bg;
+    c.fillRect(0, 0, 1920, 1080);
+    c.imageSmoothingQuality = "high";
+    c.textAlign = "center";
+    c.fillStyle = "white";
+    c.font = "600 68px Archivo";
+    if (c.measureText(copy).width > 1770) c.font = "600 58px Archivo";
+    if (c.measureText(copy).width > 1800) throw Error(copy);
+    c.fillText(copy, 960, 126);
+    const phone = (key, x = 740, y = 199, w = 440) =>
+      panel(key, x, y, w, (w * 720) / 390, 0, 0, 390, 720, true);
+    switch (i) {
+      case 0: {
+        mark(t);
+        const e = ease((t - 31) / 25);
+        if (e) {
+          c.save();
+          c.globalAlpha = e;
+          panel("look0", 295, 202 + 55 * (1 - e), 1330, 816);
+          c.restore();
+        }
+        break;
+      }
+      case 1: {
+        if (t < 145) {
+          const map = panel(
+            "type" +
+              Math.min(
+                Object.keys(shots).filter((k) => k.startsWith("type")).length - 1,
+                Math.max(0, Math.floor((t - 15) / 2.25)),
+              ),
+            180,
+            283,
+            1560,
+            619,
+            310,
+            459,
+            396,
+            157,
+          );
+          if (t < 35) pointer([1410, 400], map(points.input), t, 14, 15);
+        } else panel(t < 161 ? "sent" : "draw", 414, 188, 1092, 840, 310, 0, 396, 305);
+        break;
+      }
+      case 2: {
+        const key =
+          t < 57 ? "qr" : t < 182 ? "pair" + Math.min(6, Math.max(0, Math.floor((t - 80) / 12))) : "added";
+        const map = panel(
+          key,
+          62,
+          358,
+          1250,
+          506,
+          270,
+          key === "added" ? 282 : key === "qr" ? 340 : 338,
+          714,
+          289,
+        );
+        const tap = phone(t < 57 ? "scan" : t < 182 ? "digits" : "list", 1394, 202, 438);
+        if (t < 57) ripple(tap(points.scan), t - 47);
+        if (t >= 152 && t < 182) pointer(map([480, 543]), map(points.add), t - 152, 25, 26);
+        break;
+      }
+      case 3: {
+        const key = t < 40 ? "alert" : t < 90 ? "ready" : "scroll" + Math.round(40 * ease((t - 137) / 50));
+        const tap =
+          t < 40
+            ? panel(key, 405, 232, 1110, 730, 0, 0, 390, 257, true)
+            : t < 90
+              ? panel(key, 604, 185, 712, 845, 0, 138, 390, 463, true)
+              : panel(key, 715, 185, 490, 845, 0, 0, 390, 673, true);
+        if (t < 40) ripple(tap(points["session-row"]), t - 32);
+        if (t >= 40 && t < 90) ripple(tap(points["presentation-card"]), t - 82);
+        ripple(tap(points["media-close"]), t - 231);
+        break;
+      }
+      case 4: {
+        const tap =
+          t < 137
+            ? panel(t < 87 ? "question" : "chosen", 462, 187, 996, 845, 0, 390, 390, 330, true)
+            : panel("answer", t < 168 ? 520 : 70, 380, 880, 363, 0, 451, 390, 161, true);
+        ripple(tap(points.choice), t - 83);
+        if (t < 137) ripple(tap(points["question-send"]), t - 133);
+        if (t >= 168) panel(t < 193 ? "build" : "editing", 1010, 267, 850, 655, 310, 0, 396, 305);
+        break;
+      }
+      case 5: {
+        const n = [42, 78, 120, 155, 183].filter((at) => t >= at).length + 1;
+        panel("gate" + n, 334, 182, 1252, 845, 311, 131, 745, 503);
+        break;
+      }
+      case 6: {
+        if (t < 62) panel("code", 300, 258, 1320, 670, 652, 114, 400, 203);
+        else {
+          const { x, y, width } = points.rect;
+          const map = panel("browser", 485, 193, 950, 826, x, y, width, 348);
+          c.save();
+          box(485, 193, 950, 826, 25);
+          c.clip();
+          c.drawImage(shots[t < 124 ? "day" : "night"], 0, 0, width * 2, 696, 485, 193, 950, 826);
+          c.restore();
+          const [a, b] = points.toggle;
+          const button = map([x + a, y + b]);
+          if (t <= 138) pointer([882, 643], button, t - 86, 33, 36);
+          else pointer(button, [1160, 360], t - 138, 23, Infinity);
+        }
+        break;
+      }
+      case 7: {
+        if (t < 50) panel(t < 16 ? "command" : "registered", 155, 388, 1610, 420, 0, 358, 647, 169);
+        else {
+          const key = t < 68 ? "both" : t < 84 ? "menu" : t < 103 ? "move" : "moved";
+          const map = panel(key, 393, 182, 1134, 848, 0, 0, 701, 524);
+          const { menu, move, studio } = points;
+          if (t < 103) {
+            const [a, b, start] =
+              t < 68 ? [[332, 249], menu, 50] : t < 84 ? [menu, move, 68] : [move, studio, 84];
+            pointer(map(a), map(b), t - start, 14, 14);
+          }
+        }
+        break;
+      }
+      case 8:
+        privateMessage(t);
+        break;
+      case 9: {
+        if (t < 82) {
+          c.save();
+          c.globalAlpha = 1 - ease((t - 64) / 18);
+          for (let j = 0; j < 3; j++) {
+            c.save();
+            c.beginPath();
+            c.rect(295, 200, 1330 * (j ? ease((t - 2 - j * 13) / 23) : 1), 820);
+            c.clip();
+            panel("look" + j, 295, 202, 1330, 816);
+            c.restore();
+          }
+          c.restore();
+        }
+        if (t >= 64) {
+          c.save();
+          c.globalAlpha = ease((t - 64) / 18);
+          mark(40, 350);
+          c.restore();
+        }
+      }
+    }
+  }
+</script>

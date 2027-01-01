@@ -77,6 +77,8 @@ the images or `npm run record -- -g a-team-with-gates` for one. The recorder
 replaces the matching images in the docs. Set `RECORDINGS` to an existing
 directory to keep a copy of each GIF and a contact sheet there.
 
+Run `RECORDINGS=/path/to/output nice -n 15 node scripts/record/minute.mjs` for the silent film, poster, contact sheet and cut times.
+
 The recorder starts its own desktop and phone servers on ports 15840 and
 15850. Set `CHORD_DEV_PORT` to move them together. The phone uses the port
 ten above the desktop's.
