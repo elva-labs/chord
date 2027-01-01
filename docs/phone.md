@@ -7,7 +7,8 @@ before pairing.
 
 The preview requires Android 11 or later on an arm64 phone.
 [Pair with a beta desktop](reference/phone.md#install) signed in to
-a Chord account.
+a Chord account. Enter the six digits from the phone on the computer.
+After a typed code, confirm on the phone that the computer added it.
 
 ## Projects and sessions
 
