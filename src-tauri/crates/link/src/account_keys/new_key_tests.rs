@@ -1282,6 +1282,26 @@ fn setup_remembers_an_earlier_signing_key_across_reads() {
 }
 
 #[test]
+fn a_paused_machine_cannot_open_mail_or_add_a_phone() {
+    let (fake, server, keyed) = world();
+    let _here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let away = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    account_devices::list(&away.client).unwrap();
+    let rogue = Machine::holder(4, "Rival", &fake, &server, &keyed);
+    let listed = server.state().devices.clone();
+    make(&rogue.client, &plan(&rogue.client).unwrap(), &[], 2_000).unwrap();
+    ask(&away.api(&fake), &away.store, &account()).unwrap();
+    server.state().devices = listed;
+    assert!(away.record().needs_setup());
+    let letters = crate::account_mail::Letters::open(&away.client);
+    assert!(matches!(letters, Err(api::Error::NotSignedIn)));
+    assert!(matches!(
+        crate::account_phone::desktop::open(&away.client, "Mini"),
+        Err(crate::account_phone::Error::KeysNotHeld)
+    ));
+}
+
+#[test]
 fn a_verified_rotation_introduces_the_next_signer() {
     let (fake, server, keyed) = world();
     let here = Machine::holder(2, "Studio", &fake, &server, &keyed);

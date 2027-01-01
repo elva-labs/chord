@@ -86,6 +86,32 @@ fn texts(mail: &[Mail]) -> Vec<String> {
 }
 
 #[test]
+fn mail_waits_through_setup_even_if_the_mailbox_was_open() {
+    let bench = bench();
+    let client = &bench.desk.world.client;
+    let before = Letters::open(client).unwrap();
+    let ready = write(&bench, 9, "waiting", None);
+    phone(&bench).deposit_message(&ready.deposit).unwrap();
+    let pause = |epoch| {
+        client
+            .store()
+            .update(&id(1), |record| {
+                record.setup_epoch = epoch;
+                Ok(())
+            })
+            .unwrap();
+    };
+    pause(Some(2));
+    assert!(matches!(Letters::open(client), Err(Error::NotSignedIn)));
+    assert_eq!(
+        before.read(|_| panic!("read during setup")),
+        Err(Error::NotSignedIn)
+    );
+    pause(None);
+    assert_eq!(texts(&read(&bench)), ["waiting"]);
+}
+
+#[test]
 fn a_deposited_message_is_read_claimed_once_and_gone() {
     let bench = bench();
     let ready = write(&bench, 9, "run the tests", Some(8));

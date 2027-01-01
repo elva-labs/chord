@@ -132,7 +132,7 @@ impl fmt::Debug for DesktopPairing {
 /// account's keys.
 fn holder(client: &Client) -> Result<(Account, Api, Id), Error> {
     let (record, api, this) = client.account_snapshot()?;
-    if record.device() != Some(&this) || record.epoch_keys().is_none() {
+    if record.needs_setup() || record.device() != Some(&this) || record.epoch_keys().is_none() {
         return Err(Error::KeysNotHeld);
     }
     let key = record.key().ok_or(Error::KeysNotHeld)?;
