@@ -423,7 +423,6 @@ impl Phone {
     fn confirm(&self, added: bool) {
         self.until("computer confirmation", |view| *view == View::Confirm);
         assert!(self.pairing.seen().account.is_none());
-        assert_eq!(self.follower.followed(), 0);
         self.pairing
             .confirm(self.pairing.seen().number, added)
             .unwrap();
@@ -517,6 +516,7 @@ fn a_typed_pairing_waits_across_restart_and_no_removes_the_account() {
     let (desk, phone) = added(|_, _, _| {});
     phone.until("confirmation", |view| *view == View::Confirm);
     assert_eq!(phone.follower.followed(), 0);
+    assert!(phone.follower.prepared.lock().unwrap().is_empty());
     assert!(phone.store.phone_confirmation().unwrap());
     assert!(phone.pairing.confirm(0, true).is_err());
     let phone = phone.restarted(&desk);
@@ -1883,6 +1883,9 @@ fn conversation_operations_cannot_cross_an_account_generation() {
     desk.request(&mut pairing);
     let digits = phone.digits();
     desk.add(&mut pairing, &digits);
+    phone.until("confirmation", |view| *view == View::Confirm);
+    assert_eq!(phone.follower.followed(), 1, "only the first account");
+    assert_eq!(phone.follower.prepared.lock().unwrap().len(), 1);
     phone.confirm(true);
     phone.paired();
     let after = phone.pairing.seen().account.unwrap();
