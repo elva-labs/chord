@@ -137,15 +137,14 @@ impl Desk {
         waiting(what, || Ok(seen(&pairing.poll(&self.client)?)))
     }
 
-    /// The digits the desktop shows once the phone has joined.
-    fn digits(&self, pairing: &mut DesktopPairing) -> Result<String> {
+    /// Wait for the phone to join.
+    fn request(&self, pairing: &mut DesktopPairing) -> Result<()> {
         self.until(pairing, "the phone's request", |status| match status {
-            DesktopStatus::Request {
-                digits,
-                name,
-                platform,
-                ..
-            } if name == ME.name && *platform == ME.platform => Some(digits.clone()),
+            DesktopStatus::Request { name, platform, .. }
+                if name == ME.name && *platform == ME.platform =>
+            {
+                Some(())
+            }
             _ => None,
         })
     }
@@ -301,14 +300,8 @@ fn scanned(desk: &Desk) -> Result<()> {
         return Err("the desktop shows no code".into());
     };
     let mut joining = phone.join(&link)?;
-    let shown = desk.digits(&mut pairing)?;
-    let compared = phone.digits(&mut joining)?;
-    check!(
-        shown == compared,
-        "the desktop shows {shown} and the phone {compared}"
-    );
-    println!("  both show {shown}");
-
+    desk.request(&mut pairing)?;
+    let digits = phone.digits(&mut joining)?;
     let late = Phone::new(&desk.issuer)?;
     let entered = phone::read_code(&code, late.api.base())?;
     match phone::look_up(&late.api, &late.store, entered, &ME) {
@@ -317,7 +310,7 @@ fn scanned(desk: &Desk) -> Result<()> {
     }
     println!("  a second phone is refused the code");
 
-    pairing.add(&desk.client)?;
+    pairing.add(&desk.client, &digits.replace(' ', ""))?;
     let paired = phone.finish(&mut joining)?;
     desk.until(&mut pairing, "the phone to arrive", |status| {
         matches!(status, DesktopStatus::Added { phone } if *phone == paired.device).then_some(())
@@ -384,9 +377,9 @@ fn typed_with_a_lost_finish(desk: &Desk) -> Result<()> {
         return Err("the desktop shows no code".into());
     };
     let mut joining = phone.join(&code.to_lowercase())?;
-    let shown = desk.digits(&mut pairing)?;
-    check!(shown == phone.digits(&mut joining)?, "the digits differ");
-    pairing.add(&desk.client)?;
+    desk.request(&mut pairing)?;
+    let digits = phone.digits(&mut joining)?;
+    pairing.add(&desk.client, &digits.replace(' ', ""))?;
 
     phone.http.next_finish.store(true, Ordering::SeqCst);
     match phone.finish(&mut joining) {
@@ -427,7 +420,7 @@ fn cancelled(desk: &Desk) -> Result<()> {
         return Err("the desktop shows no code".into());
     };
     let mut joining = phone.join(&link)?;
-    desk.digits(&mut pairing)?;
+    desk.request(&mut pairing)?;
     phone.digits(&mut joining)?;
     pairing.not_me(&desk.client)?;
     match joining.poll(&phone.api, &phone.store) {

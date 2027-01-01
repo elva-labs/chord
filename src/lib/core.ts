@@ -766,8 +766,8 @@ const tauriCore: Core = {
   qrCode: (text) => invoke<QrCode | null>("qr_code", { text }),
   accountPhoneStart: () => invoke<AccountOverview>("account_phone_start"),
   accountPhoneCancel: (pairing) => invoke<AccountOverview>("account_phone_cancel", { pairing }),
-  accountPhoneAdd: (pairing, password) =>
-    invoke<AccountOverview | null>("account_phone_add", { pairing, password }),
+  accountPhoneAdd: (pairing, digits, password) =>
+    invoke<AccountOverview | null>("account_phone_add", { pairing, digits, password }),
   accountPhoneNotMe: (pairing) => invoke<AccountOverview>("account_phone_not_me", { pairing }),
   accountNewKeyPlan: () => invoke<AccountPlanMachine[]>("account_new_key_plan"),
   accountNewKeyMake: (takeOut) => invoke<AccountNewKeyMade>("account_new_key_make", { takeOut }),

@@ -9,9 +9,9 @@
 //! back a [`desktop::DesktopPairing`] that holds it in memory. The caller
 //! polls it every two seconds with [`desktop::DesktopPairing::poll`]. The
 //! first join it reads is the one it takes, ever: it opens it, seals the
-//! reveal and posts it, and from then on shows the phone's name, platform
-//! and the six digits. [`desktop::DesktopPairing::add`] signs the phone's
-//! certificate and posts the answer once the person pressed Add;
+//! reveal and posts it, and from then on shows the phone's name and
+//! platform. [`desktop::DesktopPairing::add`] signs the phone's
+//! certificate and posts the answer only for matching digits.
 //! [`desktop::DesktopPairing::not_me`] cancels, and after Add removes the
 //! phone if it finished. The reveal and the answer are made once each, and
 //! a call whose reply was lost sends the same bytes again.
@@ -59,6 +59,7 @@ pub enum Error {
     /// The call does not fit the pairing's stage, such as Add before a
     /// phone has joined.
     NotNow,
+    WrongDigits,
     /// The pairing named a join other than the one this desktop took.
     OtherJoin,
     /// The account, this desktop's device or the account's key changed
@@ -112,6 +113,7 @@ impl fmt::Display for Error {
             Error::Devices(error) => error.fmt(f),
             Error::Message(error) => error.fmt(f),
             Error::KeysNotHeld => f.write_str("this computer does not hold the account's keys"),
+            Error::WrongDigits => f.write_str("the digits did not match"),
             Error::NotNow => f.write_str("the pairing is not at that step"),
             Error::OtherJoin => f.write_str("the account showed another phone than the one shown"),
             Error::Changed => {

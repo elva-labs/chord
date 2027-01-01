@@ -396,7 +396,7 @@ fn the_reveal_is_two_hundred_bytes_sealed_under_ss1_to_the_join() {
 }
 
 #[test]
-fn both_sides_show_the_same_digits_from_the_commitment_r_and_the_join() {
+fn both_sides_derive_the_same_digits_from_the_commitment_r_and_the_join() {
     let e = exchange();
     let r = &stream(0x10, 69)[5..37];
     let digest = sha(&[
@@ -409,6 +409,7 @@ fn both_sides_show_the_same_digits_from_the_commitment_r_and_the_join() {
     let expected = u64::from_be_bytes(digest[..8].try_into().unwrap()) % 1_000_000;
     assert_eq!(e.revealed.digits.as_string(), format!("{expected:06}"));
     assert_eq!(e.reveal.digits, e.revealed.digits);
+    assert_eq!(format!("{:?}", e.revealed.digits), "Digits(..)");
     let shown = e.reveal.digits.display();
     assert_eq!(shown.len(), 7);
     assert_eq!(&shown[3..4], " ");

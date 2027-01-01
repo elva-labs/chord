@@ -5,10 +5,10 @@
 //! as [`chord_link::account_phone::phone`] lays out. A worker thread then
 //! polls the pairing every [`Timing::poll`]: first for the desktop's reveal,
 //! which gives the six digits and the desktop's name, then for its answer,
-//! which the link checks, keeps and finishes. Until that answer is kept
-//! everything is in memory, so an app that ends before Add on the desktop
-//! starts over from Welcome, and nothing is kept or followed before the
-//! person has compared the digits and pressed Add.
+//! which the link checks, keeps and finishes. Before a poll can keep
+//! the answer, a typed code marks the account as awaiting confirmation.
+//! Restarting before Add returns to Welcome. After Add, the person must
+//! confirm that the desktop added the phone before following can start.
 //!
 //! A finish whose reply was lost, or one an ended app left, is finished
 //! again at every start with `resume`. One that finds no pairing is settled
@@ -23,7 +23,7 @@
 //! included, and Welcome says it can be added again from a desktop.
 //!
 //! The page is told a [`View`]: where the pairing stands, the digits and
-//! the desktop's name to compare, and the account's login once paired. No
+//! the desktop's name, and the account's login once paired. No
 //! code, key, token or ticket reaches it, a log or an error's text.
 
 use std::path::{Path, PathBuf};
@@ -192,6 +192,8 @@ pub enum View {
     /// The person cancelled while the desktop's answer may be kept: the
     /// phone signs out of the account and wipes what it kept.
     Cancelling,
+    /// The computer must report success before a typed pairing is used.
+    Confirm,
     /// In the account, named by its login.
     Paired { login: Option<String> },
     /// What the phone keeps could not be read or wiped: it waits for the
@@ -542,6 +544,36 @@ impl Pairing {
         Ok(self.view())
     }
 
+    /// Only the answer to this particular question may release the account.
+    pub fn confirm(&self, number: u64, added: bool) -> Result<(), Failure> {
+        let (account, run) = {
+            let mut state = lock(&self.shared.state);
+            if state.view != View::Confirm || state.number != number {
+                return Err(Failure::new("That pairing has ended."));
+            }
+            let account = state
+                .account
+                .clone()
+                .ok_or_else(|| Failure::new("No account."))?;
+            if added {
+                account.store.set_phone_confirmation(false)
+            } else {
+                account.store.cancel_phone()
+            }
+            .map_err(|_| Failure::new("Could not save your answer. Try again."))?;
+            state.run += 1;
+            state.number += 1;
+            (account, state.run)
+        };
+        if added {
+            self.shared.paired(run, &account);
+        } else {
+            self.shared.set_view(Some(run), View::Cancelling);
+            self.shared.undo(run, &account);
+        }
+        Ok(())
+    }
+
     /// Where the pairing stands.
     pub fn view(&self) -> View {
         lock(&self.shared.state).view.clone()
@@ -643,6 +675,10 @@ impl Pairing {
                 "The pairing did not go through. Try again with a new code.",
             ));
         }
+        account
+            .store
+            .set_phone_confirmation(source == Source::Typed)
+            .map_err(|_| Failure::new("Could not save the pairing. Try again with a new code."))?;
         state.run += 1;
         let run = state.run;
         let seen = state.show(View::Joined {
@@ -1035,14 +1071,22 @@ impl Shared {
     /// and is told Unpaired only once nothing is kept. A wipe that fails
     /// retains the cancellation intent and waits for Try again.
     fn undo(self: &Arc<Self>, run: u64, account: &Arc<Account>) {
-        if !matches!(account.store.load(), Ok(None)) {
-            if let Err(error) = account.client.sign_out(UnkeptKey::Delete) {
-                eprintln!("chord-phone: the cancelled pairing did not sign out: {error}");
-            }
-        }
-        if wipe(&account.store) && account.store.phone_cancelled().is_ok() {
-            self.set_view(Some(run), View::Unpaired { ended: None });
+        let ended = if matches!(account.store.load(), Ok(None)) {
+            lock(&self.state).left.take()
         } else {
+            match account.client.sign_out(UnkeptKey::Delete) {
+                Ok(result) if result.removed => None,
+                Ok(_) => Some(Ended::SignOutOffline),
+                Err(error) => {
+                    eprintln!("chord-phone: the cancelled pairing did not sign out: {error}");
+                    Some(Ended::SignOutOffline)
+                }
+            }
+        };
+        if wipe(&account.store) && account.store.phone_cancelled().is_ok() {
+            self.set_view(Some(run), View::Unpaired { ended });
+        } else {
+            lock(&self.state).left = ended;
             self.set_view(
                 Some(run),
                 View::Stuck {
@@ -1164,6 +1208,19 @@ impl Shared {
     }
 
     fn follow(self: &Arc<Self>, run: u64, account: &Arc<Account>, login: Option<String>) {
+        let waiting = match account.store.phone_confirmation() {
+            Ok(false) => None,
+            Ok(true) => Some(View::Confirm),
+            Err(_) => Some(View::Stuck {
+                trouble: Trouble::Unreadable,
+            }),
+        };
+        if let Some(view) = waiting {
+            if !self.set_view(Some(run), view) && self.cancelled() {
+                self.undo(run, account);
+            }
+            return;
+        }
         let record = account.store.load().ok().flatten();
         let name = {
             let state = lock(&self.state);
@@ -1289,7 +1346,7 @@ impl Keychain for SharedKeychain {
 
 /// The file that notes the phone is leaving its account, until the wipe
 /// is done.
-const LEAVING: &str = "leaving";
+const LEAVING: &str = AccountStore::PHONE_LEAVING;
 
 fn signing_out(folder: &Path) -> bool {
     std::fs::read(folder.join(LEAVING)).is_ok_and(|intent| intent == b"sign-out")

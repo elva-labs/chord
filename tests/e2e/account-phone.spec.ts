@@ -69,7 +69,6 @@ const asks = (page: Page) =>
     name: "Pixel 9",
     platform: "android",
     version: "1.0.0",
-    digits: "482 913",
     asked: Math.floor(Date.now() / 1000),
   });
 
@@ -101,6 +100,37 @@ test.describe("adding a phone", () => {
     await expect(page.getByTestId("phone-code")).toBeInViewport({ ratio: 0.99 });
   });
 
+  test("the account tab and popover give no digits to copy", async ({ page }) => {
+    await open(page);
+    await page.getByTestId("phone-start").click();
+    await asks(page);
+    await page.getByTestId("settings-tab-chordAccount").click();
+    await expect(page.getByTestId("phone-digits")).toHaveValue("");
+    await expect(page.getByTestId("phone-add")).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await page.getByTestId("account-mark").click();
+    const popover = page.getByTestId("account-popover");
+    await expect(popover).toContainText("type the six digits shown on your phone");
+    await expect(popover).not.toContainText(/\d{3} ?\d{3}/);
+  });
+
+  test("one wrong entry ends the request and explains how to start again", async ({ page }) => {
+    await open(page);
+    await page.getByTestId("phone-start").click();
+    await asks(page);
+    const field = page.getByTestId("phone-digits");
+    await expect(field).toHaveValue("");
+    await expect(page.locator("body")).not.toContainText("482 913");
+    await field.fill("12345");
+    await expect(page.getByTestId("phone-add")).toBeDisabled();
+    await field.fill("123456");
+    await expect(field).toHaveValue("123 456");
+    await expect(page.getByTestId("phone-add")).toBeEnabled();
+    await field.press("Enter");
+    await expect(field).toHaveCount(0);
+    await expect(page.getByTestId("phone-said")).toContainText("The digits did not match. Nothing was shared. Try again with a new code. If the phone asks whether it was added, choose No.");
+  });
+
   test("adds the phone that asks, then lists and counts it", async ({ page }) => {
     await open(page);
     await page.getByTestId("phone-start").click();
@@ -108,8 +138,9 @@ test.describe("adding a phone", () => {
     await asks(page);
     await expect(page.getByTestId("phone-code")).toHaveCount(0);
     await expect(page.getByTestId("phone-request-line")).toHaveText("Pixel 9 · Android · sent its key just now");
-    await expect(page.getByTestId("phone-digits")).toHaveText("482 913");
+    await expect(page.getByTestId("phone-digits")).toHaveValue("");
     await expect(page.getByTestId("account-mark-words")).toHaveText("A phone asks to join");
+    await page.getByTestId("phone-digits").fill("482913");
     await page.getByTestId("phone-add").click();
     await expect(page.getByTestId("phone-said")).toContainText("Adding Pixel 9");
 
@@ -131,6 +162,7 @@ test.describe("adding a phone", () => {
     await page.getByTestId("phone-start").click();
     await asks(page);
     await page.evaluate(() => (window as unknown as Told).__setAccountKey({ passes: false }));
+    await page.getByTestId("phone-digits").fill("482913");
     await page.getByTestId("phone-add").click();
     await expect(page.getByTestId("phone-add")).toBeEnabled();
     await expect(page.getByTestId("phone-digits")).toBeVisible();
@@ -142,6 +174,7 @@ test.describe("adding a phone", () => {
     await page.evaluate(() => (window as unknown as Told).__setAccountKey({ password: "right" }));
     await page.getByTestId("phone-start").click();
     await asks(page);
+    await page.getByTestId("phone-digits").fill("482913");
     await page.getByTestId("phone-add").click();
     await page.keyboard.type("wrong");
     await page.keyboard.press("Enter");
@@ -195,6 +228,7 @@ test.describe("adding a phone", () => {
     await open(page);
     await page.getByTestId("phone-start").click();
     await asks(page);
+    await page.getByTestId("phone-digits").fill("482913");
     await page.getByTestId("phone-add").click();
     await phone(page, { status: "unfinished", suggestNewKey: true });
     await page.locator('[data-testid="phone-said-button"][data-button="makeNewKey"]').click();

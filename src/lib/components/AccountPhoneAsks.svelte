@@ -10,13 +10,14 @@
     type PhoneButton,
   } from "$lib/chordAccount.svelte";
   import { hosting, setOpen } from "$lib/hosting.svelte";
+  import AccountApproval from "./AccountApproval.svelte";
   import AccountGlyph from "./AccountGlyph.svelte";
   import HostOpenAsk from "./HostOpenAsk.svelte";
   import KeyPasswordAsk, { wrongPasswordWords } from "./KeyPasswordAsk.svelte";
 
   /**
    * A phone that asks to join, on the Chord account page and under the
-   * account's machines on Your machines, where without `icon` it stands in a row that has one: who it says it is, and the six digits it shows too, with Not me and Add. Add
+   * account's machines on Your machines, where without `icon` it stands in a row that has one: who it says it is, and a field for its digits, with Not me and Add. Add
    * asks the operating system who is there, or here for the computer's
    * password where the system cannot. How it went stays in its place until
    * it is put away. Once a phone is added while this machine is closed to
@@ -67,21 +68,16 @@
       >
     </span>
   </div>
-  <div class="s-inset question">
-    <p>Add it if the phone shows the same digits. Add signs the phone's key, which lets it into your account.</p>
-    <div class="s-line">
-      <span class="digits" data-testid="phone-digits">{asks.digits}</span>
-      <span class="grow"></span>
-      <button class="s-btn" onclick={() => void phoneNotMe()} aria-disabled={busy} data-testid="phone-not-me">Not me</button>
-      <button
-        class="s-btn pri"
-        onclick={() => void addPhone()}
-        disabled={chordAccount.phoneJustAsked}
-        aria-disabled={busy}
-        data-testid="phone-add">Add</button
-      >
-    </div>
-  </div>
+  {#key asks.pairing}
+    <AccountApproval
+      phone
+      pairing={asks.pairing}
+      {busy}
+      blocked={chordAccount.phoneJustAsked}
+      submit={(digits) => void addPhone(digits)}
+      decline={() => void phoneNotMe()}
+    />
+  {/key}
   {#if ask !== null}
     <KeyPasswordAsk {ask} />
   {/if}
@@ -146,24 +142,6 @@
   .ic.warn,
   .ic.info {
     color: var(--dormant);
-  }
-
-  .question {
-    border-top: 1px solid var(--divider, var(--rule));
-  }
-
-  .digits {
-    font-family: var(--mono);
-    font-size: 22px;
-    line-height: 1.2;
-    letter-spacing: 0.1em;
-    white-space: nowrap;
-    color: var(--ink);
-    user-select: text;
-  }
-
-  .grow {
-    flex: 1;
   }
 
   .bad {

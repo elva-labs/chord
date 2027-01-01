@@ -5031,6 +5031,7 @@ async fn account_phone_add(
     window: tauri::Window,
     core: State<'_, Arc<Core>>,
     pairing: String,
+    digits: String,
     password: Option<String>,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
@@ -5040,6 +5041,7 @@ async fn account_phone_add(
             &window,
             core.account()?,
             &pairing,
+            &digits,
             password,
         )?)
     })

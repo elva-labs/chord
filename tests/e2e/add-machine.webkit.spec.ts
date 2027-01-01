@@ -48,7 +48,7 @@ const requests = (page: Page, ...requests: unknown[]) =>
 
 const phoneAsks = (page: Page) =>
   tell(page, "__phone", {
-    status: "request", code: null, qr: null, name: "Pixel 9", platform: "android", version: "1.0.0", digits: "482 913", asked: SECONDS(),
+    status: "request", code: null, qr: null, name: "Pixel 9", platform: "android", version: "1.0.0", asked: SECONDS(),
   });
 
 /** The keyboard's place is put on an element, and keys go to it from there. */
@@ -358,7 +358,7 @@ test.describe("a machine that asks", () => {
 });
 
 test.describe("a phone that asks", () => {
-  test("has its digits in the row, and a press meant for the code adds nothing", async ({ page }) => {
+  test("has an empty field in the row, and a press meant for the code adds nothing", async ({ page }) => {
     await open(page);
     await id(page, "add-phone").click();
     await press(page, "phone-start");
@@ -367,10 +367,11 @@ test.describe("a phone that asks", () => {
     const row = id(page, "add-phone-asks");
     await expect(row).toContainText("A phone wants to join your account");
     await expect(row).toContainText("Pixel 9 · Android · sent its key just now");
-    await expect(id(page, "phone-digits")).toHaveText("482 913");
+    await expect(id(page, "phone-digits")).toHaveValue("");
     await expect(id(page, "add-phone")).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(row).toBeVisible();
+    await id(page, "phone-digits").fill("482913");
     await expect(id(page, "phone-add")).toBeEnabled();
     await press(page, "phone-add");
     await expect(row.getByTestId("phone-said")).toContainText("Adding Pixel 9");
@@ -379,7 +380,7 @@ test.describe("a phone that asks", () => {
     await expect(id(page, "machine-row")).toContainText("Pixel 9");
     await expect(id(page, "host-open-ask")).toBeVisible();
     await expect(id(page, "add-phone")).toHaveCount(0);
-    expect(await calls(page)).toEqual([["phoneStart"], ["phoneAdd", "pair-1"]]);
+    expect(await calls(page)).toEqual([["phoneStart"], ["phoneAdd", "pair-1", "482913"]]);
   });
 
   test("turned away goes back to the steps", async ({ page }) => {
@@ -418,7 +419,7 @@ test.describe("a phone that asks", () => {
     await tell(page, "__phone", { status: "expired", code: null, qr: null });
     await expect(id(page, "phone-start")).toHaveText("New code");
     await phoneAsks(page);
-    await expect(id(page, "phone-add")).toBeEnabled();
+    await expect(id(page, "phone-add")).toBeDisabled();
     expect(await calls(page)).toEqual([["phoneStart"]]);
   });
 
@@ -432,7 +433,7 @@ test.describe("a phone that asks", () => {
       const w = window as unknown as Record<string, (value: unknown) => void>;
       w.__setAccountOverview({
         signedIn: true, login: "maja-lind", keys: "held", sync: { state: "running" }, requests: [request],
-        phone: { status: "request", pairing: "pair-1", code: null, qr: null, expires: 0, name: "Pixel 9", platform: "android", version: "1.0.0", digits: "482 913", asked: request.created, device: null, suggestNewKey: false, error: null },
+        phone: { status: "request", pairing: "pair-1", code: null, qr: null, expires: 0, name: "Pixel 9", platform: "android", version: "1.0.0", asked: request.created, device: null, suggestNewKey: false, error: null },
       });
     }, asking("p1", "macos"));
     await expect(id(page, "add-computer-asks")).toBeVisible();
@@ -456,6 +457,7 @@ test.describe("while an answer is on its way", () => {
         await requests(page, asking("p1", "macos"));
         await id(page, "request-row-code").fill("482913");
       }
+      if (button === "phone-add") await id(page, "phone-digits").fill("482913");
       await expect(id(page, button)).toBeEnabled();
       await press(page, button);
       await expect(id(page, button)).toHaveAttribute("aria-disabled", "true");
@@ -491,6 +493,7 @@ test.describe("while an answer is on its way", () => {
     await open(page);
     await tell(page, "__setAccountKey", { password: "hunter2" });
     await phoneAsks(page);
+    await id(page, "phone-digits").fill("482913");
     await expect(id(page, "phone-add")).toBeEnabled();
     await press(page, "phone-add");
     const field = id(page, "key-ask-password");
