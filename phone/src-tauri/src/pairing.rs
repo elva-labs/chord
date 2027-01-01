@@ -108,6 +108,7 @@ pub type Told = Arc<dyn Fn(&Seen) + Send + Sync>;
 pub struct Seen {
     pub number: u64,
     pub account: Option<u64>,
+    pub paused: bool,
     #[serde(flatten)]
     pub view: View,
 }
@@ -147,6 +148,9 @@ impl Timing {
 #[serde(rename_all = "kebab-case")]
 pub enum Ended {
     KeyChanged,
+    CancelOffline,
+    ResetRequired,
+    AccountRestarted,
     /// The phone was removed from the account, or left out of a new key.
     Removed,
     /// Signed out here; a desktop must remove the unreachable registration.
@@ -241,6 +245,7 @@ struct Shared {
 
 struct State {
     view: View,
+    paused: bool,
     /// Counts the changes of `view`.
     number: u64,
     /// Counts each pairing and each change of account, so a worker of an
@@ -270,18 +275,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl State {
     /// Moves to `view`, numbered as the next change.
-    fn show(&mut self, mut view: View) -> Seen {
-        // A cancelled or failed attempt can return to a paused account.
-        if matches!(view, View::Unpaired { .. })
+    fn show(&mut self, view: View) -> Seen {
+        self.paused = matches!(view, View::Unpaired { .. })
             && self
                 .account
                 .as_ref()
-                .is_some_and(|a| matches!(a.store.load(), Ok(Some(r)) if r.needs_setup()))
-        {
-            view = View::Unpaired {
-                ended: Some(Ended::KeyChanged),
-            };
-        }
+                .is_some_and(|a| matches!(a.store.load(), Ok(Some(r)) if r.needs_setup()));
         self.number += 1;
         self.view = view;
         self.seen()
@@ -290,6 +289,7 @@ impl State {
     fn seen(&self) -> Seen {
         Seen {
             number: self.number,
+            paused: self.paused,
             account: matches!(self.view, View::Paired { .. }).then_some(self.run),
             view: self.view.clone(),
         }
@@ -314,6 +314,7 @@ impl Pairing {
             shared: Arc::new(Shared {
                 state: Mutex::new(State {
                     view: View::Starting,
+                    paused: false,
                     number: 0,
                     run: 0,
                     wakes: 0,
@@ -778,7 +779,13 @@ impl Pairing {
             state.show(View::Cancelling)
         } else {
             state.run += 1;
-            state.show(View::Unpaired { ended: None })
+            let cancelled = state
+                .account
+                .as_ref()
+                .is_some_and(|a| matches!(a.store.load(), Ok(Some(r)) if r.needs_setup()));
+            state.show(View::Unpaired {
+                ended: cancelled.then_some(Ended::Cancelled),
+            })
         };
         drop(state);
         self.shared.woken.notify_all();
@@ -792,14 +799,13 @@ impl Pairing {
         let (account, run) = {
             let mut state = lock(&self.shared.state);
             if state.entering
-                || !matches!(
-                    state.view,
-                    View::Stuck {
-                        trouble: Trouble::Damaged
-                    } | View::Unpaired {
-                        ended: Some(Ended::KeyChanged)
-                    }
-                )
+                || !(state.paused
+                    || matches!(
+                        state.view,
+                        View::Stuck {
+                            trouble: Trouble::Damaged
+                        }
+                    ))
             {
                 return Err(Failure::new(
                     "Only a damaged or paused account can be reset.",
@@ -1105,11 +1111,23 @@ impl Shared {
     /// and is told Unpaired only once nothing is kept. A wipe that fails
     /// retains the cancellation intent and waits for Try again.
     fn undo(self: &Arc<Self>, run: u64, account: &Arc<Account>) {
+        let removed = matches!(
+            phone::remove_replacement(&account.client),
+            Ok(())
+                | Err(account_api::Error::DeviceRemoved | account_api::Error::SignedOutEverywhere)
+        );
         match account.store.finish_phone_replacement(false) {
             Ok(false) => {}
             Ok(true) if account.store.phone_cancelled().is_ok() => {
                 lock(&self.state).cancelled = false;
-                return self.ended(run, Ended::KeyChanged);
+                return self.ended(
+                    run,
+                    if removed {
+                        Ended::Cancelled
+                    } else {
+                        Ended::CancelOffline
+                    },
+                );
             }
             _ => {
                 self.set_view(
@@ -1631,6 +1649,8 @@ fn passing(error: &Error) -> bool {
 /// Why a pairing under way ended, for the page.
 fn ended(error: &Error) -> Ended {
     match error {
+        Error::KeyRefused | Error::OtherAccount => Ended::ResetRequired,
+        Error::AccountRestarted => Ended::AccountRestarted,
         Error::Cancelled => Ended::Cancelled,
         Error::Expired | Error::UnknownCode => Ended::Expired,
         Error::Refused | Error::AlreadyJoined => Ended::Refused,
