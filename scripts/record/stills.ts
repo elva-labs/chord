@@ -21,10 +21,11 @@ async function setup(f: Film, settings = {}) {
   await f.page.mouse.move(660, 410);
 }
 scene("settings.png", async (f) => {
+  await f.page.setViewportSize({ width: 800, height: 491 });
   await setup(f);
   await f.page.keyboard.press("ControlOrMeta+,");
   await f.id("settings-tab-appearance").click();
-  await f.id("background-fold").click();
+  await f.focus(530, 325, 1.035, 1);
 });
 
 scene("plugin-fold.png", async (f) => {
@@ -62,6 +63,7 @@ scene("plugin-fold.png", async (f) => {
   await expand(f);
   await f.id("plugin-actions-more").click();
   await f.id("plugin-menu-action").first().waitFor();
+  await f.focus(803, 449, 1.68, 1);
 });
 
 scene("orchestrator-ask.png", async (f) => {
@@ -77,6 +79,7 @@ scene("orchestrator-ask.png", async (f) => {
   });
   await f.id("conduct-allow").waitFor();
   await f.page.clock.runFor(900);
+  await f.focus(497, 369, 1.66, 1);
 });
 
 scene("orchestrator-board.png", async (f) => {
@@ -102,4 +105,5 @@ scene("orchestrator-board.png", async (f) => {
   await f.id("board-row").first().waitFor();
   await expand(f);
   await f.page.clock.runFor(23000);
+  await f.focus(788, 435, 1.66, 1);
 });
