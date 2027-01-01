@@ -746,7 +746,7 @@ reached from there. **Browser** is the embedded browser's
 tabs for the session on screen, one row per tab, standing even with none
 open since it is where a tab is opened from; see [browser](browser.md). A
 plugin that sends sections adds a fold of its own under those;
-[plugins](../plugins.md) says what it holds.
+[plugins](plugins.md) says what it holds.
 
 The tree's cursor walks on into the sections: <kbd>Down</kbd> past the
 last file lands on the first header, <kbd>Enter</kbd> opens a media call

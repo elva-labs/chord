@@ -111,4 +111,4 @@ A remote project can run in another desktop app or on a server with
 [Chord account access](reference/settings.md#chord-account). The standalone
 daemon ships for x86_64 and aarch64 on Linux and macOS. On Linux,
 `chord-remote sign-in` asks to enable lingering so the daemon can run
-after logout. See [remote](remote.md#the-daemon-that-stays).
+after logout. See [remote](reference/remote.md#the-daemon-that-stays).

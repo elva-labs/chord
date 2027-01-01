@@ -472,7 +472,7 @@ then two, then four seconds between attempts. A successful replay from the
 same running computer updates the previous list in memory. The phone waits
 for a ping reply queued behind those events before using any run. Without
 a complete list or when replay is unavailable, the phone requests the
-[fields for the list](../remote.md#the-sessions-a-machine-holds).
+[fields for the list](remote.md#the-sessions-a-machine-holds).
 
 A foreground check has a 30-second limit. Each socket write while a
 publish is pending restarts that limit until the check is issued. After
@@ -482,7 +482,7 @@ on return to the foreground, after the broker check and on renewal.
 After a foreground check or a failed direct connection only the reply
 to that ping settles the probe.
 Other probes accept newly delivered data on their own session. The
-[probe timers](../remote.md#when-the-connection-goes-away) allow for a
+[probe timers](remote.md#when-the-connection-goes-away) allow for a
 slow upload or output ahead of the reply.
 
 A metered flag change under one network handle checks the broker without
@@ -512,7 +512,7 @@ application session ping is added for background retention. Android may
 suspend the app earlier; three minutes is a retention limit, not a wake lock.
 
 Before scheduled renewal the phone
-[checks the relay address and requests a fresh ticket](../remote.md#when-the-connection-goes-away).
+[checks the relay address and requests a fresh ticket](remote.md#when-the-connection-goes-away).
 A ticket lasts 15 minutes and the phone renews before minute 13. When
 discovery fails, the phone keeps the connection and retries. It uses an
 access token only when the service supplies an address without a ticket.
@@ -536,7 +536,7 @@ socket reads when full and resumes when the consumer releases space. A
 queue overflow never deliberately discards part of a reply. Ending the
 connection releases a paused producer without waiting for the consumer.
 
-Devices that both advertise [frame repair](../remote.md#frame-repair)
+Devices that both advertise [frame repair](remote.md#frame-repair)
 can fill a gap or recover a missing last frame without starting over.
 With output outstanding a connected host can drop the reader after
 20 seconds of silence. A session that has used a direct connection has
@@ -548,7 +548,7 @@ delay that close until the gap times out. The phone then retries with
 replay or a new list. If the close is lost or forgotten, current phones
 also probe after 15 minutes of quiet. Older phones can remain stale until
 a disconnect or session expiry.
-The phone keeps [large uploads](../remote.md#when-the-connection-goes-away)
+The phone keeps [large uploads](remote.md#when-the-connection-goes-away)
 available across a broker takeover, including a change during an image send.
 Older devices rely on renewal to resend recent frames. A large record and
 later replies share one ordered stream, so later replies wait for that
@@ -2167,7 +2167,7 @@ expiry message. A tap does not answer a request or mark it read. The machine
 must still have the request open to accept an answer.
 
 While App lock is open and the conversation is in front and connected,
-the phone [reports it open](../remote.md#notification-reports). Once
+the phone [reports it open](remote.md#notification-reports). Once
 the page has caught up, it marks the finished turn or request it shows
 as seen. Seeing a question left at turn end counts as seeing that turn.
 Other phones clear the notice when they learn it was seen.
@@ -2292,7 +2292,7 @@ keeps its own [background alerts](sessions.md) and shows no second alert
 from the phone inbox.
 
 With a current
-[open report](../remote.md#notification-reports), the host waits up to five
+[open report](remote.md#notification-reports), the host waits up to five
 seconds for the person to see the request or turn. For a request, both
 the asking session and its starter's desktop dock count. Closing the
 last open conversation ends the delay. Nothing is sent for a wait that

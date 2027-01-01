@@ -121,7 +121,7 @@ project the session is in.
 ## The core elsewhere
 
 A `chord://<machine id>` prefix on a project path routes commands to
-the core on that machine. Through the [relay](remote.md), a signed-in
+the core on that machine. Through the [relay](reference/remote.md), a signed-in
 client can reach a desktop that allows access or a standalone daemon.
 The daemon serves multiple desktops and keeps sessions running between
 connections. The same binary is the tool server the agent talks to over MCP: a call lands in a

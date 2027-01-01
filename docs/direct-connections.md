@@ -9,7 +9,7 @@ setting and [Permission](#permission) for the Android prompt.
 ## Terms
 
 - A **session** is the end to end encrypted connection between a phone and a
-  Mac it opened, as in [Projects on other machines](remote.md). It carries
+  Mac it opened, as in [Projects on other machines](reference/remote.md). It carries
   **records** inside sealed **frames**, numbered from 1 in each direction.
 - A **control** is a small sealed frame with a count of its own: a **receipt**
   (everything up to N has arrived), a **request** (N is missing) or a
@@ -377,7 +377,7 @@ path **only a newly delivered numbered frame counts.** A frame held for a
 gap counts when it is delivered in order.
 
 - The phone probes after 15 minutes of quiet and on return to the foreground.
-  The [ordinary limits](remote.md#when-the-connection-goes-away) are 10
+  The [ordinary limits](reference/remote.md#when-the-connection-goes-away) are 10
   seconds in the queue and 10 seconds for an answer. A broker check
   blocking publication has its own deadline.
 - A failed link prompts a ping straight away, reusing a foreground ping

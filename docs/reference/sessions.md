@@ -241,7 +241,7 @@ is none. Change… opens the system's folder picker there.
 
 Pick a [machine](#sessions-on-other-machines) under the search field to
 open a folder, make a project or clone a repository there. The pane's
-menu opens the [project dialog](../remote.md#opening-a-project-there)
+menu opens the [project dialog](remote.md#opening-a-project-there)
 on that computer with the action already chosen.
 Open a folder starts
 at that machine's home. The arrows move between folders and Return goes
@@ -274,7 +274,7 @@ Return picks the highlighted row. A complete address comes first,
 using the known project when its repository matches exactly.
 
 Chord checks access when you pick a repository and again when you change
-the parent folder. [Git on that machine](../remote.md#cloning-a-repository) tries SSH and
+the parent folder. [Git on that machine](remote.md#cloning-a-repository) tries SSH and
 HTTPS. What Git said shows the reason for a refusal. Set up access shows
 the machine’s public SSH key to copy to your account, or offers to make
 a key when there is none. You can also sign in from a terminal on that
@@ -555,7 +555,7 @@ On another machine, a restart asked for with Restart or an update with
 Update there has the turns it cut go on in the same way, with the window
 open on the machine until it is back. Update there does so only for
 projects opened through the relay; see
-[remote](../remote.md#updating-it).
+[remote](remote.md#updating-it).
 
 A project on an unreachable machine stays in its stored place across saves
 and restarts. It is listed with its machine's existing offline status and
@@ -575,7 +575,7 @@ is shown.
 A row that came back from an earlier start and was never started since stays as
 it was, starting when it is selected. Sessions on another machine run on
 there through the restart and are taken up again; see
-[remote](../remote.md). Reloading the window starts nothing again: what
+[remote](remote.md). Reloading the window starts nothing again: what
 the app still runs is taken up where it is. A session closed by hand
 before the quit stays closed, and a session whose project did not open
 again is left out. A session another session started comes back under its
@@ -619,7 +619,7 @@ with the app, and the confirm promises nothing for it. The cards are kept
 on the machine the app runs on, so a conversation reopened on another
 machine through the account comes back without them. A session on another
 machine keeps waiting there through a restart of the app. Choosing to
-[stop it when leaving](../remote.md#quitting-or-closing-the-window) keeps its
+[stop it when leaving](remote.md#quitting-or-closing-the-window) keeps its
 question on the host for the next run of the conversation.
 
 A row that was unread when the app quit comes back unread, with the line it
@@ -857,7 +857,7 @@ and when the session is read on another device of the account that
 follows it, such as another desktop, unless it had a turn after
 the last one that device saw, or, for a session of a project on another
 machine, when it is read in that machine's window, as [the sessions a
-machine holds](../remote.md#the-sessions-a-machine-holds) says. A
+machine holds](remote.md#the-sessions-a-machine-holds) says. A
 message a session sends to a session it started does not end the user's
 mark, and nor does anything the agent does. The first news after a mark
 is said as it would be without one, and with its own line: the line the
@@ -3987,7 +3987,7 @@ one button opens the whole list and counts requests on the other
 computers. The number sits on the button's corner and takes no room, so
 a new request leaves the buttons in place.
 
-Each computer [reports its projects and sessions](../remote.md#watching-another-computer)
+Each computer [reports its projects and sessions](remote.md#watching-another-computer)
 even when the project has no Git remote, or is closed here.
 Chats stay on their computer. Sessions started by another hang under it.
 With the starter missing, a session still working or waiting stays in
@@ -4521,7 +4521,7 @@ again once the machine is back. A [row kept after a
 move](#after-a-session-goes-on-on-another-machine) reconnects by itself.
 
 Chord finds the session by its token among [the sessions the
-machine holds](../remote.md#the-sessions-a-machine-holds). For an integrated
+machine holds](remote.md#the-sessions-a-machine-holds). For an integrated
 conversation on the computer’s live list, Chord uses that row and reads
 the project details in the background. It checks the host for pending
 desktop questions once attached. When the listed run has ended, Chord

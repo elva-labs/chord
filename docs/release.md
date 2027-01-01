@@ -355,7 +355,7 @@ database runs again, the starter can read, write to and stop it as before.
 
 The desktop and the daemon each speak a range of protocol numbers, the
 newest and the oldest, and use the highest both speak, as
-[remote](remote.md#versions) describes. The number is the protocol's own,
+[remote](reference/remote.md#versions) describes. The number is the protocol's own,
 not the app's version, and changes by these rules:
 
 - Adding a method, an event, or an optional field to a request or an answer
@@ -475,7 +475,7 @@ renames together.
   `"agent-workbench-remote": "chord-remote"` to `formula_renames.json`.
   Preserve the beta entries.
 - Run `chord-remote migrate` on an upgraded server to bring over the
-  daemon’s data. See [remote installation](remote.md#setting-up-a-server).
+  daemon’s data. See [remote installation](reference/remote.md#setting-up-a-server).
 
 Include the following upgrade instructions in the release notes.
 

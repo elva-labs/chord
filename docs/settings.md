@@ -114,7 +114,7 @@ to check them.
 ## Plugins
 
 Use **Add a source…** for a repository or local directory. Review each
-plugin before turning it on. See [plugin sources](plugins.md#where-plugins-come-from).
+plugin before turning it on. See [plugin sources](reference/plugins.md#where-plugins-come-from).
 
 ## Keys
 

@@ -643,7 +643,7 @@ about, which holds only in a mode that asks before one.
 
 In a Claude Code or Codex session in Chord, Chord's own tools that only
 change what the viewer shows, show, diff and present, and a plugin's tool
-that [says it only reads](plugins.md#tools) run without asking in every
+that [says it only reads](reference/plugins.md#tools) run without asking in every
 mode, whether the session reads only or not.
 Chord allows them itself in Claude Code, which would otherwise ask about
 every server's tool in its default mode, and a Codex conversation runs

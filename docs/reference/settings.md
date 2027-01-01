@@ -389,7 +389,7 @@ A new account with the same name starts with none. Changing the set
 of separate logins ends the answer for those logins. A harness set to
 Default has its own answer, which ends when it gets a separate login.
 
-Answers stay on the computer that [conducts the call](../remote.md),
+Answers stay on the computer that [conducts the call](remote.md),
 even for a project on another computer or a server. They never sync
 through the Chord account. Only you can change the switch or the answers.
 An agent's settings tools refuse both.
@@ -998,18 +998,18 @@ The mark at the right end of the status bar is a person in outline signed out, t
 
 In builds with [account sign-in](#chord-account), the following controls are available.
 
-Signed out, the tab says what signing in is for and has Sign in with GitHub, which opens the browser; until it is done there Cancel ends it, and a sign-in that failed says why. Signed in, the first group shows this computer's name and version, Rename and **Use this machine from my others**. When it is on, you can keep this computer awake while a device is attached. Attached now shows when each connected, how many sessions it has open and Disconnect. See [opening the desktop](../remote.md#letting-other-machines-open-the-desktop).
+Signed out, the tab says what signing in is for and has Sign in with GitHub, which opens the browser; until it is done there Cancel ends it, and a sign-in that failed says why. Signed in, the first group shows this computer's name and version, Rename and **Use this machine from my others**. When it is on, you can keep this computer awake while a device is attached. Attached now shows when each connected, how many sessions it has open and Disconnect. See [opening the desktop](remote.md#letting-other-machines-open-the-desktop).
 
-Your other machines lists computers and phones. A green dot marks a reachable computer or a recently active phone. Each computer shows its platform and how many sessions are working or need you. A session with a question, a permission request or an unread answer counts once under needs you. A computer still connecting, asleep, offline, closed to others or due for an update shows its state. A version different from this computer's appears on the second line. Hover over the info button beside the name or focus it with Tab to see the version and status. When Chord cannot reach the relay, a line above the list says so and each row shows when the device was last seen. [Versions](../remote.md#versions) explains updates and restarts. To [open a project there](../remote.md#opening-a-project-there), pick the computer in the sessions pane.
+Your other machines lists computers and phones. A green dot marks a reachable computer or a recently active phone. Each computer shows its platform and how many sessions are working or need you. A session with a question, a permission request or an unread answer counts once under needs you. A computer still connecting, asleep, offline, closed to others or due for an update shows its state. A version different from this computer's appears on the second line. Hover over the info button beside the name or focus it with Tab to see the version and status. When Chord cannot reach the relay, a line above the list says so and each row shows when the device was last seen. [Versions](remote.md#versions) explains updates and restarts. To [open a project there](remote.md#opening-a-project-there), pick the computer in the sessions pane.
 
-[Rename](../remote.md#a-machines-name) changes the name across the account. Remove asks first. Cancel takes the focus and Escape returns to Remove. Confirming signs the device out and closes its connections. It keeps what it downloaded. This computer has no Remove. When a removal could not be signed, a line names the devices removed, says that other machines learn of it only through the account and offers to make a new account key.
+[Rename](remote.md#a-machines-name) changes the name across the account. Remove asks first. Cancel takes the focus and Escape returns to Remove. Confirming signs the device out and closes its connections. It keeps what it downloaded. This computer has no Remove. When a removal could not be signed, a line names the devices removed, says that other machines learn of it only through the account and offers to make a new account key.
 
 ### Adding a machine
 
 A computer, A server and A phone each have a row that opens to its steps, one at a time. The rows stand in the list while it is empty, and under **Add a computer, server or phone…** once something is in it. Adding needs the account key: until it is saved, or while this machine is not set up, one row says so and leads there. While opening machines is off for the account, only a computer can be added, for its settings.
 
 - A computer: install Chord on it, sign in there with the same GitHub account, and type the code it shows.
-- A server: one command to copy [installs Chord there and signs it in](../remote.md#setting-up-a-server). It prints a page to open and two codes: the first goes on that page, the second is typed here.
+- A server: one command to copy [installs Chord there and signs it in](remote.md#setting-up-a-server). It prints a page to open and two codes: the first goes on that page, the second is typed here.
 - A phone: see [below](#adding-a-phone).
 
 The machine then asks in the same row, in place of the steps, with its platform, its Chord version, the field for its code, Not me and Approve. The account does not say whether a machine is a server, so it asks in the row that is open, or else by its platform: Linux under A server, others under A computer. A row that asks opens by itself and stays open when another is opened; closed by hand, it says that a machine asks. The rows cannot be put away while one asks. A request never takes the keyboard, nor scrolls the tab while something is typed in it. How it ended stands above the rows until it is closed, and once the machine is in, the rows close and the list has it.
@@ -1022,7 +1022,7 @@ Show code puts a QR code to scan with Chord on the phone in its place, and the s
 
 Once a phone has used the code, its request appears in the same row, in place of the steps, and near the top of Chord account, with the name and platform it gives and six digits, and the mark says A phone asks to join, as Your machines in the list of tabs does while another tab is open. The phone shows six digits too. Add it only when they are the same. Add asks the system who is there every time, or for your computer password where the system cannot ask, as showing the account key does, and then signs the phone's key and sends it the account's keys. Not me turns the phone away, also while the phone has yet to finish joining. How it went shows above the rows until it is closed. A phone that did not finish after Add, or was turned away after it, may have the account key, and the row then offers to make a new one.
 
-A phone can open this machine only while it lets the account's other machines open it. Where that is off once the phone is added, the tab asks whether to turn it on, with what it allows, and Not now leaves it off. See [Letting other machines open the desktop](../remote.md#letting-other-machines-open-the-desktop).
+A phone can open this machine only while it lets the account's other machines open it. Where that is off once the phone is added, the tab asks whether to turn it on, with what it allows, and Not now leaves it off. See [Letting other machines open the desktop](remote.md#letting-other-machines-open-the-desktop).
 
 A phone can be removed as a machine can. Removing a machine lists the phones it added, and those added by a machine no longer on the account, each with a box to remove it too; a phone not ticked stays. A phone runs no sessions of its own, so it is not among the machines to open.
 
@@ -1323,7 +1323,7 @@ once. The sources Chord knows are listed from the first launch with
 every plugin off, and turning one on fetches its source first. A source of
 your own goes in behind **Add a source…**, in a card under them; with no
 sources at all, that card says so. What adding, enabling,
-checking and updating do is in [plugins](../plugins.md).
+checking and updating do is in [plugins](plugins.md).
 
 ## Keys
 
@@ -1591,7 +1591,7 @@ The window keeps a copy of its own as well, so the first frame of a start is
 painted as the last one was before the file has been read. On a machine
 without the file, that copy is what the file is first written from.
 
-The plugins keep their own record, described in [plugins](../plugins.md). A
+The plugins keep their own record, described in [plugins](plugins.md). A
 window on a remote machine's project still follows the settings, look and
 Chord account of the machine the window runs on, and the remote machine takes the
 [notes](#keep-notes), [list tools](#let-claude-code-list-its-steps) and [agents](#agents-and-teams) switches from it.

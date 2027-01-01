@@ -208,7 +208,7 @@ For the session on screen, [Move this session to…](sessions.md#moving-a-sessio
 asks which machine. A session on another machine offers
 [Move here](sessions.md#moving-a-session-here) when available.
 
-[Plugin commands](../plugins.md#palette-commands) follow Chord’s own
+[Plugin commands](plugins.md#palette-commands) follow Chord’s own
 commands for the current project. Search by plugin name or command label.
 A plugin can open its view, an address or a card for starting a session.
 The status bar reports a plugin that is unavailable or fails to answer.
@@ -403,7 +403,7 @@ keep running there and that Chord picks them up when it opens again,
 beside what here stops with the app. Its answers are Quit, Stop them and
 quit, which ends them on that machine first, or Stop all and quit when
 some run here too, and Cancel. A machine out of reach is offered no stop,
-and the question says so. See [remote](../remote.md#when-the-connection-goes-away).
+and the question says so. See [remote](remote.md#when-the-connection-goes-away).
 
 On Windows and Linux the shortcut is <kbd>Ctrl</kbd><kbd>W</kbd> outside a
 terminal, which keeps it, since it deletes a word there;
