@@ -574,7 +574,9 @@ pub(crate) fn take_key(
             return Err(Error::Reset);
         }
         // The next verified device list starts from this explicit trust.
-        record.known.clear();
+        if record.trusted() != Some(&end) {
+            record.known.clear();
+        }
         record.set_key(key);
         record.set_key_unshown(false);
         record.set_chain(end, epochs)?;
@@ -588,7 +590,8 @@ pub(crate) fn take_key(
 /// or the pairing. It cannot replace a key at or below a trusted epoch.
 fn trusted_end(record: &Account, keys: &AccountKeys) -> Result<ChainEnd, Error> {
     if record.trusted().is_some_and(|held| {
-        keys.keyring.latest <= held.epoch && (record.needs_setup() || keys.aspk != held.aspk)
+        keys.keyring.latest < held.epoch
+            || (keys.keyring.latest == held.epoch && keys.aspk != held.aspk)
     }) {
         return Err(Error::Reset);
     }

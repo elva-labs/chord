@@ -1333,3 +1333,56 @@ fn a_new_registration_is_unknown_to_an_away_machine() {
     ask(&away.api(&fake), &away.store, &account()).unwrap();
     assert!(away.record().needs_setup());
 }
+
+#[test]
+fn the_exact_held_key_clears_a_false_pause() {
+    let (fake, server, keyed) = world();
+    let _here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let away = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    account_devices::list(&away.client).unwrap();
+    let rival = AccountKey::generate().derive(&account());
+    server.state().keys = Some(AccountKeys {
+        aspk: rival.aspk(),
+        keyring: keyring::seal(&rival.kek, &account(), &EpochKeys::first().next()),
+        rotations: Vec::new(),
+    });
+    ask(&away.api(&fake), &away.store, &account()).unwrap();
+    assert!(away.record().needs_setup());
+    let mut changed = keyed.keys.clone();
+    changed.keyring = keyring::seal(
+        &keyed.key.derive(&account()).kek,
+        &account(),
+        &EpochKeys::first(),
+    );
+    server.state().keys = Some(changed);
+    assert!(matches!(
+        ask(&away.api(&fake), &away.store, &account()),
+        Ok(Keys::NotHeld(_))
+    ));
+    assert!(away.record().needs_setup());
+    server.state().keys = Some(keyed.keys.clone());
+    let a = ask(&away.api(&fake), &away.store, &account()).unwrap();
+    assert_eq!(a, Keys::Held);
+    assert!(!away.record().needs_setup());
+    assert!(away.record().known.contains_key(&id(2)));
+}
+
+#[test]
+fn missing_roster_keeps_signers_until_the_next_verified_listing() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let away = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    account_devices::list(&away.client).unwrap();
+    make(&here.client, &plan(&here.client).unwrap(), &[], 2_000).unwrap();
+    server.state().unreachable.insert("devices".into());
+    let a = ask(&away.api(&fake), &away.store, &account());
+    assert_eq!(a, Ok(Keys::Held));
+    assert!(away.record().refresh_signers);
+    assert!(away.record().known.contains_key(&id(2)));
+    server.state().unreachable.clear();
+    make(&here.client, &plan(&here.client).unwrap(), &[], 2_100).unwrap();
+    let b = ask(&away.api(&fake), &away.store, &account());
+    assert_eq!(b, Ok(Keys::Held));
+    assert!(!away.record().needs_setup());
+    assert!(!away.record().refresh_signers);
+}

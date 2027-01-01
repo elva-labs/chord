@@ -136,7 +136,8 @@ pub(crate) fn signers(
         return None;
     }
     let mut known = snapshot.known.clone();
-    if known.is_empty() {
+    if known.is_empty() || snapshot.refresh_signers {
+        known.clear();
         for d in list.devices.iter().filter(|d| valid(d)) {
             known
                 .entry(d.id)
@@ -162,17 +163,19 @@ pub(crate) fn remember(
         return Ok(());
     };
     let account = snapshot.id();
-    if known == snapshot.known {
+    if known == snapshot.known && !snapshot.refresh_signers {
         return Ok(());
     }
     client.store().update_waiting(account, |record| {
         if record.needs_setup()
             || record.trusted() != snapshot.trusted()
             || record.device() != snapshot.device()
+            || record.refresh_signers != snapshot.refresh_signers
             || record.known != snapshot.known
         {
             return Ok::<_, account_store::Error>(Change::Leave(()));
         }
+        record.refresh_signers = false;
         record.known = known;
         Ok(Change::Save(()))
     })?;

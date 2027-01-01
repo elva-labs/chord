@@ -710,15 +710,16 @@ pub(super) fn take_up(
             record.remember_previous(&step.aspk);
         }
         record.set_chain(end, epochs)?;
-        // A missing or stale list leaves bootstrap to the next verified
-        // listing under this key, just as on explicit setup.
-        record.known.clear();
+        // Keep surviving signers until a list under the successor is available.
+        record.refresh_signers = true;
+        record.known.retain(|id, _| !removed.contains(id));
         if let Some(mut known) = roster
             .as_ref()
             .and_then(|list| account_devices::signers(record, list))
         {
             known.retain(|id, _| !removed.contains(id));
             record.known = known;
+            record.refresh_signers = false;
         }
         Ok(Change::Save(true))
     })?;

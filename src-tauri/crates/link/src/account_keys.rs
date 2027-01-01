@@ -475,6 +475,23 @@ fn settle_as(
     let (answer, _) = store.update_waiting(account, |record| {
         // A failure below saves nothing, so the keys taken stay pending.
         let Some(pending) = record.take_pending_keys() else {
+            if record.needs_setup() {
+                if let (Some(key), Some(end)) = (record.key(), record.trusted()) {
+                    if end.epoch == keys.keyring.latest && end.aspk == keys.aspk {
+                        let secrets = key.check(account, &end.aspk)?;
+                        let epochs = keyring::open(
+                            &secrets.kek,
+                            account,
+                            &keys.keyring,
+                            record.highest_seen(),
+                        )?;
+                        if record.keeps_epochs(&epochs) {
+                            record.set_chain(end.clone(), epochs)?;
+                            return Ok(Change::Save(Keys::Held));
+                        }
+                    }
+                }
+            }
             let answer = held_or_not(record, account, &keys);
             // A phone trusts its chain end from the answer that paired it,
             // and opens the epoch keys at its first read of the keys.

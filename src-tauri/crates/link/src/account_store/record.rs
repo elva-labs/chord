@@ -110,6 +110,7 @@ mod tag {
     pub const SETUP_EPOCH: u8 = 25;
     pub const PREVIOUS: u8 = 26;
     pub const PAUSED_PHONE: u8 = 27;
+    pub const REFRESH_SIGNERS: u8 = 28;
 }
 
 /// An account signing public key: the Ed25519 key and then the ML-DSA-65
@@ -481,6 +482,9 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
         let value = serde_json::to_vec(&account.signed_removals).expect("statements serialize");
         fields.push((tag::SIGNED_REMOVALS, Zeroizing::new(value)));
     }
+    if account.refresh_signers {
+        fields.push((tag::REFRESH_SIGNERS, secret(&[])));
+    }
     if let Some(paused) = &account.paused_phone {
         fields.push((tag::PAUSED_PHONE, secret(paused)));
     }
@@ -684,6 +688,7 @@ pub(super) fn decode_account_with(
                 account.signed_removals =
                     serde_json::from_slice(value).map_err(|_| Unreadable::Corrupt)?;
             }
+            tag::REFRESH_SIGNERS => account.refresh_signers = true,
             tag::PAUSED_PHONE => account.paused_phone = Some(secret(value)),
             tag::PREVIOUS => {
                 account.previous = value.chunks(32).map(array).collect::<Result<_, _>>()?;

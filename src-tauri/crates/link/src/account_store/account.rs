@@ -169,6 +169,7 @@ pub struct Account {
     // A replacement phone pairing may be declined even after finish.
     pub(super) paused_phone: Option<Zeroizing<Vec<u8>>>,
     pub(super) previous: Vec<[u8; 32]>,
+    pub(crate) refresh_signers: bool,
     pub(crate) known: BTreeMap<Id, SigningPublicKey>,
     pub(super) removed: RemovedDevices,
     pub(super) epoch_keys: Option<EpochKeys>,
@@ -212,6 +213,7 @@ impl Account {
             setup_epoch: None,
             paused_phone: None,
             previous: Vec::new(),
+            refresh_signers: false,
             known: BTreeMap::new(),
             removed: RemovedDevices::default(),
             epoch_keys: None,
@@ -462,6 +464,9 @@ impl Account {
         if let Some(held) = self.trusted.as_ref().filter(|held| held.aspk != end.aspk) {
             self.previous.push(Self::fingerprint(&held.aspk));
         }
+        if self.trusted.as_ref() != Some(&end) {
+            self.refresh_signers = false;
+        }
         self.setup_epoch = None;
         self.highest_seen = end.epoch;
         self.trusted = Some(end);
@@ -553,6 +558,7 @@ impl Account {
         let Some(trusted) = self.trusted.take() else {
             return;
         };
+        self.refresh_signers = false;
         self.setup_epoch = None;
         self.known.clear();
         self.retired.push(RetiredKeys {

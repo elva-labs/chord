@@ -89,7 +89,7 @@ pub fn take_up(client: &Client) -> Result<(), Error> {
     match account_keys::ask(&api, client.store(), &account) {
         Ok(Keys::Held | Keys::Made) => {
             let record = held(client)?;
-            if record.known.is_empty() {
+            if record.known.is_empty() || record.refresh_signers {
                 if let Ok(list) = api.devices() {
                     crate::account_devices::remember(client, &record, &list)?;
                 }
