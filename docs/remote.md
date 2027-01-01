@@ -19,7 +19,6 @@ To run the work on this computer instead, [move the session here](reference/sess
 
 ## Setting up a server
 
-To run sessions without a desktop window, install Chord’s server program.
 For a matching prerelease, copy the command from **Settings** ›
 **Your machines** › **A server**. For the stable version with Homebrew, run
 
@@ -29,6 +28,4 @@ chord-remote sign-in
 ```
 
 See [server setup](reference/remote.md#setting-up-a-server) for the install
-script and sign-in steps. For connection trouble, check
-[versions](reference/remote.md#versions) and
-[reconnection](reference/remote.md#when-the-connection-goes-away).
+script and sign-in steps.
