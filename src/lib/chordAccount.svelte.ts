@@ -732,7 +732,7 @@ export function said(overview: AccountOverview, now: number): AccountSaid {
       words: PHONE_ASKS,
       line: "A phone asks to join your account",
       icon: "info",
-      body: "Compare the digits it shows with the ones in the settings, and add it there.",
+      body: "In Settings, type the six digits shown on your phone.",
       action: "review",
     };
   if (overview.signedOutEverywhere !== null)
@@ -1868,11 +1868,11 @@ export async function hidePhone() {
 }
 
 /** Adds the phone that asks, once the operating system's check passed. */
-export async function addPhone() {
+export async function addPhone(digits: string) {
   const phone = chordAccount.overview.phone ?? null;
-  if (phone === null) return;
+  if (phone?.status !== "request" || !/^\d{6}$/.test(digits)) return;
   await phoneCall("add", "phoneAdd", () =>
-    withPassword<AccountOverview | null>("add", false, (password) => core().accountPhoneAdd(phone.pairing, password), null),
+    withPassword<AccountOverview | null>("add", false, (password) => core().accountPhoneAdd(phone.pairing, digits, password), null),
   );
 }
 

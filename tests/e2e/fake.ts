@@ -4987,7 +4987,6 @@ export async function installFakeCore(
             name: null,
             platform: null,
             version: null,
-            digits: null,
             asked: null,
             device: null,
             suggestNewKey: false,
@@ -4998,10 +4997,14 @@ export async function installFakeCore(
           accountCalls.push(["phoneCancel", pairing]);
           return heldPhone(null);
         },
-        accountPhoneAdd: async (pairing: string, password?: string) => {
-          accountCalls.push(withPassword(["phoneAdd", pairing], password));
+        accountPhoneAdd: async (pairing: string, digits: string, password?: string) => {
+          accountCalls.push(withPassword(["phoneAdd", pairing, digits], password));
           checkPassword(password, true);
           if (!heldAccount.key.passes) return null;
+          if (digits !== "482913") return heldPhone({
+            status: "failed",
+            error: "the digits did not match. Nothing was shared. Remove the account on the phone and start again with a new code.",
+          });
           return heldPhone({ status: "adding" });
         },
         accountPhoneNotMe: async (pairing: string) => {
