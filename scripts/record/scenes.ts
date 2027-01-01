@@ -1,9 +1,11 @@
 import { scene } from "./capture";
 import { open, name, say, harbor, start, request, send, prompt } from "./world";
-import { team, tokens, tell } from "../../tests/e2e/teamRun";
+import { team as exampleTeam, tokens, tell } from "../../tests/e2e/teamRun";
 
 scene("a-team-with-gates", async (f) => {
   const p = f.page;
+  const team = structuredClone(exampleTeam);
+  team.members[0].models![0].model = "sonnet-5-6";
   await open(f, { teams: [team] });
   await p.keyboard.press("ControlOrMeta+\\");
   await p.locator("[data-testid=more-chip]:visible").click();
@@ -50,8 +52,9 @@ scene("a-team-with-gates", async (f) => {
           : null,
     });
     await p.evaluate(
-      ({ lead, n, harbor }) => {
+      ({ lead, n, harbor, team }) => {
         const run = window.__runs[lead];
+        run.run.team = team;
         run.run.folder = run.places[0].folder = harbor;
         run.plan.version = n < 2 ? 1 : 2;
         run.plan.text = "Rename TokenCache to SessionCache." + (n < 2 ? "" : " Keep a deprecated alias.");
@@ -64,7 +67,7 @@ scene("a-team-with-gates", async (f) => {
         if (n === 6) run.handedOver.at = Math.floor(Date.now() / 1000);
         window.__runChanged({ lead });
       },
-      { lead, n, harbor },
+      { lead, n, harbor, team },
     );
     await p.clock.runFor(600);
     await f.hold(frames);
@@ -127,11 +130,10 @@ scene("agents-start-agents", async (f) => {
   await f.hold(8);
   const b = await start(f, "Check old clients", "Build the legacy client", { harness: "codex" });
   if (b.options.agent !== "codex") throw Error("Expected a Codex session");
-  const row = f.page.getByRole("button", { name: /Check old clients GPT-5-Codex/ });
-  await row.getByText(/Codex/).first().waitFor();
+  const row = f.page.getByRole("button", { name: /Check old clients GPT-6\.3-Astra/ });
+  await row.getByText("GPT-6.3-Astra").first().waitFor();
   await f.focus(239, 167, 2.03, 20);
-  const box = (await row.boundingBox())!;
-  await f.move(box.x + box.width - 44, box.y + box.height + 10, 5);
+  await f.move(224, 302, 5);
   await f.hold(17);
   await f.focus(491, 190, 1.58, 18);
   for (const [child, line] of [

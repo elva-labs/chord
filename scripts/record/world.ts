@@ -31,6 +31,28 @@ export async function open(f: Film, settings = {}, options = {}, init?: () => Pr
   await init?.();
   await p.goto("/");
   await f.id("start-agent").click({ timeout: 45000 });
+  // Give the recording its own model catalogue before the first session starts.
+  await p.evaluate(() => {
+    const core = window.__integrated;
+    const emit = core.emit.bind(core);
+    core.emit = (id, event) => {
+      if (event.type === "ready") {
+        const rename = (model: string) => {
+          if (model === "claude-sonnet-5-5") return "claude-sonnet-5-6";
+          if (model === "gpt-5-codex") return "gpt-6.3-astra";
+          return model;
+        };
+        event = {
+          ...event,
+          model: rename(event.model),
+          models: event.models.map((m) =>
+            m.value === "gpt-5-codex" ? { ...m, value: rename(m.value), name: "GPT-6.3-Astra" } : m,
+          ),
+        };
+      }
+      emit(id, event);
+    };
+  });
   await startNew(p);
   await f.id("conversation").waitFor();
 }
