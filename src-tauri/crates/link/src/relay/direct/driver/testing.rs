@@ -213,14 +213,14 @@ fn a_new_trigger_waits_for_backoff_and_a_network_change_resets_it() {
     driver.select(id, now);
     for seconds in [10, 20, 40, 80, 160, 320, 600, 600] {
         driver.request = None;
-        driver.failed(now);
+        driver.failed(now, Direct::Lost);
         assert!(driver.deadline().is_none());
         driver.change(Change::Foreground, now);
         assert_eq!(driver.deadline(), Some(now + Duration::from_secs(seconds)));
     }
     driver.change(Change::Network, now);
     assert_eq!(driver.deadline(), Some(now));
-    driver.failed(now);
+    driver.failed(now, Direct::Lost);
     driver.change(Change::Foreground, now);
     assert_eq!(driver.deadline(), Some(now + Duration::from_secs(10)));
 }

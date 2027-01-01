@@ -507,7 +507,7 @@ impl Sessions {
         self.mail.open(folder, crate::mail::now_millis());
     }
 
-    fn record(&self, event: Recorded) {
+    pub(crate) fn record(&self, event: Recorded) {
         if let Some(journal) = self
             .journal
             .lock()

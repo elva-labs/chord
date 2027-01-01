@@ -148,7 +148,7 @@ pub enum Event {
     Direct(Direct),
     DirectReady,
     DirectJoined,
-    DirectEnded,
+    DirectEnded(Direct),
     Connected,
     DropDeadline,
     DropNetwork,
@@ -204,6 +204,14 @@ pub enum Event {
     Unreadable,
     AcceptExpired,
     OpenTimeout(crate::relay_client::follow::Stage),
+    ConversationDrawn {
+        drawn: u32,
+        cache: Option<u32>,
+        follow: Option<u32>,
+        snapshot: Option<u32>,
+        history: Option<u32>,
+    },
+    StreamRenewal,
     OpenRenewal,
     FollowOpen,
     FollowHello,
@@ -258,7 +266,7 @@ impl Event {
             Self::Direct(reason) => reason.words(),
             Self::DirectReady => "direct-ready",
             Self::DirectJoined => "direct-joined",
-            Self::DirectEnded => "direct-ended",
+            Self::DirectEnded(_) => "direct-ended",
             Self::Connected => "connected",
             Self::DropDeadline => "dropped deadline",
             Self::DropNetwork => "dropped network",
@@ -334,6 +342,8 @@ impl Event {
                     Stage::Replay => "open-timeout replay",
                 }
             }
+            Self::ConversationDrawn { .. } => "conversation-drawn",
+            Self::StreamRenewal => "stream-renewal",
             Self::OpenRenewal => "open-renewal",
             Self::AcceptExpired => "session-ended accept-deadline",
         }
@@ -397,6 +407,24 @@ impl Journal {
             .unwrap_or_default()
             .as_millis();
         let detail = match event {
+            Event::ConversationDrawn {
+                drawn,
+                cache,
+                follow,
+                snapshot,
+                history,
+            } => {
+                let ms =
+                    |value: Option<u32>| value.map_or_else(|| "-".to_owned(), |n| format!("{n}ms"));
+                format!(
+                    " {drawn}ms cache {} follow {} snapshot {} history {}",
+                    ms(cache),
+                    ms(follow),
+                    ms(snapshot),
+                    ms(history)
+                )
+            }
+            Event::DirectEnded(reason) => format!(" {}", reason.words()),
             Event::Renewed(count) => format!(" {count}"),
             _ => elapsed
                 .map(|d| format!(" {}ms", d.as_millis()))
@@ -459,6 +487,26 @@ mod tests {
             "peer-gone computer"
         );
         assert_eq!(Event::PeerGone(None).words(), "peer-gone unknown");
+    }
+
+    #[test]
+    fn every_link_end_has_its_reason_even_when_repeated() {
+        let scratch = crate::scratch::Scratch::new("direct-end");
+        let journal = Journal::new(scratch.path());
+        for reason in [Direct::Finish, Direct::Receipt, Direct::Receipt] {
+            journal.record(Event::DirectEnded(reason));
+        }
+        let text = std::fs::read_to_string(&journal.0).unwrap();
+        assert_eq!(
+            text.lines()
+                .map(|line| line.split_once(' ').unwrap().1)
+                .collect::<Vec<_>>(),
+            [
+                "direct-ended direct-finish",
+                "direct-ended direct-receipt",
+                "direct-ended direct-receipt"
+            ]
+        );
     }
 
     #[test]

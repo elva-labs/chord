@@ -297,6 +297,39 @@ async fn sessions_try_now(app: tauri::AppHandle, phone: State<'_, Phone>) -> Res
     .await
 }
 
+#[derive(serde::Deserialize)]
+struct DrawTiming {
+    drawn: u32,
+    cache: Option<u32>,
+    follow: Option<u32>,
+    snapshot: Option<u32>,
+    history: Option<u32>,
+}
+
+#[tauri::command]
+async fn conversation_drawn(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+    account: u64,
+    timing: DrawTiming,
+) -> Result<(), Failure> {
+    guarded_blocking(&phone, "conversation_drawn", move || {
+        app.state::<Pairing>().in_account(account, || {
+            app.state::<sessions::Sessions>().record(
+                chord_link::relay::journal::Event::ConversationDrawn {
+                    drawn: timing.drawn,
+                    cache: timing.cache,
+                    follow: timing.follow,
+                    snapshot: timing.snapshot,
+                    history: timing.history,
+                },
+            );
+            Ok(())
+        })
+    })
+    .await
+}
+
 /// The history last read, sealed under the outgoing words' independent key.
 #[tauri::command]
 async fn history_cache(
@@ -1224,6 +1257,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         stage,
         sessions,
         sessions_try_now,
+        conversation_drawn,
         outgoing,
         mail,
         history_cache,
@@ -1258,6 +1292,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         stage,
         sessions,
         sessions_try_now,
+        conversation_drawn,
         outgoing,
         mail,
         history_cache,

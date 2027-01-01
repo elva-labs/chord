@@ -84,6 +84,8 @@ export function onlyOnTheMachine(conversation: Conversation, shown?: Request): b
 
 type HarnessControls = { modes: HarnessMode[]; readsOnly: ReadsOnlyHold; compact: boolean };
 
+type OpenStages = Omit<import("./phone").DrawTiming, "drawn">;
+
 export class Talk {
   readonly machine: string;
   readonly token: string;
@@ -106,6 +108,27 @@ export class Talk {
   get #answers() { return this.#outbox.deliveries; }
   #timers = new Set<ReturnType<typeof setTimeout>>();
   #phone: Phone;
+  #openedAt = performance.now();
+  #drawn = false;
+  #times: OpenStages = {};
+
+  #mark(stage: keyof OpenStages) {
+    if (!this.#drawn) this.#times[stage] = performance.now();
+  }
+
+  drawn(tappedAt = this.#openedAt) {
+    if (this.#drawn || this.#closed) return;
+    this.#drawn = true;
+    const elapsed = (at?: number) => at === undefined ? undefined : Math.max(0, Math.round(at - tappedAt));
+    void this.#phone.conversationDrawn?.({
+      drawn: elapsed(performance.now())!,
+      cache: elapsed(this.#times.cache),
+      follow: elapsed(this.#times.follow),
+      snapshot: elapsed(this.#times.snapshot),
+      history: elapsed(this.#times.history),
+    }).catch(() => {});
+  }
+
   #outbox: Outbox;
   /** The last item taken, and the last the app told, which is further on
       while some are asked for. */
@@ -525,6 +548,7 @@ export class Talk {
       }
       this.#putAsked();
     } catch { /* An unavailable cache leaves the live read available. */ }
+    this.#mark("cache");
     this.cacheRead = true;
     const stop = await this.#phone.onConversation((item) => this.#heard(item));
     if (this.#closed) {
@@ -827,6 +851,7 @@ export class Talk {
       this.#last = Math.max(this.#last, typeof followed === "number" ? followed : followed.n);
     } finally { this.#refollowing = false; }
     if (this.#closed) return;
+    this.#mark("follow");
     this.#following = true;
     // Told between the answer and here.
     if (this.#newest > this.#last) void this.catchUp();
@@ -835,13 +860,14 @@ export class Talk {
       if (words(error) === NOT_RUNNING) return null;
       throw error;
     });
+    void snapshotting.then(() => this.#mark("snapshot"), () => this.#mark("snapshot"));
     const presentationRevision = this.#readingDescriptions();
     const keptHistory = this.#history;
     const reading = () =>
       this.#call<ReadHistory | null>("integrated_history", { part: keptHistory?.part?.ids.length ? { after: (keptHistory.part.cursor ?? keptHistory.part.ids.at(-1)) } : {} }).then(
         (read) => ({ read, why: null }),
         (error: unknown) => ({ read: null, why: words(error) }),
-      );
+      ).finally(() => this.#mark("history"));
     // The history is read after, so it has what the computer says was taken.
     const keeping = this.#outbox.kept(this.#phone, this.#outbox.uncertain);
     const [snapshot, taken, first] = await Promise.all([snapshotting, keeping, keeping.then(reading)]);

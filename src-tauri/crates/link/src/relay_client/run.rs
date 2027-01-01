@@ -674,7 +674,14 @@ impl Recovery {
             .failed
             .insert(peer, now)
             .is_none_or(|last| now.duration_since(last) > Duration::from_secs(120))
-            || self.next.is_some_and(|next| now < next)
+        {
+            return false;
+        }
+        self.available(peer, since, now)
+    }
+
+    fn available(&mut self, peer: Id, since: Instant, now: Instant) -> bool {
+        if self.next.is_some_and(|next| now < next)
             || self
                 .data
                 .iter()
@@ -1579,6 +1586,11 @@ impl<H: Hosts> Running<H> {
         }
         let blocked = self.waiting_for_broker();
         for held in self.sessions.values() {
+            if let Owner::Negotiated(paths) = &held.session {
+                if let Some(due) = paths.recovery_deadline().filter(|_| !blocked) {
+                    deadline = deadline.min(due);
+                }
+            }
             if let Some(due) = held.session.deadline(now) {
                 deadline = deadline.min(due);
             }
@@ -2283,6 +2295,21 @@ impl<H: Hosts> Running<H> {
                 Err(stop) => self.stopped(id, stop),
             }
         }
+        // Only a stalled ordered stream prompts takeover. Slow application
+        // work after the request was confirmed does not need another socket.
+        if !blocked
+            && self.sessions.values_mut().any(|held| {
+                held.session
+                    .paths()
+                    .and_then(|p| p.take_stall(drained))
+                    .is_some_and(|since| {
+                        self.preparing.is_none() && self.recovery.available(held.peer, since, now)
+                    })
+            })
+        {
+            self.journal.record(Recorded::StreamRenewal);
+            self.renew(Reason::Wake);
+        }
         let due = self.checks.poll(now);
         self.outbox.extend(due);
         if self.up.as_ref().is_none_or(|up| up.upload.is_none()) {
@@ -2340,6 +2367,8 @@ impl<H: Hosts> Running<H> {
         self.journal
             .record(if let Some(finish) = held.session.finish_event() {
                 finish
+            } else if matches!(&held.session, Owner::Negotiated(p) if p.stopped() == Some(Stop::Silent)) {
+                Recorded::SessionSilent
             } else if why.starts_with("the machine no longer holds") {
                 Recorded::ProbeExpired
             } else {

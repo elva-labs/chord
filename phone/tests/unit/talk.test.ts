@@ -1775,3 +1775,19 @@ test("replayed messages precede journal renewal and a delayed reply keeps the re
     expect(talk.presented.size).toBe(0);
   } finally { clock.mockRestore(); await talk.close(); }
 });
+
+test("the first draw reports only elapsed times and never reports a second draw", async () => {
+  const fake = machine();
+  const report = vi.fn().mockResolvedValue(undefined);
+  fake.phone.conversationDrawn = report;
+  const talk = new Talk(fake.phone, MACHINE, TOKEN);
+  await talk.open();
+  talk.drawn();
+  talk.drawn();
+  expect(report).toHaveBeenCalledTimes(1);
+  expect(report).toHaveBeenCalledWith({
+    drawn: expect.any(Number), cache: expect.any(Number), follow: expect.any(Number),
+    snapshot: expect.any(Number), history: expect.any(Number),
+  });
+  await talk.close();
+});
