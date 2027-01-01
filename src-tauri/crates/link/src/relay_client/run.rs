@@ -1317,6 +1317,7 @@ impl<H: Hosts> Running<H> {
                     }
                     if let Some(up) = &mut self.up {
                         if let Some(waiting) = &mut up.check_due {
+                            waiting.quick |= due.quick;
                             waiting.probe |= due.probe;
                         } else {
                             self.journal.record(Recorded::CheckQueued);

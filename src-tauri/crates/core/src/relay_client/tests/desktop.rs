@@ -737,3 +737,28 @@ fn beta_51_reader_reopens_after_repeated_renewals() {
 
 #[path = "latency.rs"]
 mod latency;
+
+#[test]
+fn resume_during_metered_check_renews_without_losing_the_session() {
+    let w = desktops();
+    w.host();
+    let (reader, _) = w.open();
+    let pause = w._broker.pause_upload(w.there.id);
+    pause.wait();
+    let path = w._scratch.path().join("there/remote/relay-events.log");
+    w.opening.tell(Event::Metered);
+    until("the metered check has left", || {
+        std::fs::read_to_string(&path).is_ok_and(|log| log.contains("check-sent"))
+    });
+    w.opening.tell(Event::Resume);
+    until("the outstanding check prompted renewal", || {
+        assert!(reader.is_alive());
+        std::fs::read_to_string(&path).is_ok_and(|log| log.contains("renewed 1"))
+    });
+    reader.call_within("ping", Value::Null, PATIENCE).unwrap();
+    let log = std::fs::read_to_string(path).unwrap();
+    assert_eq!(log.matches("check-sent").count(), 1);
+    assert_eq!(log.matches("renewed ").count(), 1);
+    drop(pause);
+    reader.close();
+}

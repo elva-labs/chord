@@ -489,8 +489,9 @@ After one second of silence following the check, the phone prepares one
 renewal while keeping the connection and sessions. An answer during
 preparation cancels that renewal. A successful renewal on the same
 broker keeps the sessions. A failed renewal leaves the original check
-running until its response deadline. A return leaves an existing check's
-deadline in place.
+running until its response deadline. When a check is already in progress,
+the phone uses its original send time for both the one-second renewal
+and the response deadline.
 
 When reconnecting from scratch the phone looks up
 the relay address while checking the account keys. It verifies the
