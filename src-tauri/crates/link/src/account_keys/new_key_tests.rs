@@ -1152,3 +1152,164 @@ fn a_beta_rotation_needs_setup_and_then_becomes_trusted_history() {
         assert_eq!(away.record().trusted(), here.record().trusted());
     }
 }
+
+fn signs_in_again(m: &Machine, n: u8) {
+    m.store
+        .update(&account(), |r| {
+            r.drop_session();
+            r.set_tokens(tokens(n));
+            Ok(())
+        })
+        .unwrap();
+    account_devices::register_again(&m.client, &Keys::Held, "Again", Platform::Macos).unwrap();
+}
+
+#[test]
+fn signing_in_again_does_not_trust_a_new_peer() {
+    let (fake, server, keyed) = world();
+    let _here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let away = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    account_devices::list(&away.client).unwrap();
+    let rogue = Machine::holder(4, "Rival", &fake, &server, &keyed);
+    account_devices::list(&away.client).unwrap();
+    assert!(!away.record().known.contains_key(&id(4)));
+    signs_in_again(&away, 5);
+    account_devices::list(&away.client).unwrap();
+    assert!(!away.record().known.contains_key(&id(4)));
+    assert!(away.record().known.contains_key(&id(5)));
+    make(&rogue.client, &plan(&rogue.client).unwrap(), &[], 2_000).unwrap();
+    let got = ask(&away.api(&fake), &away.store, &account()).unwrap();
+    assert!(matches!(got, Keys::NotHeld(_)));
+    assert_eq!(away.record().trusted().unwrap().epoch, 1);
+}
+
+#[test]
+fn a_sealed_key_ahead_of_the_list_retries_without_pausing() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let away = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    account_devices::list(&away.client).unwrap();
+    make(&here.client, &plan(&here.client).unwrap(), &[], 2_000).unwrap();
+    let second = server.state().keys.clone();
+    make(&here.client, &plan(&here.client).unwrap(), &[], 2_100).unwrap();
+    let third = server.state().keys.clone();
+    server.state().keys = second;
+    let a = ask(&away.api(&fake), &away.store, &account());
+    assert!(matches!(a, Err(Error::Api(api::Error::SessionChanged))));
+    assert!(!away.record().needs_setup());
+    server.state().keys = third.clone();
+    server.state().keys.as_mut().unwrap().rotations[0].device_proof = None;
+    assert!(matches!(
+        ask(&away.api(&fake), &away.store, &account()),
+        Ok(Keys::NotHeld(_))
+    ));
+    assert!(away.record().needs_setup());
+    server.state().keys = third;
+    let b = ask(&away.api(&fake), &away.store, &account());
+    assert!(matches!(b, Ok(Keys::Held)));
+    assert!(!away.record().needs_setup());
+}
+
+#[test]
+fn setup_rejects_the_held_key_at_a_later_epoch() {
+    let (fake, server, keyed) = world();
+    let _here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let away = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    account_devices::list(&away.client).unwrap();
+    let rogue = Machine::holder(4, "Rival", &fake, &server, &keyed);
+    make(&rogue.client, &plan(&rogue.client).unwrap(), &[], 2_000).unwrap();
+    ask(&away.api(&fake), &away.store, &account()).unwrap();
+    assert!(away.record().needs_setup());
+    let old = keyed.key.derive(&account());
+    let epochs = keyed.epochs.next().next();
+    server.state().keys = Some(AccountKeys {
+        aspk: old.aspk(),
+        keyring: keyring::seal(&old.kek, &account(), &epochs),
+        rotations: Vec::new(),
+    });
+    let Keys::NotHeld(keys) = ask(&away.api(&fake), &away.store, &account()).unwrap() else {
+        panic!()
+    };
+    let r = crate::account_join::join_with_key(
+        &away.client,
+        &keyed.key.to_text(),
+        &keys,
+        "Mini",
+        Platform::Macos,
+    );
+    let rec = away.record();
+    assert!(matches!(r, Err(crate::account_join::Error::OlderKey)));
+    assert_eq!(rec.trusted().unwrap().epoch, 1);
+    assert!(matches!(
+        crate::account_join::start_pairing(&away.client, &keys, Platform::Macos, 3000),
+        Err(crate::account_join::Error::OlderKey)
+    ));
+}
+
+#[test]
+fn setup_remembers_an_earlier_signing_key_across_reads() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let away = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    account_devices::list(&away.client).unwrap();
+    make(&here.client, &plan(&here.client).unwrap(), &[], 2_000).unwrap();
+    assert_eq!(
+        ask(&away.api(&fake), &away.store, &account()).unwrap(),
+        Keys::Held
+    );
+    let mut stale = keyed.keys.clone();
+    stale.keyring.latest = 3;
+    server.state().keys = Some(stale.clone());
+    assert!(matches!(
+        ask(&away.api(&fake), &away.store, &account()),
+        Ok(Keys::NotHeld(_))
+    ));
+    assert!(matches!(
+        crate::account_join::start_pairing(&away.client, &stale, Platform::Macos, 3000),
+        Err(crate::account_join::Error::OlderKey)
+    ));
+    assert!(matches!(
+        crate::account_join::join_with_key(
+            &away.client,
+            &keyed.key.to_text(),
+            &stale,
+            "Mini",
+            Platform::Macos
+        ),
+        Err(crate::account_join::Error::OlderKey)
+    ));
+    assert!(away.record().needs_setup());
+}
+
+#[test]
+fn a_verified_rotation_introduces_the_next_signer() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let away = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    account_devices::list(&away.client).unwrap();
+    let air = Machine::holder(4, "Air", &fake, &server, &keyed);
+    account_devices::list(&air.client).unwrap();
+    account_devices::list(&here.client).unwrap();
+    make(&here.client, &plan(&here.client).unwrap(), &[], 2_000).unwrap();
+    let a = ask(&away.api(&fake), &away.store, &account()).unwrap();
+    ask(&air.api(&fake), &air.store, &account()).unwrap();
+    account_devices::list(&away.client).unwrap();
+    assert_eq!(a, Keys::Held);
+    assert!(away.record().known.contains_key(&id(4)));
+    make(&air.client, &plan(&air.client).unwrap(), &[], 2_100).unwrap();
+    ask(&away.api(&fake), &away.store, &account()).unwrap();
+    assert!(!away.record().needs_setup());
+    assert_eq!(away.record().trusted().unwrap().epoch, 3);
+}
+
+#[test]
+fn a_new_registration_is_unknown_to_an_away_machine() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let away = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    account_devices::list(&away.client).unwrap();
+    signs_in_again(&here, 5);
+    make(&here.client, &plan(&here.client).unwrap(), &[], 2_000).unwrap();
+    ask(&away.api(&fake), &away.store, &account()).unwrap();
+    assert!(away.record().needs_setup());
+}

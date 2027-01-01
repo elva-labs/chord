@@ -634,7 +634,6 @@ pub(super) fn take_up(
     if record.key().is_none()
         || record.pending_keys().is_some()
         || record.pending_rotation().is_some()
-        || record.needs_setup()
         || keys.keyring.latest <= trusted.epoch
     {
         return Ok(TakenUp::NotSuch);
@@ -664,7 +663,13 @@ pub(super) fn take_up(
     ) else {
         return pause();
     };
+    if record.older_key(&end) {
+        return pause();
+    }
     let sealed = api.sealed_account_key()?;
+    if sealed.epoch > end.epoch {
+        return Ok(TakenUp::Moved);
+    }
     let (key, secrets) =
         match rotation::open_sealed_key(device_keys, account, device, &end, &sealed) {
             Ok(opened) => opened,
@@ -680,11 +685,12 @@ pub(super) fn take_up(
     if !record.keeps_epochs(&epochs) {
         return pause();
     }
+    // Only certificates under the verified successor can add signers.
+    let roster = api.devices().ok();
     let snapshot = &record;
     let new_keys = epochs.clone();
     let (taken, _) = store.update_waiting(account, |record| {
-        if record.needs_setup()
-            || record.known != snapshot.known
+        if record.known != snapshot.known
             || record.trusted() != Some(trusted)
             || record.device() != Some(device)
         {
@@ -700,7 +706,20 @@ pub(super) fn take_up(
             return Ok(Change::Leave(false));
         }
         record.set_key(key);
+        for step in after.rotations.iter().filter(|s| s.to_epoch < end.epoch) {
+            record.remember_previous(&step.aspk);
+        }
         record.set_chain(end, epochs)?;
+        // A missing or stale list leaves bootstrap to the next verified
+        // listing under this key, just as on explicit setup.
+        record.known.clear();
+        if let Some(mut known) = roster
+            .as_ref()
+            .and_then(|list| account_devices::signers(record, list))
+        {
+            known.retain(|id, _| !removed.contains(id));
+            record.known = known;
+        }
         Ok(Change::Save(true))
     })?;
     if !taken {

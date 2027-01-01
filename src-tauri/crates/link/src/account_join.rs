@@ -95,6 +95,7 @@ pub enum Error {
     /// A well-formed account key that is not this account's. Nothing was
     /// kept.
     WrongKey,
+    OlderKey,
     /// The account's ASPK does not follow from the one this machine
     /// trusts. Nothing was kept.
     Reset,
@@ -135,6 +136,9 @@ impl fmt::Display for Error {
             Error::Crypto(error) => write!(f, "the account's keys do not open: {error}"),
             Error::Devices(error) => error.fmt(f),
             Error::Malformed(error) => error.fmt(f),
+            Error::OlderKey => {
+                f.write_str("This is an older account key. Use the newest account key.")
+            }
             Error::WrongKey => f.write_str("that is not this account's key"),
             Error::Reset => f.write_str(
                 "the account's keys are not the ones this machine trusts: \
@@ -537,10 +541,18 @@ pub(crate) fn take_key(
     keys: &AccountKeys,
     also: impl FnOnce(&mut Account),
 ) -> Result<(), Error> {
-    let secrets = key
-        .check(account, &keys.aspk)
-        .map_err(|_| Error::WrongKey)?;
+    let secrets = key.derive(account);
+    let supplied = ChainEnd {
+        epoch: keys.keyring.latest,
+        aspk: secrets.aspk(),
+    };
     store.update_waiting(account, |record| {
+        if record.older_key(&supplied) {
+            return Err(Error::OlderKey);
+        }
+        if supplied.aspk != keys.aspk {
+            return Err(Error::WrongKey);
+        }
         if record.pending_keys().is_some() {
             return Err(Error::KeysPending);
         }
@@ -549,7 +561,9 @@ pub(crate) fn take_key(
             .is_some_and(|held| held.check(account, &keys.aspk).is_ok());
         if held
             && !record.needs_setup()
-            && record.trusted().is_some_and(|end| end.aspk == keys.aspk)
+            && record
+                .trusted()
+                .is_some_and(|end| end.epoch == keys.keyring.latest && end.aspk == keys.aspk)
         {
             also(record);
             return Ok(Change::Save(()));
@@ -578,10 +592,14 @@ fn trusted_end(record: &Account, keys: &AccountKeys) -> Result<ChainEnd, Error> 
     }) {
         return Err(Error::Reset);
     }
-    Ok(ChainEnd {
+    let end = ChainEnd {
         epoch: keys.keyring.latest,
         aspk: keys.aspk.clone(),
-    })
+    };
+    if record.older_key(&end) {
+        return Err(Error::OlderKey);
+    }
+    Ok(end)
 }
 
 #[cfg(test)]

@@ -108,6 +108,7 @@ mod tag {
     /// Device ids and their first verified signing keys, in id order.
     pub const KNOWN: u8 = 24;
     pub const SETUP_EPOCH: u8 = 25;
+    pub const PREVIOUS: u8 = 26;
 }
 
 /// An account signing public key: the Ed25519 key and then the ML-DSA-65
@@ -479,6 +480,9 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
         let value = serde_json::to_vec(&account.signed_removals).expect("statements serialize");
         fields.push((tag::SIGNED_REMOVALS, Zeroizing::new(value)));
     }
+    if !account.previous.is_empty() {
+        fields.push((tag::PREVIOUS, secret(account.previous.as_flattened())));
+    }
     if let Some(epoch) = account.setup_epoch {
         fields.push((tag::SETUP_EPOCH, secret(&epoch.to_be_bytes())));
     }
@@ -676,6 +680,9 @@ pub(super) fn decode_account_with(
             tag::SIGNED_REMOVALS => {
                 account.signed_removals =
                     serde_json::from_slice(value).map_err(|_| Unreadable::Corrupt)?;
+            }
+            tag::PREVIOUS => {
+                account.previous = value.chunks(32).map(array).collect::<Result<_, _>>()?;
             }
             tag::SETUP_EPOCH => account.setup_epoch = Some(u32::from_be_bytes(array(value)?)),
             tag::KNOWN => {

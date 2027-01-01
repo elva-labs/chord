@@ -129,12 +129,8 @@ impl fmt::Debug for PendingRotation {
     }
 }
 
-/// The keys this machine held for an account the user confirmed was reset,
-/// set aside so that the live fields are clear for new ones and nothing is
-/// destroyed. Nothing reads them yet. A later piece offers them back if the
-/// account turns out to hold them after all, as when a server said falsely
-/// that it held none; they are deleted only when this machine signs out,
-/// with the rest of the record.
+/// Keys set aside during an account reset.
+/// Their signing keys cannot name a later epoch during setup.
 pub struct RetiredKeys {
     /// `None` for a machine that trusted the account's ASPK without
     /// holding its key.
@@ -170,6 +166,7 @@ pub struct Account {
     pub(super) trusted: Option<ChainEnd>,
     pub(super) highest_seen: u32,
     pub(crate) setup_epoch: Option<u32>,
+    pub(super) previous: Vec<[u8; 32]>,
     pub(crate) known: BTreeMap<Id, SigningPublicKey>,
     pub(super) removed: RemovedDevices,
     pub(super) epoch_keys: Option<EpochKeys>,
@@ -211,6 +208,7 @@ impl Account {
             trusted: None,
             highest_seen: 0,
             setup_epoch: None,
+            previous: Vec::new(),
             known: BTreeMap::new(),
             removed: RemovedDevices::default(),
             epoch_keys: None,
@@ -424,12 +422,37 @@ impl Account {
         self.setup_epoch.filter(|epoch| self.highest_seen < *epoch)
     }
 
+    fn fingerprint(key: &SigningPublicKey) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        Sha256::new()
+            .chain_update(key.ed25519.as_bytes())
+            .chain_update(key.ml_dsa_65.as_bytes())
+            .finalize()
+            .into()
+    }
+
+    pub(crate) fn older_key(&self, end: &ChainEnd) -> bool {
+        self.trusted()
+            .is_some_and(|held| held.epoch < end.epoch && held.aspk == end.aspk)
+            || self.previous.contains(&Self::fingerprint(&end.aspk))
+            || self.retired.iter().any(|old| old.trusted.aspk == end.aspk)
+    }
+
+    /// Even an intermediate signing key seen only in a verified chain
+    /// must never be accepted again as a later key during setup.
+    pub(crate) fn remember_previous(&mut self, key: &SigningPublicKey) {
+        self.previous.push(Self::fingerprint(key));
+    }
+
     /// Trusts the end of a verified chain and keeps the epoch keys opened
     /// at it, which also makes its epoch the highest seen. Refused as
     /// [`Account::trust`] refuses, and when the keys' newest epoch is
     /// another.
     pub fn set_chain(&mut self, end: ChainEnd, keys: EpochKeys) -> Result<(), Error> {
         self.check_end(&end, Some(keys.latest().epoch()))?;
+        if let Some(held) = self.trusted.as_ref().filter(|held| held.aspk != end.aspk) {
+            self.previous.push(Self::fingerprint(&held.aspk));
+        }
         self.setup_epoch = None;
         self.highest_seen = end.epoch;
         self.trusted = Some(end);

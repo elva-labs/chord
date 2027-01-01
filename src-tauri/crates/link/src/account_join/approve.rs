@@ -106,7 +106,7 @@ pub fn approve(client: &Client, pairing: &Pairing, code: &str, now: u64) -> Resu
     if pairing.state != PairingState::Pending || pairing.expires <= now {
         return Err(account_api::Error::PairingClosed.into());
     }
-    if record.device() != Some(&this) {
+    if record.needs_setup() || record.device() != Some(&this) {
         return Err(account_devices::Error::KeysNotHeld.into());
     }
     if record.approvals().answered(&pairing.id) {
@@ -133,6 +133,9 @@ pub fn approve(client: &Client, pairing: &Pairing, code: &str, now: u64) -> Resu
     .map_err(|_| account_api::Error::Invalid("a pairing message that is not valid"))?;
     drop(record);
     client.store().update_waiting(&account, |record| {
+        if record.needs_setup() {
+            return Err(account_devices::Error::KeysNotHeld.into());
+        }
         if record.removed().contains(&joiner) {
             return Err(Error::Removed);
         }
@@ -190,7 +193,6 @@ pub fn outcome(client: &Client, pairing: &Id) -> Result<Outcome, Error> {
                 account_api::Error::Invalid("a pairing other than the one answered").into(),
             );
         }
-        let mut signer = None;
         let outcome = match read.state {
             PairingState::Pending | PairingState::Answered | PairingState::Unknown => {
                 return Ok(Outcome::Waiting)
@@ -209,19 +211,17 @@ pub fn outcome(client: &Client, pairing: &Id) -> Result<Outcome, Error> {
                         )
                         .is_ok()
                 });
-                let Some(device) = verified else {
+                if verified.is_none() {
                     return Ok(Outcome::Unverified);
                 };
-                signer = Some(device.certificate.dsk);
+                // The pairing authenticates the exchange, but does not bind
+                // the signing key in the certificate returned by the service.
                 Outcome::Joined
             }
         };
         let (judged, _) = client.store().update_waiting(&account, |record| {
             if record.revision() != revision {
                 return Ok::<_, Error>(Change::Leave(None));
-            }
-            if let Some(key) = signer {
-                record.known.entry(approval.joiner).or_insert(key);
             }
             record.approvals_mut().end(pairing);
             Ok(Change::Save(Some(outcome)))

@@ -114,22 +114,13 @@ pub struct Machines {
     pub version: u64,
 }
 
-/// Bootstrap once from the verified roster, including our own certificate.
-/// A later list signed by a compromised account key cannot introduce a
-/// rotation signer. A device missing from the list loses its authority.
-pub(crate) fn remember(
-    client: &Client,
+pub(crate) fn signers(
     snapshot: &account_store::Account,
     list: &account_crypto::wire::DeviceList,
-) -> Result<(), account_store::Error> {
-    use account_store::Change;
-    let (Some(end), Some(this), Some(keys)) = (
-        snapshot.trusted(),
-        snapshot.device(),
-        snapshot.device_keys(),
-    ) else {
-        return Ok(());
-    };
+) -> Option<std::collections::BTreeMap<Id, account_crypto::wire::SigningPublicKey>> {
+    let end = snapshot.trusted()?;
+    let this = snapshot.device()?;
+    let keys = snapshot.device_keys()?;
     let account = snapshot.id();
     let valid = |d: &account_crypto::wire::Device| {
         !snapshot.removed().contains(&d.id)
@@ -142,10 +133,10 @@ pub(crate) fn remember(
             .iter()
             .any(|d| d.id == *this && d.certificate.dsk == keys.dsk_public() && valid(d))
     {
-        return Ok(());
+        return None;
     }
     let mut known = snapshot.known.clone();
-    if !known.contains_key(this) {
+    if known.is_empty() {
         for d in list.devices.iter().filter(|d| valid(d)) {
             known
                 .entry(d.id)
@@ -154,13 +145,30 @@ pub(crate) fn remember(
     } else {
         known.retain(|id, _| list.devices.iter().any(|d| d.id == *id));
     }
+    known.insert(*this, keys.dsk_public());
+    Some(known)
+}
+
+/// Bootstrap once from the verified roster, including our own certificate.
+/// A later list signed by a compromised account key cannot introduce a
+/// rotation signer. A device missing from the list loses its authority.
+pub(crate) fn remember(
+    client: &Client,
+    snapshot: &account_store::Account,
+    list: &account_crypto::wire::DeviceList,
+) -> Result<(), account_store::Error> {
+    use account_store::Change;
+    let Some(known) = signers(snapshot, list) else {
+        return Ok(());
+    };
+    let account = snapshot.id();
     if known == snapshot.known {
         return Ok(());
     }
     client.store().update_waiting(account, |record| {
         if record.needs_setup()
-            || record.trusted() != Some(end)
-            || record.device() != Some(this)
+            || record.trusted() != snapshot.trusted()
+            || record.device() != snapshot.device()
             || record.known != snapshot.known
         {
             return Ok::<_, account_store::Error>(Change::Leave(()));
@@ -490,6 +498,9 @@ pub fn register_again(
         remove(old)?;
         session.with_record(|record, _| match record.pending_device.take() {
             Some(pending) if pending.device == this => {
+                if !record.known.is_empty() {
+                    record.known.insert(this, pending.keys.dsk_public());
+                }
                 record.set_device(this, pending.keys);
                 record.superseded.clear();
                 Ok(())

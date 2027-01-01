@@ -518,7 +518,12 @@ fn held_or_not(record: &Account, account: &Id, keys: &AccountKeys) -> Keys {
     let held = record
         .key()
         .is_some_and(|key| key.check(account, &keys.aspk).is_ok());
-    if held && !record.needs_setup() {
+    if held
+        && !record.needs_setup()
+        && record
+            .trusted()
+            .is_none_or(|end| end.epoch == keys.keyring.latest)
+    {
         Keys::Held
     } else {
         Keys::NotHeld(Box::new(keys.clone()))
