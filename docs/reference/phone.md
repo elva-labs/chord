@@ -7,8 +7,9 @@ The Android app is a preview, distributed as an APK on each
 arm64 phone running Android 11 or later. Pairing needs a screen lock
 using a PIN, password or pattern. There is no Play Store or iOS download.
 
-Pair the phone from the desktop's Add a phone code, using the camera or
-by typing the code. It starts, lists and follows sessions on connected machines
+Pairing requires a desktop with [Chord account](settings.md#chord-account)
+sign-in, such as a beta build. See [Install](#install) for the download
+and pairing codes. The phone starts, lists and follows sessions on connected machines
 and sends messages and images, answers questions and permissions, and
 stops a turn. A paired phone can also [run a command the agent
 offered](#commands-offered-by-the-agent). Agents run on those machines.
@@ -296,35 +297,16 @@ On iPhone the release app waits for WebKit to install a rule blocking
 HTTP and HTTPS. If compilation fails twice the viewer reports that
 it cannot show the page.
 
-On Android, Chord encrypts its device secrets in app-private storage with a
-key held by Android Keystore. That key cannot be moved to another phone. Cloud
-backup and phone-to-phone transfer of app data are disabled. The app asks
-for fingerprint, face or the phone's screen lock through Android. It does
-not receive biometric data or the phone's PIN.
-If the phone locks while Chord asks, Chord asks again. If it stays locked and
-says the phone is still locked, lock the phone, unlock it and try again.
+On Android, unlock Chord with a fingerprint, face or screen lock.
+Android keeps the biometric data and PIN private. If Chord still says the
+phone is locked, lock the phone, unlock it and try again.
 
-On iPhone, Chord keeps device secrets in the [iPhone keychain](https://developer.apple.com/documentation/security/ksecattraccessiblewhenunlockedthisdeviceonly).
-They are available only while the phone is unlocked. They do not sync with
-iCloud or move to another phone when a backup is restored. Chord excludes
-its data folder in Application Support from backup.
-
-Keychain items can survive deletion of the iPhone app. When the data
-folder has no installation marker, Chord clears its entire keychain
-service before reading any item. It creates the marker only after the
-wipe succeeds and the keychain accepts a write. A failure keeps Chord
-closed. An interrupted launch without a marker repeats the wipe.
-
-When a phone follows an account, local account data includes device identity,
-tokens and encrypted copies of synced records. Records are opened in memory.
-Drafts, untaken messages with their attachments, and answers the computer
-has not used yet are sealed in app-private storage excluded from backup.
-Read conversations, cached pictures and saved presentations have separate
-envelopes. Another holds the account’s display name, login and picture,
-computer and phone names, and notification choices. Each envelope is bound to the account and its
-purpose. All use the same independent random key in the phone's
-keychain. The app deletes that key before clearing the files on
-sign-out, device removal or removal of the screen lock.
+Local drafts, attachments, pending answers, saved conversations, pictures
+and presentations are encrypted and excluded from backup. They do not
+transfer to a new phone. Signing out, removing the device or removing its
+screen lock makes the saved copies inaccessible. On iPhone, a fresh
+installation clears any credentials left by an earlier installation
+before it opens.
 
 A message or an answer left in the account is also kept as the sealed and
 signed request that carries it, in a file of its own in the same storage. The file is
@@ -827,6 +809,10 @@ plugin offers Take back. A plugin's words are removed without being put in
 the composer. Another session's and Chord's messages cannot be taken back.
 
 ## Folding projects
+
+Open **View** above the sessions list. Under **Group**, choose **By project,
+Needs you on top** to collect requests above the projects, or **By project**
+to keep them in place. Under **Order**, choose **Last used** or **Name**.
 
 Tap anywhere on a project heading to fold or open it. **Collapse all**
 and **Open all** in View apply to the projects in the current list,
@@ -2069,11 +2055,14 @@ Permission modes use the harness's names and descriptions. Changing one asks
 for confirmation on the phone. A reading-only hold stays on when the
 permission mode changes; its role or team is managed on the desktop.
 
-Commands and skills can be searched by name or description. Picking one
-inserts its slash command before the draft without sending. Send runs it.
-Compact asks the machine to summarise the conversation, after the current
-turn when one runs. The draft stays in the composer. Context shows the latest
-reported token counts; missing counts are labelled as not reported.
+Open **Composer controls** and choose **Commands and skills**. Search by
+name or description. Picking a command inserts it before the draft.
+Tap **Send** to run it.
+
+Choose **Compact**, then **Compact conversation** or **Compact after this
+turn** to ask the machine to summarise the conversation. You can also
+send `/compact` when compaction is available. Words after the command
+stay in the draft. **Context** shows the latest reported token counts.
 
 A session without a process shows its last known settings and disables
 changes until it starts again. Machines that do not advertise phone composer

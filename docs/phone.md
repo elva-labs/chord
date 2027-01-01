@@ -1,8 +1,8 @@
 # The phone app
 
 Chord's Android preview is available with the desktop's beta releases. It
-needs Android 11 or later on an arm64 phone. Pair it with a desktop by
-scanning its code or typing it, then [start a session](reference/phone.md#start-a-session)
+needs Android 11 or later on an arm64 phone. [Pair it with a beta desktop](reference/phone.md#install)
+signed in to a Chord account, then [start a session](reference/phone.md#start-a-session)
 in a project on a computer or server, follow sessions, send
 messages and answer what an agent asks. Before pairing, [try the demo](reference/phone.md#try-the-demo)
 to explore six sample sessions offline.
@@ -22,12 +22,13 @@ whole run. Answers need a connection to the computer.
 
 [The phone reference](reference/phone.md) covers installation, updates and
 the preview's capabilities. [Privacy](reference/phone.md#privacy) explains
-how Android and iPhone keep keys on the device. On the same local network,
+what access a paired phone has. On the same local network,
 Android can [connect directly to a Mac](reference/phone.md#direct-connection)
 while a conversation is open. [Building](building.md#the-phone-app)
 covers running the app from source.
 
-Tap a project to fold it. Its dot shows the most urgent activity and the
+Use [View](reference/phone.md#folding-projects) to group requests above
+the projects or order the list by name. Tap a project to fold it. Its dot shows the most urgent activity and the
 number tells how many sessions need you. The phone remembers these folds.
 A server that cannot tell which conversation was last [keeps the session
 in the list](reference/sessions.md#after-a-restart) and says why it is waiting.
@@ -39,6 +40,10 @@ starter's count to see current children, then **Done** for finished
 ones. Search finds sessions inside every fold. The
 [sessions list reference](reference/phone.md#sessions-started-by-sessions)
 explains attention requests, filters and nested folds.
+
+Open the [composer controls](reference/phone.md#composer-controls) with
+the ellipsis to change model or effort, search commands and skills, or
+compact a conversation.
 
 A conversation opens on its last turns and reads earlier messages as you
 scroll up. When a session goes on from its notes, keep scrolling to

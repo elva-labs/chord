@@ -1,6 +1,10 @@
 # Projects on other machines
 
-A project can be on another machine: a server with no window, or another
+Remote projects require a [Chord account](reference/settings.md#chord-account).
+The stable desktop release has no account sign-in. Use a beta or a
+development build with account access to follow these instructions.
+
+A remote project can run on a server with no window or on another
 computer that runs Chord. The machines are those signed in to your Chord
 account, reached through Chord's relay, which passes what they say end to end
 encrypted and cannot read it.
@@ -15,11 +19,14 @@ one here; the work happens on the machine the path names.
 
 ### Installing the daemon
 
+For a matching prerelease, copy the command from **Settings** ›
+**Your machines** › **A server**. To install the stable daemon manually, run
+
 ```
-curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | CHORD_VERSION=v1.0.0-beta.51 sh
+curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | sh
 ```
 
-puts the build of that release for the machine under `~/.chord/bin`, and
+The script puts the binary under `~/.chord/bin`, and
 leaves the PATH as it is, so the program is run by its whole path. With
 Homebrew on the machine, `brew install elva-labs/elva/chord-remote` does the same into its own
 bin, and `brew upgrade` keeps it current. Each release carries the builds as
