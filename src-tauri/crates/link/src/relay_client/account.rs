@@ -233,7 +233,7 @@ impl HostAccount for ClientAccount {
             // The account was reset or the next key needs explicit setup.
             // No session can use it until setup succeeds.
             Ok(Keys::NotHeld(_) | Keys::None | Keys::Gone) => {
-                eprintln!("this machine cannot verify the account key. Set it up again");
+                eprintln!("This machine cannot verify the new account key. Run chord-remote sign-in to set up again.");
                 return Err(Unready::SignedOut);
             }
             Err(account_keys::Error::Api(error)) => return Err(api_unready(error)),

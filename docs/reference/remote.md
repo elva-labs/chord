@@ -57,7 +57,10 @@ last had in that account, or the machine's host name the first time, and
 keeps a machine id of its own in `~/.chord/remote/machine`, which is never
 sent to the account.
 
-Run `chord-remote status` to check the sign-in. A locked keychain
+Run `chord-remote status` to check the sign-in. When the server cannot
+verify a new account key, `chord-remote sign-in` resumes setup for the
+same account. Approve the code on another computer or use `--key` with
+the newest account key. A locked keychain
 can prevent the daemon from using an existing sign-in. A server without
 a writable keychain at sign-in uses private files under the user’s home.
 Protect that account when granting shell access.
@@ -731,9 +734,10 @@ and no version for any other kind. A device that does not let itself be opened
 refuses every other session at once, saying so.
 
 Each machine saves the signing keys from its first verified device list
-after setup or upgrade. It can add a device it approves and keeps the keys
-of devices it confirms when making a new account key. A later listing alone
-cannot add a signer. To follow a new account key, the machine checks every
+after setup or upgrade. It trusts that list as it stands. A new sign-in
+adds only this machine. Making or verifying a new account key refreshes
+the list from certificates signed with that key. A change hidden by the
+service goes unnoticed until the machine sees it. To follow a new account key, the machine checks every
 step after the key it already trusts. Each step needs two signatures, one from the preceding
 account key and one from a device the machine already knew and has not seen
 removed. A certificate supplied with a new key cannot authorize that key.
