@@ -1,5 +1,7 @@
 import { boundedDiagrams } from "../../../tests/fixtures/diagrams";
 import { readFileSync } from "node:fs";
+import { deflateSync, crc32 } from "node:zlib";
+import { randomBytes } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import { relaySnapshot } from "../conversations";
 import { end, finish, text } from "../../src/demo/sample";
@@ -214,7 +216,10 @@ test("the demo has two previews and keeps Leave accessible in the viewer", async
   await page.locator('[data-testid="session-row"][data-token="theme"]').click();
   const card = page.getByTestId("presentation-card");
   await expect(card.getByTestId("page-preview")).toHaveCount(2);
-  await expect(card.locator("iframe")).toHaveCount(0);
+  await expect(card.locator("iframe")).toHaveCount(2);
+  await expect(card.frameLocator("iframe").first().getByText("Recipes")).toBeVisible();
+  await expect.poll(async () => (await card.locator("iframe").first().boundingBox())!.width)
+    .toBeCloseTo(((await card.boundingBox())!.width - 3) / 2, 0);
   await card.click();
   const recipe = page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe").getByText("Lemon tart");
   await recipe.click();
@@ -333,6 +338,44 @@ test("Markdown shows alt text while waiting, keeps refused text and opens sealed
   await expect.poll(async () => (await requests()).at(-1)?.params.knownDigest).toBe(host.presented["doc/0/" + path].digest);
   const checks = (await heard(page)).calls.slice(beforeReconnect).filter(c => c.method === "phone_presented_file" && c.params.knownDigest);
   expect(checks.filter(c => c.params.id === "doc").map(c => c.params.path)).toEqual([undefined, path]);
+});
+
+for (const theme of ["light", "dark"]) test("page pictures resume between parts in " + theme, async ({page, browserName}) => {
+  const maps = Array.from({length:10}, (_,i) => "map" + i + ".svg");
+  const html = `<style>body{background:${theme === "dark" ? "#212324;color:white" : "#fafafa"};font:16px system-ui}
+    img{display:inline-block;width:31%;height:160px;object-fit:contain}</style><h2>Ferries to Vinga</h2>
+    <img alt="Overview" src="big.svg"><img src="gone.svg">
+    ${maps.map(name => `<img alt="Map" src="${name}">`).join("")}`;
+  await open(page,"modern",theme,true,markdown,false,html);
+  const host = { snapshot:null, history:null, media:rows, presented:{
+    "page/0":copy(html,"text/html"), "page/0/big.svg":{...copy(drawing(false)+" ".repeat(2200000)),digest:"large"},
+    ...Object.fromEntries(maps.map((name,i) => ["page/0/"+name,copy(drawing(true)+" ".repeat(15000+4400*i))])),
+  }};
+  await setConversation(page,"ferry",{...host,holdResource:"big.svg",holdOffset:49152});
+  await media(page);
+  await page.getByTestId("media-row").last().click();
+  const frame = page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe");
+  const big = frame.locator("img").first();
+  const reads = async () => (await heard(page)).calls.filter(c => c.params.path === "big.svg");
+  await expect.poll(async () => (await reads()).at(-1)?.params.offset).toBe(49152);
+  const gone = frame.locator("img").nth(1);
+  await expect.poll(() => frame.getByAltText("Map").evaluateAll(images =>
+    images.filter(img => (img as HTMLImageElement).naturalWidth === 300).length)).toBe(maps.length);
+  await setSessions(page,list(false));
+  await expect(big).toHaveAttribute("data-chord-waiting","");
+  await expect(gone).not.toHaveAttribute("src",/.+/);
+  await expect(big).toHaveJSProperty("naturalWidth",0);
+  await expect(gone).toBeInViewport();
+  const shots = process.env.CHORD_RESUME_SHOTS;
+  if (shots && browserName === "chromium") await page.screenshot({path:`${shots}/${theme}-loading.png`,scale:"css"});
+  const before = (await reads()).length;
+  await setConversation(page,"ferry",host);
+  await setSessions(page,list());
+  await expect(big).toHaveJSProperty("naturalWidth",300,{timeout:15000});
+  await expect(big).toHaveAttribute("alt","Overview");
+  await expect(big).not.toHaveAttribute("data-chord-waiting","");
+  if (shots && browserName === "chromium") await page.screenshot({path:`${shots}/${theme}-loaded.png`,scale:"css"});
+  expect((await reads())[before].params).toMatchObject({offset:49152,knownDigest:host.presented["page/0/big.svg"].digest});
 });
 
 async function showPage(page: Page, html: string, theme="light") {
@@ -1035,7 +1078,7 @@ test("touch drags an HTML page with the viewer and reveals a still preview", asy
       "page/1":copy("<main>Second timetable</main>","text/html")}});
   await media(page);
   const row = page.getByTestId("media-row").first();
-  await expect(row.getByTestId("page-preview")).toHaveText("First timetable");
+  await expect(row.frameLocator("iframe").getByText("First timetable")).toBeVisible();
   await row.click();
   const viewer = page.getByTestId("presentation-viewer");
   const frame = viewer.frameLocator("iframe").frameLocator("iframe");
@@ -1244,12 +1287,53 @@ test("pages can handle links and switch hash routes without growing history", as
   expect(await page.evaluate(()=>history.length)).toBe(length);
 });
 
+test("Media draws only nearby static pages, scaled to the tile", async ({page}) => {
+  const requests: string[] = [];
+  await page.route("**://invalid.example/**", route => {
+    requests.push(route.request().url());
+    return route.abort();
+  });
+  await open(page);
+  const media = Array.from({length: 32}, (_, i) => ({...rows[4], id: "p"+i}));
+  const src = "data:image/svg+xml;base64," + copy(drawing(false)).data;
+  const html = `<script>document.body.innerText="Running"</script><link rel="preconnect" href="https://invalid.example">
+    <style>body{background:url(https://invalid.example/pic)}</style>
+    <body style="color:rgb(17,34,51)"><img src="local.png"><img src="${src}"><h1>Static</h1>`;
+  const presented = Object.fromEntries(media.map(({id}, i) => [id+"/0",copy(
+    i === 1 ? `<video poster="${src}"></video>` : i === 2 ? "<canvas></canvas><script>paint()</script>" : html,"text/html")]));
+  await setConversation(page,"ferry",{snapshot:null,history:null,media,presented});
+  await page.getByTestId("top-menu").click();
+  await page.getByTestId("menu-media").click();
+  const tiles = page.getByTestId("media-row");
+  const frame = tiles.first().locator("iframe");
+  await expect(frame).toHaveCSS("opacity","1");
+  await expect(frame).toHaveCSS("pointer-events","none");
+  await expect(frame).toHaveAttribute("sandbox","");
+  await expect(frame).toHaveAttribute("tabindex","-1");
+  await expect(frame).toHaveAttribute("aria-hidden","true");
+  await expect.poll(async () => (await frame.boundingBox())!.width).toBeCloseTo(62,0);
+  const content = frame.contentFrame();
+  await expect(content.getByText("Static")).toHaveCSS("color","rgb(17, 34, 51)");
+  await expect(content.locator("img")).toHaveCount(1);
+  await expect.poll(() => content.locator("img").evaluate(img => (img as HTMLImageElement).naturalWidth)).toBe(300);
+  await expect(tiles.nth(1).locator("img")).toHaveAttribute("src",src);
+  await expect(tiles.nth(2).getByTestId("page-preview")).toHaveText("demo.html");
+  await expect(tiles.last().locator("iframe")).toHaveCount(0);
+  await tiles.last().scrollIntoViewIfNeeded();
+  await expect(tiles.last().locator("iframe")).toBeVisible();
+  await expect(frame).toHaveCount(0);
+  expect(requests).toEqual([]);
+});
+
 test("Android waits for proxy readiness before loading HTML", async ({page})=>{
   await open(page);
-  await media(page);
   await page.evaluate(()=>{
     window.ChordSystem={pageScripts:true,proxyReady:false,insets:()=>"{}",bars:()=>{}};
   });
+  await media(page);
+  const tile = page.getByTestId("media-row").last();
+  await expect(tile.getByTestId("page-preview")).toContainText("Ferries");
+  await expect(tile.locator("iframe")).toHaveCount(0);
   await page.getByTestId("media-row").last().click();
   await expect(page.getByText("Waiting for the web view’s network restrictions.")).toBeVisible();
   expect(await page.getByTestId("presented-page").getAttribute("src")).toBeNull();
@@ -1510,4 +1594,116 @@ test("diagram limits leave source visible and the next diagram is an inert pictu
   expect(svg).not.toMatch(/invalid\.example|OutsideFont|#abcdef|<foreignObject|<script/i);
   await expect(doc.locator("svg")).toHaveCount(0);
   expect(requests).toEqual([]);
+});
+
+test("missing dense and picture candidates leave the available fallback", async ({page}) => {
+  const frame = await showPage(page,`<img src="map.svg" srcset="map.svg 1x, gone.svg 3x">
+    <picture><source srcset="gone.svg"><img src="map.svg"></picture>`);
+  await expect(page.getByText("Some files couldn’t be loaded.")).toBeVisible();
+  await expect(frame.locator("img").first()).toHaveJSProperty("naturalWidth",300);
+  await expect(frame.locator("picture img")).toHaveJSProperty("naturalWidth",300);
+  await expect(frame.locator("source")).not.toHaveAttribute("srcset",/.+/);
+});
+
+test("a missing picture keeps its own text and dimensions", async ({page}) => {
+  const frame = await showPage(page,`<p>Row <img src="gone.svg"> end</p>
+    <img alt="Map of the harbour" src="gone.svg"><img alt="" width=16 height=16 src="gone.svg">
+    <img alt="" src="gone.svg" srcset="gone.svg 800w" sizes="100vw">`);
+  await expect(page.getByText("Some files couldn’t be loaded.")).toBeVisible();
+  await expect(frame.locator("img[src],img[srcset]")).toHaveCount(0);
+  await expect(frame.getByAltText("Map of the harbour")).toHaveJSProperty("naturalWidth",0);
+  const sizes = await frame.locator("img").evaluateAll(images => images.map(img=>img.getBoundingClientRect().width));
+  expect(sizes[0]).toBeLessThanOrEqual(16);
+  expect(sizes.slice(2)).toEqual([16,0]);
+});
+
+test("only the requested picture fires load", async ({page}) => {
+  const frame = await showPage(page,`<img src="map.svg"><script>
+    const a=document.querySelector("img");
+    a.addEventListener("load",()=>a.dataset.loads=(a.dataset.loads||"")+a.naturalWidth);
+  </script>`);
+  await expect(frame.locator("img")).toHaveAttribute("data-loads","300");
+});
+
+test("an observer restoring the original source does not loop", async ({page}) => {
+  const frame = await showPage(page,`<img src="map.svg"><script>
+    const a=document.querySelector("img");
+    let n=0;
+    new MutationObserver(()=>{
+      if(a.getAttribute("src")!=="map.svg" && n<100) {
+        if(a.src.startsWith("data:image/svg+xml;base64,")) a.dataset.restored=String(++n);
+        else ++n;
+        a.setAttribute("src","map.svg");
+      }
+    }).observe(a,{attributes:true,attributeFilter:["src"]});
+  </script>`);
+  await expect(frame.locator("img")).toHaveAttribute("data-restored",/^[1-4]$/);
+});
+
+for (const theme of ["light","dark"]) test("waiting and failed pictures in " + theme, async ({page,browserName}) => {
+  const html = `<style>body{margin:24px;font:16px system-ui;background:${theme==="dark"?"#222;color:white":"#fafafa"}}
+    img{display:inline-block;vertical-align:middle}p{margin:24px 0}</style><h2>Ferries to Vinga</h2>
+    <p><img width=16 height=16 alt="⚓" src="map.svg"> Pier 4 · 10:05</p>
+    <img width="100%" height=220 alt="Map of the harbour" src="map.svg">
+    <p>Decorative image</p><img alt="" width=140 height=80 src="map.svg">`;
+  await open(page,"modern",theme,true,markdown,false,html);
+  const host = {snapshot:null,history:null,media:rows,presented:{"page/0":copy(html,"text/html")}};
+  await setConversation(page,"ferry",{...host,holdResource:"map.svg"});
+  await media(page);
+  await page.getByTestId("media-row").last().click();
+  const frame = page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe");
+  const map = frame.getByAltText("Map of the harbour");
+  const shots = process.env.CHORD_RESUME_SHOTS;
+  await expect.poll(async () => (await heard(page)).calls.some(c=>c.params.path==="map.svg")).toBe(true);
+  await setSessions(page,list(false));
+  await expect(map).toHaveAttribute("data-chord-waiting","");
+  await expect(frame.locator("img[data-chord-waiting]")).toHaveCount(1);
+  await expect(frame.locator("img[src]")).toHaveCount(0);
+  const error = page.getByText("Some files couldn’t be loaded.");
+  await expect(error).toHaveCount(0);
+  if (shots && browserName==="chromium") await page.screenshot({path:`${shots}/${theme}-waiting.png`,scale:"css"});
+  await setConversation(page,"ferry",host);
+  await setSessions(page,list());
+  await expect(error).toBeVisible();
+  await expect(frame.locator("img[data-chord-waiting],img[src]")).toHaveCount(0);
+  if (shots && browserName==="chromium") await page.screenshot({path:`${shots}/${theme}-failed.png`,scale:"css"});
+});
+
+// Random scanlines make an omitted, duplicated or stale part visible in
+// the byte comparison even when an image decoder tolerates damaged data.
+function randomPng(width: number, height: number) {
+  function chunk(type: string, data: Buffer) {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const length = Buffer.alloc(4), checksum = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    checksum.writeUInt32BE(crc32(body));
+    return Buffer.concat([length,body,checksum]);
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width,0);
+  header.writeUInt32BE(height,4);
+  header[8] = 8;
+  header[9] = 2;
+  const pixels = randomBytes((width*3+1)*height);
+  for (let i=0;i<pixels.length;i+=width*3+1) pixels[i] = 0;
+  return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),
+    chunk("IHDR",header),chunk("IDAT",deflateSync(pixels)),chunk("IEND",Buffer.alloc(0))]);
+}
+
+for (const changed of [false,true]) test("resuming a PNG when changed="+changed, async ({page}) => {
+  const html=`<img src="big.png">`, one=randomPng(300,300), two=randomPng(200,200);
+  await open(page,"modern","light",true,markdown,false,html);
+  const mk=(b: Buffer,digest: string)=>({data:b.toString("base64"),mime:"image/png",digest,changed:false});
+  const host=(f: ReturnType<typeof mk>)=>({snapshot:null,history:null,media:rows,presented:{"page/0":copy(html,"text/html"),"page/0/big.png":f}});
+  await setConversation(page,"ferry",{...host(mk(one,"one")),holdResource:"big.png",holdOffset:73728});
+  await media(page); await page.getByTestId("media-row").last().click();
+  const img=page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe").locator("img");
+  const reads=async()=>(await heard(page)).calls.filter(c=>c.params.path==="big.png").map(c=>[c.params.offset,c.params.knownDigest??null]);
+  await expect.poll(async()=>(await reads()).at(-1)?.[0]).toBe(73728);
+  await setSessions(page,list(false));
+  await setConversation(page,"ferry",host(changed?mk(two,"two"):mk(one,"one")));
+  await setSessions(page,list());
+  await expect(img).toHaveJSProperty("naturalWidth",changed?200:300,{timeout:8000});
+  expect(await img.getAttribute("src")).toBe("data:image/png;base64,"+(changed?two:one).toString("base64"));
+  expect((await reads())[4]).toEqual([73728,"one"]);
 });

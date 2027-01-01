@@ -84,7 +84,9 @@ fn dimensions(data: &str) -> Option<(u32, u32)> {
 
 /// Only one outstanding preview worker, including a decoder still finishing
 /// after its caller timed out. It shares the history decoder's memory budget.
-pub(crate) fn presented_preview(bytes: Vec<u8>) -> Option<String> {
+pub(crate) fn presented_preview<T: Send + 'static>(
+    work: impl FnOnce() -> Option<T> + Send + 'static,
+) -> Option<T> {
     use std::sync::{
         atomic::{AtomicBool, Ordering},
         mpsc,
@@ -103,7 +105,7 @@ pub(crate) fn presented_preview(bytes: Vec<u8>) -> Option<String> {
     let (send, receive) = mpsc::channel();
     std::thread::Builder::new()
         .spawn(move || {
-            let result = thumbnail(&STANDARD.encode(bytes));
+            let result = work();
             drop(permit);
             let _ = send.send(result);
         })
@@ -111,7 +113,11 @@ pub(crate) fn presented_preview(bytes: Vec<u8>) -> Option<String> {
     receive.recv_timeout(Duration::from_secs(3)).ok()?
 }
 
-fn thumbnail(data: &str) -> Option<String> {
+pub(crate) fn thumbnail(data: &str) -> Option<String> {
+    bounded_thumbnail(data, PART)
+}
+
+pub(crate) fn bounded_thumbnail(data: &str, limit: usize) -> Option<String> {
     with_decoder(data, |mut decoder| {
         let mut limits = image::Limits::default();
         let (width, height) = decoder.dimensions();
@@ -145,7 +151,7 @@ fn thumbnail(data: &str) -> Option<String> {
                 .encode_image(&picture.to_rgb8())
                 .ok()?;
             let encoded = STANDARD.encode(bytes);
-            if encoded.len() <= PART {
+            if encoded.len() <= limit {
                 return Some(encoded);
             }
         }

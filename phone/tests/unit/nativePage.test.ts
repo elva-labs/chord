@@ -90,3 +90,16 @@ it("drops speculative links and nested documents before parsing a static page in
   expect(html).not.toMatch(/<link|<iframe/i);
   expect(html).toContain("Readable");
 });
+
+it("keeps embedded pictures and removes active content from thumbnails", async () => {
+  const {pageThumbnail} = await import("../../src/nativePage");
+  const src = "data:image/png;base64,abcd";
+  const result = pageThumbnail(`<meta http-equiv="refresh" content="0;url=https://invalid.example">
+    <link rel="preconnect"><iframe></iframe><script>paint()</script><img src="local.png">
+    <img src="${src}" srcset="map.png" autofocus><style>img{width:50%}</style>`);
+  expect(result?.frame).toContain(src);
+  expect(result?.frame).toContain("script-src 'none'");
+  expect(result?.frame).not.toMatch(/refresh|<link|<iframe|<script|local.png|srcset|autofocus/);
+  expect(pageThumbnail(`<video poster="${src}"></video>`)).toEqual({poster:src});
+  expect(pageThumbnail('<title>Title</title><canvas></canvas><script>draw()</script>')).toBeNull();
+});

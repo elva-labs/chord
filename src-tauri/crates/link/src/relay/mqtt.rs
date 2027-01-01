@@ -404,6 +404,7 @@ impl Connection {
         let driver = thread::Builder::new()
             .name("relay-mqtt".into())
             .spawn(move || {
+                crate::relay::scheduling::interactive();
                 let _done = done;
                 let mut ready = Some(ready_tx);
                 let mut granted = 0;

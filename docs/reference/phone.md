@@ -1615,6 +1615,16 @@ Use **Media** in the conversation’s menu to see the latest presentations
 first. A row from another day includes the date. An older computer needs
 an update to show Media.
 
+Cards and **Media** show the top of an HTML page at reduced size. The
+phone draws only nearby previews, with scripts and network access off.
+Embedded pictures can appear, including a film’s poster. The preview
+does not fetch files from the page’s folder. Tap the card to interact
+with the page or load those files.
+
+Markdown previews use the app’s colours. The same colours appear behind
+a short excerpt or file name when the phone cannot draw a page, such
+as one that needs a script to fill it in.
+
 Unlocking returns to the open file, even when the phone had to restart
 Chord. The viewer remembers the file number, reading position and zoom.
 Back returns to the conversation, or to **Media** when you opened the
@@ -1731,14 +1741,20 @@ links. Section links scroll within the page. A fragment can also
 switch views without adding a Back step. Other unhandled links show
 a message and leave the page open.
 Turning the phone fits the page again. A swipe moves the page with
-your finger. Cards, Media and the next page visible during a swipe
-use a short excerpt when available, without running another page.
+your finger. During a swipe the next page shows a short excerpt when
+available, without running another page.
 
 The phone asks the computer for local images, stylesheets and fonts as
 they are needed, including those named by a stylesheet or added by a
-script. The page stays visible during loading. Reconnecting checks
-these files without restarting an unchanged page. Missing resources stay
-blank and a line below the page says when something could not load.
+script. An image can show its alt text while it waits. Larger images
+can also show a faint background. CSS backgrounds, SVG images and
+video posters stay blank while they wait. A missing image keeps its
+alt text. A line below the page reports files that could not load.
+
+Large pictures pause to let small ones through. While the page is open,
+the phone keeps the parts it has read. When the connection returns,
+it asks for missing files, resumes paused reads and then checks finished
+files. A changed file starts again at the first byte.
 
 Pages use the browser’s own layout, SVG, canvas and event handling.
 External scripts do not load. Closing the viewer removes the frame.
@@ -1834,6 +1850,14 @@ decoder’s memory limits. The request waits up to three seconds for the
 decoder. A worker still finishing holds the single preview slot until
 it exits. Other image formats can still open in the viewer.
 
+An HTML preview uses the same request and returns one part of
+`text/html` up to 24 KiB. For larger pages the computer drops large
+embedded media and fonts, tries to shrink up to four large embedded
+pictures within the same decoder limits and keeps the beginning of the
+page. The digest and byte count describe the preview. Opening the page
+requests the full file. When an older computer refuses page previews,
+the phone can still read a page up to 1 MiB for the card.
+
 The computer applies the desktop page rules without **Load anyhow**.
 It refuses percent escapes, hidden names, absolute paths, parent steps,
 symlinks anywhere on the path and anything other than a regular file.
@@ -1865,6 +1889,14 @@ Otherwise each part carries base64 `data`. Ask for the next byte after
 the decoded data on the same connection. All parts come from the version
 read at offset zero, even when the file is edited between parts.
 
+To resume a resource, send its `path`, the next nonzero `offset` and
+the first reply’s digest as `knownDigest`. The computer opens the
+resource again with the same checks and size allowance. It returns
+the current digest and data starting at that offset when the digest
+matches and the offset is inside the file. Otherwise it starts at zero.
+Older computers refuse a digest at a nonzero offset. The phone then
+starts a new read at zero.
+
 Parts hold up to 24 KiB before encoding. A computer advertising
 `phonePresentedLargeParts` accepts `large: true` on each request for a
 full file or resource. Each data reply then includes `large: true` and
@@ -1873,8 +1905,9 @@ holds up to 96 KiB before encoding. Previews keep the smaller limit.
 The computer sends up to 16 ordinary lines before taking the next
 waiting picture or presented file reply. A connection can have two
 requests in progress and one unfinished file. Starting at offset zero
-replaces that connection's unfinished file. The computer reserves up to
-four slots per device, dropping the least recently used unfinished file
+or resuming with a digest replaces that connection's unfinished file.
+The computer reserves up to four slots per device, dropping the least
+recently used unfinished file
 first. Closing a connection or leaving a transfer idle for 30 seconds
 releases its buffered bytes.
 
@@ -1882,7 +1915,8 @@ The desktop limits apply to keep memory and disk reads bounded. Each file
 can hold up to 8 MiB. Each Markdown document or HTML page can load up
 to 64 additional files totalling 16 MiB. The allowance follows the
 presentation across connections and starts over on each read of the
-document or page at offset zero, including a cache hit.
+document or page at offset zero, including a cache hit. Preview
+requests leave the allowance alone.
 The computer counts each resource name once at its current size,
 including on a cache check. Removing a resource frees its space and slot.
 
