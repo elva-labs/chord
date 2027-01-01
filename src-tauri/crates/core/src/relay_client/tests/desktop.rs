@@ -734,3 +734,6 @@ fn beta_51_reader_reopens_after_repeated_renewals() {
     }
     reader.close();
 }
+
+#[path = "latency.rs"]
+mod latency;

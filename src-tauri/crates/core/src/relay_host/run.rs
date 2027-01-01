@@ -171,7 +171,10 @@ impl Runner {
         let sender = events.clone();
         let thread = thread::Builder::new()
             .name("relay-host".into())
-            .spawn(move || Running::new(self, sender, receiver).run())
+            .spawn(move || {
+                crate::relay::scheduling::interactive();
+                Running::new(self, sender, receiver).run()
+            })
             .expect("a thread for the relay host");
         Handle {
             events,
@@ -468,6 +471,7 @@ impl Running {
         let heard = connection.take_heard();
         let events = self.events.clone();
         thread::spawn(move || {
+            crate::relay::scheduling::interactive();
             for item in heard {
                 if events.send(Event::Heard(seq, item)).is_err() {
                     return;
