@@ -1,13 +1,10 @@
 # Plugins
 
-A plugin adds to Chord from outside it: tools for the agent, a
-section under the file tree with rows and actions, and a view in the
-changes pane. It comes from a git repository, runs on the machine the
-project is on with the user's own privileges, and produces data the app
-draws in its own hand. Nothing a plugin does reaches the window's DOM.
-The app bounds what a plugin's lines can do, not what its process can: a
-plugin that writes the app's own data, as anything running as the user
-can, could forge which sessions are its own.
+A plugin can add agent tools, commands, actions under the file tree
+and a view in the changes pane. It runs with your privileges on the
+machine that holds the project. Chord controls how the window displays
+plugin output. The plugin process can read and write files you can access,
+including Chord’s own data. Enable only plugins you trust.
 
 ## Where plugins come from
 
@@ -49,8 +46,11 @@ what that command needs is the command's own business. What the plugin
 declares, tools, sections, a view and how much room the view wants, is
 listed so the settings can say what enabling it means before it has run.
 
-Sources are added in the settings, by URL or by path. Adding one clones
-it, pins the commit that was cloned, validates the manifest, and lists its
+In **Settings** › **Plugins**, choose **Add a source…**. Enter the
+**Repository URL or directory** and, for a repository, an optional
+branch, tag or commit in the **ref** field. Choose **Add**.
+
+For a Git source, Chord clones the repository, pins the commit that was cloned, validates the manifest, and lists its
 plugins, every one of them off. Validation reads the manifest, checks that
 every path stays under the source, that the runtime the plugin runs on is
 on the login shell's PATH, that the program its build runs is there too,
@@ -70,7 +70,7 @@ and marks the row; updating is a choice made per source, never made for
 you. Removing a source stops and removes its plugins.
 
 Chord knows some sources already and offers them from the first
-launch, from a list that ships with it in a file at the repository root.
+launch, from a built-in list.
 The list carries each source's repository and ref, and the name and one
 line for each plugin the source holds, so the settings can name a plugin
 before anything has been fetched. Every plugin is off and nothing is
@@ -81,9 +81,15 @@ plugin. Once fetched, a source Chord knows is checked, updated
 and removed like any other; removing it takes the clone away and leaves
 the source offered again.
 
+### Plugins on other machines
+
+With [account sync](reference/settings.md#chord-account), check **On your
+other machines** in **Chord account** for plugins enabled elsewhere that
+need installing here. Add the source on this machine before enabling them.
+
 ### Joining the known list
 
-The file holds one entry per source: an id, the repository to clone and
+The built-in list holds one entry per source: an id, the repository to clone and
 the ref to clone it at, and the name and a line of description for each
 plugin, taken from the source's manifest in the words it uses. A pull
 request that adds an entry is how a source joins the list. The build

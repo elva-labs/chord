@@ -1,34 +1,14 @@
 # Settings
 
-Settings open from the native menu, or with <kbd>Cmd</kbd><kbd>,</kbd>
-(<kbd>Ctrl</kbd> on Windows and Linux), over the window. A choice applies
-at once.
+Open **Settings** from the app menu or press Cmd+, on macOS or Ctrl+,
+on Windows and Linux. Choices apply immediately. **Reset** restores a
+changed setting. Press Esc to close Settings. Chord remembers the last
+tab you used while the window stays open.
 
-The tabs down the left include Appearance, Sessions, Agents, Setup,
-Harnesses, Your machines, Plugins, Keys and Notifications. Sessions
-includes live updates and Agents includes teams. Harnesses holds
-[Accounts](#accounts), [Which account](#which-account) and
-[Command review](#command-review). Opening the settings again lands on the tab last used, for as long as
-the window is open. The dialog follows the look the panes are drawn in. It
-has one size for every tab, so nothing moves when the tab changes.
-
-Settings is written over the tabs and the open tab's name over its panel,
-on one line, as far from the top of the dialog as from its sides. The
-tab's own buttons, such as Check for updates on Plugins and Show welcome
-and Check again on Setup, stand on that line beside the close button, and
-the line stays while the tab scrolls under it. A tab that needs a word of
-introduction opens with it under its name. Below that a tab is sections:
-a name over a card of rows that fills the panel's width, with a note on
-the section under its card. A list that folds, such as By project, and a
-form that adds, such as Add account, are rows of the card they belong to
-and open in place; By project says at its end how many projects have an
-answer of their own.
-
-Every setting is its name, its control and at most one short line; what a
-setting does is described here. Every choice between on and off is a
-switch. A row that has been changed from what it started as shows Reset,
-and a row that has not shows nothing. The close button at the top right,
-or <kbd>Esc</kbd>, closes the dialog.
+The tabs are **Appearance**, **Sessions**, **Agents**, **Setup**,
+**Harnesses**, **Your machines**, **Plugins**, **Keys** and **Notifications**.
+Turning off [Agents and teams](#agents-and-teams) hides **Agents**.
+[Chord account](#chord-account) appears only in builds with account access.
 
 ![The settings over the window: the tabs down the left, and the Appearance tab with its appearance, theme, font and colour choices.](../settings.png)
 
@@ -56,11 +36,13 @@ Background image and Custom styles. Background image is a row that opens
 the picker under it, says On or None at its end, and is open from the start
 while the colour in use has a background.
 
-System, light or dark. System follows the desktop and changes with it.
+**Light or dark** offers **System**, **Light** and **Dark**. **System**
+follows the desktop. Cycle these choices with Cmd+Shift+T on macOS or
+Ctrl+Shift+D on Windows and Linux.
 
 ## Theme
 
-Modern or terminal, modern to begin with. Modern sets the chrome in the
+**Look** offers **Modern** (the default) and **Terminal**. Modern sets the chrome in the
 sans, in sentence case, with soft corners: the sessions pane, the pane
 headers and the status bar lie on the window's ground, its darkest tone,
 and what the other panes hold stands on it as rounded cards. Terminal is
@@ -135,7 +117,7 @@ measures only as whole pixels within a limit, so a theme can recolour and
 reshape the window and do nothing else. A theme is chosen like a palette and
 deleted with the cross beside it; deleting the one in use goes back to
 teal. A theme colours the editor's code through the terminal colours it
-sets. An agent can make one for you, as the next section describes, and the
+sets. An agent can make one for you, as [An agent changing them](#an-agent-changing-them) describes, and the
 file described under [where they are kept](#where-they-are-kept) holds them
 for editing by hand.
 
@@ -994,11 +976,22 @@ Your data, the tab's last group, exports and deletes the account. Export my data
 
 A change made on another machine to an agent, a team, a workflow, the hooks or the plugins waits for a yes before it is used here. Each waits as a row that Look opens to the change itself, with the answer to use it here and the answer to keep this machine's. An answered row says what was kept and offers Undo, which puts the change back to wait, until Settings closes. Once per new change, an offer over the session says what waits and from which machine. A theme, style sheet, agent, team, workflow or harness manifest that is gone from the account without a deletion this machine can check stays here and joins the same list, with Remove here too and Write it back. Remove here too asks in the row before removing the copy from this machine.
 
-Signing in on a machine that has settings of its own, when the account has others, opens a dialog once: which settings go on, the account's or this machine's, and for each name both sides use for different things, which to keep, or both, with this machine's copy renamed after the machine. Each copy of an agent, team or workflow shows as a few lines: an agent's description, a workflow's starting model and steps, a team's lead, who plans and who builds, its members and its approvals. When those lines show every way the two copies differ, keeping the account's copy, or both, counts as approving the account's copy, so it is not asked about again until it changes. When a copy runs past the lines shown, or differs in something they leave out, such as an agent's model or whether it only reads, the account's copy waits for your approval with the other changes. So does the account's copy when keeping both could not rename this machine's. A new install where nobody has changed a setting takes the account's without the dialog, unless a style sheet, a plugin or a harness manifest on it differs from the account's.
+When you join with local settings, **Which settings go on?** offers two choices.
+
+- **Use the account's** sets this machine’s settings aside.
+- **Keep this machine's** replaces the account settings on your other machines too.
+
+For conflicting names, **Keep both** renames the local copy. For a custom
+style sheet, it applies the account copy and sets the local one aside.
+Only one sheet can be active.
+
+Each copy of an agent, team or workflow shows as a few lines: an agent's description, a workflow's starting model and steps, a team's lead, who plans and who builds, its members and its approvals. When those lines show every way the two copies differ, keeping the account's copy, or both, counts as approving the account's copy, so it is not asked about again until it changes. When a copy runs past the lines shown, or differs in something they leave out, such as an agent's model or whether it only reads, the account's copy waits for your approval with the other changes. So does the account's copy when keeping both could not rename this machine's. A new install where nobody has changed a setting takes the account's without the dialog, unless a style sheet, a plugin or a harness manifest on it differs from the account's.
 
 The mark at the right end of the status bar is a person in outline signed out, the account's picture signed in, greyed while offline, and a plain disc until the app has read the keychain. It has words beside it only while sync is not happening or something waits: Offline, Sign in again, a count of changes to approve, Update to sync, Choose to sync, Not set up, Save your key, A machine asks to join. The count stays beside any other words until nothing waits. A turning ring shows while it syncs. Its popover names the account and where the sync stands, with the way out of a state that has one, and leads to the Chord account tab.
 
 ## Your machines
+
+In builds with [account sign-in](#chord-account), the following controls are available.
 
 Signed out, the tab says what signing in is for and has Sign in with GitHub, which opens the browser; until it is done there Cancel ends it, and a sign-in that failed says why. Signed in, the first group shows this computer's name and version, Rename and **Use this machine from my others**. When it is on, you can keep this computer awake while a device is attached. Attached now shows when each connected, how many sessions it has open and Disconnect. See [opening the desktop](../remote.md#letting-other-machines-open-the-desktop).
 
@@ -1094,7 +1087,11 @@ list.
 
 ### Which account
 
-Choose one account for every project. Expand By project to give a project
+Choose an account under **Every project**. With a saved account,
+**Chats** can use its own login or follow **Every project** with **As projects**.
+See [starting a chat](sessions.md#starting-a-chat).
+
+Expand **By project** to give a project
 an account of its own, including Default. A new
 session runs under its project's account, unless another is picked for it;
 in a project that names none, the account last picked there is the one a
@@ -1319,13 +1316,13 @@ the plugins each names, what each plugin is for and how it is faring, and a
 switch per plugin. Check for updates, at the top, asks every fetched source at
 once. The sources Chord knows are listed from the first launch with
 every plugin off, and turning one on fetches its source first. A source of
-your own goes in behind Add a source, in a card under them; with no
+your own goes in behind **Add a source…**, in a card under them; with no
 sources at all, that card says so. What adding, enabling,
 checking and updating do is in [plugins](../plugins.md).
 
 ## Keys
 
-The whole shortcut table, with two presets and room for your own. A shortcut
+Choose **Default** or **Vim** under **Preset** and edit individual shortcuts. A shortcut
 that differs from its preset shows Reset beside it, and Reset all shortcuts at
 the end of the tab puts the default preset back. What the app may claim and why
 is in [focus](../focus-model.md).
