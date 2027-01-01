@@ -64,6 +64,7 @@ describe("the words", () => {
       "failed",
     ];
     for (const ended of ends) expect(endedWords(ended)).toMatch(/\.$/);
+    expect(endedWords("key-changed")).toBe("Your account got a new key. Add this phone again.");
     expect(endedWords("removed")).toContain("add it again from a desktop");
     expect(endedWords(null)).toBeNull();
   });

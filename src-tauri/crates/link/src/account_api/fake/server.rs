@@ -86,6 +86,7 @@ pub struct State {
     pub page: usize,
     /// Moves each time a device registers or is removed, and at each
     /// rotation.
+    pub legacy_rotations: bool,
     pub devices_version: u64,
     /// The account key sealed to each device by the last rotation that
     /// kept it.
@@ -802,14 +803,13 @@ impl State {
                 if !self.devices.contains_key(&did) {
                     return refuse(ErrorCode::DeviceRequired);
                 }
-                json(
-                    200,
-                    &DeviceList {
-                        devices: self.devices.values().cloned().collect(),
-                        version: self.devices_version,
-                        removals: self.removal_head(),
-                    },
-                )
+                let list = DeviceList {
+                    rotation_device_proof: (!self.legacy_rotations).then_some(true),
+                    devices: self.devices.values().cloned().collect(),
+                    version: self.devices_version,
+                    removals: self.removal_head(),
+                };
+                json(200, &list)
             }
             (Method::Delete, ["devices", "me"]) => {
                 let request: RemoveDevice = or_default(sent);
@@ -1437,6 +1437,18 @@ impl State {
         }
         if !self.devices.contains_key(&did) {
             return refuse(ErrorCode::DeviceRevoked);
+        }
+        if let Some(proof) = &statement.device_proof {
+            if proof.device_id != did
+                || verify_hybrid(
+                    &self.devices[&did].certificate.dsk,
+                    &statement.device_signing_bytes(&did),
+                    &proof.signature,
+                )
+                .is_err()
+            {
+                return refuse(ErrorCode::BadRequest);
+            }
         }
         let mut kept = BTreeSet::new();
         for certificate in &rotate.certificates {

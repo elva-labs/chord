@@ -1,6 +1,7 @@
 //! What a machine keeps for one account, and the rules a change to it holds
 //! to.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use zeroize::Zeroizing;
@@ -10,7 +11,7 @@ use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::{EpochKey, EpochKeys};
 use crate::account_crypto::rotation::{ChainEnd, RemovedDevices};
-use crate::account_crypto::wire::{DeviceCertificate, Id};
+use crate::account_crypto::wire::{DeviceCertificate, Id, SigningPublicKey};
 
 use super::pairings::{Approvals, StartedPairings};
 use super::signed::SignedRemovals;
@@ -128,12 +129,8 @@ impl fmt::Debug for PendingRotation {
     }
 }
 
-/// The keys this machine held for an account the user confirmed was reset,
-/// set aside so that the live fields are clear for new ones and nothing is
-/// destroyed. Nothing reads them yet. A later piece offers them back if the
-/// account turns out to hold them after all, as when a server said falsely
-/// that it held none; they are deleted only when this machine signs out,
-/// with the rest of the record.
+/// Keys set aside during an account reset or replacement phone pairing.
+/// Their signing keys cannot name a later epoch during setup.
 pub struct RetiredKeys {
     /// `None` for a machine that trusted the account's ASPK without
     /// holding its key.
@@ -166,8 +163,14 @@ pub struct Account {
     pub(super) key: Option<AccountKey>,
     pub(super) device: Option<Id>,
     pub(super) device_keys: Option<DeviceKeys>,
-    pub(super) trusted: Option<ChainEnd>,
+    pub(super) trusted: Option<Box<ChainEnd>>,
     pub(super) highest_seen: u32,
+    pub(crate) setup_epoch: Option<u32>,
+    // A replacement phone pairing may be declined even after finish.
+    pub(super) paused_phone: Option<Zeroizing<Vec<u8>>>,
+    pub(super) previous: Vec<[u8; 32]>,
+    pub(crate) refresh_signers: bool,
+    pub(crate) known: BTreeMap<Id, SigningPublicKey>,
     pub(super) removed: RemovedDevices,
     pub(super) epoch_keys: Option<EpochKeys>,
     pub(super) tokens: Option<Tokens>,
@@ -191,7 +194,7 @@ pub struct Account {
     /// device that replaced it is registered.
     pub(crate) superseded: Vec<Id>,
     /// A phone's pairing it holds the answer to and has not finished.
-    pub(super) phone_finish: Option<PhoneFinish>,
+    pub(super) phone_finish: Option<Box<PhoneFinish>>,
     /// The removals this machine signed.
     pub(super) signed_removals: SignedRemovals,
     /// Fields a later version wrote, saved again as they were read.
@@ -207,6 +210,11 @@ impl Account {
             device_keys: None,
             trusted: None,
             highest_seen: 0,
+            setup_epoch: None,
+            paused_phone: None,
+            previous: Vec::new(),
+            refresh_signers: false,
+            known: BTreeMap::new(),
             removed: RemovedDevices::default(),
             epoch_keys: None,
             tokens: None,
@@ -269,7 +277,7 @@ impl Account {
 
     /// The ASPK this machine trusts and the epoch it was verified at.
     pub fn trusted(&self) -> Option<&ChainEnd> {
-        self.trusted.as_ref()
+        self.trusted.as_deref()
     }
 
     /// The highest epoch this machine has held for the account, or 0 for
@@ -356,15 +364,15 @@ impl Account {
 
     /// The phone's pairing it holds the answer to and has not finished.
     pub fn phone_finish(&self) -> Option<&PhoneFinish> {
-        self.phone_finish.as_ref()
+        self.phone_finish.as_deref()
     }
 
     pub fn set_phone_finish(&mut self, finish: PhoneFinish) {
-        self.phone_finish = Some(finish);
+        self.phone_finish = Some(Box::new(finish));
     }
 
     pub fn take_phone_finish(&mut self) -> Option<PhoneFinish> {
-        self.phone_finish.take()
+        self.phone_finish.take().map(|finish| *finish)
     }
 
     /// The removals this machine signed. A reset empties the account's log,
@@ -391,6 +399,20 @@ impl Account {
         self.ticket_time = time;
     }
 
+    pub(crate) fn replacing_phone(&self) -> bool {
+        self.paused_phone.is_some()
+    }
+
+    pub(crate) fn replace_phone(&mut self, same_key: bool) {
+        self.paused_phone = Some(super::record::encode_account(self));
+        self.drop_session();
+        if same_key {
+            self.setup_epoch = None;
+        } else {
+            self.retire_keys();
+        }
+    }
+
     pub fn set_device(&mut self, device: Id, keys: DeviceKeys) {
         if self.device != Some(device) {
             self.ticket_time = None;
@@ -399,14 +421,63 @@ impl Account {
         self.device_keys = Some(keys);
     }
 
+    /// Replacing any earlier epoch would orphan local work and change
+    /// the record ids this machine syncs under.
+    pub(crate) fn keeps_epochs(&self, next: &EpochKeys) -> bool {
+        self.epoch_keys().is_none_or(|held| {
+            held.iter().all(|old| {
+                next.get(old.epoch())
+                    .is_some_and(|k| k.as_bytes() == old.as_bytes())
+            })
+        })
+    }
+
+    /// A newer key was seen without proof from a trusted device.
+    pub fn needs_setup(&self) -> bool {
+        self.setup_epoch().is_some()
+    }
+
+    pub fn setup_epoch(&self) -> Option<u32> {
+        self.setup_epoch.filter(|epoch| self.highest_seen < *epoch)
+    }
+
+    fn fingerprint(key: &SigningPublicKey) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        Sha256::new()
+            .chain_update(key.ed25519.as_bytes())
+            .chain_update(key.ml_dsa_65.as_bytes())
+            .finalize()
+            .into()
+    }
+
+    pub(crate) fn older_key(&self, end: &ChainEnd) -> bool {
+        self.trusted()
+            .is_some_and(|held| held.epoch < end.epoch && held.aspk == end.aspk)
+            || self.previous.contains(&Self::fingerprint(&end.aspk))
+            || self.retired.iter().any(|old| old.trusted.aspk == end.aspk)
+    }
+
+    /// Even an intermediate signing key seen only in a verified chain
+    /// must never be accepted again as a later key during setup.
+    pub(crate) fn remember_previous(&mut self, key: &SigningPublicKey) {
+        self.previous.push(Self::fingerprint(key));
+    }
+
     /// Trusts the end of a verified chain and keeps the epoch keys opened
     /// at it, which also makes its epoch the highest seen. Refused as
     /// [`Account::trust`] refuses, and when the keys' newest epoch is
     /// another.
     pub fn set_chain(&mut self, end: ChainEnd, keys: EpochKeys) -> Result<(), Error> {
         self.check_end(&end, Some(keys.latest().epoch()))?;
+        if let Some(held) = self.trusted.as_deref().filter(|held| held.aspk != end.aspk) {
+            self.previous.push(Self::fingerprint(&held.aspk));
+        }
+        if self.trusted.as_deref() != Some(&end) {
+            self.refresh_signers = false;
+        }
+        self.setup_epoch = None;
         self.highest_seen = end.epoch;
-        self.trusted = Some(end);
+        self.trusted = Some(Box::new(end));
         self.epoch_keys = Some(keys);
         Ok(())
     }
@@ -420,7 +491,7 @@ impl Account {
         let kept = self.epoch_keys.as_ref().map(|keys| keys.latest().epoch());
         self.check_end(&end, kept)?;
         self.highest_seen = end.epoch;
-        self.trusted = Some(end);
+        self.trusted = Some(Box::new(end));
         Ok(())
     }
 
@@ -491,14 +562,17 @@ impl Account {
     /// machine registers again with new ones. Everything else stays, the
     /// device id among it. A record that trusts no chain end is left as it
     /// is.
-    pub(super) fn retire_keys(&mut self) {
+    pub(crate) fn retire_keys(&mut self) {
         let Some(trusted) = self.trusted.take() else {
             return;
         };
+        self.refresh_signers = false;
+        self.setup_epoch = None;
+        self.known.clear();
         self.retired.push(RetiredKeys {
             key: self.key.take(),
             unshown: std::mem::take(&mut self.key_unshown),
-            trusted,
+            trusted: *trusted,
             epoch_keys: self.epoch_keys.take(),
             highest_seen: std::mem::take(&mut self.highest_seen),
         });

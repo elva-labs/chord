@@ -285,6 +285,52 @@ fn a_confirmed_sign_in_with_a_typed_key_ends_registered() {
 }
 
 #[test]
+fn a_paused_remote_can_finish_setup_without_another_browser_login() {
+    let w = world(true);
+    let terminal = Scripted::answering(&[true]);
+    terminal
+        .secrets
+        .lock()
+        .unwrap()
+        .push_back(w.key.to_text().to_string());
+    w.sign_in(&terminal, Options { key: true }).unwrap();
+    let next = AccountKey::generate();
+    let secrets = next.derive(&id(1));
+    let epochs = w
+        .store
+        .load()
+        .unwrap()
+        .unwrap()
+        .epoch_keys()
+        .unwrap()
+        .next();
+    w.server.state().keys = Some(AccountKeys {
+        aspk: secrets.aspk(),
+        keyring: keyring::seal(&secrets.kek, &id(1), &epochs),
+        rotations: Vec::new(),
+    });
+    let (_, api, _) = w.client.account_snapshot().unwrap();
+    assert!(matches!(
+        account_keys::ask(&api, &w.store, &id(1)),
+        Ok(Keys::NotHeld(_))
+    ));
+    assert!(status(&w.client)
+        .unwrap()
+        .unwrap()
+        .to_string()
+        .contains("chord-remote sign-in"));
+    let terminal = Scripted::answering(&[]);
+    terminal
+        .secrets
+        .lock()
+        .unwrap()
+        .push_back(next.to_text().to_string());
+    w.sign_in(&terminal, Options { key: true }).unwrap();
+    assert!(!status(&w.client).unwrap().unwrap().needs_setup);
+    assert_eq!(w.store.load().unwrap().unwrap().trusted().unwrap().epoch, 2);
+}
+
+#[test]
 fn a_key_typed_wrong_every_time_stops_the_sign_in() {
     let w = world(true);
     let terminal = Scripted::answering(&[true]);
@@ -396,6 +442,7 @@ fn status_reads_the_store_and_sign_out_wipes_it() {
             login: Some("ada".into()),
             signed_in: true,
             registered: true,
+            needs_setup: false,
         }
     );
     assert!(status.to_string().contains("signed in and registered"));

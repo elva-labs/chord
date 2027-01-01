@@ -264,7 +264,7 @@ impl Kept {
 
     fn removed(&self) {
         let gone = self.gone.lock().unwrap().clone().expect("following");
-        gone();
+        gone(Interruption::Removed);
     }
 }
 
@@ -1356,6 +1356,104 @@ fn a_paired_phone_follows_its_account_at_each_start() {
 }
 
 #[test]
+fn a_paused_phone_can_be_wiped_only_by_explicit_reset() {
+    let (desk, phone) = paused_phone();
+    assert!(!phone.keeps_nothing());
+    assert_eq!(phone.pairing.reset(), Ok(View::Unpaired { ended: None }));
+    assert!(phone.keeps_nothing());
+    assert!(phone.chain.get("phone-outbox-v1").unwrap().is_none());
+    assert!(desk.phone_device().is_some());
+}
+
+fn paused_phone() -> (Desk, Phone) {
+    use chord_link::account_keys::new_key::{make, plan};
+    let (desk, phone) = paired();
+    let client = phone.account(&desk).client;
+    chord_link::account_phone::keys::take_up(&client).unwrap();
+    let desktop = &desk.world.client;
+    make(desktop, &plan(desktop).unwrap(), &[], 1_000_001).unwrap();
+    desk.server.state().keys.as_mut().unwrap().rotations[0].device_proof = None;
+    assert!(chord_link::account_phone::keys::take_up(&client).is_err());
+    phone.chain.set("phone-outbox-v1", b"pending").unwrap();
+    let records = crate::sessions::account::AccountRecords {
+        changed: Arc::new(|| {}),
+        reader: Arc::new(Reader::new(client)),
+        gone: phone.follower.gone.lock().unwrap().clone().unwrap(),
+    };
+    records.refresh();
+    assert_eq!(phone.unpaired(), Some(Ended::KeyChanged));
+    (desk, phone)
+}
+
+#[test]
+fn paused_pairing_reports_the_reason_independently_of_reset_availability() {
+    let (_desk, phone) = paused_phone();
+    for (error, reason) in [
+        (Error::Expired, Ended::Expired),
+        (Error::DeviceLimit, Ended::DeviceLimit),
+        (Error::TooOld { min_version: None }, Ended::TooOld),
+        (Error::Cancelled, Ended::Cancelled),
+        (Error::KeyRefused, Ended::ResetRequired),
+        (Error::OtherAccount, Ended::ResetRequired),
+        (Error::AccountRestarted, Ended::AccountRestarted),
+    ] {
+        let view = View::Unpaired {
+            ended: Some(ended(&error)),
+        };
+        let seen = lock(&phone.pairing.shared.state).show(view);
+        assert!(seen.paused);
+        assert_eq!(
+            seen.view,
+            View::Unpaired {
+                ended: Some(reason)
+            }
+        );
+    }
+    assert_eq!(phone.pairing.reset(), Ok(View::Unpaired { ended: None }));
+    assert!(!phone.pairing.seen().paused);
+}
+
+#[test]
+fn no_after_finish_removes_only_the_new_registration_and_restores_the_pause() {
+    let (desk, phone) = paused_phone();
+    let old = desk.phone_device().unwrap();
+    let mut pairing = desk.open();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
+    desk.request(&mut pairing);
+    desk.add(&mut pairing, &phone.digits());
+    phone.until("confirmation", |view| *view == View::Confirm);
+    let new = *phone.store.load().unwrap().unwrap().device().unwrap();
+    assert_ne!(new, old);
+    assert!(desk.server.state().devices.contains_key(&new));
+    phone.confirm(false);
+    assert_eq!(phone.unpaired(), Some(Ended::Cancelled));
+    assert!(phone.pairing.seen().paused);
+    assert!(!desk.server.state().devices.contains_key(&new));
+    assert!(desk.server.state().devices.contains_key(&old));
+    assert_eq!(phone.store.load().unwrap().unwrap().device(), Some(&old));
+    assert!(phone.chain.get("phone-outbox-v1").unwrap().is_some());
+}
+
+#[test]
+fn an_unverified_key_stops_following_and_keeps_phone_work_through_setup() {
+    let (desk, phone) = paused_phone();
+    let mut pairing = desk.open();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
+    desk.request(&mut pairing);
+    desk.add(&mut pairing, &phone.digits());
+    phone.confirm(true);
+    phone.paired();
+    assert!(phone.chain.get("phone-outbox-v1").unwrap().is_some());
+    assert!(!phone.store.load().unwrap().unwrap().needs_setup());
+}
+
+#[test]
 fn a_phone_removed_from_its_account_wipes_everything_and_says_so() {
     let (desk, phone) = paired();
     let records = phone.home.path().join("records.json");
@@ -1477,7 +1575,8 @@ fn the_record_reader_finding_the_phone_removed_tells_the_pairing() {
     let records = crate::sessions::account::AccountRecords {
         changed: Arc::new(|| {}),
         reader: Arc::new(Reader::new(phone.account(&desk).client)),
-        gone: Arc::new(move || {
+        gone: Arc::new(move |why| {
+            assert_eq!(why, Interruption::Removed);
             counted.fetch_add(1, Ordering::SeqCst);
         }),
     };
@@ -2213,7 +2312,7 @@ fn a_hint_shown_on_the_phone_reaches_the_account_and_goes_with_the_pairing() {
     let records = crate::sessions::account::AccountRecords {
         changed: Arc::new(|| {}),
         reader: Arc::new(Reader::new(phone.account(&desk).client)),
-        gone: Arc::new(|| {}),
+        gone: Arc::new(|_| {}),
     };
     records.refresh();
     let shown = |id: &str| {
@@ -2248,7 +2347,7 @@ fn appearance_notifications_follow_record_changes_not_refreshes() {
     let heard = changed.clone();
     let records = crate::sessions::account::AccountRecords {
         reader: Arc::new(Reader::new(phone.account(&desk).client)),
-        gone: Arc::new(|| {}),
+        gone: Arc::new(|_| {}),
         changed: Arc::new(move || {
             heard.fetch_add(1, Ordering::SeqCst);
         }),

@@ -99,6 +99,9 @@ fn held(client: &Client) -> Result<Account, Error> {
         _ => Error::Invalid("account store"),
     };
     let held = keys::held(client).map_err(not_held)?;
+    if held.needs_setup() {
+        return Err(Error::NotSignedIn);
+    }
     if held.epoch_keys().is_some() {
         return Ok(held);
     }
@@ -461,7 +464,7 @@ pub struct Letters {
 impl Letters {
     pub fn open(client: &Client) -> Result<Self, Error> {
         let (account, api, device) = client.account_snapshot()?;
-        if account.trusted().is_none() || account.epoch_keys().is_none() {
+        if account.needs_setup() || account.trusted().is_none() || account.epoch_keys().is_none() {
             return Err(Error::NotSignedIn);
         }
         Ok(Letters {
@@ -533,6 +536,7 @@ impl Letters {
     /// holds that a phone of the account wrote. The rest is given to no one,
     /// and nothing is while the server withholds a removal.
     pub fn read(&self, mut take: impl FnMut(Mail)) -> Result<(), Error> {
+        self.check_setup()?;
         let mut after = None;
         loop {
             let page = self.api.messages(after.as_ref())?;
@@ -563,6 +567,7 @@ impl Letters {
     /// How the phone `from` stands, with its name where its messages are
     /// taken now.
     pub fn phone(&self, from: &Id) -> Result<Phone, Error> {
+        self.check_setup()?;
         Ok(match self.knowing(from)?.phones()? {
             None => Phone::Withheld,
             Some(phones) if phones.peers.allowed(from).is_ok() => {
@@ -571,6 +576,18 @@ impl Letters {
             Some(phones) if phones.unsettled(from) => Phone::Withheld,
             Some(_) => Phone::Gone,
         })
+    }
+
+    fn check_setup(&self) -> Result<(), Error> {
+        let current = self
+            .client
+            .store()
+            .load()
+            .map_err(|_| Error::Invalid("account store"))?;
+        if current.is_none_or(|r| r.id() != self.account.id() || r.needs_setup()) {
+            return Err(Error::NotSignedIn);
+        }
+        Ok(())
     }
 
     /// The devices whose messages are read: those that may open this

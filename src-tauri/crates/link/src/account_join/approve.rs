@@ -9,10 +9,9 @@
 //! certificate verifies against the ASPK this machine trusts.
 //!
 //! Every field of a pairing comes from the server and is checked before it
-//! is used. A joining device has no certificate until it opens the seal, so
-//! a pairing that names this machine, or a device listed with a certificate
-//! that verifies, is the server lying: it is neither answered nor declined,
-//! and its device is not remembered as removed. The joining device's id is
+//! is used. A registered device can recover through its certified exchange
+//! key. A request naming a registered device is never declined because
+//! declining removes it. The joining device's id is
 //! noted with the approval, under the store's lock, before the answer is
 //! sent: it is the id bound into the SPAKE2 identities and the seal, and the
 //! outcome is judged against the note, not against what the server says
@@ -66,14 +65,14 @@ impl Request {
     }
 }
 
-/// Refuses a joining device that is this machine, the device the record
-/// holds, or one listed with a certificate that verifies against the ASPK
-/// this machine trusts. Reads the device list once.
+/// Only an approval bound to the certified exchange key can name
+/// another registered machine. This machine cannot approve itself.
 fn check_joiner(
     api: &account_api::Api,
     record: &crate::account_store::Account,
     this: &Id,
     joiner: &Id,
+    recovery: Option<&crate::account_crypto::wire::ExchangeKey>,
 ) -> Result<(), Error> {
     if joiner == this || record.device() == Some(joiner) {
         return Err(Error::KnownJoiner);
@@ -86,6 +85,7 @@ fn check_joiner(
     let listed = api.devices()?.devices.iter().any(|device| {
         device.id == *joiner
             && verify_certificate(&trusted, record.id(), joiner, &device.certificate).is_ok()
+            && recovery != Some(&device.certificate.dxk)
     });
     if listed {
         return Err(Error::KnownJoiner);
@@ -106,7 +106,7 @@ pub fn approve(client: &Client, pairing: &Pairing, code: &str, now: u64) -> Resu
     if pairing.state != PairingState::Pending || pairing.expires <= now {
         return Err(account_api::Error::PairingClosed.into());
     }
-    if record.device() != Some(&this) {
+    if record.needs_setup() || record.device() != Some(&this) {
         return Err(account_devices::Error::KeysNotHeld.into());
     }
     if record.approvals().answered(&pairing.id) {
@@ -115,7 +115,7 @@ pub fn approve(client: &Client, pairing: &Pairing, code: &str, now: u64) -> Resu
     if record.removed().contains(&joiner) {
         return Err(Error::Removed);
     }
-    check_joiner(&api, &record, &this, &joiner)?;
+    check_joiner(&api, &record, &this, &joiner, Some(&pairing.xwing))?;
     let key = record.key().ok_or(account_devices::Error::KeysNotHeld)?;
     let ids = PairingIds {
         account,
@@ -133,6 +133,9 @@ pub fn approve(client: &Client, pairing: &Pairing, code: &str, now: u64) -> Resu
     .map_err(|_| account_api::Error::Invalid("a pairing message that is not valid"))?;
     drop(record);
     client.store().update_waiting(&account, |record| {
+        if record.needs_setup() {
+            return Err(account_devices::Error::KeysNotHeld.into());
+        }
         if record.removed().contains(&joiner) {
             return Err(Error::Removed);
         }
@@ -198,7 +201,7 @@ pub fn outcome(client: &Client, pairing: &Id) -> Result<Outcome, Error> {
             PairingState::Declined => Outcome::Declined,
             PairingState::Expired => Outcome::Expired,
             PairingState::Joined => {
-                let verified = api.devices()?.devices.iter().any(|device| {
+                let verified = api.devices()?.devices.into_iter().find(|device| {
                     device.id == approval.joiner
                         && verify_certificate(
                             &trusted,
@@ -208,9 +211,11 @@ pub fn outcome(client: &Client, pairing: &Id) -> Result<Outcome, Error> {
                         )
                         .is_ok()
                 });
-                if !verified {
+                if verified.is_none() {
                     return Ok(Outcome::Unverified);
-                }
+                };
+                // The pairing authenticates the exchange, but does not bind
+                // the signing key in the certificate returned by the service.
                 Outcome::Joined
             }
         };
@@ -246,7 +251,7 @@ pub fn not_me(client: &Client, pairing: &Pairing) -> Result<NotMe, Error> {
     let joiner = pairing.joiner_device_id;
     let (record, api, this) = client.account_snapshot()?;
     let account = *record.id();
-    check_joiner(&api, &record, &this, &joiner)?;
+    check_joiner(&api, &record, &this, &joiner, None)?;
     let signer = Signer::of(&record, &this, client.store().folder())
         .ok_or(account_devices::Error::KeysNotHeld)?;
     drop(record);

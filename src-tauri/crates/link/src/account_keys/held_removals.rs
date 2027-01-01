@@ -26,6 +26,20 @@ use crate::relay_client::{
 /// How many removals one request reads.
 const PAGE: u32 = 100;
 
+/// Include removals from every local reader, even the unverifiable
+/// prefix a machine that joined after a rotation may hold.
+pub(super) fn seen(store: &AccountStore, record: &store::Account) -> RemovedDevices {
+    let mut removed = record.removed().clone();
+    for path in [removals_path, host_removals_path, mail_removals_path] {
+        if let Some(kept) = load_removals(&path(store.folder()), record.id()) {
+            for id in kept.log.removed() {
+                removed.insert(*id);
+            }
+        }
+    }
+    removed
+}
+
 /// The devices a new account key leaves out, whatever the device list says.
 pub(super) struct Removed {
     pub devices: RemovedDevices,

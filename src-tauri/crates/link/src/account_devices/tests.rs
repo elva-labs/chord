@@ -25,6 +25,7 @@ fn listing_opens_labels_and_preserves_metadata_with_one_bad_label() {
     w.fake.answer(
         200,
         &DeviceList {
+            rotation_device_proof: None,
             devices: vec![w.device(2, "personal-machine-name"), bad],
             version: 91,
             removals: Default::default(),
@@ -371,6 +372,7 @@ fn listing_releases_the_store_lock_before_waiting_on_the_network() {
     let w = World::new();
     let store = AccountStore::new(w.chain.clone(), w.home.path());
     let answer = DeviceList {
+        rotation_device_proof: None,
         devices: vec![w.device(2, "machine")],
         version: 1,
         removals: Default::default(),
@@ -690,6 +692,7 @@ fn the_running_version_is_sent_only_when_the_account_holds_another() {
         let mut this = w.device(2, "personal-machine-name");
         this.chord_version = version.into();
         DeviceList {
+            rotation_device_proof: None,
             devices: vec![this],
             version: 1,
             removals: Default::default(),
@@ -716,6 +719,7 @@ fn a_machine_the_account_does_not_list_is_left_alone() {
     w.fake.answer(
         200,
         &DeviceList {
+            rotation_device_proof: None,
             devices: vec![w.device(3, "another")],
             version: 1,
             removals: Default::default(),

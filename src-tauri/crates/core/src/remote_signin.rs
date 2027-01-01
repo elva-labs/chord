@@ -226,30 +226,38 @@ pub fn sign_in(
     options: Options,
     name: &dyn Fn(&Id) -> String,
 ) -> Result<Outcome, Error> {
-    if client
-        .store()
-        .load()?
-        .is_some_and(|record| record.tokens().is_some())
-    {
-        return Err(Error::SignedInAlready);
-    }
     let platform = account_keys::this_platform();
-    let signed = client.sign_in_with_code(clock, cancel, |code| show_code(terminal, code))?;
-    let login = signed.profile.login.clone();
-    let who = match &login {
-        Some(login) => format!("GitHub user {login}"),
-        None => "a GitHub user whose login the account did not give".into(),
-    };
-    let question = format!("Signed in to the Chord account of {who}. Is that you? [y/N]");
-    if !terminal.confirm(&question) {
-        let out = client.sign_out(UnkeptKey::Refuse)?;
-        terminal.say("Signed out. Nothing of that account is kept on this machine.");
-        return Ok(Outcome::NotConfirmed(out));
-    }
+    let (account, device, login) = if let Some(record) =
+        client.store().load()?.filter(|r| r.tokens().is_some())
+    {
+        if !record.needs_setup() {
+            return Err(Error::SignedInAlready);
+        }
+        let (_, _, device) = client.account_snapshot()?;
+        (
+            *record.id(),
+            device,
+            record.profile().and_then(|p| p.login.clone()),
+        )
+    } else {
+        let signed = client.sign_in_with_code(clock, cancel, |code| show_code(terminal, code))?;
+        let login = signed.profile.login.clone();
+        let who = match &login {
+            Some(login) => format!("GitHub user {login}"),
+            None => "a GitHub user whose login the account did not give".into(),
+        };
+        let question = format!("Signed in to the Chord account of {who}. Is that you? [y/N]");
+        if !terminal.confirm(&question) {
+            let out = client.sign_out(UnkeptKey::Refuse)?;
+            terminal.say("Signed out. Nothing of that account is kept on this machine.");
+            return Ok(Outcome::NotConfirmed(out));
+        }
 
-    let name = &name(&signed.account);
+        (signed.account, signed.device, login)
+    };
+    let name = &name(&account);
     let (_, api, _) = client.account_snapshot()?;
-    let keys = account_keys::ask(&api, client.store(), &signed.account)?;
+    let keys = account_keys::ask(&api, client.store(), &account)?;
     match keys {
         Keys::None | Keys::Gone => {
             terminal.say(if keys == Keys::Gone {
@@ -273,7 +281,7 @@ pub fn sign_in(
     if let Err(error) = kept_name::keep(
         client.store().folder(),
         kept_name::Of::Remote,
-        &signed.account,
+        &account,
         name,
     ) {
         terminal.say(&format!("This machine's name was not kept: {error}"));
@@ -282,8 +290,8 @@ pub fn sign_in(
         "This machine is signed in to the account and registered as \"{name}\"."
     ));
     Ok(Outcome::Registered {
-        account: signed.account,
-        device: signed.device,
+        account,
+        device,
         login,
     })
 }
@@ -395,6 +403,7 @@ pub struct Status {
     pub signed_in: bool,
     /// Whether the device of the tokens is the one registered with keys.
     pub registered: bool,
+    pub needs_setup: bool,
 }
 
 impl fmt::Display for Status {
@@ -406,6 +415,9 @@ impl fmt::Display for Status {
         match &self.device {
             Some(device) => writeln!(f, "Device: {device}")?,
             None => writeln!(f, "Device: none")?,
+        }
+        if self.needs_setup {
+            return write!(f,"State: cannot verify the new account key. Run chord-remote sign-in to set up again.");
         }
         let state = match (self.signed_in, self.registered) {
             (false, _) => "signed out; sign in again",
@@ -429,6 +441,7 @@ pub fn status(client: &Client) -> Result<Option<Status>, Error> {
         account: *record.id(),
         device,
         login: record.profile().and_then(|profile| profile.login.clone()),
+        needs_setup: record.needs_setup(),
         signed_in: record.tokens().is_some(),
         registered,
     }))

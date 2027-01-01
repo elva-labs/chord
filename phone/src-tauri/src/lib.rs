@@ -1086,13 +1086,17 @@ impl pairing::Follower for ListFollower {
             .follow(client, &folder, label, emit, gone, changed);
     }
 
-    fn stop(&self) -> bool {
+    fn pause(&self) -> bool {
         #[cfg(target_os = "ios")]
         ios::notices::changed(&self.0, None);
         let stopped = self.0.state::<sessions::Sessions>().stop();
-        let cleared = self.0.state::<Phone>().gate.clear_outgoing().is_ok();
         sessions_emitter(self.0.clone())(&sessions::List::signed_out());
-        stopped && cleared
+        stopped
+    }
+
+    fn stop(&self) -> bool {
+        let stopped = self.pause();
+        self.0.state::<Phone>().gate.clear_outgoing().is_ok() && stopped
     }
 }
 

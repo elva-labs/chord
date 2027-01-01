@@ -251,6 +251,26 @@ impl Joiner {
     ) -> (Joiner, PairingCode, JoinerStart) {
         let code = PairingCode::generate_with(rng);
         let xwing = x_wing::DecapsulationKey::from(*Zeroizing::new(rng::bytes::<32>(rng)));
+        Self::begin(rng, ids, code, xwing)
+    }
+
+    /// A registered computer can receive a recovery answer only at the
+    /// exchange key in its existing certificate.
+    pub(crate) fn recover(
+        ids: PairingIds,
+        device: &super::device::DeviceKeys,
+    ) -> (Joiner, PairingCode, JoinerStart) {
+        let rng = &mut rng::os();
+        let code = PairingCode::generate_with(rng);
+        Self::begin(rng, ids, code, device.dxk().clone())
+    }
+
+    fn begin(
+        rng: &mut impl CryptoRng,
+        ids: PairingIds,
+        code: PairingCode,
+        xwing: x_wing::DecapsulationKey,
+    ) -> (Joiner, PairingCode, JoinerStart) {
         let xwing_public = exchange_public(&xwing);
         let (spake, msg_a) = Spake2::<Ed25519Group>::start_a_with_rng(
             &Password::new(code.digits()),

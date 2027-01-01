@@ -105,6 +105,12 @@ mod tag {
     /// The removals this machine signed, as JSON: the last one the account
     /// took and those not known to be taken. Absent for none.
     pub const SIGNED_REMOVALS: u8 = 23;
+    /// Device ids and their first verified signing keys, in id order.
+    pub const KNOWN: u8 = 24;
+    pub const SETUP_EPOCH: u8 = 25;
+    pub const PREVIOUS: u8 = 26;
+    pub const PAUSED_PHONE: u8 = 27;
+    pub const REFRESH_SIGNERS: u8 = 28;
 }
 
 /// An account signing public key: the Ed25519 key and then the ML-DSA-65
@@ -476,6 +482,26 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
         let value = serde_json::to_vec(&account.signed_removals).expect("statements serialize");
         fields.push((tag::SIGNED_REMOVALS, Zeroizing::new(value)));
     }
+    if account.refresh_signers {
+        fields.push((tag::REFRESH_SIGNERS, secret(&[])));
+    }
+    if let Some(paused) = &account.paused_phone {
+        fields.push((tag::PAUSED_PHONE, secret(paused)));
+    }
+    if !account.previous.is_empty() {
+        fields.push((tag::PREVIOUS, secret(account.previous.as_flattened())));
+    }
+    if let Some(epoch) = account.setup_epoch {
+        fields.push((tag::SETUP_EPOCH, secret(&epoch.to_be_bytes())));
+    }
+    if !account.known.is_empty() {
+        let mut known = Zeroizing::new(Vec::new());
+        for (device, key) in &account.known {
+            known.extend_from_slice(device.as_bytes());
+            push_aspk(&mut known, key);
+        }
+        fields.push((tag::KNOWN, known));
+    }
     for (tag, value) in &account.unknown {
         fields.push((*tag, secret(value)));
     }
@@ -483,7 +509,6 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
 }
 
 /// Reads an account's record. A version 1 record reads as an empty one.
-#[cfg(test)]
 pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unreadable> {
     decode_account_with(expected, bytes, &mut DeviceKeys::from_secrets)
 }
@@ -537,7 +562,7 @@ pub(super) fn decode_account_with(
                 if !rest.is_empty() {
                     return Err(Unreadable::Corrupt);
                 }
-                account.trusted = Some(ChainEnd { epoch, aspk });
+                account.trusted = Some(Box::new(ChainEnd { epoch, aspk }));
             }
             tag::HIGHEST_SEEN => {
                 account.highest_seen = u32::from_be_bytes(array(value)?);
@@ -658,10 +683,23 @@ pub(super) fn decode_account_with(
                 }
                 account.superseded = ids.iter().map(|id| Id::from(*id)).collect();
             }
-            tag::PHONE_FINISH => account.phone_finish = Some(decode_phone_finish(value)?),
+            tag::PHONE_FINISH => account.set_phone_finish(decode_phone_finish(value)?),
             tag::SIGNED_REMOVALS => {
                 account.signed_removals =
                     serde_json::from_slice(value).map_err(|_| Unreadable::Corrupt)?;
+            }
+            tag::REFRESH_SIGNERS => account.refresh_signers = true,
+            tag::PAUSED_PHONE => account.paused_phone = Some(secret(value)),
+            tag::PREVIOUS => {
+                account.previous = value.chunks(32).map(array).collect::<Result<_, _>>()?;
+            }
+            tag::SETUP_EPOCH => account.setup_epoch = Some(u32::from_be_bytes(array(value)?)),
+            tag::KNOWN => {
+                let mut rest = value;
+                while !rest.is_empty() {
+                    let device = id(take(&mut rest, 16)?)?;
+                    account.known.insert(device, take_aspk(&mut rest)?);
+                }
             }
             other => account.unknown.push((other, secret(value))),
         }

@@ -651,6 +651,35 @@ impl AccountStore {
         Ok(())
     }
 
+    /// Ends a replacement pairing. Until confirmation the phone can go
+    /// back to the exact account it had before entering the code.
+    pub fn finish_phone_replacement(&self, accepted: bool) -> Result<bool, Error> {
+        let held = self.lock()?;
+        let chain = &**held.keychain;
+        let built = &self.shared.built;
+        let Some(id) = listed(chain, built)?.current else {
+            return Ok(false);
+        };
+        let mut current = read_account(chain, built, &id)?;
+        let Some(saved) = current.paused_phone.take() else {
+            return Ok(current.needs_setup());
+        };
+        // A tentative pairing has not superseded the paused account.
+        // Cancellation can restore only that specific saved record.
+        let paused = record::decode_account(&id, &saved).map_err(unreadable(Item::Account(id)))?;
+        if !paused.needs_setup() || paused.paused_phone.is_some() {
+            return Err(Error::Corrupt(Item::Account(id)));
+        }
+        if !accepted {
+            current = paused;
+        } else if let Some(old) = paused.device().filter(|old| current.device() != Some(*old)) {
+            current.superseded.push(*old);
+            current.known.remove(old);
+        }
+        write_account(chain, built, &current)?;
+        Ok(!accepted)
+    }
+
     pub fn phone_confirmation(&self) -> Result<bool, Error> {
         Ok(self.lock()?.keychain.get("phone-confirmation")?.is_some())
     }

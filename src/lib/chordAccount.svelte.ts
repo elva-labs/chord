@@ -357,7 +357,7 @@ export function adoptOverview(overview: AccountOverview): boolean {
   if (chordAccount.setUpAfterSignIn) {
     // The setting-up dialog opens by itself once after a sign-in that
     // ends without the keys, or with a key made here to save.
-    if (overview.keys === "notHere" || overview.keyUnshown) {
+    if (overview.keys === "notHere" || overview.keys === "changed" || overview.keyUnshown) {
       chordAccount.setUpAfterSignIn = false;
       openSetUp();
     } else if (overview.keys === "held") {
@@ -656,6 +656,7 @@ export interface AccountSaid {
 }
 
 /** Why a machine signed in syncs nothing yet, and what it can do. */
+export const KEY_CHANGED_BODY = "Your account got a new key while this computer was away. Set it up again to keep syncing.";
 const NOT_HERE_BODY =
   "Your account syncs on another machine, and it is not set up on this one yet. Approve it from a machine that is signed in, or enter your account key.";
 const GONE_BODY =
@@ -811,7 +812,7 @@ export function said(overview: AccountOverview, now: number): AccountSaid {
       body: GONE_BODY,
       action: "signOut",
     };
-  if (overview.keys === "notHere" || (reason === "keysNotHeld" && overview.keys !== "none"))
+  if (overview.keys === "notHere" || overview.keys === "changed" || (reason === "keysNotHeld" && overview.keys !== "none"))
     return {
       ...base,
       state: "notSetUp",
@@ -819,7 +820,7 @@ export function said(overview: AccountOverview, now: number): AccountSaid {
       words: "Not set up",
       line: "Not set up on this machine",
       icon: "info",
-      body: NOT_HERE_BODY,
+      body: overview.keys === "changed" ? KEY_CHANGED_BODY : NOT_HERE_BODY,
       action: "setUp",
     };
   if (overview.keys === "none" && overview.keysError === null)
@@ -1288,7 +1289,7 @@ export function setUpPage(
   if (declined || overview.joining?.status === "declined") return "declined";
   if (!overview.signedIn) return null;
   if (overview.keyUnshown) return "saveKey";
-  if (overview.keys !== "notHere") return null;
+  if (overview.keys !== "notHere" && overview.keys !== "changed") return null;
   if (ask === "reset") return "reset";
   if (ask === "key") return "enterKey";
   if (overview.joining?.status === "mismatch") return "mismatch";
@@ -1341,6 +1342,8 @@ export function refusedWords(why: AccountKeyRefused): string {
     case "shape":
     case "checksum":
       return "This is not a whole account key: a character is wrong or missing. Nothing was sent. Check it, or paste it again.";
+    case "olderKey":
+      return "This is an older account key. Use the newest account key.";
     case "wrongKey":
       return "This key does not open your account. If you saved more than one, try another.";
     case "reset":

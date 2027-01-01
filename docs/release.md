@@ -121,6 +121,9 @@ hands them back to it, so a change to either follows three rules. Settings
 and stored state only grow. A version ignores what it does not know in a
 file it reads and does not reject the file. A change to the shape of
 something stored says how the version before it reads the result.
+The account record keeps verified device signing keys and the epoch that
+needs setup in optional fields. Earlier versions preserve both when saving
+the record and ignore the optional device signature in a rotation.
 A version that writes a JSON file it keeps the user's choices or work in
 also keeps the keys it does not know, with their values untouched, at the
 top of the file and inside the tables and entries it reads. Taking an

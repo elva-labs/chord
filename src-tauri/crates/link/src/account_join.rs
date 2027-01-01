@@ -9,8 +9,8 @@
 //!
 //! However the key arrives, it is kept only once it derives the ASPK of the
 //! account's keys as the caller read them, and only while that ASPK is one
-//! this machine may trust: any ASPK when the record trusts none, or one a
-//! chain of rotation statements leads to from the ASPK it trusts. Any
+//! this machine may trust. Explicit setup can establish a later epoch
+//! when the new keyring preserves every epoch key already held. Any
 //! other ASPK is [`Error::Reset`]: the account was reset on another machine
 //! or the server is lying, and the user is asked before anything is kept;
 //! see [`crate::account_keys::retire`]. The key, the chain end and the
@@ -65,7 +65,7 @@ use crate::account_api::{self, CHORD_VERSION};
 use crate::account_crypto::key::{AccountKey, KeyTextError};
 use crate::account_crypto::keyring;
 use crate::account_crypto::pairing::{new_pairing_id, Joiner, PairingCode, PairingIds};
-use crate::account_crypto::rotation::{verify_chain, ChainEnd};
+use crate::account_crypto::rotation::ChainEnd;
 use crate::account_crypto::wire::{
     AccountKeys, AnswerPairing, Bytes, FinishPairing, Id, PairingOutcome, PairingState, Platform,
     StartPairing,
@@ -95,6 +95,7 @@ pub enum Error {
     /// A well-formed account key that is not this account's. Nothing was
     /// kept.
     WrongKey,
+    OlderKey,
     /// The account's ASPK does not follow from the one this machine
     /// trusts. Nothing was kept.
     Reset,
@@ -135,6 +136,9 @@ impl fmt::Display for Error {
             Error::Crypto(error) => write!(f, "the account's keys do not open: {error}"),
             Error::Devices(error) => error.fmt(f),
             Error::Malformed(error) => error.fmt(f),
+            Error::OlderKey => {
+                f.write_str("This is an older account key. Use the newest account key.")
+            }
             Error::WrongKey => f.write_str("that is not this account's key"),
             Error::Reset => f.write_str(
                 "the account's keys are not the ones this machine trusts: \
@@ -295,7 +299,7 @@ pub fn start_pairing(
 ) -> Result<Joining, Error> {
     let (record, api, this) = client.account_snapshot()?;
     let account = *record.id();
-    trusted_end(&record, &account, keys)?;
+    trusted_end(&record, keys)?;
     let ids = PairingIds {
         account,
         pairing: new_pairing_id(),
@@ -309,7 +313,17 @@ pub fn start_pairing(
         notes.start(ids.pairing, now);
         Ok(Change::Save(()))
     })?;
-    let (joiner, code, start) = Joiner::start(ids);
+    let (joiner, code, start) = match record.device_keys() {
+        Some(device)
+            if record.device() == Some(&this)
+                && record
+                    .trusted()
+                    .is_some_and(|end| end.epoch < keys.keyring.latest) =>
+        {
+            Joiner::recover(ids, device)
+        }
+        _ => Joiner::start(ids),
+    };
     let started = api.start_pairing(&StartPairing {
         pairing_id: ids.pairing,
         msg_a: Bytes::from(start.msg_a),
@@ -527,22 +541,42 @@ pub(crate) fn take_key(
     keys: &AccountKeys,
     also: impl FnOnce(&mut Account),
 ) -> Result<(), Error> {
-    let secrets = key
-        .check(account, &keys.aspk)
-        .map_err(|_| Error::WrongKey)?;
+    let secrets = key.derive(account);
+    let supplied = ChainEnd {
+        epoch: keys.keyring.latest,
+        aspk: secrets.aspk(),
+    };
     store.update_waiting(account, |record| {
+        if record.older_key(&supplied) {
+            return Err(Error::OlderKey);
+        }
+        if supplied.aspk != keys.aspk {
+            return Err(Error::WrongKey);
+        }
         if record.pending_keys().is_some() {
             return Err(Error::KeysPending);
         }
         let held = record
             .key()
             .is_some_and(|held| held.check(account, &keys.aspk).is_ok());
-        if held && record.trusted().is_some_and(|end| end.aspk == keys.aspk) {
+        if held
+            && !record.needs_setup()
+            && record
+                .trusted()
+                .is_some_and(|end| end.epoch == keys.keyring.latest && end.aspk == keys.aspk)
+        {
             also(record);
             return Ok(Change::Save(()));
         }
-        let end = trusted_end(record, account, keys)?;
+        let end = trusted_end(record, keys)?;
         let epochs = keyring::open(&secrets.kek, account, &keys.keyring, record.highest_seen())?;
+        if !record.keeps_epochs(&epochs) {
+            return Err(Error::Reset);
+        }
+        // The next verified device list starts from this explicit trust.
+        if record.trusted() != Some(&end) {
+            record.known.clear();
+        }
         record.set_key(key);
         record.set_key_unshown(false);
         record.set_chain(end, epochs)?;
@@ -552,25 +586,23 @@ pub(crate) fn take_key(
     Ok(())
 }
 
-/// The chain end `keys` would give this record: theirs when the record
-/// trusts no ASPK, or the end of the statements that lead from the one it
-/// trusts. [`Error::Reset`] when none do.
-pub(crate) fn trusted_end(
-    record: &Account,
-    account: &Id,
-    keys: &AccountKeys,
-) -> Result<ChainEnd, Error> {
-    let Some(trusted) = record.trusted() else {
-        return Ok(ChainEnd {
-            epoch: keys.keyring.latest,
-            aspk: keys.aspk.clone(),
-        });
+/// Explicit setup authenticates the current key through the typed secret
+/// or the pairing. It cannot replace a key at or below a trusted epoch.
+fn trusted_end(record: &Account, keys: &AccountKeys) -> Result<ChainEnd, Error> {
+    if record.trusted().is_some_and(|held| {
+        keys.keyring.latest < held.epoch
+            || (keys.keyring.latest == held.epoch && keys.aspk != held.aspk)
+    }) {
+        return Err(Error::Reset);
+    }
+    let end = ChainEnd {
+        epoch: keys.keyring.latest,
+        aspk: keys.aspk.clone(),
     };
-    let mut after = keys.clone();
-    after
-        .rotations
-        .retain(|statement| statement.to_epoch > trusted.epoch);
-    verify_chain(&trusted.aspk, account, trusted.epoch, &after).map_err(|_| Error::Reset)
+    if record.older_key(&end) {
+        return Err(Error::OlderKey);
+    }
+    Ok(end)
 }
 
 #[cfg(test)]

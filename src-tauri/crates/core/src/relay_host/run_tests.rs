@@ -1358,6 +1358,7 @@ fn rotation(
     from: u32,
 ) -> RotationStatement {
     let mut statement = RotationStatement {
+        device_proof: None,
         account_id: account(),
         from_epoch: from,
         to_epoch: from + 1,
