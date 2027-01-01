@@ -9,7 +9,7 @@ const { port } = devPort();
 if ([port, phonePort()].includes(1420)) throw new Error("Choose a dedicated recording port");
 const baseURL = `http://localhost:${port}`;
 export default defineConfig({
-  testMatch: "scenes.ts", workers: 1, reporter: "list", timeout: 120000,
+  testMatch: "scenes.ts", workers: 1, preserveOutput: "never", reporter: "list", timeout: 120000,
   outputDir: mkdtempSync(join(tmpdir(), "chord-shots-")),
   use: { baseURL, viewport: { width: 1060, height: 650 }, actionTimeout: 8000 },
   webServer: [

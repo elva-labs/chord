@@ -57,3 +57,76 @@ scene("a-team-with-gates",async f=>{
   await step(6,"Ready to use **SessionCache**. The old name works for one release.",2);
   await f.agent(`f.endTurn("${own}")`);
 });
+
+import {request,send,prompt,show,diagram} from "./world";
+
+scene("agent-uses-the-app",async f=>{
+  await open(f);
+  await name(f);
+  await send(f,"Can we rename TokenCache without breaking clients?");
+  await say(f,"Yes. We can keep the old name as an alias for one release.");
+  await f.agent('f.endTurn("int-1")');
+  await f.hold(7);
+  await prompt(f,"Add the alias");
+  await say(f,"I kept both names pointing to one cache.");
+  await show(f,"src/lib.rs",`mod cache;
+
+pub use cache::SessionCache;
+
+/// Use SessionCache for new code.
+#[deprecated(note = "use SessionCache")]
+pub type TokenCache = SessionCache;
+
+pub mod client;
+pub mod server;`,6,7,"Older clients still compile.");
+  await f.move(805,315);
+  await f.hold(25);
+  await diagram(f,"flowchart TD; A[Legacy client] --> B[TokenCache]; B -->|alias| C[SessionCache]; D[New client] --> C","One cache, two names");
+  await say(f,"Both clients pass the same tests.");
+  await f.agent('f.endTurn("int-1")');
+  await f.move(620,460);
+  await f.hold(12);
+});
+
+scene("ask-for-a-new-look",async f=>{
+  await open(f);
+  await name(f);
+  await send(f,"How does the new cache look?");
+  await say(f,"All 41 tests pass, including the compatibility check.");
+  await f.agent('f.endTurn("int-1")');
+  await prompt(f,"make it warmer");
+  await say(f,"I’d use a honey background with terracotta accents.");
+  await f.hold(11);
+  await request(f,"settings",{tool:"theme_save",arguments:{name:"honey",label:"Honey",
+    reason:"Warm paper and terracotta accents.",light:{bg:"#ffe1b5",accent:"#a33c21",ink:"#422318"},dark:{accent:"#ffc67a"}}});
+  await f.id("settings-allow").waitFor();
+  await f.page.clock.runFor(800);
+  await f.hold(19);
+  await f.click(f.id("settings-allow"));
+  await f.page.locator('html[data-palette=honey]').waitFor();
+  await f.move(765,425);
+  await f.agent('f.endTurn("int-1")');
+});
+
+scene("agents-start-agents",async f=>{
+  await open(f,{integrated:["claude-code","codex"]},{agents:["claude-code","codex"],integrable:["claude-code","codex"]});
+  await name(f);
+  await send(f,"Check the cache rename with two agents.");
+  await say(f,"I’ll ask Claude to test eviction and Codex to check old clients.");
+  await f.hold(12);
+  const a=await start(f,"Fix the flaky eviction test","Run the eviction tests");
+  await f.hold(11);
+  const b=await start(f,"Check old clients","Build the legacy client",{harness:"codex"});
+  await f.click(f.id("board-fold")); await f.move(240,260);
+  await f.hold(10);
+  for(const [child,line] of [[a,"Eviction passed 20 runs."],[b,"The legacy client builds with a deprecation warning."]]){
+    await say(f,line,child.id);
+    await say(f,(child===a?"**Claude** · ":"**Codex** · ")+line);
+    await f.agent(`f.endTurn("${child.id}")`);
+    await f.hold(10);
+  }
+  await say(f,"**Both checks passed.** Eviction passed 20 runs. The old client still builds and warns callers to use SessionCache.");
+  await f.agent('f.endTurn("int-1")');
+});
+import "./phone";
+import "./move";

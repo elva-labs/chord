@@ -39,8 +39,39 @@ export async function request(f:Film,tool:string,payload:object,session="integra
 }
 export async function start(f:Film,label:string,prompt:string,extra={},session="integrated-session-1"){
   await request(f,"conduct",{tool:"start",arguments:{project:harbor,name:label,prompt,...extra}},session);
+  const allow=f.id("conduct-allow");
+  await allow.or(f.id("started-session").filter({hasText:label})).first().waitFor();
+  if(await allow.isVisible()){ await f.hold(12); await f.click(allow); }
   await f.id("started-session").filter({hasText:label}).first().waitFor();
   const child=await f.page.evaluate(()=>window.__integrated.calls.findLast(c=>c.method==="start"));
   await f.agent(`f.startTurn("${child.id}")`);
   return child;
+}
+export async function prompt(f:Film,words:string){
+  const input=f.id("composer-input").filter({visible:true});
+  await f.click(input);
+  await f.type(words);
+  await f.page.keyboard.press("Enter");
+  await f.page.waitForFunction(words=>window.__integrated.calls.some(c=>c.method==="send"&&c.text===words),words);
+  const id=await f.page.evaluate(()=>window.__integrated.calls.findLast(c=>c.method==="send").id);
+  await f.agent(`f.startTurn("${id}")`);
+  await f.page.clock.runFor(25000);
+  return id;
+}
+export async function show(f:Film,file:string,source:string,from:number,to:number,note:string){
+  await f.page.evaluate(({file,source})=>window.__disk.write(file,source),{file,source});
+  await request(f,"show",{path:harbor+"/"+file,from,to,note});
+  await f.id("viewer-note").waitFor();
+  await f.page.locator("[data-moving]").waitFor({state:"detached"});
+  await f.page.clock.runFor(1200);
+}
+export async function diagram(f:Film,source:string,caption:string,chart?:string){
+  const file=harbor+"/docs/flow.mmd",page=harbor+"/docs/latency.html";
+  await f.page.evaluate(({file,source,page,chart})=>{
+    window.__diagrams={[file]:source};
+    window.__pages={[page]:chart};
+  },{file,source,page,chart});
+  await request(f,"present",{files:chart?[file,page]:[file],caption});
+  await f.id("media-diagram").locator("img").waitFor();
+  await f.page.clock.runFor(1200);
 }
