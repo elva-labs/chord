@@ -54,7 +54,7 @@ async function preview(page: Page, look: string, markdown: string) {
 }
 
 for (const look of ["modern", "terminal"]) {
-  test(`draws this repository's README hero from its project at 128 by 128, ${look}`, async ({ page }) => {
+  test(`draws this repository's README logo from its project at 36 by 36, ${look}`, async ({ page }) => {
     await preview(page, look, README);
     const document = page.getByTestId("media-document");
     await expect(document.getByRole("heading", { name: "Chord", exact: true })).toBeVisible();
@@ -62,8 +62,8 @@ for (const look of ["modern", "terminal"]) {
     await expect(image).toHaveJSProperty("complete", true);
     await expect(image).toHaveJSProperty("naturalWidth", 256);
     const box = (await image.boundingBox())!;
-    expect(box.width).toBe(128);
-    expect(box.height).toBe(128);
+    expect(box.width).toBe(36);
+    expect(box.height).toBe(36);
     const reads = await page.evaluate(
       () => (window as unknown as { __imageReads?: unknown[] }).__imageReads,
     );
