@@ -1,51 +1,75 @@
-# Chord
+# <img src="docs/app-icon.png" width="36" height="36" alt="" align="top"> Chord
 
-<img src="docs/app-icon.png" width="128" height="128" alt="">
+**Run Claude Code, Codex and Antigravity CLI side by side, from your desktop and your phone.** Your agents work with your own login, settings and tools. Chord shows what they do, tells you when they need you, and lets them use the app too.
 
-A desktop app for working alongside Claude Code, Codex and Antigravity CLI, across all your projects, where the agent can use the app as much as you can and you see everything it does.
-
-![A session started in a project and given a task; the files it changes land in the changes pane as it works, with the git plugin's fold under the tree, and one of them is opened as a diff.](docs/demo.gif)
-
-## An agent that works the app with you
-
-The agent does not only answer in text. It opens a file at the lines it means, or a diff, in front of you. It presents a document, a diagram or a page. It opens the app it is building in a browser beside you, then clicks through it and reads the console. It starts other sessions, sends them work, waits on them and reads what they did. It changes a setting, or makes a theme, when you ask it to.
-
-You see each of these as it happens: what it opens comes up in front of you, a browser tab it opened is marked as the agent's, and every session it starts has a row of its own that you can open and take over.
-
-What matters is asked first. A change to the settings, a theme or your stylesheet is shown to you and made only if you allow it, every time. A session it would start in another project, on another harness or under another account is put to you, and a session it starts begins with no more permission than its own. A command it wants run is typed into a terminal for you to run yourself.
-
-![The agent draws the request flow: a Mermaid diagram and a latency chart open in the viewer, one under the other, with the caption above and the call on the media list under the tree.](docs/tools-present.gif)
-
-## Every session at a glance
-
-Each session has a row with a dot that says whether the agent is working, waiting for you or asking for a permission, and the last line it left you. With the window in the background, a notification says when one needs you, and <kbd>Cmd</kbd><kbd>.</kbd> goes straight to it.
-
-## The changes as they land
-
-Beside the agent, the project's changed files and their diffs refresh as it edits. When the agent moves into a git worktree, the pane follows it there. Open a file to read it whole, or rendered if it is Markdown, HTML, a diagram or an image.
-
-## The harness you already use
-
-Claude Code, Codex and Antigravity CLI run as themselves, with your login, settings, skills and MCP servers. A session runs in a terminal, with the harness's own interface, or in Chord, as a conversation the window draws, and the same conversation resumes either way. Past sessions are listed under their project, including the ones you ran from a plain terminal.
-
-## Make it yours
-
-[Plugins](docs/plugins.md) add tools for the agent, a section under the file tree and pages of their own. Themes, fonts, every shortcut and a stylesheet of your own change the rest. Also in the box: an [editor](docs/editor.md) beside the agent, and projects on [other machines](docs/remote.md) over ssh.
-
-## Install
-
-On macOS, with Homebrew:
+![Chord in three looks: every session in a list, a conversation, and a diff. A phone in front shows an agent asking to run a command.](docs/hero.png)
 
 ```
 brew tap elva-labs/elva
 brew install --cask chord@beta
 ```
 
-Every [release](https://github.com/elva-labs/chord/releases) also carries installers for macOS, Linux and Windows. The macOS builds are signed and notarized.
+[Downloads for macOS, Windows, Linux and Android](https://github.com/elva-labs/chord/releases)
 
-Chord runs Claude Code, Codex or Antigravity CLI, whichever you have installed: `claude`, `codex` or `agy` on your login shell's PATH, and its first start shows which it found and how to install what is missing. The cask also puts `chord` on the PATH, so `chord .` opens the folder you are in.
+## Agents that show you, not just tell you
 
-Chord was called Agent Workbench before 1.0. Its settings move over on the first start, and [release](docs/release.md#the-casks-and-formulas-under-the-apps-earlier-name) says how the casks under the earlier name move.
+Ask where something happens and the file opens at that line. Ask how it works and you get a diagram. An agent building a web page opens it beside you and clicks through it to check its own work.
+
+![An agent opens a file at the lines it means, draws a diagram, then tries the page it built in the browser.](docs/agent-uses-the-app.gif)
+
+## Leave your desk, not your work
+
+Your phone shows the same sessions as your computer. Answer a question, allow a command or start something new from wherever you are.
+
+![A session on the desktop asks to run a command, a tap on the phone allows it, and the work goes on.](docs/answer-from-the-phone.gif)
+
+## Every machine you have, private to you
+
+Work on your laptop, your desktop or a server with no screen, all from one window. Run `chord-remote` on the server, sign it in, and its projects sit beside your local ones.
+
+You own your data. What passes between your machines is end-to-end encrypted, and so is what your account keeps, so only you can read it. The account is optional, and you can export or delete everything in it whenever you like.
+
+![A server signs in from its terminal and is approved in Chord. A session then runs on it from the desktop.](docs/your-server-in-chord.gif)
+
+[Set up a server](docs/remote.md) · [What is encrypted](docs/reference/phone.md#privacy)
+
+## A team that checks its own work
+
+Give a task to a team: one agent plans, one builds, others review. You choose what needs approval, and the work isn't handed over until it has it. If they can't agree, you decide.
+
+![A plan is sent back, improved and approved. Another agent builds it, and the change is approved before it is handed over.](docs/a-team-with-gates.gif)
+
+## Agents that hand out work
+
+Any agent can start others, in other projects and on other harnesses, and gather what they find. Each one has its own row, so you can look in or take over.
+
+![A Claude session starts two more, one on Codex. They report back and the first sums up.](docs/agents-start-agents.gif)
+
+## Start here, finish there
+
+Move a session to another computer and it carries on, with the conversation and the changes you haven't committed.
+
+![A session with uncommitted changes moves from a laptop to a desktop and carries on.](docs/move-to-another-computer.gif)
+
+## Make it yours by asking
+
+Describe the look you want and the agent makes it. Nothing changes until you allow it.
+
+![Asked for something warmer, the agent proposes a theme. Once it is allowed, the whole app changes colour.](docs/ask-for-a-new-look.gif)
+
+## Easy to miss
+
+- **[Jump to what needs you](docs/focus-model.md):** <kbd>Cmd</kbd><kbd>.</kbd> opens the next session waiting for an answer.
+- **[Rewind](docs/integrated.md):** go back to an earlier message and try again from there.
+- **[Fork](docs/sessions.md):** try another idea in a copy of the conversation.
+- **[Goals](docs/sessions.md#goals):** type `/goal` and the agent keeps going until it gets there.
+- **[Secrets](docs/sessions.md#secrets):** give an agent a token without it ever seeing the value.
+- **[Quick chats](docs/sessions.md#chats):** ask something on the side without leaving what you're doing.
+- **[Long work costs less](docs/tokens.md):** a big conversation you come back to goes on from its notes instead of being read again.
+
+## Before you start
+
+You need at least one of `claude`, `codex` or `agy` installed. Chord finds the ones you have and helps you install the rest. To use your phone, [pair it with your computer](docs/phone.md).
 
 ## Docs
 
