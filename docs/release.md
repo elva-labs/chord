@@ -75,10 +75,6 @@ fortnight.
 
 ## Pre-releases
 
-The release workflow sets `VITE_CHORD_ACCOUNT=1` for prerelease tags.
-Stable desktop releases omit [account sign-in](reference/settings.md#chord-account).
-Only beta tags attach the [Android preview](#android-preview-builds).
-
 A pre-release is a version with a suffix, `1.0.0-beta.1`, tagged
 `v1.0.0-beta.1`. It is cut from main by the steps above, checked, built and
 signed as any release is, and differs in three ways:
@@ -376,7 +372,7 @@ removing a method shows in review, where the first two rules are checked.
 
 ## Android preview builds
 
-Each pushed beta tag builds the production arm64 Android APK and attaches
+Each pushed stable or beta tag builds the production arm64 Android APK and attaches
 `Chord.Android.preview.<version>.arm64.apk` and its SHA-256 checksum to the
 same draft as the desktop bundles. The desktop app links to the file of its
 own version by the same rule for the name and for which versions have one, and

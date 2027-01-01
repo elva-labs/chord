@@ -23,8 +23,8 @@ npm run tauri dev
 The development icon has a coloured tile so you can distinguish it
 from the installed app in the Dock.
 
-The development server enables [Chord account](reference/settings.md#chord-account).
-The stable desktop build omits account sign-in.
+The development server enables [Chord account](reference/settings.md#chord-account),
+as released builds do. For a build of your own, set `VITE_CHORD_ACCOUNT=1`.
 
 ## The phone app
 

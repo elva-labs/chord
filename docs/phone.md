@@ -6,7 +6,7 @@ your Android phone. To explore six sample sessions offline, choose
 before pairing.
 
 The preview requires Android 11 or later on an arm64 phone.
-[Pair with a beta desktop](reference/phone.md#install) signed in to
+[Pair with a desktop](reference/phone.md#install) signed in to
 a Chord account.
 
 ## Projects and sessions

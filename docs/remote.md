@@ -2,8 +2,6 @@
 
 Open a project on another computer and run sessions where the files live.
 Both computers need the same [Chord account](reference/settings.md#chord-account).
-The stable desktop build has no sign-in controls. Use a beta or development
-build with account access.
 
 ## Using another desktop
 

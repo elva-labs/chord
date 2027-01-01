@@ -513,7 +513,7 @@ describe("phones", () => {
       expect(screen.getByTestId("phone-step-install")).toHaveTextContent("and open the file.");
     });
 
-    it.each([["a development build", true, "1.0.0-beta.48"], ["a version whose release has no file", false, "1.0.0"]])(
+    it.each([["a development build", true, "1.0.0-beta.48"], ["a version whose release has no file", false, "1.0.0-rc.1"]])(
       "opens the releases from %s",
       async (_what, development, version) => {
         vi.stubEnv("DEV", development);
