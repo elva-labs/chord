@@ -19,6 +19,16 @@ afterEach(() => {
 });
 
 describe("Welcome", () => {
+  it("offers a reversible reset confirmation while paused", async () => {
+    pairing.view = { state: "unpaired", ended: "key-changed" };
+    render(Welcome);
+    await fireEvent.click(screen.getByTestId("reset"));
+    expect(screen.getByTestId("reset-words")).toHaveTextContent("unsent messages");
+    await fireEvent.click(screen.getByTestId("reset-keep"));
+    expect(screen.queryByTestId("reset-confirm")).toBeNull();
+    expect(screen.getByTestId("type-code")).toHaveTextContent("Add this phone again");
+  });
+
   it("shows the mark, what the app is for, the three steps and the two ways in", () => {
     account.stage = { issuer: "https://chord.elva.land/", production: true };
     render(Welcome);

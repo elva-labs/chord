@@ -1356,7 +1356,16 @@ fn a_paired_phone_follows_its_account_at_each_start() {
 }
 
 #[test]
-fn an_unverified_key_stops_following_and_keeps_phone_work_through_setup() {
+fn a_paused_phone_can_be_wiped_only_by_explicit_reset() {
+    let (desk, phone) = paused_phone();
+    assert!(!phone.keeps_nothing());
+    assert_eq!(phone.pairing.reset(), Ok(View::Unpaired { ended: None }));
+    assert!(phone.keeps_nothing());
+    assert!(phone.chain.get("phone-outbox-v1").unwrap().is_none());
+    assert!(desk.phone_device().is_some());
+}
+
+fn paused_phone() -> (Desk, Phone) {
     use chord_link::account_keys::new_key::{make, plan};
     let (desk, phone) = paired();
     let client = phone.account(&desk).client;
@@ -1373,6 +1382,12 @@ fn an_unverified_key_stops_following_and_keeps_phone_work_through_setup() {
     };
     records.refresh();
     assert_eq!(phone.unpaired(), Some(Ended::KeyChanged));
+    (desk, phone)
+}
+
+#[test]
+fn an_unverified_key_stops_following_and_keeps_phone_work_through_setup() {
+    let (desk, phone) = paused_phone();
     let mut pairing = desk.open();
     phone
         .pairing

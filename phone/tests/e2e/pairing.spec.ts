@@ -226,6 +226,19 @@ test("a new key lets the phone start setup again", async ({ page }) => {
   await expect(page.getByTestId("typed-code")).toBeVisible();
 });
 
+test("resetting a paused phone explains the loss and waits for confirmation", async ({ page }) => {
+  await installFakePhone(page, { pairing: { state: "unpaired", ended: "key-changed" } });
+  await page.goto("/");
+  await page.getByTestId("reset").click();
+  await expect(page.getByTestId("reset-words")).toContainText("unsent messages");
+  await page.getByTestId("reset-keep").click();
+  await expect(page.getByTestId("welcome-said")).toContainText("new key");
+  await page.getByTestId("reset").click();
+  await page.getByTestId("reset-confirm").click();
+  await expect(page.getByTestId("reset")).toHaveCount(0);
+  await expect(page.getByTestId("type-code")).toHaveText("Type the pairing code");
+});
+
 test("a phone removed from its account says it can be added again", async ({ page }) => {
   await installFakePhone(page, { sessions: inAccount });
   await page.goto("/");

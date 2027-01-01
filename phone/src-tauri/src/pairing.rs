@@ -270,7 +270,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl State {
     /// Moves to `view`, numbered as the next change.
-    fn show(&mut self, view: View) -> Seen {
+    fn show(&mut self, mut view: View) -> Seen {
+        // A cancelled or failed attempt can return to a paused account.
+        if matches!(view, View::Unpaired { .. })
+            && self
+                .account
+                .as_ref()
+                .is_some_and(|a| matches!(a.store.load(), Ok(Some(r)) if r.needs_setup()))
+        {
+            view = View::Unpaired {
+                ended: Some(Ended::KeyChanged),
+            };
+        }
         self.number += 1;
         self.view = view;
         self.seen()
@@ -775,17 +786,24 @@ impl Pairing {
         Ok(seen.view)
     }
 
-    /// Deletes a damaged record and everything the phone keeps with it,
+    /// Deletes a damaged or paused account and everything the phone keeps with it,
     /// which the person asked for knowing what it does.
     pub fn reset(&self) -> Result<View, Failure> {
         let (account, run) = {
             let mut state = lock(&self.shared.state);
-            if state.view
-                != (View::Stuck {
-                    trouble: Trouble::Damaged,
-                })
+            if state.entering
+                || !matches!(
+                    state.view,
+                    View::Stuck {
+                        trouble: Trouble::Damaged
+                    } | View::Unpaired {
+                        ended: Some(Ended::KeyChanged)
+                    }
+                )
             {
-                return Err(Failure::new("Only a damaged record is reset."));
+                return Err(Failure::new(
+                    "Only a damaged or paused account can be reset.",
+                ));
             }
             let Some(account) = state.account.clone() else {
                 return Err(Failure::new("Chord is still starting. Try again."));
