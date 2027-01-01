@@ -67,21 +67,22 @@ impl Desk {
         desktop::open(&self.world.client, "Studio iMac").unwrap()
     }
 
-    /// Polls the desktop's pairing until a phone asks, and answers its
-    /// digits.
-    fn request(&self, pairing: &mut DesktopPairing) -> String {
+    /// Polls the desktop pairing until a phone asks.
+    fn request(&self, pairing: &mut DesktopPairing) {
         let start = std::time::Instant::now();
         loop {
-            if let Ok(DesktopStatus::Request { digits, .. }) = pairing.poll(&self.world.client) {
-                return digits;
+            if let Ok(DesktopStatus::Request { .. }) = pairing.poll(&self.world.client) {
+                return;
             }
             assert!(start.elapsed() < Duration::from_secs(10), "no phone asked");
             std::thread::sleep(Duration::from_millis(2));
         }
     }
 
-    fn add(&self, pairing: &mut DesktopPairing) {
-        pairing.add(&self.world.client).unwrap();
+    fn add(&self, pairing: &mut DesktopPairing, digits: &str) {
+        pairing
+            .add(&self.world.client, &digits.replace(' ', ""))
+            .unwrap();
     }
 
     /// Removes the device `device` from the account, as Remove does.
@@ -458,8 +459,8 @@ fn paired() -> (Desk, Phone) {
         .enter(&typed(&pairing), Source::Typed)
         .unwrap();
     desk.request(&mut pairing);
-    phone.digits();
-    desk.add(&mut pairing);
+    let digits = phone.digits();
+    desk.add(&mut pairing, &digits);
     phone.paired();
     // The page is told before the account is followed.
     until("following", || phone.follower.followed() == 1);
@@ -478,12 +479,12 @@ fn a_typed_code_pairs_once_the_desktop_adds_it() {
         .enter(&typed(&pairing), Source::Typed)
         .unwrap();
     assert!(matches!(view, View::Joined { digits: None, .. }));
-    let shown = desk.request(&mut pairing);
-    assert_eq!(phone.digits(), shown);
+    desk.request(&mut pairing);
+    let digits = phone.digits();
     assert!(phone.keeps_nothing(), "nothing is kept before Add");
     assert_eq!(phone.follower.followed(), 0, "nor followed");
 
-    desk.add(&mut pairing);
+    desk.add(&mut pairing, &digits);
     assert_eq!(
         phone.paired(),
         View::Paired {
@@ -518,8 +519,8 @@ fn a_scanned_link_pairs_through_the_camera() {
         })
     ));
     desk.request(&mut pairing);
-    phone.digits();
-    desk.add(&mut pairing);
+    let digits = phone.digits();
+    desk.add(&mut pairing, &digits);
     phone.paired();
 }
 
@@ -814,7 +815,7 @@ fn cancel_on_the_phone_before_add_keeps_nothing() {
         .enter(&typed(&pairing), Source::Typed)
         .unwrap();
     desk.request(&mut pairing);
-    phone.digits();
+    let digits = phone.digits();
     // A poll under way as the person cancels may keep an answer, so the
     // phone is told Cancelling until that poll is back.
     let cancelled = phone.pairing.cancel().unwrap();
@@ -825,7 +826,7 @@ fn cancel_on_the_phone_before_add_keeps_nothing() {
     assert_eq!(phone.unpaired(), None);
     assert!(phone.pairing.cancel().is_err(), "nothing waits any more");
 
-    desk.add(&mut pairing);
+    desk.add(&mut pairing, &digits);
     std::thread::sleep(QUICK.poll * 10);
     assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
     assert!(phone.keeps_nothing());
@@ -843,10 +844,10 @@ fn a_cancel_while_the_answer_is_on_its_way_signs_the_phone_out_and_keeps_nothing
         .enter(&typed(&pairing), Source::Typed)
         .unwrap();
     desk.request(&mut pairing);
-    phone.digits();
+    let digits = phone.digits();
     hold.arm("/poll");
     until("a poll is under way", || hold.holding());
-    desk.add(&mut pairing);
+    desk.add(&mut pairing, &digits);
 
     let cancelled = phone.pairing.cancel().unwrap();
     assert_eq!(cancelled, View::Cancelling);
@@ -953,8 +954,8 @@ fn the_network_lost_at_the_join_is_sent_again_by_the_polls() {
     assert!(matches!(view, View::Joined { trouble: true, .. }));
     desk.server.state().unreachable.remove(&join);
     desk.request(&mut pairing);
-    phone.digits();
-    desk.add(&mut pairing);
+    let digits = phone.digits();
+    desk.add(&mut pairing, &digits);
     phone.paired();
 }
 
@@ -977,7 +978,7 @@ fn the_network_lost_while_waiting_shows_trouble_and_goes_on() {
     let digits = phone.digits();
 
     desk.server.state().unreachable.insert(poll.clone());
-    desk.add(&mut pairing);
+    desk.add(&mut pairing, &digits);
     let shown = phone.until("the phone shows the trouble with the digits", |view| {
         matches!(
             view,
@@ -1004,10 +1005,10 @@ fn a_finish_whose_answer_was_lost_is_settled_by_a_ticket() {
         .enter(&typed(&pairing), Source::Typed)
         .unwrap();
     desk.request(&mut pairing);
-    phone.digits();
+    let digits = phone.digits();
     let finish = format!("phone-pairings/{}/finish", pairing.pairing());
     desk.server.state().lose.insert(finish);
-    desk.add(&mut pairing);
+    desk.add(&mut pairing, &digits);
     assert_eq!(
         phone.paired(),
         View::Paired {
@@ -1038,14 +1039,14 @@ fn finishing_waits_while_the_ticket_cannot_tell_and_goes_on_when_the_network_ret
         .enter(&typed(&pairing), Source::Typed)
         .unwrap();
     desk.request(&mut pairing);
-    phone.digits();
+    let digits = phone.digits();
     let finish = format!("phone-pairings/{}/finish", pairing.pairing());
     desk.server.state().lose.insert(finish);
     desk.server
         .state()
         .unreachable
         .insert("device-tickets".into());
-    desk.add(&mut pairing);
+    desk.add(&mut pairing, &digits);
     phone.until("the phone is finishing with trouble", |view| {
         matches!(view, View::Finishing { trouble: true })
     });
@@ -1088,13 +1089,13 @@ fn the_network_returning_during_a_try_is_not_missed() {
         .enter(&typed(&pairing), Source::Typed)
         .unwrap();
     desk.request(&mut pairing);
-    phone.digits();
+    let digits = phone.digits();
     desk.server
         .state()
         .lose
         .insert(format!("phone-pairings/{}/finish", pairing.pairing()));
     hold.arm("/finish");
-    desk.add(&mut pairing);
+    desk.add(&mut pairing, &digits);
     until("the finish is under way", || hold.holding());
     phone.pairing.network(Network::Offline);
     phone.pairing.network(Network::Online {
@@ -1199,10 +1200,10 @@ fn an_app_ended_after_add_finishes_at_its_next_start() {
         .enter(&typed(&pairing), Source::Typed)
         .unwrap();
     desk.request(&mut pairing);
-    phone.digits();
+    let digits = phone.digits();
     let finish = format!("phone-pairings/{}/finish", pairing.pairing());
     desk.server.state().unreachable.insert(finish.clone());
-    desk.add(&mut pairing);
+    desk.add(&mut pairing, &digits);
     phone.until("the phone is finishing", |view| {
         matches!(view, View::Finishing { .. })
     });
@@ -1231,9 +1232,9 @@ fn added(before: impl FnOnce(&Desk, &DesktopPairing, &Phone)) -> (Desk, Phone) {
         .enter(&typed(&pairing), Source::Typed)
         .unwrap();
     desk.request(&mut pairing);
-    phone.digits();
+    let digits = phone.digits();
     before(&desk, &pairing, &phone);
-    desk.add(&mut pairing);
+    desk.add(&mut pairing, &digits);
     (desk, phone)
 }
 
@@ -1484,14 +1485,14 @@ fn a_phone_removed_before_its_finish_settled_starts_again() {
         .enter(&typed(&pairing), Source::Typed)
         .unwrap();
     desk.request(&mut pairing);
-    phone.digits();
+    let digits = phone.digits();
     let finish = format!("phone-pairings/{}/finish", pairing.pairing());
     desk.server.state().lose.insert(finish);
     desk.server
         .state()
         .unreachable
         .insert("device-tickets".into());
-    desk.add(&mut pairing);
+    desk.add(&mut pairing, &digits);
     phone.until("the phone is finishing", |view| {
         matches!(view, View::Finishing { trouble: true })
     });
@@ -1641,9 +1642,9 @@ fn review842_cancel_survives_process_death() {
         .enter(&typed(&pairing), Source::Typed)
         .unwrap();
     desk.request(&mut pairing);
-    phone.digits();
+    let digits = phone.digits();
     hold.arm("/finish");
-    desk.add(&mut pairing);
+    desk.add(&mut pairing, &digits);
     until("finish is held", || hold.holding());
     assert_eq!(phone.pairing.cancel().unwrap(), View::Cancelling);
     // Snapshot the durable state at the exact process-death boundary.
@@ -1678,12 +1679,12 @@ fn cancellation_never_follows_after_a_crash_at_any_durable_write() {
             .enter(&typed(&pairing), Source::Typed)
             .unwrap();
         desk.request(&mut pairing);
-        phone.digits();
+        let digits = phone.digits();
         hold.arm(boundary);
         if boundary == "/poll" {
             until("poll held", || hold.holding());
         }
-        desk.add(&mut pairing);
+        desk.add(&mut pairing, &digits);
         until("network boundary held", || hold.holding());
         phone.chain.record_changes();
         phone.pairing.cancel().unwrap();
@@ -1722,10 +1723,10 @@ fn cancel_before_the_poll_saves_survives_restart() {
         .enter(&typed(&pairing), Source::Typed)
         .unwrap();
     desk.request(&mut pairing);
-    phone.digits();
+    let digits = phone.digits();
     hold.arm("/poll");
     until("poll held before saving", || hold.holding());
-    desk.add(&mut pairing);
+    desk.add(&mut pairing, &digits);
     assert_eq!(phone.pairing.cancel().unwrap(), View::Cancelling);
     let copy = phone.chain.copy();
     let restarted = Phone::over(
@@ -1846,8 +1847,8 @@ fn conversation_operations_cannot_cross_an_account_generation() {
         .enter(&typed(&pairing), Source::Typed)
         .unwrap();
     desk.request(&mut pairing);
-    phone.digits();
-    desk.add(&mut pairing);
+    let digits = phone.digits();
+    desk.add(&mut pairing, &digits);
     phone.paired();
     let after = phone.pairing.seen().account.unwrap();
     assert_ne!(before, after);
