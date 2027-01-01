@@ -628,6 +628,16 @@ impl Served {
         };
         let served = Arc::clone(self);
         std::thread::spawn(move || {
+            // Only reads on the path into a conversation. Commands that
+            // launch agents and shells keep their usual scheduling.
+            if device.is_some()
+                && matches!(
+                    request.method.as_str(),
+                    "ping" | "sessions_held" | "integrated_history"
+                )
+            {
+                crate::relay::scheduling::interactive();
+            }
             let _slot = slot;
             FOLDER_REQUEST.set(folder);
             #[cfg(unix)]
