@@ -618,6 +618,12 @@ code of their own. The rest of this page is what each does within it.
 
 ### Side by side
 
+The start and resume commands below are for terminal sessions. Chord adds
+`--no-daemon` only for Codex 0.156.0 or later. [Antigravity CLI
+conversations](integrated.md#how-antigravity-cli-is-started) require
+version 1.5.20 or later. [Workflows](#under-a-workflow) have additional
+requirements for the tools a session can call.
+
 |               | Claude Code                                                        | Codex CLI                                                | Antigravity CLI |
 | ------------- | ------------------------------------------------------------------ | -------------------------------------------------------- | --- |
 | Binary        | `claude`, on the login shell's PATH                                | `codex`, likewise                                        | `agy`, likewise |

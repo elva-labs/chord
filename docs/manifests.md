@@ -21,7 +21,7 @@ where it is missing.
 
 - The file is named after the harness's id with `.toml` after it, such as
   `grok.toml`. Files with any other extension are passed over.
-- It is UTF-8 text, a byte order mark allowed, and at most 64 KB.
+- It is UTF-8 text, a byte order mark allowed, and at most 64 KiB.
 - It is read strictly. A key Chord does not know, a value of the wrong
   kind, an empty string value, a placeholder a template does not take, or a
   shape Chord does not speak is an error that says what is wrong, and the
@@ -57,10 +57,12 @@ new = []
 A manifest names a program Chord runs with your rights, so every file is
 off until you turn it on. Settings lists the files under Added harnesses
 in the Setup tab, which reads the folder each time the tab opens and again
-on Check again. Only changes approved through Chord update its running registry.
+on Check again. This refreshes the list. Turning on a
+file approves the version you see. Edits made outside Chord do not change
+the running adapter until you restart Chord.
 
 A file that reads shows the product's name and program, what it can do in
-one line, and every thing its switch approves that runs or is written.
+one line, and each command or file write you approve by turning it on.
 Once Chord runs it, the row also says whether the program is on the PATH, and
 its version:
 
@@ -157,7 +159,7 @@ syncs. Only the files sync, never the switches:
   edited, is not sent, and is not written over by what arrives either:
   the other machines keep its last text that read until it reads again.
 - A file that arrives is written as `<id>.toml` in the folder, only for a
-  name that is an id, at most 64 KB, and only over the bytes that were
+  name that is an id, at most 64 KiB, and only over the bytes that were
   there when it arrived, so an edit made here meanwhile is kept. It is
   off, and its row says which machine it came from.
 - A change that arrives to a file that is on here turns it off as any

@@ -1,17 +1,13 @@
 # Sessions in Chord
 
-An in-Chord session is a harness run as a process the core talks to in
-messages, with no terminal. The window draws the conversation from what
-the harness says, and sends it what the user types. The harness's own binary
-does the work, so its login, settings, hooks, skills, plugins, MCP servers
-and instructions all apply as they do in its terminal interface, and the
-transcript it writes is the same one: a session started in Chord resumes
-in a terminal, and the other way round.
+In **Settings** under **Sessions**, choose **In Chord** for a harness
+to use Chord’s conversation view. The core exchanges messages with the
+harness process. The harness still supplies the login, tools and model.
 
-Claude Code, Codex and Antigravity CLI are the harnesses driven this way.
-The commands and events below are not particular to any of them: only the
-code that speaks a harness's own protocol is, and each harness's is kept
-apart from the rest and from the others'.
+Chord includes Claude Code, Codex and Antigravity CLI. An
+[added harness](manifests.md) can also offer conversations through ACP.
+Its manifest determines which operations are available. For example,
+[Grok Build](grok.md) supports conversations but cannot fork them.
 
 ## How Claude Code is started
 

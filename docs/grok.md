@@ -10,8 +10,10 @@ manifest](manifests.md) says what each of its keys does.
 
 1. Install Grok Build and sign in to it.
 2. Save the manifest below as `grok.toml` in `~/.chord/harnesses/`.
-3. Open Settings, and turn Grok on under Added harnesses in the Setup tab.
-4. Restart Chord, which offers Grok from then on.
+3. In **Settings** open **Setup**. Choose **Check again** if the tab
+   was already open.
+4. Under **Added harnesses**, review the commands and turn on Grok.
+   You can now choose it in **New session**.
 
 A manifest names a program Chord runs with your rights, so it stays off
 until you turn it on. A file that changes afterwards is off again until you
