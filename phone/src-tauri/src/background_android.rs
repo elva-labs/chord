@@ -68,12 +68,7 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
             let Some(mut lock) = account.calls.try_lock_until(until) else {
                 return Ok(jni::sys::JNI_TRUE);
             };
-            let leaving = || {
-                account.store.folder().join("leaving").exists()
-                    || account.store.phone_confirmation().unwrap_or(true)
-                    || account.store.phone_cancelling().unwrap_or(true)
-                    || account.store.phone_unwiped().unwrap_or(true)
-            };
+            let leaving = || account.store.phone_background_blocked();
             if leaving() {
                 return Ok(jni::sys::JNI_FALSE);
             }
@@ -225,11 +220,7 @@ impl<'a, 'env, 'local> Beside<'a, 'env, 'local> {
 
     /// Whether the phone leaves the account, so that nothing is told.
     fn leaving(&self) -> bool {
-        let store = &self.account.store;
-        crate::pairing::leaving(store.folder())
-            || store.phone_confirmation().unwrap_or(true)
-            || store.phone_cancelling().unwrap_or(true)
-            || store.phone_unwiped().unwrap_or(true)
+        self.account.store.phone_background_blocked()
     }
 
     fn tell(&self, actions: serde_json::Value) -> Result<bool, jni::errors::Error> {

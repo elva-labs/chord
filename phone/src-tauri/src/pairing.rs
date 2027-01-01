@@ -1346,7 +1346,7 @@ impl Keychain for SharedKeychain {
 
 /// The file that notes the phone is leaving its account, until the wipe
 /// is done.
-const LEAVING: &str = "leaving";
+const LEAVING: &str = AccountStore::PHONE_LEAVING;
 
 fn signing_out(folder: &Path) -> bool {
     std::fs::read(folder.join(LEAVING)).is_ok_and(|intent| intent == b"sign-out")
