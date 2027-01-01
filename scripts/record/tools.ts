@@ -2,7 +2,16 @@ import { scene } from "./capture";
 import { open, name, send, say, prompt, request, diagram, show } from "./world";
 
 scene("tools-show", async (f) => {
-  await open(f);
+  await open(
+    f,
+    {},
+    {
+      fixture: {
+        files: ["src/client.rs"],
+        status: [{ path: "src/client.rs", status: "M", add: 6, del: 1, binary: false }],
+      },
+    },
+  );
   await name(f, "int-1", "Migrate to the new API");
   await send(f, "Where is the retry delay set?");
   await f.hold(8);
@@ -25,6 +34,7 @@ fn retry(status: u16) -> bool {
     "Start at 100 ms and double up to 6.4 s.",
   );
   await f.agent('f.endTurn("int-1")');
+  await f.focus(795, 187, 1.66);
   await f.hold(12);
   const cell = async (n) => (await f.id("viewer").locator(`tr[data-line="${n}"] td.text`).boundingBox())!;
   const a = await cell(8),
@@ -38,6 +48,7 @@ fn retry(status: u16) -> bool {
     () => window.__selection?.selection?.from === 8 && window.__selection.selection.to === 10,
   );
   await f.hold(8);
+  await f.focus(310, 412, 1.52, 16);
   await prompt(f, "And these?");
   await say(f, "Lines 8–10 limit retries to **429** (too many requests) and **503** (service unavailable).");
   await f.agent('f.endTurn("int-1")');
@@ -62,7 +73,9 @@ scene("tools-present", async (f) => {
   );
   await f.id("media-page").waitFor();
   await f.page.locator("[data-moving]").waitFor({ state: "detached" });
+  await f.focus(781, 245, 1.52);
   await f.hold(14);
+  await f.focus(765, 432, 1.59);
   await f.click(f.id("media-fold"));
   await f.move(941, 470);
   await f.agent('f.endTurn("int-1")');
@@ -85,6 +98,7 @@ scene("tools-terminal", async (f) => {
   await echo("npm run dev");
   await f.agent('f.endTurn("int-1")');
   await f.hold(12);
+  await f.focus(275, 462, 1.62);
   await f.click(slot);
   f.key = "↵";
   await f.hold(6);

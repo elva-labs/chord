@@ -22,6 +22,7 @@ async function history(f: Film) {
 scene("rewind", async (f) => {
   await history(f);
   const p = f.page;
+  await f.focus(510, 421, 1.62);
   await p.keyboard.press("Escape");
   await p.keyboard.press("Escape");
   const row = f.id("back-menu-row").nth(1);
@@ -41,10 +42,13 @@ scene("rewind", async (f) => {
 
 scene("fork", async (f) => {
   await history(f);
+  await f.focus(250, 180, 1.7);
   await f.click(f.id("session-row"), "right");
   await f.hold(8);
   await f.click(f.id("session-menu-fork"));
   await f.id("fork-line-go").filter({ visible: true }).waitFor();
+  await f.hold(7);
+  await f.focus(494, 454, 1.59, 15);
   await f.hold(11);
   const id = await prompt(f, "Try an alias");
   await say(f, "The old client builds with the alias.", id);
@@ -58,6 +62,7 @@ scene("goal", async (f) => {
   await say(f, "The old client fails to build.");
   await f.agent('f.endTurn("int-1")');
   await f.hold(7);
+  await f.focus(500, 452, 1.64);
   await f.click(f.id("more-chip").filter({ visible: true }));
   await f.click(f.id("more-option").filter({ hasText: "Goal" }));
   await f.id("goal-objective").waitFor();
@@ -89,6 +94,7 @@ scene("secret", async (f) => {
   await f.hold(12);
   await request(f, "secret", { name: "STAGING_TOKEN", why: "Read the staging build logs." }, "int-1");
   await f.id("secret-field").waitFor();
+  await f.focus(500, 434, 1.7);
   await f.hold(9);
   await f.click(f.id("secret-field"));
   await f.type("sample-only-42");
@@ -120,12 +126,14 @@ scene("next-waiting", async (f) => {
   await f.agent('f.ask("int-2","Bash",{command:"npm run build"})');
   await f.page.clock.runFor(1500);
   await f.move(297, 229);
+  await f.focus(318, 277, 1.58);
   await f.hold(9);
   f.key = "⌘ .";
   await f.hold(5);
   await f.page.keyboard.press("ControlOrMeta+.");
   const allow = f.page.getByText("Allow once", { exact: false }).filter({ visible: true }).first();
   await allow.waitFor();
+  await f.focus(500, 432, 1.6);
   await f.hold(12);
   f.key = "";
   await f.click(f.id("choice-allow").filter({ visible: true }));
@@ -143,8 +151,10 @@ scene("tools-notify", async (f) => {
   await f.agent('f.endTurn("int-1")');
   await request(f, "notify", { text: "All 41 tests passed." });
   await f.id("session-note").first().waitFor();
+  await f.focus(256, 165, 1.75);
   await f.hold(15);
   await f.click(f.id("session-row").filter({ hasText: title }));
+  await f.focus();
   await f.move(745, 365);
 });
 
@@ -157,6 +167,8 @@ scene("quick-chats", async (f) => {
   await f.click(f.id("quick-chats-bubble"));
   const chat = f.id("quick-chats-window");
   await chat.getByTestId("composer-input").waitFor();
+  const box = (await chat.boundingBox())!;
+  await f.focus(box.x + box.width / 2, box.y + box.height / 2, Math.min(1.48, 670 / box.height));
   await f.type("What is LRU?");
   await f.page.keyboard.press("Enter");
   await f.page.waitForFunction(() => window.__integrated.calls.some((c) => c.text === "What is LRU?"));
