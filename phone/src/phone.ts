@@ -346,6 +346,7 @@ export function words(error: unknown): string {
 }
 /** Why a pairing ended, or why the phone left its account. */
 export type PairingEnded =
+  | "key-changed"
   | "signed-out"
   | "sign-out-offline"
   | "removed"

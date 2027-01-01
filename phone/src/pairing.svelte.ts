@@ -133,6 +133,7 @@ export function whyTyped(end: ScanEnd["ended"]): string | null {
     left. */
 export function endedWords(ended: PairingEnded | null): string | null {
   switch (ended) {
+    case "key-changed": return "Your account got a new key. Add this phone again.";
     case "signed-out": return "You signed out on this phone. Add it again from a desktop to come back.";
     case "sign-out-offline": return "This phone was wiped. Chord could not tell your account. On a desktop, open Settings › Your machines and remove this phone from your devices.";
     case "removed":

@@ -216,6 +216,16 @@ test("a pairing to finish shows Finishing, says when the account cannot be reach
   await expect(page.getByTestId("sessions")).toBeVisible();
 });
 
+test("a new key lets the phone start setup again", async ({ page }) => {
+  await installFakePhone(page, { sessions: inAccount });
+  await page.goto("/");
+  await expect(page.getByTestId("sessions")).toBeVisible();
+  await setPairing(page, { state: "unpaired", ended: "key-changed" });
+  await expect(page.getByTestId("welcome-said")).toHaveText("Your account got a new key. Add this phone again.");
+  await page.getByRole("button", { name: "Add this phone again" }).click();
+  await expect(page.getByTestId("typed-code")).toBeVisible();
+});
+
 test("a phone removed from its account says it can be added again", async ({ page }) => {
   await installFakePhone(page, { sessions: inAccount });
   await page.goto("/");

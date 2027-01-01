@@ -46,7 +46,7 @@
       </svg>
       Scan the code
     </button>
-    <button class="pair-btn" data-testid="type-code" disabled={closed || pairing.entering} onclick={typeCode}>Type the pairing code</button>
+    <button class="pair-btn" data-testid="type-code" disabled={closed || pairing.entering} onclick={typeCode}>{view.state === "unpaired" && view.ended === "key-changed" ? "Add this phone again" : "Type the pairing code"}</button>
     <button class="pair-btn quiet" data-testid="try-demo" disabled={pairing.entering || pairing.scanning} onclick={startDemo}>Try the demo, no computer needed</button>
   </div>
   {#if stage}
