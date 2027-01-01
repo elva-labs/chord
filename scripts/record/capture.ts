@@ -163,7 +163,7 @@ export class Film {
       "-i",
       join(this.dir, "%d.png"),
       "-filter_complex",
-      `split[a][b];[a]palettegen=max_colors=${["tools-show", "tools-present", "fork"].includes(name) ? 96 : 256}[p];[b][p]paletteuse=dither=none`,
+      `split[a][b];[a]palettegen=max_colors=${["tools-show", "tools-present", "fork", "answer-from-the-phone"].includes(name) ? 96 : 256}[p];[b][p]paletteuse=dither=none`,
       "-loop",
       "0",
       gif,

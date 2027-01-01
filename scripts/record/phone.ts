@@ -17,7 +17,7 @@ scene("answer-from-the-phone", async (f) => {
   const mobile = await f.page
     .context()
     .browser()!
-    .newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    .newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   f.phone = mobile;
   const now = new Date(2027, 0, 1, 9, 41).getTime();
   await mobile.clock.install({ time: now });
@@ -72,6 +72,7 @@ scene("answer-from-the-phone", async (f) => {
     await emit(event);
   }
   await f.page.clock.runFor(15000);
+  await f.focus(616, 453, 1.46);
   await f.hold(9);
   for (const event of tools) {
     if (event === permission) await mobile.clock.runFor(12000);
@@ -80,6 +81,9 @@ scene("answer-from-the-phone", async (f) => {
   const allow = mobile.getByTestId("choice-allow");
   await allow.waitFor();
   await mobile.clock.runFor(15000);
+  if (!(await mobile.getByText("In lighthouse on Studio", { exact: false }).first().isVisible()))
+    console.warn("This phone build does not name the project on permission cards.");
+  await f.focus(830, 490, 1.95);
   await f.hold(14);
   const b = (await allow.boundingBox())!;
   await f.move(758 + ((b.x + b.width / 2) * 296) / 390, 654 - ((844 - b.y - b.height / 2) * 296) / 390, 10);
@@ -89,6 +93,7 @@ scene("answer-from-the-phone", async (f) => {
   await emit({ type: "answered", request: "r1", choice: "allow", answers: null, message: null });
   await f.hold(1, 24);
   await f.hold(13);
+  await f.focus(672, 248, 1.5);
   await f.page.clock.runFor(21000);
   await mobile.clock.runFor(21000);
   for (const event of [
