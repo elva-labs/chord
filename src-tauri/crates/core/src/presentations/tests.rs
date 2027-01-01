@@ -1066,3 +1066,34 @@ fn large_parts_are_opt_in_and_recheck_the_live_file() {
     p["offset"] = json!(LARGE_PART);
     assert!(desk.read(&p).is_err());
 }
+
+#[test]
+fn resource_resume_reopens_and_checks_the_digest_before_skipping_bytes() {
+    let desk = Desk::new();
+    desk.put("page.html", "page");
+    let data = vec![42; 2 * PART + 7];
+    desk.put("one.png", &data);
+    let page = desk.present(&["page.html"], "resume");
+    let mut p = page.clone();
+    p["path"] = json!("one.png");
+    let first = desk.read(&p).unwrap();
+    desk.read(&page).unwrap();
+    p["offset"] = json!(PART);
+    p["knownDigest"] = first["digest"].clone();
+    let resumed = desk.read(&p).unwrap();
+    assert_eq!(resumed["start"], PART);
+    assert_eq!(resumed["digest"], first["digest"]);
+    assert_eq!(resumed["data"], STANDARD.encode(&data[PART..2 * PART]));
+    let mut last = p.clone();
+    last["offset"] = json!(2 * PART);
+    last["knownDigest"] = Value::Null;
+    assert_eq!(desk.read(&last).unwrap()["data"], STANDARD.encode([42; 7]));
+
+    desk.put("one.png", "new");
+    let fresh = desk.read(&p).unwrap();
+    assert_eq!(fresh["start"], 0);
+    assert_eq!(fresh["data"], STANDARD.encode("new"));
+    assert_ne!(fresh["digest"], first["digest"]);
+    fs::remove_file(desk.folder.join("one.png")).unwrap();
+    assert!(desk.read(&p).is_err());
+}
