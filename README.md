@@ -80,4 +80,4 @@ You need at least one of `claude`, `codex` or `agy` installed. Chord finds the o
 
 **Help build it:** [run it from source](docs/building.md) · [architecture](docs/architecture.md) · [testing](docs/testing.md) · [releases](docs/release.md)
 
-Used Agent Workbench before? It's now Chord, and [your settings move over](docs/release.md#the-casks-and-formulas-under-the-apps-earlier-name).
+Formerly Agent Workbench. [Your settings move over](docs/release.md#the-casks-and-formulas-under-the-apps-earlier-name).
