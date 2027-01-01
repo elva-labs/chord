@@ -19,10 +19,10 @@ export class Grace {
 
   get pending() { return !this.#elapsed && this.#stable === undefined; }
 
-  restart() {
+  restart(wait = GRACE) {
     clearTimeout(this.#timer);
     this.#elapsed = false;
-    this.#timer = setTimeout(() => { this.#elapsed = true; }, GRACE);
+    this.#timer = setTimeout(() => { this.#elapsed = true; }, wait);
   }
 
   recovered(finish: () => void) {
@@ -56,7 +56,7 @@ export function delayedNotice(current: () => boolean) {
   return () => active && grace?.pending === false;
 }
 
-type Drop = { grace: Grace; since: number; previous?: FollowedMachine; rows: SessionsList["sessions"] };
+type Drop = { opening: boolean; grace: Grace; since: number; previous?: FollowedMachine; rows: SessionsList["sessions"] };
 
 /** Only the list's rendering uses retained rows. Calls, retries and the
  * outbox always see the current follow. */
@@ -66,6 +66,7 @@ export class Display {
 
   #left?: { held: Set<string>; offline: Set<string> };
   #discovered = false;
+  #returnUntil = 0;
 
   leave(list: SessionsList | null) {
     if (!list || this.#left) return;
@@ -80,8 +81,13 @@ export class Display {
 
   resume() {
     foreground++;
+    this.#returnUntil = Date.now() + GRACE;
     this.#relay?.restart();
     for (const [device, drop] of this.#drops) {
+      if (drop.opening) {
+        drop.grace.restart();
+        continue;
+      }
       if (!drop.previous || this.#left?.offline.has(device)) continue;
       if (this.#left?.held.has(device) || Date.now() - drop.since < 180_000) drop.grace.restart();
     }
@@ -91,6 +97,7 @@ export class Display {
   clear() {
     this.#left = undefined;
     this.#discovered = false;
+    this.#returnUntil = 0;
     for (const drop of this.#drops.values()) drop.grace.cancel();
     this.#drops.clear();
     this.#relay?.cancel();
@@ -138,9 +145,15 @@ export class Display {
         ? before.machines.find(m => m.device === device && m.follows === "held") : undefined;
       const grace = current?.grace ?? new Grace();
       grace.interrupted();
-      if (current && !previous) continue;
+      const opening = list.machines.some(m => m.device === device && m.state === "online" && m.follows === "connecting");
+      if (current && !previous) {
+        const remaining = this.#returnUntil - Date.now();
+        if (opening && !grace.pending && remaining > 0) grace.restart(remaining);
+        current.opening = opening;
+        continue;
+      }
       const rows = previous && before ? before.sessions.filter(s => s.machine === device) : [];
-      this.#drops.set(device, { grace, previous, rows, since: Date.now() });
+      this.#drops.set(device, { opening, grace, previous, rows, since: Date.now() });
     }
   }
 
