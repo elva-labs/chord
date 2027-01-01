@@ -88,12 +88,14 @@ export async function start(
   prompt: string,
   extra = {},
   session = "integrated-session-1",
+  project = harbor,
 ) {
   await request(
     f,
     "conduct",
-    { tool: "start", arguments: { project: harbor, name: label, prompt, ...extra } },
+    { tool: "start", arguments: { project, name: label, prompt, ...extra } },
     session,
+    project,
   );
   const allow = f.id("conduct-once");
   await allow

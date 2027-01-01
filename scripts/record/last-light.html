@@ -1,0 +1,264 @@
+<!doctype html>
+<meta charset="utf-8" />
+<canvas width="1920" height="1080"></canvas>
+<script src="last-light/light.js"></script>
+<script>
+  // The cut of "Last Light": every frame is drawn from the takes and the page's own code.
+  const canvas = document.querySelector("canvas"), c = canvas.getContext("2d");
+  const shots = {}, boxes = {};
+  const W = 1920, H = 1080, FOOT = 80, V = H - FOOT, NIGHT = "#0c0d12";
+  const day = dayAt(Date.UTC(2027, 2, 29, 12), { lat: 41.15, lon: -8.61, zone: "Europe/Lisbon" });
+  const clamp = (x) => Math.min(1, Math.max(0, x));
+  const ease = (x) => (1 - Math.cos(Math.PI * clamp(x))) / 2;
+  const out = (x) => 1 - (1 - clamp(x)) ** 3;
+  const mix = (a, b, t) => a + (b - a) * t;
+  const X = (m) => ((m - 360) / 960) * W;
+  const min = (s) => { const [h, m] = s.split(":"); return h * 60 + +m; };
+
+  /** Draws a take so that its css point x, y lies in the corner of the pane, z picture points to a css one. */
+  function take(key, { x = 0, y = 0, z }, pane = [0, 0, W, V]) {
+    const i = shots[key];
+    if (!i) throw Error("No take " + key);
+    const d = i.density, [l, t, w, h] = pane;
+    c.save(); c.beginPath(); c.rect(l, t, w, h); c.clip();
+    c.drawImage(i, l - x * z, t - y * z, (i.width / d) * z, (i.height / d) * z);
+    c.restore();
+  }
+  const between = (a, b, t) => ({ x: mix(a.x * a.z, b.x * b.z, t) / mix(a.z, b.z, t), y: mix(a.y * a.z, b.y * b.z, t) / mix(a.z, b.z, t), z: mix(a.z, b.z, t) });
+  function say(words, x, y, size, colour = PAPER, weight = 640, tight = -0.045) {
+    c.font = `${weight} ${size}px Figtree`; c.letterSpacing = size * tight + "px"; c.fillStyle = colour; c.fillText(words, x, y); c.letterSpacing = "0px";
+  }
+  function touch(x, y, t) {
+    if (t < 0 || t > 0.5) return;
+    const e = out(t / 0.14), r = mix(95, 66, e);
+    c.save(); c.globalAlpha = clamp(t / 0.06) * clamp((0.5 - t) / 0.16);
+    c.beginPath(); c.arc(x, y, r, 0, 7); c.fillStyle = "#ffffff2e"; c.fill();
+    c.lineWidth = 5; c.strokeStyle = "#0c0d1299"; c.stroke(); c.beginPath(); c.arc(x, y, r + 4, 0, 7); c.lineWidth = 4; c.strokeStyle = PAPER; c.stroke(); c.restore();
+  }
+  function arrow(x, y, press = 0) {
+    c.save(); c.translate(x, y); c.scale(1.5 - press * 0.12, 1.5 - press * 0.12);
+    const p = new Path2D("M0 0V43L10 34L17 51L25 47.6L18 31H32Z");
+    c.lineJoin = "round"; c.lineWidth = 6; c.strokeStyle = "#fff"; c.stroke(p); c.fillStyle = "#111"; c.fill(p); c.restore();
+  }
+
+  // The day along the foot of the picture. Its hours are bare until the strip is chosen.
+  const TIMES = [[0, "08:52"], [4.1, "08:52"], [4.5, "08:53"], [6.8, "08:53"], [7.3, "08:57"], [9.9, "08:57"], [12.5, "10:36"], [18.6, "10:36"], [19, "10:37"], [27.6, "10:37"], [28.5, "12:40"], [30.8, "12:41"], [31.1, "12:50"], [31.6, "12:56"], [33, "14:50"], [34.1, "14:52"], [34.4, "15:20"], [38.8, "15:20"], [39.3, "15:40"], [41, "16:04"], [43, "16:04"], [44, "18:20"], [49.2, "18:20"], [50.2, "19:13"], [54.5, "19:13"], [55.5, "19:55"]].map(([t, s]) => [t, min(s)]);
+  function now(t) {
+    const i = TIMES.findLastIndex(([s]) => s <= t), a = TIMES[i], b = TIMES[i + 1];
+    return b ? mix(a[1], b[1], ease((t - a[0]) / (b[0] - a[0]))) : a[1];
+  }
+  const SENT = 23.3;
+  function foot(t, m, top = V) {
+    c.fillStyle = NIGHT; c.fillRect(0, top, W, H - top);
+    for (let h = 360; h < 1320; h += 30) if (X(h) > 1) { c.fillStyle = h <= m ? (h % 60 ? "#8a8c94" : PAPER) : h % 60 ? "#2a2c36" : "#4a4d5a"; c.fillRect(X(h), H - (h % 60 ? 24 : 42), 2, 42); }
+    const lit = mix(360, m, out((t - SENT) / 0.9));
+    if (t > SENT) { c.save(); c.beginPath(); c.rect(0, top, X(lit), H - top); c.clip(); strip(c, day, { y: top, w: W, h: H - top, from: 360, to: 1320 }); c.restore(); }
+    c.fillStyle = NIGHT; c.fillRect(X(m), top, 172, H - top); c.fillStyle = PAPER; c.fillRect(X(m), top, 6, H - top);
+    c.save(); c.fontVariantNumeric = "tabular-nums"; say(clock(Math.round(m)), X(m) + 22, H - 22, 54, PAPER, 640, -0.02); c.restore();
+  }
+
+  /** A sheet of characters over the picture, each in the colour it hides. */
+  const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let colours;
+  function sealed(t) {
+    const w = 40, h = V / 16;
+    if (!colours) {
+      const s = new OffscreenCanvas(48, 16).getContext("2d");
+      s.imageSmoothingQuality = "high"; s.drawImage(shots.strip, 0, 0, 48, 16);
+      const d = s.getImageData(0, 0, 48, 16).data;
+      colours = Array.from({ length: 768 }, (_, i) => [d[i * 4], d[i * 4 + 1], d[i * 4 + 2]]);
+    }
+    c.fillStyle = NIGHT; c.fillRect(0, 0, W, V);
+    c.font = "700 54px Mono"; c.textAlign = "center";
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 48; x++) {
+      if (y > 1 && y < 6) continue;
+      const i = y * 48 + x, n = Math.floor(grain(i * 3.7 + Math.floor(t * 7 + grain(i) * 7) * 11.3) * 64);
+      c.fillStyle = rgb(colours[i].map((v) => Math.max(v, 46)));
+      c.fillText(LETTERS[n], (x + 0.5) * w, (y + 0.78) * h);
+    }
+    c.textAlign = "left";
+  }
+
+  const TALK = { x: 88, y: 60, z: 2.72 };
+  const LEFT = [0, 0, 1000, V], RIGHT = [1006, 0, 914, V];
+  function pair() { c.fillStyle = NIGHT; c.fillRect(0, 0, W, V); }
+  /** A page in the right half, its columns set down one after another. */
+  function beside(key, shown = 1) {
+    const i = shots[key], [l, , w] = RIGHT, n = 24, edge = l + (Math.ceil(shown * n) / n) * w;
+    c.save(); c.beginPath(); c.rect(l, 0, edge - l, V); c.clip(); c.drawImage(i, l, 0, w, V); c.restore();
+  }
+  /** The window's own steps as its pane opens, one to a frame. */
+  const opened = (key, steps, s) => { const n = Math.floor(s * 30 + 1e-6) + 1; return n <= steps ? key + n : key + "open"; };
+  /** One window, and the two parts of it the camera goes on to: it parts at css x `at`, and the seam ends at `seam`. Gives the camera on the right part. */
+  function apart(key, e, whole, at, seam, left, right) {
+    const x = Math.round(mix((at - whole.x) * whole.z, seam, e)), gap = 6 * e, eye = between({ ...whole, x: at }, right, e), pane = [x + gap, 0, W - x - gap, V];
+    if (key && !e) take(key, whole);
+    else if (key) { pair(); take(key, between(whole, left, e), [0, 0, x, V]); take(key, eye, pane); }
+    return { ...eye, pane };
+  }
+  /** A page in its place in the window, its columns set down one after another. */
+  function within({ x, y, z, pane }, key, box, shown = 1, round = 0) {
+    const l = pane[0] + (box.x - x) * z, t = (box.y - y) * z, w = box.width * z, h = box.height * z;
+    c.save(); c.beginPath(); c.rect(...pane); c.clip(); c.beginPath(); c.roundRect(l, t, w, h, round * z); c.clip();
+    c.beginPath(); c.rect(l, t, (Math.ceil(clamp(shown) * 24) / 24) * w, h); c.clip(); c.drawImage(shots[key], l, t, w, h); c.restore();
+  }
+  /** The film's sun and the mark it becomes: a disc cut along a line, the part over the line apart from the rest. */
+  function disc(x, y, r, turn, low, high, under, over) {
+    c.save(); c.translate(x, y); c.rotate(turn);
+    for (const [from, to, colour] of [[-low, 2, under], [-2, -high, over]]) {
+      c.save(); c.beginPath(); c.rect(-2 * r, from * r, 4 * r, (to - from) * r); c.clip(); c.beginPath(); c.arc(0, 0, r, 0, 7); c.fillStyle = colour; c.fill(); c.restore();
+    }
+    c.restore();
+  }
+
+  const DESK = "#cdced2";
+  /** The phone with a take on its screen, laid so that the screen's css point x, y is in the corner of the pane. */
+  function phone(key, { x, y, z }, t, pane = [0, 0, W, V]) {
+    const [l, top, w, h] = pane;
+    c.save(); c.beginPath(); c.rect(l, top, w, h); c.clip(); c.fillStyle = DESK; c.fillRect(l, top, w, h);
+    c.translate(l - x * z, top - y * z); c.scale(z, z);
+    const box = (a, b, w, h, r, colour) => { c.beginPath(); c.roundRect(a, b, w, h, r); c.fillStyle = colour; c.fill(); };
+    box(389, 190, 19, 48, 3, "#15161b"); box(389, 262, 19, 92, 3, "#15161b");
+    box(-15, -15, 420, 810, 59, "#3a3c45"); box(-13, -13, 416, 806, 57, "#15161b");
+    const i = shots[key];
+    c.beginPath(); c.roundRect(0, 0, 390, 780, 44); c.clip(); c.drawImage(i, 0, 0, 390, 780);
+    box(188, 11, 14, 14, 7, "#15161b"); box(135, 768, 120, 4, 2, "#55575f");
+    say(clock(Math.round(now(t))), 30, 25, 15, "#24252a", 640, 0);
+    c.restore();
+  }
+  /** The whole phone, upright in the middle of the picture. */
+  const WHOLE = { x: -(W / 1.17 - 390) / 2, y: -(V / 1.17 - 780) / 2, z: 1.17 };
+  const close = (y, z) => ({ x: -(W / z - 390) / 2, y, z });
+  /** Each shot: when it starts, and what it draws at t seconds of the film and s of its own. */
+  const CUTS = [
+    [0, "the request", (t, s) => {
+      const from = 16, typed = Math.min(62, from + Math.floor(Math.max(0, s - 0.35) * 19.5));
+      take("ask" + typed, between({ x: 100.5, y: 212, z: 5.58 }, { x: 107, y: 221, z: 5.8 }, s / 4.1));
+    }],
+    [4.1, "the window", (t, s) => {
+      const key = "window" + (s < 0.7 ? 0 : s < 1.3 ? 1 : s < 2.0 ? 2 : 3);
+      take(key, between({ x: 0, y: 0, z: W / 900 }, { x: 312, y: 0, z: 3.265 }, ease((s - 0.25) / 1.7)));
+    }],
+    [6.9, "pairing", (t, s) => {
+      pair();
+      const n = Math.min(6, Math.floor(Math.max(0, s - 0.75) / 0.15)), from = { x: 247.5, y: 322, z: 3.44 }, add = boxes.pair.add;
+      take("pair" + n, from, [0, 0, 1100, V]);
+      phone("digits", { x: -(814 / 1.8 - 390) / 2, y: -34, z: 1.8 }, t, [1106, 0, 814, V]);
+      if (s > 1.7) { const e = ease((s - 1.7) / 0.65); arrow(mix(980, (add.x + add.width / 2 - from.x) * from.z, e), mix(900, (add.y + add.height / 2 - from.y) * from.z, e), clamp((s - 2.5) / 0.08)); }
+    }],
+    [9.9, "the lid", (t, s) => {
+      c.fillStyle = NIGHT; c.fillRect(0, 0, W, V);
+      const shut = ease(s / 0.45);
+      if (shut < 1) {
+        const top = V * shut;
+        c.drawImage(shots.window3, 0, 0, shots.window3.width, shots.window3.height, 0, top, W, V - top);
+        c.fillStyle = `rgba(12,13,18,${0.75 * shut})`; c.fillRect(0, top, W, V - top);
+        return;
+      }
+      say("attic", 90, 640, 54, "#a6a9b6", 560, -0.012);
+      say("Laptop closed. Still working.", 84, 800, 132);
+    }],
+    [12.5, "needs you", (t, s) => {
+      const near = close(133, 3.3), v = between(WHOLE, near, ease((s - 1.1) / 0.6));
+      phone("list", v, t);
+      touch((230 - v.x) * v.z, (243 - v.y) * v.z, s - 2.75);
+    }],
+    [15.6, "the card", (t, s) => {
+      const v = close(333, 3.24);
+      phone("card", v, t); touch((210 - v.x) * v.z, (470 - v.y) * v.z, s - 0.65);
+    }],
+    [16.6, "two ideas", (t, s) => {
+      const top = boxes.viewer.image.y + (boxes.viewer.image.height - 406) / 2;
+      take("viewer", { x: 0, y: top + 203 * ease((s - 1.45) / 0.45), z: W / 390 });
+    }],
+    [19.9, "the answer", (t, s) => {
+      const v = close(474, 3.05), { b, send } = boxes.question;
+      phone(s < 1.85 ? "question" : "chosen", v, t);
+      touch((b.x + 110 - v.x) * v.z, (b.y + b.height / 2 - v.y) * v.z, s - 1.7); touch((send.x + send.width / 2 - v.x) * v.z, (send.y + send.height / 2 - v.y) * v.z, s - 3.15);
+    }],
+    [23.7, "sealed", (t, s) => {
+      const one = ease((s - 0.3) / 0.6) * W, two = ease((s - 2.25) / 0.6) * W;
+      c.drawImage(shots.ideas, 0, 1015, 1950, 1015, 0, 0, W, V);
+      if (one) { c.save(); c.beginPath(); c.rect(0, 0, one, V); c.clip(); sealed(s); say("End-to-end encrypted.", 84, 288, 168); c.restore(); }
+      if (two) { c.save(); c.beginPath(); c.rect(0, 0, two, V); c.clip(); c.drawImage(shots.strip, 0, 0, W, V); say("You own your data.", 84, 288, 168, INK); c.restore(); }
+    }],
+    [28, "the team", (t, s) => {
+      c.fillStyle = NIGHT; c.fillRect(0, 0, W, V);
+      const near = { x: 322, y: 135, z: 3.37 }, typed = Math.min(16, Math.floor(Math.max(0, s - 1.8) * 26));
+      const key = s < 0.55 ? "team0" : s < 1.6 ? "team1" : "build" + typed;
+      const open = ease(s / 0.45), top = V * (1 - open);
+      c.save(); c.beginPath(); c.rect(0, top, W, V); c.clip(); c.translate(0, top); c.scale(1, Math.max(0.001, open)); take(key, near); c.restore();
+      c.fillStyle = `rgba(12,13,18,${0.75 * (1 - open)})`; c.fillRect(0, top, W, V - top);
+      if (s > 0.5 && s < 1.8) { const e = ease((s - 0.6) / 0.6), b = boxes.team1.option; arrow(mix(1500, (b.x + b.width * 0.82 - near.x) * near.z, e), mix(820, (b.y + b.height / 2 - near.y) * near.z, e), clamp((s - 1.45) / 0.08) * clamp((1.7 - s) / 0.08)); }
+    }],
+    [30.9, "the build", (t, s) => {
+      if (s >= 2.2) { pair(); take("gate2", TALK, LEFT); }
+      const { page, steps } = boxes.media, push = ease((s - 1.35) / 0.6), z = V / page.height;
+      const eye = apart(s < 2.2 && (s < 0.3 ? "media0" : opened("media", steps, s - 0.3)), push, { x: 4, y: 0, z: W / 1108 }, page.x - 17, 1000, TALK, { x: page.x + (page.width - 914 / z) / 2, y: page.y, z });
+      if (s > 0.7) within(eye, "open890", page, (s - 0.7) / 1.2, 8 * (1 - push));
+    }],
+    [34.3, "refused", (t, s) => {
+      pair(); take("record", { x: 31, y: boxes.record.finding.y - 38, z: 1000 / 208 }, LEFT); beside("early1140");
+    }],
+    [38.8, "round 2", (t, s) => {
+      pair();
+      if (s < 2.2) take("gate4", TALK, LEFT); else take("gate5", { x: 92, y: 66, z: 2.76 }, LEFT);
+      beside(s > 0.9 ? "right1140" : "early1140");
+    }],
+    [43, "hour by hour", (t, s) => {
+      const { page, steps } = boxes.shown, push = ease((s - 1.25) / 0.6), n = s < 1.85 ? 0 : s < 4.95 ? 1 : 2;
+      const key = s < 0.4 ? "shown0" : n ? ["", "shownstep", "shownright"][n] : opened("shown", steps, s - 0.4);
+      // The page with its address over it fills the height, and the seam stands where that leaves it.
+      const z = V / (page.height + 66), seam = W - page.width * z - 6;
+      const eye = apart(key, push, { x: 0, y: 0, z: W / 1260 }, page.x, seam, { x: 91, y: 656 - 42 - (V * 405) / seam, z: seam / 405 }, { x: page.x, y: page.y - 66, z });
+      const hours = [450, 480, 540, 600, 660, 720, 780, 840, 900, 960, 1020, 1080, 1100];
+      if (s > 0.95) within(eye, "day" + hours[Math.min(12, Math.floor(Math.max(0, s - 1.9) / 0.25))], page);
+    }],
+    [49.4, "go now", (t, s) => {
+      const up = ease((s - 0.1) / 0.75);
+      if (up < 1) {
+        CUTS.find(([, shot]) => shot === "hour by hour")[2](t, 6.3);
+        const top = V * (1 - up);
+        c.fillStyle = `rgba(12,13,18,${0.8 * up})`; c.fillRect(0, 0, W, top);
+        c.fillStyle = NIGHT; c.fillRect(0, top, W, H);
+        c.save(); c.beginPath(); c.rect(0, top, W, H); c.clip();
+        const m = now(t), lit = mix(X(m), W, clamp(up * 1.6));
+        c.beginPath(); c.rect(0, top, lit, H); c.clip(); picture(c, day, m, W, H); c.restore();
+        return true;
+      }
+      c.drawImage(shots.full1153, 0, 0); return true;
+    }],
+    [54.5, "the mark", (t, s) => {
+      c.fillStyle = NIGHT; c.fillRect(0, 0, W, H);
+      const m = now(t), down = ease((s - 0.35) / 0.65), turn = ease((s - 0.75) / 0.6), top = V * down;
+      const at = sunIn(day, Math.min(m, 1187), { w: W, h: H, from: 360, to: 1320, horizon: H * 0.72, tall: false });
+      if (down < 1) { c.save(); c.beginPath(); c.rect(0, top, W, H); c.clip(); picture(c, day, m, W, H, { sun: false }); c.restore(); }
+      else foot(t, m);
+      const go = ease((s - 0.4) / 0.9), x = mix(at.x, 430, go), y = mix(at.y, 500, go), r = mix(at.r, 290, go), over = clamp((s - 0.95) / 0.35);
+      const sea = (H * 0.72 - at.y) / at.r, line = mix(clamp(-sea * -1) * 0 + Math.max(-1, Math.min(1, -sea)), 0.46, ease((s - 0.35) / 0.4)), gap = 0.0615 * turn;
+      const pink = [[255, 246, 230], [242, 141, 182]].reduce((a, b) => a.map((v, i) => mix(v, b[i], over)));
+      disc(x, y, r, (turn * 42.1 * Math.PI) / 180, line - gap, line + gap, `rgba(255,246,230,${clamp((s - 0.35) / 0.45)})`, rgb(pink));
+      if (s > 1.3) {
+        say("Chord", 826, 420, 236);
+        say("Claude Code, Codex and Antigravity CLI.", 838, 546, 50, PAPER, 560, -0.012);
+        say("On your machines, and your phone.", 838, 612, 50, PAPER, 560, -0.012);
+        say("github.com/elva-labs/chord", 838, 724, 50, "#a6a9b6", 560, -0.012);
+      }
+      return true;
+    }],
+  ];
+  /** The picture the film stands behind before it plays. */
+  function poster() {
+    c.setTransform(1, 0, 0, 1, 0, 0); c.textAlign = "left"; picture(c, day, 1110, W, H);
+    say("Laptop closed.", 232, 290, 200, INK); say("Still working.", 232, 490, 200, INK);
+  }
+  function draw(n) {
+    const t = n / 30, cut = CUTS.findLast(([at]) => at <= t + 1e-6);
+    c.setTransform(1, 0, 0, 1, 0, 0); c.imageSmoothingQuality = "high"; c.textAlign = "left";
+    if (!cut[2](t, t - cut[0])) foot(t, now(t));
+  }
+  /** What the sealed beat needs: the chosen strip without words. */
+  function ready() {
+    const s = new OffscreenCanvas(W, V); picture(s.getContext("2d"), day, 1050, W, V, { from: 500, to: 1280 }); shots.strip = s;
+  }
+</script>
