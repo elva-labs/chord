@@ -2408,6 +2408,117 @@ fn a_paired_view_is_published_only_after_its_outgoing_account_is_prepared() {
 mod mail;
 
 #[test]
+fn wrong_digits_return_the_phone_to_welcome_without_an_account() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut pairing = desk.open();
+    phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap();
+    desk.request(&mut pairing);
+    let wrong = if phone.digits() == "123 456" {
+        "654321"
+    } else {
+        "123456"
+    };
+    assert_eq!(
+        pairing.add(&desk.world.client, wrong),
+        Err(Error::WrongDigits)
+    );
+    assert_eq!(phone.unpaired(), Some(Ended::Cancelled));
+    assert!(phone.keeps_nothing());
+    assert_eq!(phone.follower.followed(), 0);
+    assert_eq!(desk.phone_device(), None);
+}
+
+#[test]
+fn a_scan_after_an_abandoned_typed_code_needs_no_confirmation() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let mut first = desk.open();
+    phone.pairing.enter(&typed(&first), Source::Typed).unwrap();
+    desk.request(&mut first);
+    phone.digits();
+    assert!(phone.store.phone_confirmation().unwrap());
+    phone.pairing.cancel().unwrap();
+    assert_eq!(phone.unpaired(), None);
+    first.cancel(&desk.world.client).unwrap();
+
+    let mut scan = desk.open();
+    phone
+        .pairing
+        .enter(&link_of(&scan), Source::Scanned)
+        .unwrap();
+    assert!(!phone.store.phone_confirmation().unwrap());
+    desk.request(&mut scan);
+    desk.add(&mut scan, &phone.digits());
+    phone.paired();
+    assert!(!phone.told().contains(&View::Confirm));
+}
+
+#[test]
+fn an_unreadable_confirmation_marker_blocks_account_use_until_retry() {
+    let (desk, phone) = added(|_, _, phone| {
+        phone.chain.refuse_item(
+            "phone-confirmation",
+            Some(KeychainError::Locked("locked".into())),
+        );
+    });
+    phone.until("waiting for the keychain", |view| {
+        matches!(
+            view,
+            View::Stuck {
+                trouble: Trouble::Unreadable
+            }
+        )
+    });
+    assert!(phone.pairing.seen().account.is_none());
+    assert!(phone.follower.prepared.lock().unwrap().is_empty());
+    assert!(phone.store.phone_background_blocked());
+    phone.chain.refuse_item("phone-confirmation", None);
+    phone.pairing.retry().unwrap();
+    assert_eq!(phone.pairing.view(), View::Confirm);
+    assert_eq!(phone.follower.followed(), 0);
+    phone.confirm(true);
+    phone.paired();
+    assert!(desk.phone_device().is_some());
+}
+
+#[test]
+fn a_typed_pairing_stops_when_the_confirmation_marker_cannot_be_saved() {
+    let desk = Desk::new();
+    let phone = Phone::new(&desk);
+    let pairing = desk.open();
+    phone.chain.stop_after(Some(0));
+    let failure = phone
+        .pairing
+        .enter(&typed(&pairing), Source::Typed)
+        .unwrap_err();
+    assert!(failure.message.contains("Could not save the pairing"));
+    assert_eq!(phone.pairing.view(), View::Unpaired { ended: None });
+    assert!(phone.keeps_nothing());
+    assert_eq!(phone.follower.followed(), 0);
+}
+
+#[test]
+fn yes_cannot_open_an_account_when_the_marker_cannot_be_cleared() {
+    let (_desk, phone) = added(|_, _, _| {});
+    phone.until("confirmation", |view| *view == View::Confirm);
+    phone.chain.stop_after(Some(0));
+    assert!(phone
+        .pairing
+        .confirm(phone.pairing.seen().number, true)
+        .is_err());
+    assert_eq!(phone.pairing.view(), View::Confirm);
+    assert!(phone.store.phone_confirmation().unwrap());
+    assert_eq!(phone.follower.followed(), 0);
+    phone.chain.stop_after(None);
+    phone.confirm(true);
+    phone.paired();
+}
+
+#[test]
 fn no_offline_wipes_the_phone_and_reports_the_remaining_registration() {
     let (desk, phone) = added(|_, _, _| {});
     phone.until("confirmation", |view| *view == View::Confirm);
