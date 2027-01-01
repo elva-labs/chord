@@ -1,22 +1,137 @@
-<style>*{margin:0;box-sizing:border-box}body{width:1100px;height:690px;overflow:hidden;position:relative;font-family:-apple-system,system-ui;
-background:radial-gradient(90% 80% at 12% 0%,#3f9188 0%,transparent 60%),radial-gradient(90% 90% at 100% 100%,#0f3550 0%,transparent 70%),linear-gradient(135deg,#2b6d6b,#1b4c58 60%,#123a50)}
-.win{position:absolute;left:20px;top:20px;width:1060px;height:650px;border-radius:14px;overflow:hidden;box-shadow:0 30px 80px #0008,0 0 0 1px #ffffff22}
-.win img,.win svg{position:absolute;inset:0;width:100%;height:100%}
-.dots{position:absolute;left:14px;top:13px;display:flex;gap:8px}.dots i{width:12px;height:12px;border-radius:50%}
-.ph{position:absolute;right:40px;bottom:34px;width:312px;padding:8px;background:#0b0d0f;border-radius:36px;box-shadow:0 24px 70px #000a,0 0 0 1.5px #ffffff3a}
-.ph div{position:relative;border-radius:28px;overflow:hidden}.ph img{display:block;width:100%}
-.ph b{position:absolute;top:13px;left:26px;font-size:12px;color:#111}.ph u{position:absolute;top:12px;left:50%;margin-left:-8px;width:16px;height:16px;border-radius:50%;background:#0b0d0f}
-</style><div class=win><img>
-<div class=dots><i style=background:#ff5f57></i><i style=background:#febc2e></i><i style=background:#28c840></i></div></div>
-<div class=ph><div><img src=phone-ask-light.png><b>9:41</b><u></u></div></div>
 <style>
-.ph{right:18px;bottom:16px;display:none}
-.paired .win{width:728px}
-.paired .ph{display:block}
-#mouse{position:absolute;filter:drop-shadow(0 1px 2px #0005);overflow:visible}
-kbd{position:absolute;bottom:60px;left:505px;background:#102732;color:white;padding:8px 18px;font:30px system-ui;border-radius:10px}
-kbd:empty{display:none}
+  * {
+    margin: 0;
+    box-sizing: border-box;
+  }
+  body {
+    width: 1100px;
+    height: 690px;
+    overflow: hidden;
+    position: relative;
+    font-family: -apple-system, system-ui;
+    background:
+      radial-gradient(90% 80% at 12% 0%, #3f9188 0%, transparent 60%),
+      radial-gradient(90% 90% at 100% 100%, #0f3550 0%, transparent 70%),
+      linear-gradient(135deg, #2b6d6b, #1b4c58 60%, #123a50);
+  }
+  .win {
+    position: absolute;
+    left: 20px;
+    top: 20px;
+    width: 1060px;
+    height: 650px;
+    border-radius: 14px;
+    overflow: hidden;
+    box-shadow:
+      0 30px 80px #0008,
+      0 0 0 1px #ffffff22;
+  }
+  .win img,
+  .win svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .dots {
+    position: absolute;
+    left: 14px;
+    top: 13px;
+    display: flex;
+    gap: 8px;
+  }
+  .dots i {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+  }
+  .ph {
+    position: absolute;
+    right: 40px;
+    bottom: 34px;
+    width: 312px;
+    padding: 8px;
+    background: #0b0d0f;
+    border-radius: 36px;
+    box-shadow:
+      0 24px 70px #000a,
+      0 0 0 1.5px #ffffff3a;
+  }
+  .ph div {
+    position: relative;
+    border-radius: 28px;
+    overflow: hidden;
+  }
+  .ph img {
+    display: block;
+    width: 100%;
+  }
+  .ph b {
+    position: absolute;
+    top: 13px;
+    left: 26px;
+    font-size: 12px;
+    color: #111;
+  }
+  .ph u {
+    position: absolute;
+    top: 12px;
+    left: 50%;
+    margin-left: -8px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #0b0d0f;
+  }
+</style>
+<div class="win">
+  <img />
+  <div class="dots">
+    <i style="background: #ff5f57"></i><i style="background: #febc2e"></i><i style="background: #28c840"></i>
+  </div>
+</div>
+<div class="ph">
+  <div><img /><b>9:41</b><u></u></div>
+</div>
+<style>
+  .ph {
+    right: 18px;
+    bottom: 16px;
+    display: none;
+  }
+  .paired .win {
+    width: 728px;
+  }
+  .paired .ph {
+    display: block;
+  }
+  #mouse {
+    position: absolute;
+    filter: drop-shadow(0 1px 2px #0005);
+    overflow: visible;
+  }
+  kbd {
+    position: absolute;
+    bottom: 60px;
+    left: 505px;
+    background: #102732;
+    color: white;
+    padding: 8px 18px;
+    font: 30px system-ui;
+    border-radius: 10px;
+  }
+  kbd:empty {
+    display: none;
+  }
 </style>
 <kbd></kbd>
-<svg id=mouse width=24 height=32><circle stroke="#008982" stroke-width="3" fill="#35ceb955"/>
-<path stroke="white" stroke-width="1.6" stroke-linejoin="round" fill="#15222a" d="M0 0L1 23L7 17L12 27L17 24L12 15L21 15Z"/></svg>
+<svg id="mouse" width="24" height="32">
+  <circle stroke="#008982" stroke-width="3" fill="#35ceb955" />
+  <path
+    stroke="white"
+    stroke-width="1.6"
+    stroke-linejoin="round"
+    fill="#15222a"
+    d="M0 0L1 23L7 17L12 27L17 24L12 15L21 15Z"
+  />
+</svg>
