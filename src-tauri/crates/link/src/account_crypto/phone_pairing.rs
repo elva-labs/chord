@@ -311,7 +311,7 @@ impl Digits {
 
 impl fmt::Debug for Digits {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Digits({})", self.display())
+        f.write_str("Digits(..)")
     }
 }
 
