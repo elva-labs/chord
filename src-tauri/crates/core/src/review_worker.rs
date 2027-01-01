@@ -1410,9 +1410,11 @@ pub(crate) mod tests {
         let second = started(desk.consult(pin("work"), question(2), now + LONG, now, false));
         fake.cancelled(0);
         fake.asked(1);
-        fake.answer(1, "ask", "Unknown tool.");
+        // A review gives its seat back before it reports, so the second is
+        // answered only once the first has.
         let late = done(&desk);
         assert!(!second.is(late.0) && late.1.is_err());
+        fake.answer(1, "ask", "Unknown tool.");
         let (ticket, result) = done(&desk);
         assert!(second.is(ticket));
         assert!(!result.unwrap().answer.allow);
