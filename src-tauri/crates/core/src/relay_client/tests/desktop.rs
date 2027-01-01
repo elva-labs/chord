@@ -428,3 +428,5 @@ impl Desktops {
         (connection, events)
     }
 }
+
+include!("latency.rs");
