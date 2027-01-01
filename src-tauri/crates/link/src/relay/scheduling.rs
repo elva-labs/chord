@@ -24,16 +24,26 @@ pub fn interactive() {
 fn short_slice() {
     // Fair schedulers since Linux 6.12 accept a shorter requested slice
     // for earlier deadlines without a larger CPU share or a nice change.
+    if let Some(mut attr) = current_schedule() {
+        if shorten(&mut attr) {
+            // SAFETY: pid zero selects this thread. The structure carries its size.
+            unsafe { libc::syscall(libc::SYS_sched_setattr, 0, &attr, 0) };
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn current_schedule() -> Option<libc::sched_attr> {
     // SAFETY: pid zero selects this thread. The kernel gets the size of
-    // the writable structure and reads back at most that many bytes.
+    // the writable structure and all its fields are integers.
     unsafe {
         let mut attr: libc::sched_attr = std::mem::zeroed();
         let size = std::mem::size_of_val(&attr) as u32;
-        if libc::syscall(libc::SYS_sched_getattr, 0, &mut attr, size, 0) == 0 && shorten(&mut attr)
-        {
-            attr.size = size;
-            libc::syscall(libc::SYS_sched_setattr, 0, &attr, 0);
+        if libc::syscall(libc::SYS_sched_getattr, 0, &mut attr, size, 0) != 0 {
+            return None;
         }
+        attr.size = size;
+        Some(attr)
     }
 }
 
@@ -43,6 +53,9 @@ fn shorten(attr: &mut libc::sched_attr) -> bool {
     if attr.sched_policy != libc::SCHED_OTHER as u32 || attr.sched_runtime <= SLICE_NS {
         return false;
     }
+    // sched_fork restores the base slice for both threads and processes.
+    // Request workers opt in separately so commands keep the usual slice.
+    attr.sched_flags |= libc::SCHED_FLAG_RESET_ON_FORK as u64;
     attr.sched_runtime = SLICE_NS;
     true
 }
@@ -90,7 +103,39 @@ mod tests {
         assert!(super::shorten(&mut attr));
         assert_eq!(attr.sched_runtime, 500_000);
         assert_eq!(attr.sched_nice, 15);
+        assert_eq!(attr.sched_flags, libc::SCHED_FLAG_RESET_ON_FORK as u64);
         assert!(!super::shorten(&mut attr));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn request_threads_start_with_the_usual_slice_under_a_boosted_reader() {
+        std::thread::spawn(|| {
+            let Some(before) = super::current_schedule() else {
+                return;
+            };
+            super::interactive();
+            let reader = super::current_schedule().unwrap();
+            if reader.sched_runtime == before.sched_runtime {
+                // Older kernels and restricted runners may ignore the request.
+                return;
+            }
+            assert_eq!(reader.sched_runtime, 500_000);
+            let request = std::thread::spawn(super::current_schedule)
+                .join()
+                .unwrap()
+                .unwrap();
+            assert_eq!(request.sched_runtime, before.sched_runtime);
+            assert_eq!(request.sched_policy, before.sched_policy);
+            // Reset-on-fork also drops a privileged negative nice value.
+            assert_eq!(request.sched_nice, before.sched_nice.max(0));
+            assert_eq!(
+                super::current_schedule().unwrap().sched_runtime,
+                reader.sched_runtime
+            );
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
@@ -99,7 +144,11 @@ mod tests {
         std::thread::spawn(|| {
             #[cfg(target_os = "linux")]
             let nice = priority();
+            #[cfg(any(target_os = "macos", windows))]
+            let usual = std::thread::spawn(priority).join().unwrap();
             super::interactive();
+            #[cfg(any(target_os = "macos", windows))]
+            assert_eq!(std::thread::spawn(priority).join().unwrap(), usual);
             #[cfg(target_os = "macos")]
             assert_eq!(
                 priority(),
