@@ -1429,7 +1429,10 @@ impl Inner {
             match &settled {
                 Ok(()) => {
                     slot.keys_error = None;
-                    slot.keys_retry = None;
+                    slot.keys_retry = (slot.keys == KeysHere::Changed).then_some(Retry {
+                        at: now.saturating_add(MOST_BACKOFF_MS),
+                        backoff: MOST_BACKOFF_MS,
+                    });
                 }
                 Err(failed) => {
                     slot.keys_error = Some(failed.reason);
@@ -1510,8 +1513,7 @@ impl Inner {
             },
             text: error.to_string(),
         })?;
-        self.read()?;
-        Ok(self.start()?)
+        Ok(self.joined()?)
     }
 
     /// Tries settling the keys again on a thread of its own when it is
@@ -1531,7 +1533,7 @@ impl Inner {
                 || !tokens
                 || slot.settling
                 || slot.runner.is_some()
-                || slot.keys_error.is_none()
+                || (slot.keys_error.is_none() && slot.keys != KeysHere::Changed)
             {
                 return;
             }
@@ -1545,7 +1547,8 @@ impl Inner {
                     let _life = inner.life();
                     let due = {
                         let slot = inner.slot();
-                        slot.runner.is_none() && slot.keys_error.is_some()
+                        slot.runner.is_none()
+                            && (slot.keys_error.is_some() || slot.keys == KeysHere::Changed)
                     };
                     if due {
                         if let Err(error) = inner.resume_held() {
@@ -2096,6 +2099,10 @@ impl Inner {
                 let runner = {
                     let mut slot = self.slot();
                     slot.keys = KeysHere::Changed;
+                    slot.keys_retry = Some(Retry {
+                        at: self.time.now().saturating_add(MOST_BACKOFF_MS),
+                        backoff: MOST_BACKOFF_MS,
+                    });
                     slot.not_held = Some(keys.clone());
                     slot.keys_wanted = None;
                     slot.asked = None;

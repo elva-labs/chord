@@ -1342,6 +1342,8 @@ export function refusedWords(why: AccountKeyRefused): string {
     case "shape":
     case "checksum":
       return "This is not a whole account key: a character is wrong or missing. Nothing was sent. Check it, or paste it again.";
+    case "olderKey":
+      return "This is an older account key. Use the newest account key.";
     case "wrongKey":
       return "This key does not open your account. If you saved more than one, try another.";
     case "reset":

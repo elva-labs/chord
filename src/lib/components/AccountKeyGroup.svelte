@@ -216,6 +216,10 @@
       <p class="s-after changed" data-testid="new-key-setup-warning">
         Your other computers will need setting up again to keep syncing.
       </p>
+    {:else}
+      <p class="s-after changed" data-testid="new-key-setup-warning">
+        A computer that can't verify the new key will ask to be set up again.
+      </p>
     {/if}
     {#if flow.changed}
       <p class="s-after changed" data-testid="new-key-changed">

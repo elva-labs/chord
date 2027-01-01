@@ -1403,6 +1403,7 @@ describe("the words of setting up", () => {
   it("says why a key was refused, and that nothing was sent for one mistyped", () => {
     expect(refusedWords("checksum")).toContain("Nothing was sent");
     expect(refusedWords("shape")).toContain("Nothing was sent");
+    expect(refusedWords("olderKey")).toContain("older account key");
     expect(refusedWords("wrongKey")).toBe("This key does not open your account. If you saved more than one, try another.");
   });
 

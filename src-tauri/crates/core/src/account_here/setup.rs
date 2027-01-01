@@ -159,6 +159,7 @@ pub enum KeyRefused {
     Checksum,
     /// An account key, not this account's.
     WrongKey,
+    OlderKey,
     /// The account's keys are not the ones this machine trusts.
     Reset,
     /// This machine is setting up the account's keys.
@@ -306,6 +307,7 @@ impl AccountHere {
             }
             Err(account_join::Error::Malformed(KeyTextError::Checksum)) => KeyRefused::Checksum,
             Err(account_join::Error::Malformed(_)) => KeyRefused::Shape,
+            Err(account_join::Error::OlderKey) => KeyRefused::OlderKey,
             Err(account_join::Error::WrongKey) => KeyRefused::WrongKey,
             Err(account_join::Error::Reset) => KeyRefused::Reset,
             Err(account_join::Error::KeysPending) => KeyRefused::Pending,
@@ -503,7 +505,7 @@ impl Inner {
 
     /// The machine joined: what it holds is read again and it syncs. The
     /// caller holds the life lock.
-    fn joined(&self) -> Result<(), String> {
+    pub(super) fn joined(&self) -> Result<(), String> {
         {
             let mut slot = self.slot();
             slot.not_held = None;

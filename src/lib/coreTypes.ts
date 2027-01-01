@@ -4086,7 +4086,7 @@ export interface AccountPhone {
 
 /** Why a typed account key was not taken. `shape` and `checksum` were
     caught on this machine, so nothing was sent. */
-export type AccountKeyRefused = "shape" | "checksum" | "wrongKey" | "reset" | "pending";
+export type AccountKeyRefused = "shape" | "checksum" | "wrongKey" | "olderKey" | "reset" | "pending";
 
 /** What typing the account key did. */
 export type AccountKeyJoin =

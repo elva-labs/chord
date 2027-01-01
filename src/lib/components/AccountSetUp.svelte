@@ -228,7 +228,11 @@
       {:else if page === "blocked"}
         <p class="lede">Three tries to approve this machine did not finish in the last hour.</p>
       {:else if page === "enterKey"}
-        <p class="lede">You saved it when you first signed in. It starts with CHORD.</p>
+        {#if overview.keys === "changed"}
+          <p class="lede">Enter the newest account key, shown on the computer that made it.</p>
+        {:else}
+          <p class="lede">You saved it when you first signed in. It starts with CHORD.</p>
+        {/if}
       {:else if page === "reset"}
         <p class="lede">
           Without the key, what you synced cannot be opened, by you or by us. Chord can start your account again from

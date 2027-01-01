@@ -214,6 +214,7 @@ test.describe("a machine joining", () => {
     await expect(dialog.getByTestId("set-up-code")).toBeVisible();
     await centred(page, dialog);
     await dialog.getByTestId("set-up-use-key").click();
+    await expect(dialog.getByText("Enter the newest account key, shown on the computer that made it.")).toBeVisible();
     await expect(dialog).toHaveAttribute("data-page", "enterKey");
   });
 
@@ -893,6 +894,14 @@ test.describe("the account key on the Chord account page", () => {
       "keyCopyEnd",
     ]);
     expect(await page.evaluate(() => (window as unknown as { __clipboard: string | null }).__clipboard)).toBeNull();
+  });
+
+  test("warns before a signed rotation about computers that cannot verify it", async ({ page }) => {
+    await onPage(page);
+    await setKey(page, { plan: PLAN.map((machine) => ({ ...machine, deviceProof: true })) });
+    await page.getByTestId("new-key-make").click();
+    await page.getByTestId("new-key-go").click();
+    await expect(page.getByTestId("new-key-setup-warning")).toContainText("can't verify the new key");
   });
 
   test("makes a new key: the ask, the machines it goes to, a list changed meanwhile, the key made", async ({ page }) => {
