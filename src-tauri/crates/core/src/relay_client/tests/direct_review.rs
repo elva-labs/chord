@@ -27,21 +27,43 @@ fn away(pair: &Pair, host: bool, event: impl Fn(&RelayClient)) {
 #[test]
 fn a_phone_that_changed_network_without_a_relay_links_again() {
     let pair = Pair::new();
-    let (first, _) = pair.world.open();
-    pair.linked();
+    // Joining has one second to collect outstanding relay receipts. Keep
+    // the ready message behind the receipts so this tests the network
+    // change independently of how quickly the broker threads run.
+    let link = |attempt| {
+        pair.mac.hold_ready.store(true, SeqCst);
+        let (connection, events) = pair.world.open();
+        let turns = &pair.world.opening_account.turns;
+        let before = turns.load(SeqCst);
+        until("the phone asked", || {
+            assert!(turns.load(SeqCst) - before < 1000, "the runner spins");
+            pair.phone.asks.load(SeqCst) >= attempt
+        });
+        until("the Mac listened", || {
+            pair.mac.listens.load(SeqCst) >= attempt
+        });
+        until("the phone dialled the offer", || {
+            pair.phone.dials.load(SeqCst) >= attempt
+        });
+        until("the Mac received the proof", || {
+            pair.mac.proof_stop.lock().unwrap().take().is_some()
+        });
+        // Each end sent its greeting and one direct record (ask or offer).
+        until("both greetings and direct records confirmed", || {
+            pair.mac.confirmed.load(SeqCst) >= 2 && pair.phone.confirmed.load(SeqCst) >= 2
+        });
+        pair.mac.hold_ready.store(false, SeqCst);
+        pair.mac.wake.notify_one();
+        pair.linked();
+        pair.round(&connection, &events, 1);
+        connection
+    };
+    let first = link(1);
     away(&pair, false, |c| c.network_changed());
     drop(first);
     pair.empty();
     pair.advance();
-    let (connection, events) = pair.world.open();
-    pair.round(&connection, &events, 1);
-    let turns = &pair.world.opening_account.turns;
-    let before = turns.load(SeqCst);
-    until("the new ask", || {
-        assert!(turns.load(SeqCst) - before < 1000, "the runner spins");
-        pair.phone.asks.load(SeqCst) >= 2
-    });
-    pair.linked();
+    let _second = link(2);
 }
 
 #[test]

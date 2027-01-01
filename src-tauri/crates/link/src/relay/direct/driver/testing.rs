@@ -84,8 +84,14 @@ impl Driver {
             if let Some(at) = &mut self.endpoint.next_ask {
                 *at -= advance;
             }
-            test.linked.store(paths.direct(), SeqCst);
-            test.confirmed.store(paths.confirmed_through(), SeqCst);
+            // The host can still be draining a previous session on the relay.
+            if self
+                .current
+                .is_none_or(|ends| ends == *paths.session().keys().ends())
+            {
+                test.linked.store(paths.direct(), SeqCst);
+                test.confirmed.store(paths.confirmed_through(), SeqCst);
+            }
             if paths.linked() && test.fail.swap(false, SeqCst) {
                 paths.failed(now)?;
             }
