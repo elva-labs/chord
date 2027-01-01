@@ -22,15 +22,21 @@ to see what the agent is doing.
 Open the [goal line](reference/sessions.md#the-goal-line) to edit or pause a goal.
 Use `/goal clear` to remove it.
 
+![A goal is set, the agent works until the tests pass, and the goal is marked as met.](goal.gif)
+
 Enter a requested [secret](reference/sessions.md#secrets) in the masked
 field on the session card. The agent can run commands that use it.
 A lock marks the session. Open **Secrets** in the row menu to manage access.
+
+![An agent asks for a token by name, and it is typed into a masked field.](secret.gif)
 
 ## Finding and resuming work
 
 Press Cmd+P to find a session or Cmd+. to jump to the next one that
 needs you. Use Ctrl on Windows and Linux. A [ringed dot](reference/sessions.md#what-a-row-says)
 means the agent needs an answer or permission.
+
+![A shortcut goes straight to the session that is waiting for permission.](next-waiting.gif)
 
 - Click **×** to put a session away. It can keep working.
 - Right-click the row and choose **Stop session** to end the run.
@@ -44,9 +50,16 @@ row menu before sending another message.
 
 ## Trying another approach
 
+To [go back to an earlier message](reference/sessions.md#going-back-to-a-message)
+in Claude Code or Codex, press Esc twice in the empty composer and pick it.
+
+![An earlier message is picked, and the conversation goes on from there.](rewind.gif)
+
 Wait for the turn to finish, then choose [Fork](reference/sessions.md#forking-a-conversation)
 in the row menu to keep the original conversation intact. Claude Code
 and Codex also offer **Fork from here** before earlier messages.
+
+![A fork tries another idea while the original conversation stays as it was.](fork.gif)
 
 ## Chats
 
@@ -54,6 +67,8 @@ Click the chat bubble to work outside a project. Before the first message,
 use the account chip to [pick a login and harness](reference/sessions.md#starting-a-chat).
 Press Cmd+Shift+C on macOS or Ctrl+Shift+M on Windows and Linux to
 show or hide [chats](reference/sessions.md#finding-a-chat).
+
+![A quick question is asked in the chat window, beside the work.](quick-chats.gif)
 
 ## Sessions on other machines
 
