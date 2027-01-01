@@ -3,7 +3,7 @@
 //! One phone is added at a time. The pairing is held in memory, so it goes
 //! on while the settings are closed and ends with the app. The overview
 //! carries what to show of it as [`PhoneView`]: the code with its QR code,
-//! the phone that asks with the digits to compare, and how it ended until
+//! the phone that asks, and how it ended until
 //! that is dismissed.
 //!
 //! The pairing is read every [`PHONE_EVERY_MS`] from the watcher, on a
@@ -107,7 +107,7 @@ pub struct Qr {
 }
 
 /// The phone being added, as the window shows it. Its `Debug` leaves out
-/// the code and the digits.
+/// the code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhoneView {
@@ -124,8 +124,6 @@ pub struct PhoneView {
     pub name: Option<String>,
     pub platform: Option<String>,
     pub version: Option<String>,
-    /// The digits the phone shows too, as two groups of three.
-    pub digits: Option<Code>,
     /// When its request was first seen, in seconds.
     pub asked: Option<u64>,
     /// Its id in the account, once it is added.
@@ -147,7 +145,6 @@ impl PhoneView {
             name: None,
             platform: None,
             version: None,
-            digits: None,
             asked: None,
             device: None,
             suggest_new_key: false,
@@ -155,12 +152,11 @@ impl PhoneView {
         }
     }
 
-    /// Ends it, forgetting the code and the digits.
+    /// Ends it, forgetting the code.
     fn end(&mut self, status: PhoneStatus) {
         self.status = status;
         self.code = None;
         self.qr = None;
-        self.digits = None;
     }
 }
 
@@ -207,6 +203,7 @@ fn passing(error: &Error) -> bool {
 /// Why it stopped, in words for the user.
 fn worded(error: &Error) -> String {
     match error {
+        Error::WrongDigits => "the digits did not match. Nothing was shared. Try again with a new code. If the phone asks whether it was added, choose No.".into(),
         Error::DeviceLimit => {
             "the account has as many machines and phones as it may; remove one first".into()
         }
@@ -319,9 +316,9 @@ impl AccountHere {
             .ok_or_else(|| NOT_ASKING.to_string())
     }
 
-    /// Adds the phone of `pairing`, once the user compared the digits and
+    /// Adds the phone of `pairing`, once the user typed the digits and
     /// the operating system asked who is there.
-    pub fn phone_add(&self, pairing: &str) -> Result<Overview, String> {
+    pub fn phone_add(&self, pairing: &str, digits: &str) -> Result<Overview, String> {
         let inner = &self.inner;
         inner.ask_keychain_again();
         let wiring = inner.wiring()?;
@@ -347,7 +344,7 @@ impl AccountHere {
             // It ended, or "Not me" was said, before the answer was made.
             return Ok(inner.overview());
         }
-        let added = desktop.add(&wiring.client);
+        let added = desktop.add(&wiring.client, digits);
         if matches!(desktop.status(), Status::Adding { .. }) {
             inner.slot().phone.answered = true;
         }
@@ -438,7 +435,6 @@ fn show(view: &mut PhoneView, status: Status, ahead: i64, now: u64) {
             name,
             platform,
             chord_version,
-            digits,
             expires,
         } => {
             view.end(PhoneStatus::Request);
@@ -446,7 +442,6 @@ fn show(view: &mut PhoneView, status: Status, ahead: i64, now: u64) {
             view.name = Some(name);
             view.platform = Some(platform_name(platform));
             view.version = Some(chord_version);
-            view.digits = Some(Code(digits));
             view.asked.get_or_insert(now / 1_000);
         }
         Status::Adding { .. } => view.status = PhoneStatus::Adding,

@@ -133,7 +133,7 @@
         <span class="bad" role="alert" data-testid="phone-error">{chordAccount.phoneError}</span>
       {/if}
     </li>
-    <li><b>Compare six digits.</b> Chord asks in this row. The phone needs no sign-in.</li>
+    <li><b>Enter the digits shown on your phone.</b> Chord asks in this row. The phone needs no sign-in.</li>
   </ol>
 </div>
 

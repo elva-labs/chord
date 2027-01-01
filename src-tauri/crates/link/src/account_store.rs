@@ -625,6 +625,36 @@ impl AccountStore {
         write_account(keychain, built, &account)
     }
 
+    /// The phone records a pending sign-out or removal here until the wipe finishes.
+    pub const PHONE_LEAVING: &'static str = "leaving";
+
+    /// Background work must wait until the phone can use its account.
+    pub fn phone_background_blocked(&self) -> bool {
+        self.folder()
+            .join(Self::PHONE_LEAVING)
+            .try_exists()
+            .unwrap_or(true)
+            || self.phone_confirmation().unwrap_or(true)
+            || self.phone_cancelling().unwrap_or(true)
+            || self.phone_unwiped().unwrap_or(true)
+    }
+
+    /// A typed pairing needs confirmation before any account work, including
+    /// after a restart. The marker is written before a poll can keep keys.
+    pub fn set_phone_confirmation(&self, pending: bool) -> Result<(), Error> {
+        let held = self.lock()?;
+        if pending {
+            held.keychain.set("phone-confirmation", b"1")?;
+        } else {
+            held.keychain.delete("phone-confirmation")?;
+        }
+        Ok(())
+    }
+
+    pub fn phone_confirmation(&self) -> Result<bool, Error> {
+        Ok(self.lock()?.keychain.get("phone-confirmation")?.is_some())
+    }
+
     /// Whether a phone cancellation must finish before this store is used.
     pub fn phone_cancelling(&self) -> Result<bool, Error> {
         let held = self.lock()?;
@@ -667,6 +697,7 @@ impl AccountStore {
             read_index(chain)?;
         }
         self.wipe()?;
+        self.set_phone_confirmation(false)?;
         self.lock()?.keychain.delete("phone-unwiped")?;
         Ok(())
     }

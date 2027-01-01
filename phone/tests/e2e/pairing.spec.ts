@@ -5,7 +5,7 @@ const box = async (locator: Locator) => (await locator.boundingBox())!;
 
 const inAccount = { inAccount: true, relay: { state: "signed_out" as const }, machines: [], sessions: [] };
 
-test("a typed code is read as the account reads it, joined, and the digits compared", async ({ page }) => {
+test("a typed code is read as the account reads it, joined, and the digits shown", async ({ page }) => {
   await installFakePhone(page);
   await page.goto("/");
   await page.getByTestId("type-code").click();
@@ -37,7 +37,7 @@ test("a typed code is read as the account reads it, joined, and the digits compa
   await expect(page.getByRole("heading")).toHaveText("Sent to your desktop");
 
   await setPairing(page, { state: "joined", digits: "482 117", desktop: "studio", phone: "Pixel 9", trouble: false });
-  await expect(page.getByRole("heading")).toHaveText("Check the digits on studio");
+  await expect(page.getByRole("heading")).toHaveText("Type these digits on studio");
   const digits = page.getByTestId("digits");
   await expect(digits).toHaveText("482 117");
   const digitsBox = await box(digits);
@@ -50,6 +50,25 @@ test("a typed code is read as the account reads it, joined, and the digits compa
   // leaves the app from here, as from any root.
   await expect.poll(() => page.evaluate(() => history.state?.depth ?? 0)).toBe(0);
 });
+
+for (const added of [true, false]) {
+  test(`computer confirmation before opening sessions, answer ${added}`, async ({ page }) => {
+    await installFakePhone(page);
+    await page.goto("/");
+    await page.getByTestId("type-code").click();
+    await page.getByTestId("code-field").fill(GOOD_CODE);
+    await page.getByTestId("continue").click();
+    await expect(page.getByTestId("check-digits")).toBeVisible();
+    await setPairing(page, { state: "confirm", number: 7 });
+    await setSessions(page, inAccount);
+    await expect(page.getByRole("heading")).toHaveText("Does your computer say it was added?");
+    await expect(page.getByTestId("confirm")).toContainText("Wait while your computer says “Adding”. Choose Yes when it says this phone is in your account.");
+    await expect(page.getByTestId("sessions")).toHaveCount(0);
+    await expect(page.getByTestId("confirm-no")).toBeInViewport();
+    await page.getByTestId(added ? "confirm-yes" : "confirm-no").click();
+    await expect(page.getByTestId(added ? "sessions" : "welcome")).toBeVisible();
+  });
+}
 
 test("a code that does not go through says why and stays to be typed again", async ({ page }) => {
   await installFakePhone(page);
@@ -165,6 +184,10 @@ test("a scanned code goes straight on to the digits", async ({ page }) => {
   await expect(page.getByTestId("check-digits")).toBeVisible();
   const ground = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   expect(ground).not.toBe("rgba(0, 0, 0, 0)");
+  await setSessions(page, inAccount);
+  await setPairing(page, { state: "paired", login: "maja" });
+  await expect(page.getByTestId("sessions")).toBeVisible();
+  await expect(page.getByTestId("confirm")).toHaveCount(0);
 });
 
 test("the app locking while the camera is up puts it away", async ({ page }) => {

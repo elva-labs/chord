@@ -267,13 +267,14 @@ pub fn add_phone(
     window: &Window,
     account: &chord_core::account_here::AccountHere,
     pairing: &str,
+    digits: &str,
     password: Option<Zeroizing<String>>,
 ) -> Result<Option<chord_core::account_here::Overview>, String> {
     account.phone_asks(pairing)?;
     if !ask_owner(window, Purpose::AddPhone, password)? {
         return Ok(None);
     }
-    account.phone_add(pairing).map(Some)
+    account.phone_add(pairing, digits).map(Some)
 }
 
 fn key(

@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
    * The code is joined: the phone's key went to the desktop through the
-   * account, and the phone waits for Add there. Once the desktop shows
-   * them, the six digits and the desktop's name are here to compare. The
+   * account, and the phone waits for Add there. The phone shows
+   * the six digits to type on the computer. The
    * name the phone joined with is how the account's machines list it. The
    * pairing can be cancelled here until the desktop's Add arrives. The
    * name is the desktop's own, so each mention of it is isolated, and text
@@ -39,14 +39,11 @@
   <div class="hero">
     <span class="ic" aria-hidden="true"><Icon name="check" size={24} /></span>
     {#if digits !== null && desktop !== null}
-      <h1>Check the digits on <bdi>{desktop}</bdi></h1>
-      <p>
-        This phone's key went to <bdi>{desktop}</bdi>. Add it there if <bdi>{desktop}</bdi> shows the same six digits;
-        that signs the key and lets the phone in.
-      </p>
+      <h1>Type these digits on <bdi>{desktop}</bdi></h1>
+      <p>Then choose Add on your computer. If it already shows digits, choose Add only if they match.</p>
     {:else}
       <h1>Sent to your desktop</h1>
-      <p>This phone's key is on its way to your desktop. The six digits to compare show here once the desktop has them.</p>
+      <p>The six digits to type on your computer will appear here.</p>
     {/if}
   </div>
   <div class={["code6", { waiting: digits === null }]} data-testid="digits" aria-hidden="true">{digits ?? "··· ···"}</div>

@@ -548,8 +548,8 @@ an hour and a run uses three. No part of the example runs against production.
 
 To pair a phone that runs on its own, such as an emulator, `offer` is the
 desktop alone. It takes the folder `sign-in` filled, shows the code to type
-and the link and QR code to scan, then the phone's name and the six digits,
-and adds the phone when `y` is typed. The phone has to be built for the same
+and the link and QR code to scan, then the phone's name. Type the six digits
+shown on the phone to add it. The phone has to be built for the same
 account service. It stays in the account afterwards, until it is removed from
 a desktop signed in to it, and each offer counts towards the ten.
 

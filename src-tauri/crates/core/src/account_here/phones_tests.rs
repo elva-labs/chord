@@ -91,12 +91,15 @@ fn an_address_is_drawn_and_one_too_long_is_not() {
 }
 
 /// A desk whose code a phone used, with the request shown.
-fn asked() -> (World, Phone, PhoneView) {
+fn asked() -> (World, Phone, PhoneView, String) {
     let desk = desk();
     desk.here.phone_start().unwrap();
-    let phone = Phone::joins(&desk);
+    let mut phone = Phone::joins(&desk);
     let view = until_shown(&desk, S::Request);
-    (desk, phone, view)
+    let OnPhone::Compare { digits, .. } = phone.poll() else {
+        panic!("no digits")
+    };
+    (desk, phone, view, digits.replace(' ', ""))
 }
 
 #[test]
@@ -125,11 +128,17 @@ fn a_phone_is_added_and_listed_with_the_machine_that_added_it() {
     let OnPhone::Compare { digits, .. } = phone.poll() else {
         panic!("the phone has no digits");
     };
-    assert_eq!(text(&asks.digits), digits);
+    assert!(serde_json::to_value(&asks).unwrap().get("digits").is_none());
+    let digits = digits.replace(' ', "");
     assert!(desk.here.phone_asks("another").is_err());
     desk.here.phone_asks(&asks.pairing).unwrap();
 
-    let adding = desk.here.phone_add(&asks.pairing).unwrap().phone.unwrap();
+    let adding = desk
+        .here
+        .phone_add(&asks.pairing, &digits)
+        .unwrap()
+        .phone
+        .unwrap();
     assert_eq!(adding.status, S::Adding);
     assert!(desk.here.phone_asks(&asks.pairing).is_err());
     assert!(
@@ -225,8 +234,8 @@ fn the_apps_end_cancels_the_code_at_the_account() {
 
 #[test]
 fn the_apps_end_leaves_a_phone_being_added() {
-    let (desk, mut phone, asks) = asked();
-    desk.here.phone_add(&asks.pairing).unwrap();
+    let (desk, mut phone, asks, digits) = asked();
+    desk.here.phone_add(&asks.pairing, &digits).unwrap();
     desk.here.ending(Duration::from_secs(20));
     until("the phone finished", || {
         matches!(phone.poll(), OnPhone::Paired(_))
@@ -235,19 +244,19 @@ fn the_apps_end_leaves_a_phone_being_added() {
 
 #[test]
 fn a_phone_whose_time_passes_before_add_is_gone() {
-    let (desk, _phone, asks) = asked();
+    let (desk, _phone, asks, digits) = asked();
     desk.server.state().now += CODE_LIFETIME;
     let gone = until_shown(&desk, S::Gone);
     assert_eq!(gone.name.as_deref(), Some("Pixel 9"));
-    assert!(!gone.suggest_new_key && gone.digits.is_none());
-    assert!(desk.here.phone_add(&asks.pairing).is_err());
+    assert!(!gone.suggest_new_key);
+    assert!(desk.here.phone_add(&asks.pairing, &digits).is_err());
 }
 
 #[test]
 fn an_add_the_time_passed_before_hands_nothing_over() {
-    let (desk, _phone, asks) = asked();
+    let (desk, _phone, asks, digits) = asked();
     desk.server.state().now += CODE_LIFETIME;
-    let gone = desk.here.phone_add(&asks.pairing);
+    let gone = desk.here.phone_add(&asks.pairing, &digits);
     // The watch may have read that it passed first.
     if let Ok(overview) = gone {
         assert_eq!(overview.phone.unwrap().status, S::Gone);
@@ -258,15 +267,15 @@ fn an_add_the_time_passed_before_hands_nothing_over() {
 
 #[test]
 fn a_phone_that_does_not_finish_suggests_a_new_key() {
-    let (desk, _phone, asks) = asked();
-    desk.here.phone_add(&asks.pairing).unwrap();
+    let (desk, _phone, asks, digits) = asked();
+    desk.here.phone_add(&asks.pairing, &digits).unwrap();
     desk.server.state().now += ANSWER_LIFETIME;
     assert!(until_shown(&desk, S::Unfinished).suggest_new_key);
 }
 
 #[test]
 fn not_me_ends_the_request_with_nothing_handed_over() {
-    let (desk, mut phone, asks) = asked();
+    let (desk, mut phone, asks, _) = asked();
     let said = desk
         .here
         .phone_not_me(&asks.pairing)
@@ -287,7 +296,7 @@ fn waiting(desk: &World) -> Pairing {
 
 #[test]
 fn a_read_that_waited_for_not_me_leaves_how_it_ended() {
-    let (desk, _phone, asks) = asked();
+    let (desk, _phone, asks, _) = asked();
     let read = waiting(&desk);
     desk.here.phone_not_me(&asks.pairing).unwrap();
     desk.here.inner().poll_phone(&asks.pairing, &read);
@@ -296,10 +305,10 @@ fn a_read_that_waited_for_not_me_leaves_how_it_ended() {
 
 #[test]
 fn a_read_that_waited_for_a_failed_add_leaves_why_it_failed() {
-    let (desk, _phone, asks) = asked();
+    let (desk, _phone, asks, digits) = asked();
     let read = waiting(&desk);
     fill(&desk);
-    desk.here.phone_add(&asks.pairing).unwrap();
+    desk.here.phone_add(&asks.pairing, &digits).unwrap();
     desk.here.inner().poll_phone(&asks.pairing, &read);
     let failed = shown(&desk);
     assert_eq!(failed.status, S::Failed);
@@ -308,12 +317,11 @@ fn a_read_that_waited_for_a_failed_add_leaves_why_it_failed() {
 
 #[test]
 fn not_me_after_add_removes_a_phone_that_finished() {
-    let (desk, mut phone, asks) = asked();
-    desk.here.phone_add(&asks.pairing).unwrap();
+    let (desk, mut phone, asks, digits) = asked();
+    desk.here.phone_add(&asks.pairing, &digits).unwrap();
     desk.offline(true);
     assert!(desk.here.phone_not_me(&asks.pairing).is_err());
     assert_eq!(shown(&desk).status, S::Adding, "it can be said again");
-    assert!(matches!(phone.poll(), OnPhone::Compare { .. }));
     assert!(matches!(phone.poll(), OnPhone::Paired(_)));
     desk.offline(false);
     // The watch may see that it finished first; then Remove removes it.
@@ -327,11 +335,16 @@ fn not_me_after_add_removes_a_phone_that_finished() {
 
 #[test]
 fn an_answer_whose_reply_was_lost_is_sent_again() {
-    let (desk, mut phone, asks) = asked();
+    let (desk, mut phone, asks, digits) = asked();
     desk.offline(true);
     // Add reads the account's tokens here and reaches the account only to
     // send the answer.
-    let adding = desk.here.phone_add(&asks.pairing).unwrap().phone.unwrap();
+    let adding = desk
+        .here
+        .phone_add(&asks.pairing, &digits)
+        .unwrap()
+        .phone
+        .unwrap();
     assert_eq!(adding.status, S::Adding);
     desk.offline(false);
     until("the phone finished", || {
@@ -358,9 +371,14 @@ fn fill(desk: &World) {
 
 #[test]
 fn an_account_with_all_its_devices_says_so() {
-    let (desk, _phone, asks) = asked();
+    let (desk, _phone, asks, digits) = asked();
     fill(&desk);
-    let failed = desk.here.phone_add(&asks.pairing).unwrap().phone.unwrap();
+    let failed = desk
+        .here
+        .phone_add(&asks.pairing, &digits)
+        .unwrap()
+        .phone
+        .unwrap();
     assert_eq!(failed.status, S::Failed);
     assert!(failed.error.unwrap().contains("remove one first"));
     assert!(!failed.suggest_new_key);
@@ -398,7 +416,34 @@ fn too_many_codes_in_an_hour_are_refused() {
 
 #[test]
 fn signing_out_forgets_the_phone() {
-    let (desk, _phone, _) = asked();
+    let (desk, _phone, _, _) = asked();
     desk.here.sign_out().unwrap();
     assert!(desk.here.overview().phone.is_none());
+}
+
+#[test]
+fn missing_or_wrong_digits_end_the_request_even_for_a_waiting_poll() {
+    for entry in ["", "123456"] {
+        reject_entry(entry);
+    }
+}
+
+fn reject_entry(entry: &str) {
+    let (desk, _, asks, digits) = asked();
+    let read = waiting(&desk);
+    let wrong = if entry == digits { "654321" } else { entry };
+    let result = desk
+        .here
+        .phone_add(&asks.pairing, wrong)
+        .unwrap()
+        .phone
+        .unwrap();
+    assert_eq!(result.status, S::Failed);
+    assert_eq!(result.error.unwrap(), "the digits did not match. Nothing was shared. Try again with a new code. If the phone asks whether it was added, choose No.");
+    desk.here.inner().poll_phone(&asks.pairing, &read);
+    assert!(desk.here.phone_add(&asks.pairing, &digits).is_err());
+    assert_ne!(
+        desk.here.phone_start().unwrap().phone.unwrap().pairing,
+        asks.pairing
+    );
 }
