@@ -156,6 +156,8 @@ pub const PRESENTATION_EVENTS: &str = "phonePresentationEvents";
 pub const PRESENTATION_EVENT: &str = "phone_presentation";
 /// The phone can request 96 KiB parts of presented files.
 pub const PHONE_PRESENTED_LARGE_PARTS: &str = "phonePresentedLargeParts";
+/// The phone can request HTML parts as UTF-8 where the range is valid text.
+pub const PHONE_PRESENTED_UTF8: &str = "phonePresentedUtf8";
 /// A phone and host exchange marked start questions on held sessions.
 pub const CONDUCT_QUESTIONS: &str = "conductQuestions";
 

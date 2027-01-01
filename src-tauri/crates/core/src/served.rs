@@ -342,7 +342,7 @@ impl Served {
             }
             return None;
         }
-        let media = Arc::new(());
+        let media = [Arc::new(Mutex::new(())), Arc::new(Mutex::new(()))];
         let watch = first.method == "hello" && first.params["watchHeld"] == true;
         let compact = first.method == "hello" && first.params["phoneList"] == true;
         let phone_list =
@@ -577,7 +577,7 @@ impl Served {
         client: ClientId,
         device: Option<crate::caller::RelayDevice>,
         request: Request,
-        media: &Arc<()>,
+        media: &[Arc<Mutex<()>>; 2],
     ) {
         if !crate::caller::may_call(device, &request.method) {
             let error = format!("A phone cannot call {}.", request.method);
@@ -590,14 +590,25 @@ impl Served {
             request.method.as_str(),
             "phone_presentations" | "phone_presented_file"
         ) {
-            if Arc::strong_count(media) >= 3 {
+            // Two disk readers. Each can queue one small continuation
+            // without admitting more concurrent journals or full file reads.
+            let continuation = request.method == "phone_presented_file"
+                && request.params["snapshot"].is_string()
+                && serde_json::to_writer(&mut [0u8; 4096][..], &request.params).is_ok();
+            let lane = media
+                .iter()
+                .min_by_key(|lane| Arc::strong_count(lane))
+                .unwrap();
+            // The connection itself owns one reference to each lane.
+            let capacity = if continuation { 2 } else { 1 };
+            if Arc::strong_count(lane) > capacity {
                 self.hub.answer(
                     client,
                     &Message::err(request.id, crate::presentations::BUSY),
                 );
                 return;
             }
-            Some(Arc::clone(media))
+            Some(Arc::clone(lane))
         } else {
             None
         };
@@ -638,7 +649,10 @@ impl Served {
             {
                 crate::relay::scheduling::interactive();
             }
-            let _slot = slot;
+            // The lane guards no data, so one failed read leaves it usable.
+            let _slot = slot
+                .as_ref()
+                .map(|lane| lane.lock().unwrap_or_else(|failed| failed.into_inner()));
             FOLDER_REQUEST.set(folder);
             #[cfg(unix)]
             if served.daemon && crate::daemon::own_request(&request.method) {

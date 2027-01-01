@@ -15,7 +15,7 @@ export type Presented = {
 /** Hosts without a harness call id need argument matching. */
 export type Presentation = { liveAt?: number; call?: string | null; id: string; caption: string | null; at: number; files: Presented[] };
 export type Copy = { data: string; mime: string; digest: string; changed: boolean };
-type Part = Copy & { start: number; total: number; unchanged?: boolean; large?: boolean };
+type Part = Copy & { snapshot?: string; start: number; total: number; unchanged?: boolean; large?: boolean };
 
 export function title(row: Presentation, index = 0) {
   return row.caption?.trim() || row.files[index]?.name || "Presented file";
@@ -160,8 +160,20 @@ export function relativeImage(src: string) {
 export function dataUrl(copy: Copy) {
   return `data:${copy.mime};base64,${copy.data}`;
 }
+
+// Older WebViews lack the native decoder. Fill a single buffer there
+// without materializing an array of individual characters.
+function decode(data: string) {
+  const native = Uint8Array as typeof Uint8Array & { fromBase64?(data: string): Uint8Array<ArrayBuffer> };
+  if (native.fromBase64) return native.fromBase64(data);
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
 export function contents(copy: Copy) {
-  return new TextDecoder().decode(Uint8Array.from(atob(copy.data), c => c.charCodeAt(0)));
+  return new TextDecoder().decode(decode(copy.data));
 }
 
 const READ_TIMEOUT = 15_000;
@@ -216,9 +228,110 @@ async function serial<T>(machine: string, read: () => Promise<T>) {
   finally { if (queues.get(machine) === tail) queues.delete(machine); }
 }
 
+type Progress = (received: number, total: number) => void;
+
+type Prefix = {
+  data: string;
+  digest: string;
+  mime: string;
+  total: number;
+  offset: number;
+  // Keep gaps in 24 KiB units so a smaller retry can reuse large replies.
+  ahead?: Map<number, string>;
+  small?: boolean;
+};
+
+async function verified(data: string, digest: string) {
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", decode(data)));
+  return btoa(String.fromCharCode(...hash)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "") === digest;
+}
+
+function checkData(part: Part, size: number) {
+  if (typeof part.data !== "string" || part.data.length > size / 3 * 4 ||
+      atob(part.data).length !== Math.min(size, part.total - part.start)) throw new Error("Invalid file part.");
+}
+
+// A snapshot belongs to one open. Reopening asks for the first gap and
+// carries forward later ranges only after the computer confirms the digest.
+async function ranges(signal: AbortSignal, first: Part, prefix: Prefix,
+    request: (offset: number) => Promise<Part>, matching?: Promise<Copy | null>,
+    resource?: ResourceRead, progress?: Progress): Promise<Copy | null> {
+  const { total, mime, digest, changed, snapshot } = first;
+  const size = first.large ? LARGE : PART;
+  prefix.small = !first.large;
+  const ahead = prefix.ahead ??= new Map();
+  let received = prefix.offset;
+  for (const start of ahead.keys()) received += Math.min(PART, total - start);
+  function accept(part: Part) {
+    for (let i = 0; i < size && part.start + i < total; i += PART) {
+      const start = part.start + i;
+      if (!ahead.has(start)) received += Math.min(PART, total - start);
+      ahead.set(start, part.data.slice(i / 3 * 4, (i + PART) / 3 * 4));
+    }
+    while (ahead.has(prefix.offset)) {
+      prefix.data += ahead.get(prefix.offset)!;
+      ahead.delete(prefix.offset);
+      prefix.offset = Math.min(total, prefix.offset + PART);
+    }
+    progress?.(received, total);
+  }
+  accept(first);
+  if (resource && total > LARGE && !first.start && !resource.yieldToOthers()) {
+    await within(signal, READ_TIMEOUT, () => new Promise(resolve => requestAnimationFrame(resolve)));
+  }
+
+  const controller = new AbortController();
+  const stop = () => controller.abort(signal.reason);
+  signal.throwIfAborted();
+  signal.addEventListener("abort", stop);
+  const fetch = async (offset: number) => {
+    const start = performance.now();
+    const result = await readPart(controller.signal, () => request(offset), matching);
+    return { offset, elapsed: performance.now() - start, result };
+  };
+  const pending = new Map<number, ReturnType<typeof fetch>>();
+  let next = prefix.offset;
+  let limit = 2, best = Infinity, quick = 0;
+  try {
+    while (prefix.offset < total) {
+      signal.throwIfAborted();
+      if (total > LARGE && resource?.yieldToOthers()) return null;
+      while (pending.size < limit && next < total) {
+        if (next >= prefix.offset && !ahead.has(next)) pending.set(next, fetch(next));
+        next += size;
+      }
+      const { offset, elapsed, result } = await Promise.race(pending.values());
+      pending.delete(offset);
+      signal.throwIfAborted();
+      if ("copy" in result) return result.copy;
+      const { part } = result;
+      if (part.snapshot !== snapshot || part.start !== offset || part.total !== total || part.mime !== mime ||
+          part.large !== first.large || part.changed !== changed || part.unchanged ||
+          (part.digest !== undefined && part.digest !== digest)) throw new Error("Invalid file part.");
+      checkData(part, size);
+      accept(part);
+      // Increase once per quick window. A queueing delay costs half a window.
+      best = Math.min(best, elapsed);
+      if (elapsed > best * 1.6 + 10) {
+        limit = Math.max(2, Math.floor(limit / 2));
+        quick = 0;
+      } else if (++quick >= limit) {
+        limit = Math.min(4, limit + 1);
+        quick = 0;
+      }
+    }
+    signal.throwIfAborted();
+    if (!await verified(prefix.data, digest)) throw new Error("Invalid presented file.");
+    return { data: prefix.data, digest, mime, changed };
+  } finally {
+    signal.removeEventListener("abort", stop);
+    controller.abort();
+  }
+}
+
 // Owned by one open page. Only complete copies enter the disk cache.
-export type ResourceRead = {
-  prefix?: { data: string; digest: string; mime: string; total: number; offset: number };
+export type PageRead = { prefix?: Prefix };
+export type ResourceRead = PageRead & {
   yieldToOthers: () => boolean;
 };
 
@@ -246,8 +359,19 @@ export class Files {
 
   constructor(private phone: Phone, private machine: string, private token: string) {}
 
+  onResume(resume: () => void) {
+    const visible = () => { if (!document.hidden) resume(); };
+    document.addEventListener("visibilitychange", visible);
+    const stop = this.phone.onForeground?.(visible);
+    return () => {
+      document.removeEventListener("visibilitychange", visible);
+      void stop?.then(remove => remove());
+    };
+  }
+
   async open(id: string, file: Presented, online: boolean, signal: AbortSignal,
-    show: (copy: Copy, placeholder?: boolean) => void, preview = false, path?: string, smallParts = false, resource?: ResourceRead) {
+    show: (copy: Copy, placeholder?: boolean) => void, preview = false, path?: string, smallParts = false,
+    readState: PageRead | ResourceRead = {}, progress?: Progress) {
     const { phone, machine, token } = this;
     const key = JSON.stringify([id, file.index, path]);
     const cached = this.previews.get(key);
@@ -287,15 +411,19 @@ export class Files {
       }
     }
     let reduced = pagePreview;
-    const copy = await serial(machine, async () => {
+    const resource = "yieldToOthers" in readState ? readState : undefined;
+    const state = resource ?? (page && !preview ? readState : undefined);
+    const read = () => serial(machine, async () => {
       let first: Part | undefined;
       let matching: Promise<Copy | null> | undefined;
-      let resume = resource?.prefix;
+      if (state?.prefix && state.prefix.offset >= state.prefix.total) state.prefix = undefined;
+      let resume = state?.prefix;
+      let prefix = resume;
       let data = resume?.data ?? "";
       let offset = resume?.offset ?? 0;
       let canPause = true;
       // A prefix from a small-part host may not end at a large-part boundary.
-      const small = smallParts || offset % LARGE !== 0;
+      const small = smallParts || offset % LARGE !== 0 || resume?.small === true;
       for (;;) {
         signal.throwIfAborted();
         const singlePart = reduced || (preview && still);
@@ -315,6 +443,8 @@ export class Files {
         });
         signal.throwIfAborted();
         if (!result) {
+          if (state) state.prefix = undefined;
+          prefix = undefined;
           canPause = false;
           resume = undefined;
           offset = 0;
@@ -325,6 +455,8 @@ export class Files {
         const { part } = result;
         if (resume) {
           if (part.start === 0) {
+            if (state) state.prefix = undefined;
+            prefix = undefined;
             canPause = part.digest !== resume.digest;
             offset = 0;
             data = "";
@@ -348,8 +480,7 @@ export class Files {
           throw new Error("Invalid presented file.");
         }
         if (part.unchanged && !offset && known && known.digest === part.digest) return { ...known, changed: part.changed };
-        if (typeof part.data !== "string" || part.data.length > size / 3 * 4 ||
-            atob(part.data).length !== Math.min(size, part.total - offset)) throw new Error("Invalid file part.");
+        checkData(part, size);
         if (!offset && lookup && !pagePreview) {
           const match = (value: Copy | null) => value?.digest === part.digest && value.mime === mime
             ? { data: value.data, digest: part.digest, mime, changed: part.changed } : null;
@@ -359,7 +490,16 @@ export class Files {
             if (hit) return hit;
           }
         }
+        if (typeof part.snapshot === "string" && part.snapshot && part === first && !singlePart) {
+          const saved = prefix ?? { data, offset, digest: part.digest, mime, total: part.total };
+          if (state) state.prefix = saved;
+          return ranges(signal, part, saved, start => phone.conversationCall<Part>(machine, token, "phone_presented_file", {
+            id, index: file.index, path, offset: start, snapshot: part.snapshot,
+            ...(part.large ? {} : { smallParts: true }),
+          }), matching, canPause ? resource : undefined, progress);
+        }
         data += part.data;
+        progress?.(Math.min(offset + size, part.total), part.total);
         offset += size;
         if (offset >= part.total) return { mime, data, digest: first.digest, changed: first.changed };
         if (resource) {
@@ -374,9 +514,16 @@ export class Files {
         }
       }
     });
+    const copy = await read().catch(error => {
+      signal.throwIfAborted();
+      if (!page || !state?.prefix || state.prefix.offset >= state.prefix.total ||
+          !(error instanceof Stalled || error?.message === "This transfer expired. Open the file again." ||
+            (error?.message && !error.refused && !(error instanceof Error)))) throw error;
+      return read();
+    });
     signal.throwIfAborted();
     if (!copy) return;
-    if (resource) resource.prefix = undefined;
+    if (state) state.prefix = undefined;
     if (!pagePreview && cache.copy?.digest === copy.digest && cache.copy.changed === copy.changed) {
       if (!saved) show(copy);
       return;

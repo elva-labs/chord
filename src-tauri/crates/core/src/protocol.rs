@@ -104,6 +104,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
         chord_link::protocol::PHONE_PRESENTATIONS,
         chord_link::protocol::PRESENTATION_EVENTS,
         chord_link::protocol::PHONE_PRESENTED_LARGE_PARTS,
+        chord_link::protocol::PHONE_PRESENTED_UTF8,
         chord_link::protocol::NOTIFICATIONS,
         chord_link::protocol::NOTIFICATION_REFRESH,
     ];
