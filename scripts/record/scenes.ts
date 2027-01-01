@@ -122,14 +122,18 @@ scene("agents-start-agents", async (f) => {
   await name(f);
   await send(f, "Check the cache rename with two agents.");
   await say(f, "I’ll ask Claude to test eviction and Codex to check old clients.");
-  await f.hold(12);
+  await f.hold(8);
   const a = await start(f, "Fix the flaky eviction test", "Run the eviction tests");
-  await f.hold(11);
+  await f.hold(8);
   const b = await start(f, "Check old clients", "Build the legacy client", { harness: "codex" });
   if (b.options.agent !== "codex") throw Error("Expected a Codex session");
-  await f.click(f.id("board-fold"));
-  await f.move(240, 260);
-  await f.hold(10);
+  const row = f.page.getByRole("button", { name: /Check old clients GPT-5-Codex/ });
+  await row.getByText(/Codex/).first().waitFor();
+  await f.focus(239, 167, 2.03, 20);
+  const box = (await row.boundingBox())!;
+  await f.move(box.x + box.width - 44, box.y + box.height + 10, 5);
+  await f.hold(17);
+  await f.focus(491, 190, 1.58, 18);
   for (const [child, line] of [
     [a, "Eviction passed 20 runs."],
     [b, "The legacy client builds with a deprecation warning."],

@@ -80,6 +80,7 @@ export async function start(
     .waitFor();
   if (await allow.isVisible()) {
     await f.page.clock.runFor(1200);
+    await f.focus(510, 442, 1.6);
     await f.hold(12);
     await f.click(allow);
   }
