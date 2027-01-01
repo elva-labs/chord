@@ -55,3 +55,15 @@ npm run test:driver   # the real binary, driven over WebDriver
 ```
 
 [Testing](testing.md) says what each tier covers. The phone app has its own type check, unit tests and browser tests, `npm run phone:check`, `npm run phone:test:unit` and `npm run phone:test:e2e`. The device check runs its debug build on an emulator or phone; [Testing](testing.md#the-phone-app-on-a-device) says how.
+
+## Recording the demos
+
+Install Chromium with `npx playwright install chromium` and put FFmpeg on
+your path or set `FFMPEG` to its executable. Run `npm run record` for all
+the images or `npm run record -- -g a-team-with-gates` for one. The recorder
+replaces the matching images in the docs. Set `RECORDINGS` to an existing
+directory to keep a copy of each GIF and a contact sheet there.
+
+The recorder starts its own desktop and phone servers on ports 15840 and
+15850. Set `CHORD_DEV_PORT` to move them together. The phone uses the port
+ten above the desktop's.

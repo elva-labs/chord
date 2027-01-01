@@ -1,0 +1,46 @@
+import { installFakeCore, startNew, DEFAULT_FIXTURE } from "../../tests/e2e/fake";
+import type { Film } from "./capture";
+export const harbor="/home/ada/dev/harbor", lighthouse="/home/ada/dev/lighthouse", tidepool="/home/ada/dev/tidepool";
+export const light={
+  appearance:"light",look:"modern",palette:"mono",
+  backgrounds:{mono:{dots:[{hue:235,chroma:0.6}],harmony:"single",strength:0.75,grain:0}},
+  cards:{mono:0.15},
+};
+export const title="Rename the token cache";
+export const fixture={...DEFAULT_FIXTURE,status:[
+  {path:"src/cache/mod.rs",status:"M",add:18,del:6,binary:false},
+  {path:"src/lib.rs",status:"M",add:2,del:2,binary:false},
+  {path:"tests/cache.rs",status:"M",add:31,del:8,binary:false},
+]};
+export async function open(f:Film,settings={},options={},init?:()=>Promise<void>){
+  const p=f.page;
+  await p.clock.install({time:new Date(2027,0,1,9,41)});
+  await installFakeCore(p,{open:[harbor,lighthouse,tidepool],fixture,settings:{integrated:["claude-code"],...light,...settings},...options});
+  await init?.();
+  await p.goto("/");
+  await f.id("start-agent").click({timeout:45000});
+  await startNew(p);
+  await f.id("conversation").waitFor();
+}
+export async function name(f:Film,id="int-1",label=title){
+  await f.agent(`f.emit("${id}",{type:"titled",title:${JSON.stringify(label)}})`);
+}
+export async function say(f:Film,text:string,id="int-1"){
+  await f.agent(`f.emit("${id}",{type:"text",block:crypto.randomUUID(),parent:null,text:${JSON.stringify(text)},done:true})`);
+}
+export async function send(f:Film,text:string,id="int-1"){
+  await f.agent(`f.send("${id}",crypto.randomUUID(),${JSON.stringify(text)});f.startTurn("${id}")`);
+  await f.page.clock.runFor(15000);
+}
+export async function request(f:Film,tool:string,payload:object,session="integrated-session-1",cwd=harbor){
+  await f.page.evaluate(({tool,payload,session,cwd})=>{
+    window["__"+tool+"Request"]({id:crypto.randomUUID(),cwd,session,...payload});
+  },{tool,payload,session,cwd});
+}
+export async function start(f:Film,label:string,prompt:string,extra={},session="integrated-session-1"){
+  await request(f,"conduct",{tool:"start",arguments:{project:harbor,name:label,prompt,...extra}},session);
+  await f.id("started-session").filter({hasText:label}).first().waitFor();
+  const child=await f.page.evaluate(()=>window.__integrated.calls.findLast(c=>c.method==="start"));
+  await f.agent(`f.startTurn("${child.id}")`);
+  return child;
+}
