@@ -399,6 +399,10 @@ impl Account {
         self.ticket_time = time;
     }
 
+    pub(crate) fn replacing_phone(&self) -> bool {
+        self.paused_phone.is_some()
+    }
+
     pub(crate) fn replace_phone(&mut self, same_key: bool) {
         self.paused_phone = Some(super::record::encode_account(self));
         self.drop_session();

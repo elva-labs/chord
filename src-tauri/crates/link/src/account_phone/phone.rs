@@ -321,12 +321,23 @@ fn keep(
     let device = answered.certificate.device_id;
     store.update_waiting(account, |record| {
         if record.needs_setup() {
+            if record.device() == Some(&device) {
+                return Err(Error::OtherJoin);
+            }
             let same = record.trusted() == Some(&end)
                 && record
                     .key()
                     .is_some_and(|key| key.as_bytes() == answered.account_key.as_bytes());
-            if !same && (end.epoch <= record.highest_seen() || record.older_key(&end)) {
-                return Err(Error::Changed);
+            if !same {
+                if record.older_key(&end) {
+                    return Err(Error::KeyRefused);
+                }
+                if end.epoch == 1 {
+                    return Err(Error::AccountRestarted);
+                }
+                if end.epoch <= record.highest_seen() {
+                    return Err(Error::KeyRefused);
+                }
             }
             record.replace_phone(same);
         } else if record.device_keys().is_some() {
@@ -363,7 +374,7 @@ pub(super) fn prepare_account(store: &AccountStore, account: &Id) -> Result<(), 
     if let Some(held) = store.load()? {
         if held.needs_setup() {
             if held.id() != account {
-                return Err(Error::AlreadyPaired);
+                return Err(Error::OtherAccount);
             }
         } else if held.device_keys().is_some() {
             return Err(Error::AlreadyPaired);
@@ -372,6 +383,33 @@ pub(super) fn prepare_account(store: &AccountStore, account: &Id) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// Remove only the tentative registration, before restoring the old
+/// device credentials. A retry after restoration cannot remove that device.
+pub fn remove_replacement(
+    client: &crate::account_signin::Client,
+) -> Result<(), account_api::Error> {
+    let Some(held) = client.store().load()?.filter(|r| r.replacing_phone()) else {
+        return Ok(());
+    };
+    client.with_account_api(|api, session, this| {
+        let signer = session.with_record(|record, _| {
+            if !record.replacing_phone()
+                || record.id() != held.id()
+                || record.device() != held.device()
+                || record.device() != Some(&this)
+            {
+                return Err(account_api::Error::SessionChanged);
+            }
+            Ok(crate::account_removals::Signer::of(
+                record,
+                &this,
+                client.store().folder(),
+            ))
+        })?;
+        crate::account_removals::remove_this(api, signer.as_ref(), session)
+    })
 }
 
 fn abandon(store: &AccountStore) -> Result<(), Error> {

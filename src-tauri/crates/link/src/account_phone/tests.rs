@@ -759,7 +759,7 @@ fn abandoning_an_unfinished_replacement_checks_the_restored_account() {
     ));
     assert_eq!(
         phone::prepare_account(&phone.store, &id(9)),
-        Err(Error::AlreadyPaired)
+        Err(Error::OtherAccount)
     );
     let restored = phone.store.load().unwrap().unwrap();
     assert_eq!(restored.device(), Some(&original));
@@ -1585,19 +1585,43 @@ fn a_phone_can_pair_again_at_the_same_key_after_a_false_pause() {
 
 #[test]
 fn a_different_key_at_the_same_epoch_requires_an_explicit_phone_reset() {
+    different_key_at_same_epoch(1, Error::AccountRestarted);
+}
+
+#[test]
+fn a_refused_key_after_rotation_is_distinct_from_a_restart() {
+    different_key_at_same_epoch(2, Error::KeyRefused);
+}
+
+fn different_key_at_same_epoch(epoch: u32, reason: Error) {
     use crate::account_phone::keys::take_up;
     let (desk, phone, client, _) = paired_phone();
     take_up(&client).unwrap();
+    if epoch == 2 {
+        rotate(&desk, &[]);
+        take_up(&client).unwrap();
+    }
     rotate(&desk, &[]);
-    desk.server.state().keys.as_mut().unwrap().rotations[0].device_proof = None;
+    desk.server
+        .state()
+        .keys
+        .as_mut()
+        .unwrap()
+        .rotations
+        .last_mut()
+        .unwrap()
+        .device_proof = None;
     assert!(matches!(
         take_up(&client),
         Err(crate::account_phone::keys::Error::SetupNeeded)
     ));
-    // The desktop starts the account again: a fresh key at epoch 1.
+    // A different key at epoch one starts a fresh account.
     let key = crate::account_crypto::key::AccountKey::generate();
     let secrets = key.derive(&id(1));
-    let epochs = crate::account_crypto::keyring::EpochKeys::first();
+    let mut epochs = keyring::EpochKeys::first();
+    if epoch == 2 {
+        epochs = epochs.next();
+    }
     desk.server.state().keys = Some(crate::account_crypto::wire::AccountKeys {
         aspk: secrets.aspk(),
         keyring: crate::account_crypto::keyring::seal(&secrets.kek, &id(1), &epochs),
@@ -1617,7 +1641,7 @@ fn a_different_key_at_the_same_epoch_requires_an_explicit_phone_reset() {
             r.set_key(key);
             r.set_chain(
                 crate::account_crypto::rotation::ChainEnd {
-                    epoch: 1,
+                    epoch,
                     aspk: secrets.aspk(),
                 },
                 epochs,
@@ -1629,7 +1653,7 @@ fn a_different_key_at_the_same_epoch_requires_an_explicit_phone_reset() {
     let mut pairing = desk.open();
     let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
     pairing.add(&desk.world.client, &digits).unwrap();
-    assert!(matches!(phone.poll(&mut joining), Err(Error::Changed)));
+    assert_eq!(phone.poll(&mut joining).unwrap_err(), reason);
     assert!(phone.store.load().unwrap().unwrap().needs_setup());
     phone.store.wipe_phone().unwrap();
     let mut pairing = desk.open();
