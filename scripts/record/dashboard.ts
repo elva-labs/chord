@@ -66,7 +66,7 @@ scene("agent-uses-the-app", async (f) => {
     const toggle = tab.getByRole("button");
     await toggle.waitFor();
     await f.overlay(tab, rect);
-    await f.focus(770, 329, 1.46);
+    await f.focus(770, 355, 1.46);
     await f.hold(12);
     const b = (await toggle.boundingBox())!;
     await f.move(rect.x + b.x + b.width / 2, rect.y + b.y + b.height / 2);
