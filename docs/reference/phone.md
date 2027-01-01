@@ -1,18 +1,23 @@
 # Chord on the phone
 
+[Pair your phone](#install) to start sessions on a computer or server.
+You can send messages and images, answer questions, approve requests
+and stop a turn. The agent runs on the computer.
+
+- [Try the demo](#try-the-demo) before pairing.
+- [Find a session](#folding-projects) or [start one](#start-a-session).
+- [Check delivery](#outgoing-messages) or [open a file](#presented-files).
+- [Choose notifications](#phone-notifications) or [sign out](#signing-out-on-the-phone).
+
 ## Android preview
 
-The Android app is a preview, distributed as an APK on each
-[beta release](https://github.com/elva-labs/chord/releases). It needs an
-arm64 phone running Android 11 or later. Pairing needs a screen lock
-using a PIN, password or pattern. There is no Play Store or iOS download.
+Get the APK from a [beta release](https://github.com/elva-labs/chord/releases).
+Use an arm64 phone running Android 11 or later with a PIN, password or
+pattern. Pair it with a desktop that offers [Chord account](settings.md#chord-account)
+sign-in. There is no Play Store or iOS download.
 
-Pairing requires a desktop with [Chord account](settings.md#chord-account)
-sign-in, such as a beta build. See [Install](#install) for the download
-and pairing codes. The phone starts, lists and follows sessions on connected machines
-and sends messages and images, answers questions and permissions, and
-stops a turn. A paired phone can also [run a command the agent
-offered](#commands-offered-by-the-agent). Agents run on those machines.
+Pairing lets the phone [run commands as you](#commands-offered-by-the-agent).
+Review [what the phone can access](#privacy) before sharing a device.
 
 ## Start a session
 

@@ -1,24 +1,26 @@
 # Layout
 
-The layout depends on the active task and the width of the window.
+Switch between working with an agent, reviewing a file and editing it.
+[Resize the panes](#dividers) to suit your screen or [hide the session
+list](#compact-mode) until you need it.
+
 Use Cmd+1 through Cmd+4 to focus the panes and Cmd+5 for the
 [status bar](#the-status-bar). Use Ctrl in place of Cmd on Windows
 and Linux unless indicated otherwise.
 
 ## The three shapes
 
-**Working** is three panes: projects and sessions, the agent, the changes.
-The agent takes whatever the side panes do not. With no project open there
-are no changes to show, so the changes pane stays away until one is, and
-comes back as it was.
+**Working** shows sessions on the left, the agent in the middle and
+changes on the right. The agent takes the space between the side panes.
 
-The agent pane with nothing on screen holds one centred line and one
-button in the accent. On first launch, with no project open, it reads
-`Open a project to start.` over Open project. With projects open and none
-in front, it reads `Pick a project to start.` over the same button. With a
-project and no session in it on screen, it reads `No session open in` and the
-project's name, over New session, which asks for one in the palette as every
-new session does.
+Choose **Open project** to get started. The changes pane appears when
+you open a project. With a project selected, choose **New session**
+to open the command palette.
+
+With no project open, the prompt reads `Open a project to start.`
+With projects open but none selected, it reads `Pick a project to start.`
+A selected project with no session on screen shows `No session open in`
+followed by the project name.
 
 Where no harness is found on the machine and no session is open, the pane is
 headed `Chord needs a coding agent`. Under the heading it says which programs

@@ -1,5 +1,9 @@
 # Settings
 
+Change [how sessions start](#sessions), [choose a login](#which-account)
+or [adjust the appearance](#appearance). To jump to a control, [search
+for its name](#finding-a-setting) in the command palette.
+
 Open **Settings** from the app menu or press Cmd+, on macOS or Ctrl+,
 on Windows and Linux. Choices apply immediately. **Reset** restores a
 changed setting. Press Esc to close Settings. Chord remembers the last

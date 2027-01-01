@@ -1,36 +1,38 @@
 # Sessions
 
-A session keeps a conversation and its work together across starts and stops. In a terminal session it runs
-in a pty of its own with its own terminal and scrollback; an in-Chord
-session has no terminal, and the window draws its conversation instead, as
-[sessions in Chord](#sessions-in-chord) describes. A project holds as
-many as you start, several
-projects can be open at once, and switching between any of them stops
-nothing. The sessions you are not looking at are hidden rather than
-unmounted. A terminal session is hidden in a way that keeps its box in
-layout, so a background session's pty is never resized and never reflows.
-An in-Chord session's conversation is taken out of layout while it is
-not in front, so a window holding many costs no more to lay out than one
-holding the conversation on screen; it comes back where it was left, and
-at its foot if it was following it. Each
-terminal takes in what its harness draws as it arrives: on the next frame
-the window paints, or a moment later when the window paints none, as when
-it is minimised or behind other windows. A session that has never been on
-screen still has its screen to read, its title and its bell.
+[Open a project](#opening-and-creating-projects) to start a conversation
+or [resume earlier work](#past-sessions). Switch between sessions without
+interrupting the agents. Each row keeps the conversation and its work
+together across restarts.
 
-Nothing new starts by itself. Opening a project shows what the project has:
-live sessions if any and past ones to resume. Opening the app brings back
-the sessions that were open when it quit, as described under
-[after a restart](#after-a-restart).
-The past ones of every open project are read again, in one request per
-harness directory and per machine, each time the window comes back into view
-and once a minute while it is looked at, so a session run in a terminal
-outside the app is there to resume without a restart. A list that has not
-changed is left as it is, and a machine that does not answer holds up only
-its own projects. A project under [Inactive](#active-and-inactive) is read
-on a slower clock, every five minutes while the window is looked at, and
-each time the window comes back into view, so a session run in it from a
-terminal wakes it; it is read again as it leaves Inactive.
+- [Read the session list](#what-a-row-says) or [use the row menu](#session-row-menu).
+- [Write a message](#the-composer), [run a command](#running-a-command)
+  or [review code](#reviewing-code-with-codex).
+- [Set a goal](#the-goal-line) or [fork a conversation](#forking-a-conversation).
+- [Open a remote session](#opening-a-session-on-its-machine) or
+  [move one here](#moving-a-session-here).
+
+## Switching sessions
+
+A terminal session has its own process, terminal and scrollback.
+The hidden terminal keeps its size so switching sessions does not
+reflow the text. Chord continues to process output, titles and bells
+even when the window is minimised.
+
+In [conversation view](#sessions-in-chord), Chord lays out only the
+visible thread. Returning to a session restores the scroll position.
+A thread that was following new messages continues to follow them.
+
+Opening a project lists its sessions. Opening Chord restores the rows
+that were open [when it quit](#after-a-restart).
+
+Chord refreshes past sessions when the window comes into view and
+once a minute while it stays visible. It makes one request per harness
+directory on each machine. A slow machine delays only its own projects.
+
+[Inactive](#active-and-inactive) projects refresh every five minutes and
+when the window comes into view. A session started in an external
+terminal makes the project active and triggers another refresh.
 
 The pane's title row carries two small buttons at its end: the order the
 projects are listed in, and a menu with Open project, New project,

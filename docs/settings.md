@@ -87,7 +87,10 @@ before accepting them.
 
 ## Your machines
 
-With a signed-in account, [Your machines](reference/settings.md#your-machines) lists the computers, servers and phones on your Chord account. Rename one, remove another, see what is running or [add a phone](reference/settings.md#adding-a-phone). **Use this machine from my others** lets them see sessions and run commands here. Access starts off for each account. Signing out closes it until you sign back in to that account.
+Open [Your machines](reference/settings.md#your-machines) to check activity,
+rename a computer or [add a phone](reference/settings.md#adding-a-phone).
+Turn on **Use this machine from my others** to let your devices see
+sessions and run commands here. Access starts off.
 
 ## Harnesses
 
@@ -104,7 +107,9 @@ and choose one for **Chats**. See [Which account](reference/settings.md#which-ac
 
 ### Command review
 
-Command review applies to conversations with added harnesses in Auto. Choose the machine when several are available. Ask me sends no command to a model. Choose a model or Automatic to review commands the rules cannot settle. Automatic asks you until a model is recommended. See [command review](reference/settings.md#command-review).
+For an added harness in **Auto**, choose **Ask me** to decide on commands
+your rules leave open. You can also [choose a reviewer](reference/settings.md#command-review)
+to check them.
 
 ## Plugins
 
@@ -113,16 +118,24 @@ plugin before turning it on. See [plugin sources](plugins.md#where-plugins-come-
 
 ## Keys
 
-The whole table of shortcuts, with **Default** and **Vim** presets and room for your own. A shortcut may take two steps, as Ctrl+X then S sends the messages waiting in a session now. A shortcut changed from its preset shows Reset, and Reset all shortcuts puts the preset back. See [focus](focus-model.md).
+Choose **Default** or **Vim**. Click a shortcut and press the keys
+you want. Use **Reset** for one shortcut or **Reset all shortcuts**
+for the entire preset. See [keyboard shortcuts](focus-model.md).
 
 ## Notifications
 
-While the window is in the background, a system notification says when a session starts waiting for you or asks you something. A chime can go with it. Notifications are on and the chime off to begin with. Hints turns off the lines that tell now and then of something Chord can do. See [notifications](reference/settings.md#notifications).
+**System notifications** alerts you when a session needs you while
+Chord is in the background. Turn on **Chime** for sound. Turn off
+**Hints** to hide occasional tips. See [notifications](reference/settings.md#notifications).
 
 ## An agent changing them
 
-An agent can ask to change the settings when you ask it to, such as a darker look or a shortcut of your own. Each change is put to you over the window first, from what it is to what it would be, and nothing changes unless you choose Allow. It can also add or change a harness manifest you ask for, shown to you whole with the commands it runs, and written off: turning it on stays your step. The hooks, plugins, accounts, notifications, what is asked before a session starts and the notes, list tools and agents switches are yours alone to change. See [an agent changing them](reference/settings.md#an-agent-changing-them).
+Ask an agent to adjust the appearance or a shortcut. Review the
+[proposed change](reference/settings.md#an-agent-changing-them) and
+choose **Allow** to apply it. When an agent adds a harness, you still
+decide whether to turn it on in **Setup**.
 
 ## Where they are kept
 
-In `settings.json` under `~/.chord`. An edit to the file reaches an open window at once. See [where they are kept](reference/settings.md#where-they-are-kept).
+Chord reads [`~/.chord/settings.json`](reference/settings.md#where-they-are-kept)
+again when you edit it.

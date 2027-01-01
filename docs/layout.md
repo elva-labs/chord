@@ -1,12 +1,18 @@
 # Layout
 
-The window has three panes: projects and sessions on the left, the agent in the middle, and the changes on the right. Below them sits a panel for plain shells, and along the foot a status bar. The [layout reference](reference/layout.md) describes all of it in full.
+Pick a session on the left, talk to the agent in the middle and
+review its changes on the right. Open the terminal panel below the panes
+to run shell commands. On Windows and Linux, use Ctrl in place of Cmd
+unless a shortcut specifies otherwise.
 
 ## The three shapes
 
-- **Working**: the three panes. The agent takes whatever room the side panes leave. With no project open the changes pane stays away, and the agent pane says `Open a project to start.` over Open project. With a project and no session on screen, it offers New session.
-- **Reviewing**: the changes pane grows into a file viewer and the sessions pane folds. Open a file or press <kbd>Cmd</kbd><kbd>D</kbd> to enter it, and <kbd>Esc</kbd> to leave. In a narrow window the viewer takes the agent's place. Hiding the changes pane brings the agent back.
-- **Editing**: the file tree and an editor take the middle, and the agent moves to the right pane, still running. Switch with Agent and Editor in the top right corner, or <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>E</kbd>.
+- **Working** keeps the agent beside the list of changed files.
+- **Reviewing** opens a file in the viewer. Press Cmd+D to toggle the viewer.
+- **Editing** puts the editor in the middle and the agent on the right.
+  Switch with Cmd+Shift+E.
+
+See [how the panes fit](reference/layout.md#the-three-shapes) in each mode.
 
 ## Showing and hiding panes
 
@@ -18,11 +24,13 @@ The window has three panes: projects and sessions on the left, the agent in the 
 | <kbd>Cmd</kbd><kbd>1</kbd> to <kbd>4</kbd> | Focus sessions, agent, changes or terminal |
 | <kbd>Cmd</kbd><kbd>5</kbd> | Focus the status bar |
 
-A folded sessions pane keeps a narrow column with each project's session dots, or one dot for a [collapsed project](reference/sessions.md#collapsing-a-project). When the window gets too narrow for three panes, the changes pane goes first, and the sessions pane folds only when it cannot keep 240 pixels beside the agent. They come back when there is room. See [what gives way](reference/layout.md#what-gives-way-in-order).
+When space runs out, Chord hides changes first, then folds sessions.
+Widen the window to [bring the panes back](reference/layout.md#what-gives-way-in-order).
 
 ## Dividers
 
-Drag the gap between two panes to resize them. Double-click it to go back to the default width. A pane keeps the size you chose: a narrow window draws it smaller for the moment, and it widens back once there is room. With the divider focused, the arrow keys move it, by more with <kbd>Shift</kbd>. See [dividers](reference/layout.md#dividers).
+Drag a gap to resize a pane. Double-click to restore its default size.
+You can also [resize with the keyboard](reference/layout.md#dividers).
 
 ## Compact mode
 
@@ -30,7 +38,9 @@ Drag the gap between two panes to resize them. Double-click it to go back to the
 
 ## The status bar
 
-The row along the window's foot names, for a session on another machine, that machine first, then the branch the session on screen works on and, with more than one account, the account and how much of its allowance is used. While the sessions pane is out of sight, it says at its right end how many sessions wait for you. The session's state is on its row's dot, and its model on the composer; a terminal session, which has no composer, says it on the agent pane's header. See [the status bar](reference/layout.md#the-status-bar).
+Check the [status bar](reference/layout.md#the-status-bar) for the branch,
+remote machine and account usage. When the session list is hidden,
+the bar shows how many sessions need you.
 
 ## The terminal panel
 
@@ -42,22 +52,29 @@ for splitting a shell and switching between shells.
 
 ## The field above the tree
 
-The field at the top of the changes pane narrows the tree to matching paths. <kbd>Cmd</kbd><kbd>F</kbd> filters files, and <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>F</kbd> searches inside them. A folder you open or close yourself stays that way, through restarts too, and keeps what was open inside it when closed. A folder with a great many changes beneath it, such as thousands of new files, waits to be opened, and Collapse all folders in the command palette closes them all. See [the field above the tree](reference/layout.md#the-field-above-the-tree).
+Press Cmd+F to filter paths or Cmd+Shift+F to search file contents.
+Choose **Collapse all folders** in the command palette to close the
+whole tree. See [searching the tree](reference/layout.md#the-field-above-the-tree).
 
 ## Under the tree
 
-Folds at the foot of the tree's column hold what the agent has presented (Media), the sessions the one on screen has started, the processes running under the project, the session's browser tabs, and sections that plugins add. See [under the tree](reference/layout.md#under-the-tree).
+Expand [the sections below the tree](reference/layout.md#under-the-tree)
+to find **Media**, sessions the agent started, running processes, browser
+tabs and plugin actions.
 
 ## The viewer
 
-The viewer shows a file's diff or its source, and renders Markdown, HTML, Mermaid and SVG, images and PDFs. The switch in its bar, or <kbd>Cmd</kbd><kbd>E</kbd>, goes between the views. Right-click an image file to copy it or its path. A file an agent's answer names [opens here](reference/sessions.md#files-an-answer-names) with a click on its name. See [inside the viewer](reference/layout.md#inside-the-viewer).
+Click a file in the tree or a [file name in an answer](reference/sessions.md#files-an-answer-names).
+Press Cmd+E to switch between available views. Right-click an image
+file to copy it or its path. See [viewer controls](reference/layout.md#inside-the-viewer).
 
 ## Editor mode
 
-In editor mode the tree keeps a column on the left and the editor takes the rest, with the agent on the right. [Editor](editor.md) says what the editor does, and [editor mode](reference/layout.md#editor-mode) how the panes are sized.
+Choose **Editor** to [edit files](editor.md) while the agent keeps
+working. Choose **Agent** to return to the conversation.
 
 ## Zoom
 
-<kbd>Cmd</kbd><kbd>=</kbd> and <kbd>Cmd</kbd><kbd>-</kbd> make the text larger or smaller, in the terminal or the editor that has focus and otherwise in the session on screen, and <kbd>Cmd</kbd><kbd>0</kbd> puts it back. See [zoom](reference/layout.md#zoom).
-
-On Windows and Linux, read <kbd>Ctrl</kbd> for <kbd>Cmd</kbd> unless a different shortcut is given. See the [full shortcut table](focus-model.md).
+Press Cmd+= or Cmd+- to change text size and Cmd+0 to reset it.
+[Zoom](reference/layout.md#zoom) applies to the focused terminal or editor,
+or to the conversation when neither has focus.
