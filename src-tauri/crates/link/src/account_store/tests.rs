@@ -2071,3 +2071,26 @@ fn a_local_removal_stops_the_next_submission() {
     store.wipe().unwrap();
     assert_eq!(access.submit(Some(id(7)), || 4), None);
 }
+
+#[test]
+fn phone_background_work_waits_for_confirmation_and_cleanup() {
+    let home = Scratch::new("phone-background");
+    let chain = MemoryKeychain::default();
+    let store = AccountStore::new(chain.clone(), home.path());
+    assert!(!store.phone_background_blocked());
+    for name in ["phone-confirmation", "phone-cancelling", "phone-unwiped"] {
+        chain.tamper(name, Some(vec![1]));
+        assert!(store.phone_background_blocked());
+        chain.tamper(name, None);
+        chain.refuse_item(name, Some(KeychainError::Locked("locked".into())));
+        assert!(store.phone_background_blocked());
+        chain.refuse_item(name, None);
+        assert!(!store.phone_background_blocked());
+    }
+    std::fs::write(
+        store.folder().join(AccountStore::PHONE_LEAVING),
+        b"sign-out",
+    )
+    .unwrap();
+    assert!(store.phone_background_blocked());
+}

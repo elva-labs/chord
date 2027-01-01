@@ -20,7 +20,7 @@
 //!
 //! `offer` signs in the same way and does what the desktop's Add a phone
 //! does: it shows the code to type and the link and QR code to scan, shows
-//! the phone that asks with the digits to compare, and adds it when `y` is
+//! the phone that asks, and adds it when the digits on the phone are
 //! typed. The phone it adds stays in the account.
 //!
 //! A run opens three pairings and an offer one, and an account may open ten

@@ -370,7 +370,7 @@ export function demoPhone(): Phone & { dispose(): void } {
     },
     pairing: async () => ({ state: "paired", login: null }),
     onPairing: silent, pairCode: unavailable, pairScan: unavailable, pairScanCancel: unavailable,
-    pairCancel: unavailable, pairRetry: unavailable, pairReset: unavailable,
+    pairConfirm: unavailable, pairCancel: unavailable, pairRetry: unavailable, pairReset: unavailable,
     gate: unavailable, onGate: silent, unlock: unavailable, openLockSettings: unavailable,
     stage: async () => ({ issuer: null, production: false }),
     insets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), onInsets: () => noop, systemBars: noop,

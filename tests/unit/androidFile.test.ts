@@ -25,17 +25,25 @@ describe("the Android file of a release", () => {
 
   it("is attached for the versions the app links to, and no others", () => {
     const condition = /^ {4}if: (.*)$/m.exec(job)![1];
-    const tags = [...condition.matchAll(/github\.ref_name, '([^']+)'/g)].map((found) => found[1]);
-    expect(tags, "the Android job is limited to tags by one word in them").toHaveLength(1);
-    for (const version of ["1.0.0-beta.48", "2.1.0-beta.1", "1.0.0", "1.2.3"])
-      expect(attachesAndroid(version), version).toBe(`v${version}`.includes(tags[0]));
+    expect(condition).toContain("(contains(github.ref_name, '-beta.') || !contains(github.ref_name, '-'))");
+    for (const version of ["1.0.0-beta.48", "2.1.0-beta.1", "1.0.0", "1.2.3", "1.0.0-rc.1", "1.0.0-test"])
+      expect(attachesAndroid(version), version).toBe(version.includes("-beta.") || !version.includes("-"));
   });
 
   it("is linked to by this app's version, and not where there is none", () => {
     expect(androidAddress("1.0.0-beta.48", false)).toBe(
       "https://github.com/elva-labs/chord/releases/download/v1.0.0-beta.48/Chord.Android.preview.1.0.0-beta.48.arm64.apk",
     );
-    for (const version of ["1.0.0", "1.0.0-test", "1.0.0-rc.1", "", null]) expect(androidAddress(version, false)).toBeNull();
+    expect(androidAddress("1.0.0", false)).toBe(
+      "https://github.com/elva-labs/chord/releases/download/v1.0.0/Chord.Android.preview.1.0.0.arm64.apk",
+    );
+    for (const version of ["1.0.0-test", "1.0.0-rc.1", "", null]) expect(androidAddress(version, false)).toBeNull();
     expect(androidAddress("1.0.0-beta.48", true)).toBeNull();
+  });
+});
+
+describe("the Chord account in a release", () => {
+  it("is in every one, stable or beta", () => {
+    expect(workflow).toMatch(/^ {2}VITE_CHORD_ACCOUNT: "1"$/m);
   });
 });

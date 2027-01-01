@@ -775,6 +775,12 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         endScan?.({ ended: "cancelled" });
         endScan = null;
       },
+      async pairConfirm(number, added) {
+        refuseLocked();
+        if (pairing.state !== "confirm" || pairing.number !== number) throw new Error("No confirmation pending");
+        tellPairing(added ? { state: "paired", login: null } : { state: "unpaired", ended: null });
+        return pairing;
+      },
       async pairCancel() {
         refuseLocked();
         heard.pairCancels += 1;

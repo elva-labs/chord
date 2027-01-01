@@ -1,14 +1,17 @@
 # Direct connections on a local network
 
-An Android phone and a Mac on the same local network can move an open
-conversation's session from the relay to a direct connection. Both stay
-connected to the relay so the session can return to it. "Today" means
-the behaviour over the relay alone.
+Open a conversation on your Mac from a paired Android phone on the
+same local network. The devices can switch that session to a direct
+connection automatically. They keep the relay connected for discovery
+and recovery.
 
-Words used here:
+Check the phone’s [Direct connection](reference/phone.md#direct-connection)
+setting and [Android permission](#permission) before troubleshooting the link.
+
+## Terms
 
 - A **session** is the end to end encrypted connection between a phone and a
-  Mac it opened, as in [Projects on other machines](remote.md). It carries
+  Mac it opened, as in [Projects on other machines](reference/remote.md). It carries
   **records** inside sealed **frames**, numbered from 1 in each direction.
 - A **control** is a small sealed frame with a count of its own: a **receipt**
   (everything up to N has arrived), a **request** (N is missing) or a
@@ -18,9 +21,7 @@ Words used here:
 - A **link** is one TCP connection between the two devices. A **path** is the
   relay or the link.
 
-## The first version
-
-One Android phone, one Mac running the desktop app, one session.
+## When a session can connect directly
 
 - The phone is unlocked and in front with a conversation on that Mac open.
 - It is the phone's regular session to that Mac. Watches, checks, updates, its
@@ -121,16 +122,9 @@ have passed, even when the conversation stays open.
 
 ## The link
 
-TCP with TLS 1.3. The Mac listens and the phone dials. A Mac may accept TCP
-without the local network permission, while sending UDP needs it, so QUIC would
-bring up a question on a computer that may have nobody at it.
-
-The listener has a new port and a new raw Ed25519 public key (RFC 7250) for
-each offer. There is no certificate and no server name, and the phone accepts
-only the key in the offer. The ready-made settings in rustls 0.23.49 for ring
-are deprecated for lacking a post-quantum key exchange, so the link puts the
-same settings together from their parts. The session inside has a post-quantum
-exchange of its own.
+The Mac listens on a new TCP port for each offer. The phone connects
+using TLS 1.3 and accepts only the raw public key in the offer. The
+session keeps its own encryption when it changes paths.
 
 ### Messages
 
@@ -293,7 +287,7 @@ submits everything unconfirmed again, in order, before the rest of its queue.
 It does not wait for the other end. An unfinished message is thrown away with
 the stream. The phone also sends a probe, described below, which tells the Mac.
 
-The replay is at most 1 MiB, or 333 units of 5,120 bytes. At today's 409,600
+The replay is at most 1 MiB, or 333 units of 5,120 bytes. At 409,600
 bytes a second that is 2.6 seconds of the relay's whole capacity, which other
 sessions share.
 
@@ -330,8 +324,7 @@ even while one direction waits for the cut. Its data and controls leave the
 3-second store and the shared queue, releasing their reservations. When
 this removes queued copies, the session starts its own replay at the oldest
 unconfirmed frame. The session keeps its data and controls out of the
-shared store until it ends. Other sessions and handshakes keep today's
-replay.
+shared store until it ends. Other sessions and handshakes use the shared replay store.
 
 On renewal at either end, a sender on the relay starts again at the oldest
 unconfirmed frame, replacing any replay or requested copy still waiting.
@@ -386,7 +379,7 @@ path **only a newly delivered numbered frame counts.** A frame held for a
 gap counts when it is delivered in order.
 
 - The phone probes after 15 minutes of quiet and on return to the foreground.
-  The [ordinary limits](remote.md#when-the-connection-goes-away) are 10
+  The [ordinary limits](reference/remote.md#when-the-connection-goes-away) are 10
   seconds in the queue and 10 seconds for an answer. A broker check
   blocking publication has its own deadline.
 - A failed link prompts a ping straight away, reusing a foreground ping
@@ -403,21 +396,20 @@ gap counts when it is delivered in order.
   settles it. For a queued ping the answer clock starts at first submission.
   Replays and further announcements cannot restart it. Each newly delivered
   frame restarts it since output can precede the answer.
-- Until it is settled the views show the reconnecting state they have today,
-  with its delay. If the session ends, they catch up by position or snapshot
+- Until it is settled the views show the usual delayed reconnecting indicator. If the session ends, they catch up by position or snapshot
   before actions are allowed.
 - A command whose outcome is unknown is not sent again by Chord itself.
 
 ## Background, sleep and relay loss
 
 - **Background:** the phone leaves the link in order. The session stays on the
-  relay for three minutes, as today.
+  relay for three minutes.
 - **Return:** the phone first changes the numbers of its attempt and link, and
   only then handles events that were waiting. It closes the old link, probes
   the session and asks again. A repeated foreground check while the app
   is already in front keeps a working link.
 - **Relay loss:** when either end loses its relay connection without a renewed
-  one in its place, it closes the link, and today's recovery runs. The Mac
+  one in its place, it closes the link and reconnects through the relay. The Mac
   must do this itself, since the sessions it hosts outlive its connection.
   Both ends still handle network changes, sleep, wake and foreground
   events while the relay is away.
@@ -426,7 +418,7 @@ gap counts when it is delivered in order.
   the same broker replays unconfirmed frames within the limits above. A
   failed takeover with the old socket gone still starts ordinary reconnect.
 - **While the link is used** the relay connection keeps its subscriptions,
-  pings and renewals, and presence is handled as today.
+  pings, renewals and presence updates.
 
 Each end handles waiting input before giving up on a gap, a link or an
 answer. A deadline can pass only once the end has read all input through
@@ -455,7 +447,7 @@ cancels this work too.
 When both ends close, one may receive the other's close while it still has
 frames waiting or unconfirmed. It reports an interruption and sends no
 close of its own. An end that was not closing treats the outcome of each
-unanswered command as unknown, as it does today.
+unanswered command as unknown.
 
 **Forced end.** Removal, signing out, hosting turned off, a change of identity
 and silence discard queued session content without waiting. At a disconnect
@@ -526,46 +518,8 @@ ask, or block the dial.
 After a refusal or a block everything works through the relay. There is
 no mark on a session.
 
-**iPhone, later,** adds a sentence for the system's question, which comes at
-the first dial and only in front. No call tells the answer, so the phone dials
-once more, with a new ask, when the app becomes active again. The system may
-take back the sockets of a suspended app. The simulator has no such
-permission, so this needs a real iPhone.
+## Traffic on the link
 
-## What it saves
-
-A phone in front with one visible stream costs 96,000 units an hour today, and
-with a link nothing for the stream. In the background it stays at 93,840. A
-unit is 5,120 bytes, counted at publishing and at delivery with a local
-broker. A 3.93 MB image took 16.6 seconds in 24 KiB parts with 80 ms of delay.
-A link has not been measured, and the saving for a whole account is not known.
-
-The pace, the pause behind large uploads and the unit limit do not apply to
-the link. Packing, the 100 ms batches and the frame, record and session limits
-do, since any frame may have to go over the relay.
-
-## Later
-
-| Left out | Taken up when |
-|---|---|
-| iPhone | Android has held up in daily use |
-| Linux, the daemon, a computer opening another | Measured traffic is worth it |
-| Windows as the opened side | The port can be allowed without a firewall question on an unattended computer |
-| Several sessions or phones on a link | Measurements show their traffic |
-| The link in the background | Background traffic remains a large share |
-| IPv6, several addresses, parallel dials | Diagnostics show attempts failing for lack of them |
-| Routed subnets and VPNs | People ask for it |
-| Going on without the relay | It is wanted as a feature, with its own rules for presence and authority |
-| Shorter batches, larger image parts | Real use shows that they limit the link |
-| Other networks, probably over UDP | The local link has proved itself |
-
-Addresses have a type, choosing them is separate from the session, and frames
-are routed by session id, so none of these changes how frames are numbered.
-
-## Sources
-
-- Apple, TN3179, Understanding local network privacy
-- Apple, Change Firewall settings on Mac
-- Android, Local network permission, and Behavior changes for apps targeting
-  Android 17
-- OWASP, Denial of Service Cheat Sheet
+Relay pacing and upload limits apply only to traffic through the relay.
+Both paths use the same packing, 100 ms batches and frame, record and
+session limits so a frame can be replayed over the relay.

@@ -813,6 +813,7 @@ dependencies = [
  "url",
  "uuid",
  "windows-native-keyring-store",
+ "windows-sys 0.101.0",
  "x-wing",
  "zbus-secret-service-keyring-store",
  "zeroize",

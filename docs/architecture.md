@@ -1,28 +1,24 @@
 # Architecture
 
+Use this guide to decide where a new feature belongs and trace a
+command from the window to the machine that runs it.
+
 ## The rule
 
-**Rust owns state, the webview owns pixels.** Every pty, git query,
-filesystem watch, session index and hook lives in the Rust core. The Svelte
-frontend renders and dispatches, and holds no truth of its own beyond what
-it persists for the window: which projects are open, pane widths, names.
+The Rust core manages terminals, Git queries, filesystem watches,
+session indexes and hooks. The Svelte frontend draws the window,
+dispatches commands and keeps window state such as pane widths and
+the list of open projects.
 
 ## The two halves
 
-The frontend talks to Rust through one seam: a small interface of commands,
-one output channel per pty, and a handful of events (a session ended, a
-session got its id, the tree moved, a hook fired, a request came from one
-of the agent's tools, where a connection to another machine stands).
-Tests install a fake behind that seam and drive the real frontend without
-Tauri, which is how the browser tier works.
+The frontend sends commands to Rust and receives events and a stream
+of output for each terminal. [Browser tests](testing.md) substitute a
+fake core for Rust.
 
-The seam's shapes are kept apart from its calls, so the parts of the
-frontend another device of the account can reuse import only the shapes and
-the calls that device answers: the drawing of a conversation, a permission
-or a question waiting on the user, and the painting of the theme. The window
-gives them what they need from it beyond that: its sessions' names and the
-way to each, what it kept of the messages sent from it, and where an answer
-goes.
+The desktop and phone share conversation, permission, question and
+theme components. Each supplies its own session list, sent messages
+and callbacks for answers.
 
 The Rust side is three crates. The **core** has no window attached: ptys, git,
 the watcher, file reads and writes, the transcript indexes, the hooks, the
@@ -32,16 +28,11 @@ commands over one core object, the native menu, the window chrome, and the
 routing that sends a command to the core here or to the same core on another
 machine.
 
-The **link** is what any device of the user's Chord account needs to be one,
-and nothing of the desktop: the account's cryptography, its keys held in the
-platform's keychain, signing in, the account's devices and the keys they
-are added and replaced with, the relay's frames and its connection to the
-broker, the messages of the protocol a window speaks to a core over it, and
-the relay's client, which finds the account's machines and opens sessions
-to them. The connection that speaks the protocol over such a session is the
-link's too: it matches answers to requests, and opened again after a drop it
-goes on from the last event and the last byte of each terminal it had. The
-core adds running a child process as the stream of one. The client takes the
+The **link** provides account sign-in, device registration and
+encrypted communication over the relay. The relay client discovers the
+account’s machines and opens sessions to them. The link pairs
+replies with requests. After a disconnect, it resumes from the last
+event and the last byte received for each terminal. The client takes the
 device's hosting as something plugged into it: the desktop plugs in its own,
 which lets the account's other machines open it over the same connection, and
 a phone plugs in one that never hosts. Whatever is plugged in, the client
@@ -63,19 +54,14 @@ device key, since it holds no refresh token: it asks the account for a ticket
 it signs with both halves of that key and trades the ticket for an access
 token, one renewal at a time however many callers ask. A phone app builds on
 the link alone. It has no git, ptys, file watching or databases, on any
-platform, which CI checks along with builds for Android and iOS. The account's
-files, its lock and the log of token refreshes, go in a folder its caller
-names: the app's folder in the user's home on the desktop, the app's own data
-folder on a phone. Nothing in it initialises the platform when it loads; on
-Android the app gives the keychain and the trust store its context before the
-first call.
+platform, which CI checks along with builds for Android and iOS.
 
 The **phone app** is a Tauri app of its own, in the same Cargo workspace as
 the desktop so both build from one lock file. Its Rust builds on the link
 alone, which the same CI check holds it to, and every command it answers
 catches a panic at its edge and answers with an error that says nothing of
 it. Keys and tokens stay in its Rust; no command hands one to the page. What
-the phone's system provides, the keystore that wraps the device's keys, the
+the phone's system provides, secure storage, the
 trust store, whether the phone is locked and has a screen lock, the prompt
 for the phone's code, fingerprint or face, the shield that keeps the screen
 out of the recent apps and, on Android, out of screenshots, and the network
@@ -130,18 +116,15 @@ project the session is in.
 
 ## The core elsewhere
 
-The same core crate builds a daemon that speaks the core's commands as JSON
-lines. The app reaches it on another machine of the user's Chord account
-through the account's relay, end to end encrypted, and drives it exactly as
-it drives its own core, with a path's `chord://<machine id>` prefix deciding
-where a command goes. There the core lives in a daemon that keeps the
-machine's sessions running between connections and serves several
-desktops at once. [Remote](remote.md) has the whole of it. The same
-binary is the tool server the agent talks to over MCP: a call lands in a
+A `chord://<machine id>` prefix on a project path routes commands to
+the core on that machine. Through the [relay](reference/remote.md), a signed-in
+client can reach a desktop that allows access or a standalone daemon.
+The daemon serves multiple desktops and keeps sessions running between
+connections. The same binary is the tool server the agent talks to over MCP: a call lands in a
 log under the app's directory in the user's home, which the core tails and
 hands to the window as an event, and the one call that runs the other way,
 what the user is looking at, reads a record the window keeps beside the
-log. [Hooks](hooks.md) has the tools.
+log. [Hooks](reference/hooks.md) has the tools.
 
 ## Harnesses
 
@@ -255,4 +238,4 @@ script files among them by their whole addresses, and no other. The window
 lets each drawing go once it draws the page again or stops showing it, and
 the app keeps a bounded number, so a drawing's address answers nothing
 after. What it covers is in [the agent's
-tools](hooks.md#the-agents-tools).
+tools](reference/hooks.md#the-agents-tools).

@@ -1,40 +1,24 @@
 # Settings
 
-Settings open from the native menu, or with <kbd>Cmd</kbd><kbd>,</kbd>
-(<kbd>Ctrl</kbd> on Windows and Linux), over the window. A choice applies
-at once.
+Change [how sessions start](#sessions), [choose a login](#which-account)
+or [adjust the appearance](#appearance). To jump to a control, [search
+for its name](#finding-a-setting) in the command palette.
 
-The tabs down the left include Appearance, Sessions, Agents, Setup,
-Harnesses, Your machines, Plugins, Keys and Notifications. Sessions
-includes live updates and Agents includes teams. Harnesses holds
-[Accounts](#accounts), [Which account](#which-account) and
-[Command review](#command-review). Opening the settings again lands on the tab last used, for as long as
-the window is open. The dialog follows the look the panes are drawn in. It
-has one size for every tab, so nothing moves when the tab changes.
+Open **Settings** from the app menu or press Cmd+, on macOS or Ctrl+,
+on Windows and Linux. Choices apply immediately. **Reset** restores a
+changed setting. Press Esc to close Settings. Chord remembers the last
+tab you used while the window stays open.
 
-Settings is written over the tabs and the open tab's name over its panel,
-on one line, as far from the top of the dialog as from its sides. The
-tab's own buttons, such as Check for updates on Plugins and Show welcome
-and Check again on Setup, stand on that line beside the close button, and
-the line stays while the tab scrolls under it. A tab that needs a word of
-introduction opens with it under its name. Below that a tab is sections:
-a name over a card of rows that fills the panel's width, with a note on
-the section under its card. A list that folds, such as By project, and a
-form that adds, such as Add account, are rows of the card they belong to
-and open in place; By project says at its end how many projects have an
-answer of their own.
-
-Every setting is its name, its control and at most one short line; what a
-setting does is described here. Every choice between on and off is a
-switch. A row that has been changed from what it started as shows Reset,
-and a row that has not shows nothing. The close button at the top right,
-or <kbd>Esc</kbd>, closes the dialog.
+The tabs are **Appearance**, **Sessions**, **Agents**, **Setup**,
+**Harnesses**, **Your machines**, **Plugins**, **Keys** and **Notifications**.
+Turning off [Agents and teams](#agents-and-teams) hides **Agents**.
+[Chord account](#chord-account) appears only in builds with account access.
 
 ![The settings over the window: the tabs down the left, and the Appearance tab with its appearance, theme, font and colour choices.](../settings.png)
 
 ## Finding a setting
 
-The [command palette](../focus-model.md#the-palettes) finds the settings by
+The [command palette](focus-model.md#the-palettes) finds the settings by
 name from the second letter typed. An entry has the row's name, the tab it is on
 and, where a word says it, what it is set to. A setting is also found
 by other words for it, such as "dark" for Light or dark and "shortcut" for
@@ -56,11 +40,13 @@ Background image and Custom styles. Background image is a row that opens
 the picker under it, says On or None at its end, and is open from the start
 while the colour in use has a background.
 
-System, light or dark. System follows the desktop and changes with it.
+**Light or dark** offers **System**, **Light** and **Dark**. **System**
+follows the desktop. Cycle these choices with Cmd+Shift+T on macOS or
+Ctrl+Shift+D on Windows and Linux.
 
 ## Theme
 
-Modern or terminal, modern to begin with. Modern sets the chrome in the
+**Look** offers **Modern** (the default) and **Terminal**. Modern sets the chrome in the
 sans, in sentence case, with soft corners: the sessions pane, the pane
 headers and the status bar lie on the window's ground, its darkest tone,
 and what the other panes hold stands on it as rounded cards. Terminal is
@@ -86,7 +72,7 @@ that shortcut as it is bound.
 
 On or off, off to begin with, one choice for every file. On, the editor
 breaks a long line at its edge instead of scrolling sideways; [the
-editor](../editor.md#long-lines) describes it. The same choice is made from
+editor](editor.md#long-lines) describes it. The same choice is made from
 the command palette and by a shortcut, and the row, the command and the
 shortcut always show the one value.
 
@@ -117,27 +103,17 @@ window's storage and not in the settings file, so each machine has its own.
 
 ## Colour
 
-Five palettes: teal, indigo, amber, rose and mono. Every colour in the app
-comes from a small set of semantic tokens, ink, surface, rule, accent, add,
-del, and a palette restates the accent and the cast of the greys for both
-appearances while add and del stay what they are. The terminal's sixteen
-ANSI colours are derived from the same tokens, so the harness's own interface
-sits in the palette rather than beside it, and the editor colours code in
-those sixteen too.
+Choose teal, indigo, amber, rose or mono. The terminal and editor
+use the same sixteen ANSI colours derived from the palette.
 
-Themes of your own sit after the five. A theme restates some of those
-tokens, for the light appearance and the dark, and may set a few measures of
-the chrome's shape: the corner radii and the padding inside a pane. A token
-it leaves out keeps the teal palette's value, and a colour it sets only for
-light gives way to teal's dark value in the dark, so a theme never paints
-the light ground into the dark appearance. Colours are taken only as hex and
-measures only as whole pixels within a limit, so a theme can recolour and
-reshape the window and do nothing else. A theme is chosen like a palette and
-deleted with the cross beside it; deleting the one in use goes back to
-teal. A theme colours the editor's code through the terminal colours it
-sets. An agent can make one for you, as the next section describes, and the
-file described under [where they are kept](#where-they-are-kept) holds them
-for editing by hand.
+Custom themes follow the built-in palettes. A theme can set colour
+tokens for light and dark appearances, corner radii and pane padding. Use
+hex colours and whole pixels. Missing values fall back to teal for
+the current appearance.
+
+Ask an [agent to create a theme](#an-agent-changing-them) or edit
+[the settings file](#where-they-are-kept). Click the cross beside a
+theme to delete it. Deleting the active theme switches to teal.
 
 ## Background
 
@@ -347,33 +323,26 @@ agent pane, what turning them on gives, in every project. Turn on there turns th
 every project, as this section's choice does; Not now puts the offer away
 for good. What each means for the changes pane and for a session's
 row is in [sessions](sessions.md); what the hooks write and where, and the
-tools they bring the agent, is in [hooks](../hooks.md).
+tools they bring the agent, is in [hooks](hooks.md).
 
 ## Sessions
 
-How each harness's sessions run: in a terminal, the harness's own
-interface, or in Chord, the conversation drawn by the window. A new install
-begins with every harness that can in Chord, written down at its first launch.
-An install that was used before the choice was written, its welcome gone
-through or a session kept, begins with a terminal. A harness the core says it can drive in messages offers the
-choice, and the tab says a harness that runs only in a terminal does. A
-session that follows a workflow runs the way its orchestrator's harness is
-set, as any other does. A change moves the sessions already open as well, each
-once it is at rest and opened, as [sessions](sessions.md#when-the-setting-is-switched)
-describes, and the tab says so under the choice. A single new session can be
-started the other way under Change, as [the palettes](../focus-model.md#the-palettes)
-describes, and the project's next ones start that way until this choice is
-switched. What an
-in-Chord session is like is in
-[sessions](sessions.md#sessions-in-chord), and the mode it starts in,
-which is the one the harness's own settings name as for a terminal session,
-in [sessions in Chord](../integrated.md#the-mode-a-session-starts-in). It is the
-user's to change, and an agent's settings tools refuse it.
+Under **Run**, each harness has its own row, such as **How Codex runs**.
+Choose **In Chord** for the conversation view or **In a terminal** for
+the harness’s interface. New installations default to **In Chord** where
+available. A terminal-only harness shows just **In a terminal**.
+A workflow follows the choice for its orchestrator’s harness.
 
-What a new session starts on, for each harness: the model, the effort and
-the mode the user last chose for it, as
-[sessions in Chord](../integrated.md#what-a-new-session-starts-on) describes, or the
-harness's own defaults where nothing is kept. Codex's Auto review is kept
+Open sessions [switch](sessions.md#when-the-setting-is-switched) when
+they are at rest and you open them. For a different choice in one project,
+select **Change** when [starting a session](focus-model.md#the-palettes).
+The project remembers that choice until you change the harness setting.
+Only you can change how a harness runs.
+
+Under **New sessions**, each row, such as **Start Codex on**, shows
+the model, effort and mode you last picked for that harness. **Use defaults**
+restores the [harness’s starting choices](../integrated.md#what-a-new-session-starts-on).
+Codex's Auto review is kept
 as Auto with Codex's reviewer beside it, so a version of Chord that does
 not know Auto review begins in Auto. Codex's line also names the speed,
 the summary and the web search kept for it, and while Codex runs in a
@@ -403,14 +372,14 @@ Don't allow. While Every time is on, Chord sets saved answers aside.
 Each **Always allow in this project** answer appears below the switch.
 The row names the project sessions start from, the destination when it
 differs and the account. A harness named there is the only one the
-answer covers. See [what the user is asked](../orchestrator.md#what-the-user-is-asked).
+answer covers. See [what the user is asked](orchestrator.md#what-the-user-is-asked).
 Remove takes back that answer in every window. Removing either project
 or the account removes its answers. Renaming an account keeps them.
 A new account with the same name starts with none. Changing the set
 of separate logins ends the answer for those logins. A harness set to
 Default has its own answer, which ends when it gets a separate login.
 
-Answers stay on the computer that [conducts the call](../remote.md),
+Answers stay on the computer that [conducts the call](remote.md),
 even for a project on another computer or a server. They never sync
 through the Chord account. Only you can change the switch or the answers.
 An agent's settings tools refuse both.
@@ -514,7 +483,7 @@ on to begin with, kept as `agentsOn`. Off:
 - no team's run begins: a session picked as a team's lead starts as a
   plain one, which its conversation says, and so does a lead resumed.
 
-[Workflows](../orchestrator.md) are offered to pick for a new session only
+[Workflows](orchestrator.md) are offered to pick for a new session only
 while agents and teams are off. While they are on, a project's workflow is
 ignored for a new session: it does not start under it, the
 [palette](#workflows) and the [composer](sessions.md#sessions-in-chord)
@@ -600,7 +569,7 @@ preserves the list when saving the agent.
 
 Automatic takeover applies to a team's approvers that read only.
 Agents that edit do not use the list automatically. The attempt keeps the
-list it began with. The [team run](../teams.md#reviewer-usage-limits) describes
+list it began with. The [team run](teams.md#reviewer-usage-limits) describes
 the handoff, the reset wait and the approval's record.
 
 Under them, the agents the user installed for the harnesses in the active
@@ -721,7 +690,7 @@ Direct is for directing work with no review: its orchestrator is on the
 same model, and its one step, Work, runs on any model, eight sessions at
 once at most, which is as many as a session may run. Its orchestrator hands
 each piece to a session of its own and does none itself, as
-[orchestrator](../orchestrator.md) describes. A settings file from before
+[orchestrator](orchestrator.md) describes. A settings file from before
 workflows existed gets the same two, and a list written before Direct
 shipped is given Direct once, at its end, unless it holds a workflow of
 that name or as many as it may. They are ordinary workflows, changed,
@@ -774,14 +743,14 @@ says; where that copy no longer reads either, the session does not start,
 its header says it waits for the user's choice, and the user is asked
 whether to resume it without a workflow. A session another session started follows
 none. How a workflow's session directs the others is in
-[orchestrator](../orchestrator.md).
+[orchestrator](orchestrator.md).
 
 A project's choices are kept with the settings, by project path.
 
 ## Teams
 
 A team names who leads, who plans, who builds, the other agents the lead
-may call and the approvals their work needs, as [teams](../teams.md)
+may call and the approvals their work needs, as [teams](teams.md)
 describes. The settings file keeps them in `teams`, a list in the order the
 user keeps them, beside `workflows`.
 
@@ -878,7 +847,7 @@ or builds off the team, as a settings file or another tool may, leaves
 that step to the lead. A team that a session in a run leads can be
 changed: a run in progress starts the agents the team then has, and keeps
 who leads, plans and builds and its approvals as it began, as
-[teams](../teams.md#a-teams-run) says. The rest of the change applies to
+[teams](teams.md#a-teams-run) says. The rest of the change applies to
 runs begun after it. The first change writes every team in use to
 the file as `teams`, and leaves its workflows as they were.
 
@@ -974,7 +943,9 @@ About is a small window of its own over the main window, with the mark, which dr
 
 The Chord account is optional and signed in with GitHub through the browser. It keeps the look (the theme, palette, fonts, background and custom styles) and the agents and preferences (agents, teams, workflows, settings, hooks, key chords, which plugins are on and the harness manifest files, each arriving off) the same on every machine signed in to it. A switch turns each of the two off for a machine. The [hints](#notifications) shown and their switch follow the account whatever those say. What syncs is encrypted on the machine before it is sent.
 
-The account shows only in a development build, a beta build and a build made with `VITE_CHORD_ACCOUNT=1`. In any other build there is no mark, no tab and no way to sign in, and the app does not follow the account. The welcome asks you to sign in once; see [the account's ask](#the-accounts-ask). A machine that went through the welcome before opens it again for the ask only in a build made with `VITE_CHORD_ACCOUNT=1`, as beta builds are.
+Released builds have the account, and so does a build of your own made with `VITE_CHORD_ACCOUNT=1`. The welcome asks you to sign in once; see [the account's ask](#the-accounts-ask). A machine that went through the welcome before opens it again for the ask.
+
+### Signing in and approving machines
 
 A machine syncs once it holds the account's keys. The first machine signed in to an account makes them by itself, along with the account key, and then opens a dialog to save that key: Show asks the system who is there first, and once shown the key can be copied or saved as a file. The dialog shows and saves only the key made here, and only until I have saved it, which it stays up for. The account key opens what syncs; it is needed only to add a machine when none of yours is at hand. The sign-in is kept in the system's keychain; on a machine with no keychain Chord can use, the tab says so and offers no sign-in. When the machine cannot reach the account to start syncing, it says so and tries again by itself.
 
@@ -988,30 +959,47 @@ The Chord account tab holds the account key, hidden until Show, which asks the s
 
 The Chord account tab stands apart at the foot of the Settings sidebar, under a rule, with the account's picture, or a person in outline signed out, beside two lines: Chord account, and under it the GitHub login, or Sign in signed out. The number of changes waiting for a yes shows at its end. In a window too short for every tab, the tabs above it scroll and it stays in place. The tab shows the account's GitHub name, or its login where it has none, with the login under it, and where the sync stands. Under that come the changes from other machines that wait for a yes, switches for what syncs, merged names and plugins offered by other machines. [Your machines](#your-machines) lists the account's computers and phones. A part last saved by a newer Chord is read only here, with Update Chord on its row. A machine that updates takes in what the older Chord on it passed over: once a new Chord has started, it reads from the account again each kind of record the older one did not know, and every kind when an older Chord read the account last. A custom style sheet over 96 KiB stays on the machine while the rest of the look syncs. Sign out asks first, and is refused while the account key exists only on this machine.
 
+### Signing out, exporting and deleting data
+
 Sign out everywhere asks first in its row on the Chord account tab. Every machine on the account stops syncing until it is signed in again with GitHub; each keeps what it holds and its account key, so signing in again needs no approval. A phone has no sign-in of its own, so it is removed from the account, and comes back when it is added again. Once done, the tab and the mark say Sign in again, and the tab says whether the account was signed out everywhere from this machine or another, and when this machine's sign-in could not be removed from its keychain. A machine that another has removed signs nobody out: it says so, and that it must sign in again first. When no answer comes, the machine reads the account to tell whether it went through. When that gets no answer either, nothing changes on the machine, syncing goes on, and the question says so with Try again, which is safe to ask twice.
 
-Your data, the tab's last group, exports and deletes the account. Export my data shows where the account's keys are held. It fetches every record the account stores, opens each on the machine, and writes one zip into the Downloads folder named for the day: the settings by field, opened with the account key, and what the server knows of the account in clear: the account and its machines, and the listings of the records, versions, transcripts and assets it keeps, with a README saying what each file holds. The row says how far it is, with Cancel, which leaves no file, and once done where the file went, with Show in Finder, Explorer or Files. Delete account opens a dialog over everything that says what goes and what stays and offers Export my data first; Delete account stays off until the GitHub login is typed. Deleting signs in through GitHub again in the browser, for this account, and then deletes at once, with no grace period: everything stored on the account is erased and every machine is signed out. This machine is signed out with the account key and every account record taken from its keychain, and its settings, sessions and notes stay as they are; the tab then says the account is deleted, and says so too when the keychain could not be cleared. A sign-in with a different GitHub account deletes nothing and says so, and makes no Chord account for a GitHub account that has none. Cancel or Escape while the browser waits ends the sign-in. Once past the sign-in the dialog says it is deleting and stays until the answer comes. A lost answer is settled as for signing out everywhere, and the dialog says when nothing changed here. Under the last group are links to the account's Terms and Privacy pages.
+Your data, the tab's last group, exports and deletes the account. **Export my data** appears once the machine has joined the account and has its keys. It fetches every record the account stores, opens each on the machine, and writes one zip into the Downloads folder named for the day: the settings by field, opened with the account key, and what the server knows of the account in clear: the account and its machines, and the listings of the records, versions, transcripts and assets it keeps, with a README saying what each file holds. The row says how far it is, with Cancel, which leaves no file, and once done where the file went, with Show in Finder, Explorer or Files. Delete account opens a dialog over everything that says what goes and what stays and offers Export my data first; Delete account stays off until the GitHub login is typed. Deleting signs in through GitHub again in the browser, for this account, and then deletes at once, with no grace period: everything stored on the account is erased and every machine is signed out. This machine is signed out with the account key and every account record taken from its keychain, and its settings, sessions and notes stay as they are; the tab then says the account is deleted, and says so too when the keychain could not be cleared. A sign-in with a different GitHub account deletes nothing and says so, and makes no Chord account for a GitHub account that has none. Cancel or Escape while the browser waits ends the sign-in. Once past the sign-in the dialog says it is deleting and stays until the answer comes. A lost answer is settled as for signing out everywhere, and the dialog says when nothing changed here. Under the last group are links to the account's Terms and Privacy pages.
+
+### Reviewing changes from other machines
 
 A change made on another machine to an agent, a team, a workflow, the hooks or the plugins waits for a yes before it is used here. Each waits as a row that Look opens to the change itself, with the answer to use it here and the answer to keep this machine's. An answered row says what was kept and offers Undo, which puts the change back to wait, until Settings closes. Once per new change, an offer over the session says what waits and from which machine. A theme, style sheet, agent, team, workflow or harness manifest that is gone from the account without a deletion this machine can check stays here and joins the same list, with Remove here too and Write it back. Remove here too asks in the row before removing the copy from this machine.
 
-Signing in on a machine that has settings of its own, when the account has others, opens a dialog once: which settings go on, the account's or this machine's, and for each name both sides use for different things, which to keep, or both, with this machine's copy renamed after the machine. Each copy of an agent, team or workflow shows as a few lines: an agent's description, a workflow's starting model and steps, a team's lead, who plans and who builds, its members and its approvals. When those lines show every way the two copies differ, keeping the account's copy, or both, counts as approving the account's copy, so it is not asked about again until it changes. When a copy runs past the lines shown, or differs in something they leave out, such as an agent's model or whether it only reads, the account's copy waits for your approval with the other changes. So does the account's copy when keeping both could not rename this machine's. A new install where nobody has changed a setting takes the account's without the dialog, unless a style sheet, a plugin or a harness manifest on it differs from the account's.
+When you join with local settings, **Which settings go on?** offers two choices.
 
-The mark at the right end of the status bar is a person in outline signed out, the account's picture signed in, greyed while offline, and a plain disc until the app has read the keychain. It has words beside it only while sync is not happening or something waits: Offline, Sign in again, a count of changes to approve, Update to sync, Choose to sync, Not set up, Save your key, A machine asks to join. The count stays beside any other words until nothing waits. A turning ring shows while it syncs. Its popover names the account and where the sync stands, with the way out of a state that has one, and leads to the Chord account tab.
+- **Use the account's** sets this machine’s settings aside.
+- **Keep this machine's** replaces the account settings on your other machines too.
+
+For conflicting names, **Keep both** renames the local copy. For a custom
+style sheet, it applies the account copy and sets the local one aside.
+Only one sheet can be active.
+
+Each copy of an agent, team or workflow shows as a few lines: an agent's description, a workflow's starting model and steps, a team's lead, who plans and who builds, its members and its approvals. When those lines show every way the two copies differ, keeping the account's copy, or both, counts as approving the account's copy, so it is not asked about again until it changes. When a copy runs past the lines shown, or differs in something they leave out, such as an agent's model or whether it only reads, the account's copy waits for your approval with the other changes. So does the account's copy when keeping both could not rename this machine's. A new install where nobody has changed a setting takes the account's without the dialog, unless a style sheet, a plugin or a harness manifest on it differs from the account's.
+
+### Sync status
+
+The mark at the right end of the status bar is a person in outline signed out, the account's picture signed in, greyed while offline, and a plain disc while Chord checks the sign-in. It has words beside it only while sync is not happening or something waits: Offline, Sign in again, a count of changes to approve, Update to sync, Choose to sync, Not set up, Save your key, A machine asks to join. The count stays beside any other words until nothing waits. A turning ring shows while it syncs. Its popover names the account and where the sync stands, with the way out of a state that has one, and leads to the Chord account tab.
 
 ## Your machines
 
-Signed out, the tab says what signing in is for and has Sign in with GitHub, which opens the browser; until it is done there Cancel ends it, and a sign-in that failed says why. Signed in, the first group shows this computer's name and version, Rename and **Use this machine from my others**. When it is on, you can keep this computer awake while a device is attached. Attached now shows when each connected, how many sessions it has open and Disconnect. See [opening the desktop](../remote.md#letting-other-machines-open-the-desktop).
+In builds with [account sign-in](#chord-account), the following controls are available.
 
-Your other machines lists computers and phones. A green dot marks a reachable computer or a recently active phone. Each computer shows its platform and how many sessions are working or need you. A session with a question, a permission request or an unread answer counts once under needs you. A computer still connecting, asleep, offline, closed to others or due for an update shows its state. A version different from this computer's appears on the second line. Hover over the info button beside the name or focus it with Tab to see the version and status. When Chord cannot reach the relay, a line above the list says so and each row shows when the device was last seen. [Versions](../remote.md#versions) explains updates and restarts. To [open a project there](../remote.md#opening-a-project-there), pick the computer in the sessions pane.
+Signed out, the tab says what signing in is for and has Sign in with GitHub, which opens the browser; until it is done there Cancel ends it, and a sign-in that failed says why. Signed in, the first group shows this computer's name and version, Rename and **Use this machine from my others**. When it is on, you can keep this computer awake while a device is attached. Attached now shows when each connected, how many sessions it has open and Disconnect. See [opening the desktop](remote.md#letting-other-machines-open-the-desktop).
 
-[Rename](../remote.md#a-machines-name) changes the name across the account. Remove asks first. Cancel takes the focus and Escape returns to Remove. Confirming signs the device out and closes its connections. It keeps what it downloaded. This computer has no Remove. When a removal could not be signed, a line names the devices removed, says that other machines learn of it only through the account and offers to make a new account key.
+Your other machines lists computers and phones. A green dot marks a reachable computer or a recently active phone. Each computer shows its platform and how many sessions are working or need you. A session with a question, a permission request or an unread answer counts once under needs you. A computer still connecting, asleep, offline, closed to others or due for an update shows its state. A version different from this computer's appears on the second line. Hover over the info button beside the name or focus it with Tab to see the version and status. When Chord cannot reach the relay, a line above the list says so and each row shows when the device was last seen. [Versions](remote.md#versions) explains updates and restarts. To [open a project there](remote.md#opening-a-project-there), pick the computer in the sessions pane.
+
+[Rename](remote.md#a-machines-name) changes the name across the account. Remove asks first. Cancel takes the focus and Escape returns to Remove. Confirming signs the device out and closes its connections. It keeps what it downloaded. This computer has no Remove. When a removal could not be signed, a line names the devices removed, says that other machines learn of it only through the account and offers to make a new account key.
 
 ### Adding a machine
 
 A computer, A server and A phone each have a row that opens to its steps, one at a time. The rows stand in the list while it is empty, and under **Add a computer, server or phone…** once something is in it. Adding needs the account key: until it is saved, or while this machine is not set up, one row says so and leads there. While opening machines is off for the account, only a computer can be added, for its settings.
 
 - A computer: install Chord on it, sign in there with the same GitHub account, and type the code it shows.
-- A server: one command to copy [installs Chord there and signs it in](../remote.md#setting-up-a-server). It prints a page to open and two codes: the first goes on that page, the second is typed here.
+- A server: one command to copy [installs Chord there and signs it in](remote.md#setting-up-a-server). It prints a page to open and two codes: the first goes on that page, the second is typed here.
 - A phone: see [below](#adding-a-phone).
 
 The machine then asks in the same row, in place of the steps, with its platform, its Chord version, the field for its code, Not me and Approve. The account does not say whether a machine is a server, so it asks in the row that is open, or else by its platform: Linux under A server, others under A computer. A row that asks opens by itself and stays open when another is opened; closed by hand, it says that a machine asks. The rows cannot be put away while one asks. A request never takes the keyboard, nor scrolls the tab while something is typed in it. How it ended stands above the rows until it is closed, and once the machine is in, the rows close and the list has it.
@@ -1022,9 +1010,13 @@ The steps under A phone begin with a QR code for the phone's camera. It download
 
 Show code puts a QR code to scan with Chord on the phone in its place, and the same code as eight characters to type, with the time it has left. A code works for one phone and for 5 minutes, and Hide code, signing out or quitting Chord ends it sooner; closing Settings does not. The code only lets a phone ask to join: it gives no access by itself, and the phone needs no sign-in with GitHub. When the code ran out before a phone used it, the step says so and offers a new one, and it says so when the account's service takes no phones.
 
-Once a phone has used the code, its request appears in the same row, in place of the steps, and near the top of Chord account, with the name and platform it gives and six digits, and the mark says A phone asks to join, as Your machines in the list of tabs does while another tab is open. The phone shows six digits too. Add it only when they are the same. Add asks the system who is there every time, or for your computer password where the system cannot ask, as showing the account key does, and then signs the phone's key and sends it the account's keys. Not me turns the phone away, also while the phone has yet to finish joining. How it went shows above the rows until it is closed. A phone that did not finish after Add, or was turned away after it, may have the account key, and the row then offers to make a new one.
+Once a phone uses the code, its request replaces the steps and appears near the top of Chord account. The mark says A phone asks to join, as Your machines in the list of tabs does while another tab is open. The request names the phone and its platform.
 
-A phone can open this machine only while it lets the account's other machines open it. Where that is off once the phone is added, the tab asks whether to turn it on, with what it allows, and Not now leaves it off. See [Letting other machines open the desktop](../remote.md#letting-other-machines-open-the-desktop).
+Type the six digits shown on the phone. Add becomes available when all six are in the field. It asks the system who is there every time, or for your computer password where the system cannot ask. The computer checks the digits before signing the phone's key and sending the account's keys. A mismatch ends the request. Nothing was shared. Try again with a new code. If the phone asks whether it was added, choose No. [Pairing on the phone](phone.md#install) explains the final check after a typed code.
+
+Not me turns the phone away, also while the phone has yet to finish joining. How it went shows above the rows until it is closed. A phone that did not finish after Add, or was turned away after it, may have the account key, and the row then offers to make a new one.
+
+A phone can open this machine only while it lets the account's other machines open it. Where that is off once the phone is added, the tab asks whether to turn it on, with what it allows, and Not now leaves it off. See [Letting other machines open the desktop](remote.md#letting-other-machines-open-the-desktop).
 
 A phone can be removed as a machine can. Removing a machine lists the phones it added, and those added by a machine no longer on the account, each with a box to remove it too; a phone not ticked stays. A phone runs no sessions of its own, so it is not among the machines to open.
 
@@ -1078,7 +1070,7 @@ home:
   tool permission among them, and its MCP servers, hooks, agents, skills
   and plugins, all read from `.gemini` under the account's home. Chord
   writes its own hooks and tool server there once the account is signed
-  in, and again as a session starts under it, as [hooks](../hooks.md)
+  in, and again as a session starts under it, as [hooks](hooks.md)
   describes; anything else of the user's is
   copied or linked in by hand. Whether a folder is trusted is read from the
   user's own settings, as under Default.
@@ -1094,14 +1086,18 @@ list.
 
 ### Which account
 
-Choose one account for every project. Expand By project to give a project
+Choose an account under **Every project**. With a saved account,
+**Chats** can use its own login or follow **Every project** with **As projects**.
+See [starting a chat](sessions.md#starting-a-chat).
+
+Expand **By project** to give a project
 an account of its own, including Default. A new
 session runs under its project's account, unless another is picked for it;
 in a project that names none, the account last picked there is the one a
 new session starts under, as [sessions](sessions.md#accounts) describes. Under an
 account it starts with the harness's directory set to the account's, its
 past sessions are read from there, and the tools the hooks bring are
-registered there too, as [hooks](../hooks.md) describes; an account with no
+registered there too, as [hooks](hooks.md) describes; an account with no
 directory for the harness runs it on the harness's own. What a project's row
 shows, and how one session can go another way, is in
 [sessions](sessions.md#accounts).
@@ -1116,7 +1112,7 @@ one whose folder is not there, runs under the project's account where the
 machine has its folder, else under Default. Its row says the account it
 started under and why, and a model or Codex profile the account it runs
 under does not have is left out. A start that named the account, picked
-in the palette or given to the [start tool](../orchestrator.md#the-tools),
+in the palette or given to the [start tool](orchestrator.md#the-tools),
 fails with a line saying the account's folder is not on that machine and
 naming the accounts that are, and an account picked in the palette is kept
 as the project's pick only once the start goes on. A machine running an
@@ -1319,16 +1315,16 @@ the plugins each names, what each plugin is for and how it is faring, and a
 switch per plugin. Check for updates, at the top, asks every fetched source at
 once. The sources Chord knows are listed from the first launch with
 every plugin off, and turning one on fetches its source first. A source of
-your own goes in behind Add a source, in a card under them; with no
+your own goes in behind **Add a source…**, in a card under them; with no
 sources at all, that card says so. What adding, enabling,
-checking and updating do is in [plugins](../plugins.md).
+checking and updating do is in [plugins](plugins.md).
 
 ## Keys
 
-The whole shortcut table, with two presets and room for your own. A shortcut
+Choose **Default** or **Vim** under **Preset** and edit individual shortcuts. A shortcut
 that differs from its preset shows Reset beside it, and Reset all shortcuts at
 the end of the tab puts the default preset back. What the app may claim and why
-is in [focus](../focus-model.md).
+is in [focus](focus-model.md).
 
 A shortcut of two steps reads as both, Ctrl+X S, or ⌃X S on macOS. Clicking
 a shortcut and pressing a chord binds it at once; a second key pressed
@@ -1338,7 +1334,7 @@ step alone shows only once no second key came. Tab, Escape, and Cmd with W
 or comma (Ctrl off macOS) are never a second step: they keep the single
 chord, end the recording, and do what they always do. Which shortcuts are
 refused, how one waits and where it begins is in
-[focus](../focus-model.md#shortcuts-of-two-steps).
+[focus](focus-model.md#shortcuts-of-two-steps).
 
 A table kept by an earlier version reads as it did, with Send waiting
 messages now on its default. Where that table already gives Ctrl+X to
@@ -1371,7 +1367,7 @@ in the same moment, can both show it.
 
 ## An agent changing them
 
-An agent can read the settings and ask to change them, with tools Chord offers it alongside the others in [hooks](../hooks.md). They are for
+An agent can read the settings and ask to change them, with tools Chord offers it alongside the others in [hooks](hooks.md). They are for
 when the user asks the agent for a change to Chord itself, a darker
 appearance or a shortcut of their own, and the agent is told so.
 
@@ -1390,7 +1386,7 @@ window looks, as the look is, and the agent may ask for it.
 
 A change that will do is put to the user over the window, where a
 session's question to start another stands when it is not docked (see
-[the orchestrator](../orchestrator.md#what-the-user-is-asked)), and never in a
+[the orchestrator](orchestrator.md#what-the-user-is-asked)), and never in a
 dock. It waits while a question to start a session or for another round of
 review is up, docked or not, so only one question is up at a time. It says
 who is asking, the reason, and each setting from what it is to what it
@@ -1589,16 +1585,18 @@ The window keeps a copy of its own as well, so the first frame of a start is
 painted as the last one was before the file has been read. On a machine
 without the file, that copy is what the file is first written from.
 
-The plugins keep their own record, described in [plugins](../plugins.md). A
+The plugins keep their own record, described in [plugins](plugins.md). A
 window on a remote machine's project still follows the settings, look and
 Chord account of the machine the window runs on, and the remote machine takes the
 [notes](#keep-notes), [list tools](#let-claude-code-list-its-steps) and [agents](#agents-and-teams) switches from it.
 
 ## An install from before Chord
 
-Chord was called Agent Workbench before 1.0, and kept its files in `~/.agent-workbench`. The first time Chord starts on a machine that has that folder, before anything reads it, it moves it to `~/.chord` and leaves a link at the old path, so a path to it written into a file Chord does not own still leads there. A folder that is itself a link, to dotfiles for instance, moves as a link. A `~/.chord` that is there before the move was made by something that ran first, so the old folder's files are the user's: what `~/.chord` holds is added to the old folder before it moves, and where both hold a file the old folder's is the one in use and the other is kept in `~/.chord/kept-from-before`. Until the folder has moved, Chord and its daemon use the old one. A move that cannot be made, a file held open on Windows for instance, leaves the files where they were: Chord says so in a dialog, goes on using the old folder, and tries again at the next start.
+An upgrade can move data from the earlier name’s folder, `~/.agent-workbench`.
+The first time Chord starts on a machine that has that folder, before anything reads it, it moves it to `~/.chord` and leaves a link at the old path, so a path to it written into a file Chord does not own still leads there. A folder that is itself a link, to dotfiles for instance, moves as a link. A `~/.chord` that is there before the move was made by something that ran first, so the old folder's files are the user's: what `~/.chord` holds is added to the old folder before it moves, and where both hold a file the old folder's is the one in use and the other is kept in `~/.chord/kept-from-before`. Until the folder has moved, Chord and its daemon use the old one. A move that cannot be made, a file held open on Windows for instance, leaves the files where they were: Chord says so in a dialog, goes on using the old folder, and tries again at the next start.
 
-The orchestrator folder moves with it, and agents know a folder by its path, so its identity is carried to the new path: Claude Code's transcript folders for it, under `projects` in each account's configuration folder, so its past sessions are listed and resume; its entry in each account's `.claude.json`, trust with it; and its trust in each account's Codex `config.toml`. The tool server, which was called `agent-workbench`, is `chord`, so its tools are `mcp__chord__…`. The entries Chord wrote under the old name, in each `.claude.json`, each Codex config, and each project's hooks and Codex config, are renamed and point at the renamed daemon, with nothing doubled. An entry that ran the daemon from a folder of the user's own, Homebrew's for instance, keeps that folder and runs the daemon's new name there. Permission rules saved for the old server, in Claude Code's settings files of each account and project, and Codex's approvals of its tools, name the new one and stay as they were, allow, ask or deny, and a rule with a path into the old folder names the new one. In a project, a file git tracks is left as it is and listed for the user to change, and the two files a project shares with its team, `.claude/settings.json` and `.mcp.json`, have the old server's name changed where it stands and nothing else, their commands included. The window's own stored state moves to its new keys, and once Chord is on the new folder, paths in it into the old folder say the new one, so open projects, names, themes and each session's notes are kept.
+Chord updates the paths used to find past conversations in the
+orchestrator folder.
 
 Every file changed is listed in `~/.chord/migration.md`, under the time it was changed, and every file that could not be changed under a heading of its own. The move is under way until each file outside a project that needed it has been changed: a move cut off, or one that could not change a file, is taken up again at the next start, and Chord says so in a dialog. A finished move run again changes nothing. A project's files are checked again when it is opened, which also brings over a project no agent's state named, and what that changes is added to the list.
 
@@ -1610,6 +1608,9 @@ The desktop app's identifier is `com.elvalabs.chord`. Up to 1.0.0-beta.26 it was
 
 The earlier app's web view can hold or write its files for a moment after the app has closed. A copy that could not read a file, or whose files were written while it was made, is not used, and is made again for up to five seconds, and at least once however long the first one took. When the copy still cannot be made, or there is no room for it on the disk, Chord says so before its window opens, and you can quit to try again or open it without what the window kept. While the Chord from before the update is still open, the new one says so and quits, since both would use the same sessions and settings. The check is one way: an older build opened while the new one runs does not notice it, so quit Chord before you go back to one.
 
-On macOS the keychain remembers which app may read each item, so a machine signed in to a Chord account is asked whether Chord may use what is stored in `com.elva-labs.chord.account`. It asks twice, once for the list of accounts and once for the account, which holds the sign-in and the account's keys. Always Allow answers it for good and leaves an older build its own access; Allow lets the one read through, so the question comes back. Deny changes nothing in the keychain, and Chord remembers it until it quits: it shows no account, syncs nothing and does not ask again by itself. It asks again when it is next opened, or when you do something that needs the keychain: press Sign in, which goes on with the sign-in the machine already has once allowed, sign out or delete the account, show, copy, save, enter or make an account key, add, approve or remove a machine or a phone, or export your data. macOS also asks again for what it had let Chord do, such as showing notifications and reading the Documents folder or a removable disk. Windows and Linux ask for nothing.
+On macOS, the system may ask again for account access, notifications
+and permission to read files. **Always Allow** grants ongoing access to
+the saved sign-in. **Allow** grants a single read. **Deny** leaves sync
+off until you grant access. Restart Chord or choose **Sign in** to retry.
 
 A development build copies nothing unless `CHORD_MIGRATE` is set. A folder one has made under the new identifier is kept beside the copied one, with `.set-aside` after its name.

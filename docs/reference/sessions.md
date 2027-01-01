@@ -1,36 +1,38 @@
 # Sessions
 
-A session is one harness process in one project. In a terminal session it runs
-in a pty of its own with its own terminal and scrollback; an in-Chord
-session has no terminal, and the window draws its conversation instead, as
-[sessions in Chord](#sessions-in-chord) describes. A project holds as
-many as you start, several
-projects can be open at once, and switching between any of them stops
-nothing. The sessions you are not looking at are hidden rather than
-unmounted. A terminal session is hidden in a way that keeps its box in
-layout, so a background session's pty is never resized and never reflows.
-An in-Chord session's conversation is taken out of layout while it is
-not in front, so a window holding many costs no more to lay out than one
-holding the conversation on screen; it comes back where it was left, and
-at its foot if it was following it. Each
-terminal takes in what its harness draws as it arrives: on the next frame
-the window paints, or a moment later when the window paints none, as when
-it is minimised or behind other windows. A session that has never been on
-screen still has its screen to read, its title and its bell.
+[Open a project](#opening-and-creating-projects) to start a conversation
+or [resume earlier work](#past-sessions). Switch between sessions without
+interrupting the agents. Each row keeps the conversation and its work
+together across restarts.
 
-Nothing new starts by itself. Opening a project shows what the project has:
-live sessions if any and past ones to resume. Opening the app brings back
-the sessions that were open when it quit, as described under
-[after a restart](#after-a-restart).
-The past ones of every open project are read again, in one request per
-harness directory and per machine, each time the window comes back into view
-and once a minute while it is looked at, so a session run in a terminal
-outside the app is there to resume without a restart. A list that has not
-changed is left as it is, and a machine that does not answer holds up only
-its own projects. A project under [Inactive](#active-and-inactive) is read
-on a slower clock, every five minutes while the window is looked at, and
-each time the window comes back into view, so a session run in it from a
-terminal wakes it; it is read again as it leaves Inactive.
+- [Read the session list](#what-a-row-says) or [use the row menu](#session-row-menu).
+- [Write a message](#the-composer), [run a command](#running-a-command)
+  or [review code](#reviewing-code-with-codex).
+- [Set a goal](#the-goal-line) or [fork a conversation](#forking-a-conversation).
+- [Open a remote session](#opening-a-session-on-its-machine) or
+  [move one here](#moving-a-session-here).
+
+## Switching sessions
+
+A terminal session has its own process, terminal and scrollback.
+The hidden terminal keeps its size so switching sessions does not
+reflow the text. Chord continues to process output, titles and bells
+even when the window is minimised.
+
+In [conversation view](#sessions-in-chord), Chord lays out only the
+visible thread. Returning to a session restores the scroll position.
+A thread that was following new messages continues to follow them.
+
+Opening a project lists its sessions. Opening Chord restores the rows
+that were open [when it quit](#after-a-restart).
+
+Chord refreshes past sessions when the window comes into view and
+once a minute while it stays visible. It makes one request per harness
+directory on each machine. A slow machine delays only its own projects.
+
+[Inactive](#active-and-inactive) projects refresh every five minutes and
+when the window comes into view. A session started in an external
+terminal makes the project active and triggers another refresh.
 
 The pane's title row carries two small buttons at its end: the order the
 projects are listed in, and a menu with Open project, New project,
@@ -38,7 +40,7 @@ Clone a repository and Settings. The command palette also offers
 Open project and New project.
 Under it sits a field, `Go to a session or project` with the shortcut of go to (in the
 terminal look the words take the shortcut's room), which opens
-[go to](../focus-model.md#the-palettes), and beside it a button in the accent
+[go to](focus-model.md#the-palettes), and beside it a button in the accent
 that opens the palette's New session, as <kbd>Cmd</kbd><kbd>N</kbd> does in
 agent mode, with the project on screen filled in. It asks for the project
 first where none is on screen, or where the one on screen is not on the
@@ -57,7 +59,7 @@ pushes it out, and the list's scroll bar is drawn over the headers as it is
 over the rows. A hairline separates one project from the next. A new
 session from a project's own button or menu opens the palette's New session
 with the project already chosen, on one line of what the session starts on
-that Enter accepts; see [the palettes](../focus-model.md#the-palettes). It is
+that Enter accepts; see [the palettes](focus-model.md#the-palettes). It is
 the one way a session is started, whichever button or key asks for it.
 Nothing else changes until the session starts: the session on screen
 stays, the list keeps its order, and the project comes forward with the new
@@ -164,11 +166,11 @@ Closing a session that is not on screen changes nothing on screen. The same
 holds for a session its starter stops and for one Chord puts away.
 
 Closing a session also closes the browser tabs it owns; see
-[browser](../browser.md#whose-tabs-they-are), and the shells opened beside it;
+[browser](browser.md#whose-tabs-they-are), and the shells opened beside it;
 see [the terminal panel](layout.md#the-terminal-panel). Closing a session
 or a project whose editor tabs hold the only copy of unsaved edits asks
 first, at the top of the pane; see
-[the editor](../editor.md#nothing-unsaved-goes-unasked). So does closing one
+[the editor](editor.md#nothing-unsaved-goes-unasked). So does closing one
 while a shell that goes with it has something running, naming what runs.
 
 Stopping a terminal ends its process and clears the id. Resuming just after Stop gives the old process up
@@ -181,7 +183,7 @@ Picking a session in another project brings that project forward. A
 session that hangs under the session that started it, in another project,
 is drawn there. Picking it
 uses the starter's project, and while it is on screen the starter's project
-is the one on screen, for the pane and the [palette](../focus-model.md#the-palettes)
+is the one on screen, for the pane and the [palette](focus-model.md#the-palettes)
 alike. The project it runs in stays where it was in the list, and the
 changes pane, the terminal and the window's title still follow it, since
 that is the repository the session works in.
@@ -239,7 +241,7 @@ is none. Change… opens the system's folder picker there.
 
 Pick a [machine](#sessions-on-other-machines) under the search field to
 open a folder, make a project or clone a repository there. The pane's
-menu opens the [project dialog](../remote.md#opening-a-project-there)
+menu opens the [project dialog](remote.md#opening-a-project-there)
 on that computer with the action already chosen.
 Open a folder starts
 at that machine's home. The arrows move between folders and Return goes
@@ -272,7 +274,7 @@ Return picks the highlighted row. A complete address comes first,
 using the known project when its repository matches exactly.
 
 Chord checks access when you pick a repository and again when you change
-the parent folder. [Git on that machine](../remote.md#cloning-a-repository) tries SSH and
+the parent folder. [Git on that machine](remote.md#cloning-a-repository) tries SSH and
 HTTPS. What Git said shows the reason for a refusal. Set up access shows
 the machine’s public SSH key to copy to your account, or offers to make
 a key when there is none. You can also sign in from a terminal on that
@@ -553,7 +555,7 @@ On another machine, a restart asked for with Restart or an update with
 Update there has the turns it cut go on in the same way, with the window
 open on the machine until it is back. Update there does so only for
 projects opened through the relay; see
-[remote](../remote.md#updating-it).
+[remote](remote.md#updating-it).
 
 A project on an unreachable machine stays in its stored place across saves
 and restarts. It is listed with its machine's existing offline status and
@@ -573,7 +575,7 @@ is shown.
 A row that came back from an earlier start and was never started since stays as
 it was, starting when it is selected. Sessions on another machine run on
 there through the restart and are taken up again; see
-[remote](../remote.md). Reloading the window starts nothing again: what
+[remote](remote.md). Reloading the window starts nothing again: what
 the app still runs is taken up where it is. A session closed by hand
 before the quit stays closed, and a session whose project did not open
 again is left out. A session another session started comes back under its
@@ -584,7 +586,7 @@ quit stays put away, one whose work was over at the quit is put away after
 the same five minutes as before it, once its starter has heard the result.
 One the quit cut off at work stays until its starter lists its end, it is
 woken, closed or stopped; see
-[orchestrator](../orchestrator.md#when-the-work-is-over).
+[orchestrator](orchestrator.md#when-the-work-is-over).
 
 An initial snapshot alone cannot clear a restored mark. Chord checks
 reads reported by other devices and newer records of rows put away.
@@ -617,7 +619,7 @@ with the app, and the confirm promises nothing for it. The cards are kept
 on the machine the app runs on, so a conversation reopened on another
 machine through the account comes back without them. A session on another
 machine keeps waiting there through a restart of the app. Choosing to
-[stop it when leaving](../remote.md#quitting-or-closing-the-window) keeps its
+[stop it when leaving](remote.md#quitting-or-closing-the-window) keeps its
 question on the host for the next run of the conversation.
 
 A row that was unread when the app quit comes back unread, with the line it
@@ -666,7 +668,7 @@ line showing the agent's words, in the accent while it asks you, or
 for a session that started others what those are doing; at its end is the
 model the session runs on, or for a session that started others how many
 of them it has not yet heard from, as the
-[orchestrator](../orchestrator.md#in-the-panes) describes. The two lines are
+[orchestrator](orchestrator.md#in-the-panes) describes. The two lines are
 laid out apart, so the model never narrows the name. A model is named as
 the composer names it: Claude's as they are said, `opus-4-1` as Opus 4.1,
 and Codex's by the names Codex's own list gives them for the account,
@@ -758,7 +760,7 @@ it on the row, with the words on hover and for a screen reader; the status
 bar spells the state out.
 
 In a conversation, an agent that needs your answer, approval or action
-to go on can leave a question at the end of its turn with [`needs_user`](../hooks.md).
+to go on can leave a question at the end of its turn with [`needs_user`](hooks.md).
 The row shows the question with a ring and counts once under **Needs you**.
 Opening it marks it read. The ring, line and count stay through background
 work, a remote machine's idle shutdown and a restart. Another question
@@ -855,7 +857,7 @@ and when the session is read on another device of the account that
 follows it, such as another desktop, unless it had a turn after
 the last one that device saw, or, for a session of a project on another
 machine, when it is read in that machine's window, as [the sessions a
-machine holds](../remote.md#the-sessions-a-machine-holds) says. A
+machine holds](remote.md#the-sessions-a-machine-holds) says. A
 message a session sends to a session it started does not end the user's
 mark, and nor does anything the agent does. The first news after a mark
 is said as it would be without one, and with its own line: the line the
@@ -905,7 +907,7 @@ half a minute for it; one older than that is from a session run elsewhere,
 which a resume of it here does not take for news. A turn Codex reports as
 aborted, which is what an Escape does there, is a stop that says the user
 cut it short. Neither turn cut short wakes a session that started others;
-see [orchestrator](../orchestrator.md#when-it-is-idle).
+see [orchestrator](orchestrator.md#when-it-is-idle).
 
 ## Subagents on the rail
 
@@ -1020,7 +1022,7 @@ under the account for every project, marked `this project's`. A pick is
 kept for the project only, and between runs. A session another session starts runs under
 the account the start names, else under the starter's when that was
 chosen for the starter, else under its project's, as the
-[orchestrator](../orchestrator.md#the-tools) describes; its row under the
+[orchestrator](orchestrator.md#the-tools) describes; its row under the
 starter names the account when it is not its project's. A resumed session uses the resolved login folder it started on, including after its account changes or is removed. When the session moves here, the login where it arrives replaces the saved login for both the conversation and the session. A missing folder that was recorded as existing stops resume. Where saved accounts exist, the status bar names the login, Default included, and shows its allowance. Without saved accounts it keeps the harness’s usual readout. Equal resolved folders for the same harness on the same machine share one set of figures, even when several accounts use them. The details name those accounts and the folder. An unreferenced retained login is labelled by its folder. Different folders may still share a provider allowance, which Chord cannot detect reliably.
 
 Past sessions are read once per distinct login folder and listed under their project without saving a login for each listed conversation. Listing keeps the source login in memory. Taking up a conversation saves it. With saved accounts, a past row names its login only when it is not Default. Project headers keep the bundle name; their tooltip lists its harness logins. With saved accounts, a new session’s line names its account, harness and login. Aliases of the same login are marked same login. Profile inheritance and cross-login approvals compare the resolved harness login, keeping the other approval rules.
@@ -1061,6 +1063,9 @@ both run Codex under the same account on the same machine, and under none
 otherwise; a start cannot name one. A session that comes back after a
 restart runs under the profile it ran under, and one resumed from the past
 sessions under none.
+
+When the selected profile is missing from the account, choose
+**Resume without the profile** to continue without it.
 
 ## Names
 
@@ -1155,7 +1160,7 @@ sessions already open, as [when the setting is
 switched](#when-the-setting-is-switched) describes. A harness runs
 in Chord only where the core says it can drive it in messages, and the
 rest run in a terminal. A session under a
-[workflow](../orchestrator.md#following-a-workflow) runs the way the setting
+[workflow](orchestrator.md#following-a-workflow) runs the way the setting
 of its orchestrator's harness says, as any session does, and is told the
 workflow either way; so does a resumed one. The line a
 new session starts from says which way it runs, and Change on it, with the way
@@ -1171,14 +1176,20 @@ driven through the core in messages, as [sessions in Chord](../integrated.md)
 describes, and is a row like any other: it is listed, stopped from its menu,
 brought back after a restart and resumed the same way.
 
-A session's row has a menu, opened with a right click on the row, or with
-the menu key or Shift+F10 on the row under the pane's cursor. Its arrows
-walk it, Enter picks and Escape puts it away. It holds Mark as unread, or
-Mark as read on a row that is unread, as described under
-[what a row says](#what-a-row-says); Stop session for a
-row that runs; and for a session whose harness runs both ways and
-whose conversation's id is known, Reopen as a conversation for a terminal
-session and Reopen in a terminal for an in-Chord one. Reopening stops the
+### Session row menu
+
+Right-click a session row or focus it and press Shift+F10 or the menu
+key. Use the arrows to move, Enter to select and Esc to dismiss.
+
+- Choose **Mark as unread** or **Mark as read** to change the
+  [row indicator](#what-a-row-says).
+- For a running session, [Stop session](#closing-a-session) ends its run.
+- For a harness that supports both interfaces, use **Reopen as a
+  conversation** or **Reopen in a terminal** to switch in the same row.
+- Other actions depend on the session. See [forks](#forking-a-conversation),
+  [notes](#notes), [secrets](#secrets) and [moves](#sessions-on-other-machines).
+
+Reopening stops the
 session and, once its process has ended, resumes the same conversation the
 other way in the same row, with its name, its token, its place, its shells
 and the sessions it started, so the tools of the session and those of a
@@ -1267,7 +1278,7 @@ the thread's own notes, under From and that session's name, its time and a
 way to go to it. What Chord sends of its own, to wake a session
 that started others, stands the same way under Chord, with nothing to
 go to and nothing to put back in the composer; see
-[orchestrator](../orchestrator.md#when-it-is-idle). Each session in it is
+[orchestrator](orchestrator.md#when-it-is-idle). Each session in it is
 named as the user knows it: by its row's name, and once its row has gone,
 as it does when the starter stops it, by the name it was started with or
 known by, and as a session where none is kept. Its id is for the agent
@@ -1291,7 +1302,7 @@ and sending a message takes it to its foot.
 
 HTML in what the agent wrote, its thinking, its plans and a subagent's words
 included, draws the same elements as in a [presented
-document](../hooks.md#the-agents-tools): a paragraph, block or heading
+document](hooks.md#the-agents-tools): a paragraph, block or heading
 aligned, a link, a line break, a rule, details that fold open, keys, subscript
 and superscript, bold, italics, code, an image and a picture. A key is drawn
 as a key cap, and an image keeps its shape. An image or a picture's source is
@@ -1422,7 +1433,7 @@ Chord removes embedded documents from the page and from shadow roots
 created with `attachShadow`. In Chromium and WebKit, an iframe inside a
 declarative shadow root (`<template shadowrootmode="…">`) can still run
 scripts without a click. Chord applies the same
-[WebRTC and network restrictions](../hooks.md) to that frame as to
+[WebRTC and network restrictions](hooks.md) to that frame as to
 other frames in a presented page.
 
 Apps can use inline scripts and add script elements at runtime. Event
@@ -1523,6 +1534,8 @@ tree drawn in text, aligned output or a diff, keeps its lines, as does a
 block in any other language, and scrolls sideways, since wrapped code
 misleads.
 
+### Finding text in a conversation
+
 The conversation can be searched with find, which looks in all of it
 whether the thread draws it yet or not: the messages, the user's own as
 they read once drawn, what the agent wrote as it reads rendered rather than as
@@ -1560,7 +1573,9 @@ While the conversation changes, a reply streaming among it, the count
 stays right and the current match stays on what holds it; words that had
 no match go to the first one that comes. A long conversation is counted
 a slice at a time, and typing never waits on it. The keys are in
-[focus](../focus-model.md#a-session-in-chord).
+[focus](focus-model.md#a-session-in-chord).
+
+### Permissions and questions
 
 A permission the agent asks for docks over the composer rather than in the
 thread, drawn as every ask is: who wants what on its first line, the agent
@@ -1743,6 +1758,8 @@ changes how it reads without being seen shows as a marker such as
 controls, format characters and every character Unicode says is drawn as
 nothing, line breaks and tabs aside.
 
+### The composer
+
 The composer under the dock takes several lines and files: an image
 dropped, pasted or picked with the paper clip goes with the message as a
 picture, and any other file dropped or picked goes as a mention of it (see
@@ -1823,20 +1840,23 @@ reaches it, and a lone digit
 sent then goes only on a second Enter, so it is not sent as a message by surprise. A message that was not delivered, refused
 by the agent or never sent, can be put back in the composer. What is being
 written stays with its session while another is on screen. The keys are in
-[focus](../focus-model.md#a-session-in-chord).
+[focus](focus-model.md#a-session-in-chord).
 
-The plus on the composer offers Agent while the session works as none:
-one of the [agents](settings.md#agents) for it to work as. Once one is
+### Choosing an agent or team
+
+Open the plus menu and choose **Agent or team** to pick an
+[agent](settings.md#agents) or [team](teams.md#in-the-window).
+Once one is
 picked, its chip comes first after Attach and names it. Its menu lists the
 agents by title, with a lock on each that reads only, and typing narrows
 it; a long list shows its first rows and how many more there are. Under
 each title is the first line of the agent's description. Before
-the first message the list starts with No agent and ends with New agent,
+the first message the list starts with **No agent** and ends with **New agent…**,
 which opens the settings on a new agent's form. After it, the heading says
 the agent works from the next message, and the agents are offered with
 the teams under them, starting with No agent while the session leads a
 team; picking a team there, or leaving one, is described in
-[teams](../teams.md#in-the-window). Picking an agent sets
+[teams](teams.md#in-the-window). Picking an agent sets
 its model where that is on the session's harness, its effort where it names
 no model or one on that harness, lowered to the nearest the model takes, and
 whether the session reads only. The effort chip's title then says the agent
@@ -1906,19 +1926,19 @@ value picked is kept for the conversation and, once Codex has taken it,
 for new Codex sessions, but for a session under a Codex profile.
 
 A new session in Chord can be given its agent before it starts, in the
-palette's New session, as [the palettes](../focus-model.md#the-palettes)
+palette's New session, as [the palettes](focus-model.md#the-palettes)
 describe. It starts as if the agent had been picked on the composer before
 the first message: the chip names it, its model and effort are set as
 picking it there sets them, and its description goes ahead of the first
 message. The agent picked there, No agent included, is kept for the
 project, and between runs, and the next new session in the project starts
 as it while the agent is still listed. A team picked there starts the
-session as the team's [lead](../teams.md#in-the-window) and leaves the
+session as the team's [lead](teams.md#in-the-window) and leaves the
 agent kept as it was. With agents off the palette asks nothing about
 agents and the pick stays kept for when they are on again.
 
 A new session, until its first message, also shows the
-[workflow](../orchestrator.md#following-a-workflow) it follows in a chip
+[workflow](orchestrator.md#following-a-workflow) it follows in a chip
 after the mode: the project's workflow to begin with, or none. With agents
 and teams off, the plus offers Workflow to bring the chip up while the
 session follows none, and the chip opens a menu of no workflow, the agent
@@ -1948,15 +1968,22 @@ A resumed session, one another session started and a session in a terminal
 have no chip, and neither does any session while the settings have no
 workflow.
 
-A slash typed as the first thing in the composer opens a menu over the
-thread of the harness's slash commands, then its skills, for a harness that
-lists them, as Claude Code and Antigravity CLI do; Codex lists none, so
-there a slash is text. Each shows its argument hint, what it does, and
+### Slash commands and skills
+
+Type `/` at the start of the composer to see commands and skills.
+Claude Code and Antigravity CLI supply their own lists. For Codex,
+Chord lists `/compact`, `/rename`, [`/review`](#reviewing-code-with-codex)
+and available skills. Use `/rename <name>` to name the Codex thread
+without asking the model. Chord also offers [`/goal`](#the-goal-line) in
+conversations that support goals.
+
+Each shows its argument hint, what it does, and
 where it comes from: built in, a project, the user, a plugin or an MCP
 server. Typing narrows
 the list to names that begin with what was typed, then names with a later
 word that does, and marks the letters that match; the first is marked.
-Taking one puts it in the composer with a space after it, and its argument
+Choosing `/review` in Codex opens the target picker. Other entries go
+in the composer with a space after them. The argument
 hint waits in grey after the caret until something is typed; a second
 Enter sends it. Before the harness has listed its commands the menu says so
 and fills in place once it has, and until then a message that begins with
@@ -1966,8 +1993,8 @@ says when its first turn starts, so until then those that are not its own
 are listed as skills. An MCP server's prompt is offered by the name a
 message gives it, which starts with `mcp__`. For a harness Chord can ask to
 compact, as Claude Code, the compact command does not go as a message: the
-conversation is compacted through the harness's own compaction, with any
-words after the command for the summary to keep, and while a turn runs the
+conversation is compacted through the harness's own compaction, with optional
+summary instructions for Claude Code. Codex takes no instructions. While a turn runs the
 composer says it waits for the turn to end. A compaction that fails says
 so in the thread, with the harness's reason, and words that could not be
 sent to compact go back in the composer. A compaction stopped with Esc is
@@ -1981,6 +2008,8 @@ model as words. A run that resumes a conversation nothing was said in has
 none until a turn of its own is done. A compact asked at any of these
 times is refused with the reason. A message sent while the compaction
 runs waits for it.
+
+### Mentioning files
 
 An `@` typed at the start of the composer or after a space opens the
 project's files in the same kind of menu: the changed files first, with
@@ -2022,6 +2051,8 @@ composer give the mentions as they were typed. A message whose mentions
 were not kept, from another session or another window's store, shows its
 words as they are.
 
+### Emoji
+
 A colon typed at the start of the composer or after whitespace, followed by
 at least two letters, digits, underscores, plus signs or dashes, opens the
 same kind of menu with the emojis that name fits, each row the emoji and
@@ -2054,6 +2085,8 @@ Windows and Linux have no way for an app to open their palette, so the row
 does not show there. The emoji data comes from the
 emojibase-data package, under the MIT licence, whose text is kept beside the
 generated list.
+
+### Running a command
 
 A `!` typed as the first thing in the composer makes what follows a
 command for the shell, which the empty composer's hint names. The field
@@ -2100,6 +2133,8 @@ of it, starts no turn. Should Codex refuse the turn, it ends as failed,
 saying the agent did not go on from the command and why, and what waited
 goes on.
 
+### Going back to a message
+
 A session at rest goes back to before one of the user's own messages, as
 [sessions in Chord](../integrated.md#going-back) describes, where its
 harness can go back; Antigravity CLI cannot, so its conversations offer
@@ -2145,7 +2180,9 @@ it comes again. Where going back fails, the composer says why, the thread
 is whole again, the words leave the composer where they stand unchanged,
 and a message sent meanwhile is not sent.
 
-A session at rest can also be forked, as [sessions in
+### Forking a conversation
+
+A session at rest can be forked, as [sessions in
 Chord](../integrated.md#forking) describes, where its harness forks: Fork
 in the row's menu, after Reopen in a terminal, and Fork this conversation
 in the palette for the session on screen, with its harness named beside
@@ -2285,6 +2322,27 @@ its own name, who sent each message and when, and the line where a resumed
 run began. That holds for an orchestrator's sessions and for an in-Chord
 session another session started, which comes back under its starter, as
 after a restart, when it waits to be resumed like any other.
+
+### Reviewing code with Codex
+
+In a Codex conversation, wait for the turn to finish. Open the plus menu
+and choose **Review…**, or enter `/review` without attachments.
+Choose what Codex should check.
+
+| Target | What to do |
+| --- | --- |
+| **Uncommitted changes** | Review the working tree. |
+| **Against a base branch** | Pick the branch to compare with the current work. |
+| **A commit** | Pick a recent commit. |
+| **Custom instructions** | Describe what to check and choose **Start review**. |
+
+To skip the picker, send the instructions after the command, for example
+`/review Check how the importer handles empty rows`.
+
+Read the **Review** card in the conversation. For a review with findings,
+**Fix these** adds a request to the end of your draft. Edit it and send it
+when ready. **Show changes** opens the [reviewed changes](layout.md#the-field-above-the-tree)
+when the review identifies a Git comparison.
 
 ### Files an answer names
 
@@ -2602,7 +2660,7 @@ before each run as its permission rules say for Chord's `secret_run` tool,
 which can differ from its rules for its own shell commands: in Claude Code,
 `mcp__chord__secret_run` or `mcp__chord__*` among the allowed tools means
 runs are never asked while Bash still is. In a mode that asks for nothing,
-nobody is asked (see [hooks](../hooks.md)). That ask is the harness's, in
+nobody is asked (see [hooks](hooks.md)). That ask is the harness's, in
 front of its own tool call: a process under the session's harness can call
 Chord's channel itself, without being asked. The core runs the command through the
 user's shell in the session's folder, with the user's login environment, no
@@ -2759,7 +2817,7 @@ each of two hundred characters at most; one more is refused with a line
 telling the agent to close or merge items, and none is ever dropped.
 
 The agent keeps and reads them with Chord's own tools, as
-[hooks](../hooks.md#the-agents-tools) describes. It is told as it connects to
+[hooks](hooks.md#the-agents-tools) describes. It is told as it connects to
 keep a note whenever something settles: a decision and why, a finding,
 what the user asked for or prefers, and to open an item for each thing
 owed and not done in the same turn: a design agreed but not built, a fix
@@ -2776,7 +2834,7 @@ the user's home on the machine the session runs on, under the session's
 token, so they follow the session across its runs and across restarts of
 the app. The folder and its files are readable by the user alone, and
 nothing of them is written into the project. A call carrying a session's token keeps notes as
-that session, as [who is calling](../orchestrator.md#who-is-calling)
+that session, as [who is calling](orchestrator.md#who-is-calling)
 describes for the other tools.
 
 The list the agent is given, by the notes tool and when it goes on from
@@ -3479,7 +3537,7 @@ Chord's does not.
 ### The goal line
 
 A conversation of a harness that runs goals is offered one once it has
-begun, from Goal under the composer's plus, which lists it with what a goal
+begun, from **Goal…** under the composer's plus, which lists it with what a goal
 does while the conversation has none, and from `/goal`, which the slash menu lists for
 every such harness in place of any `/goal` of the harness's own. Either
 opens a form above the composer: the objective, a token budget where the
@@ -3516,7 +3574,7 @@ the budget both as they were, Set changes nothing and closes the form as
 Cancel does. With another objective written, the form sets a new goal.
 
 Set, the goal is one line above the composer. A conversation that leads
-a team's run shows the [run strip](../teams.md#in-the-window) and the goal
+a team's run shows the [run strip](teams.md#in-the-window) and the goal
 in one box, the run on top
 and the goal as its second line, each opening on its own; the box takes
 the accent while the run waits on the user, a softer accent while the
@@ -3742,7 +3800,7 @@ The window is 400 by 520 pixels, 8 pixels above the bubble in every pane width, 
 
 The whole window takes [file drops](#dropping-files) for the chat on screen. The title opens a searchable list of open and past chats. The plus starts a new chat. Open in the middle moves the conversation into the middle, and Float returns it to the window. Something presented is a card in the turn that presented it, with a thumbnail, file name, kind and Open, which shows it in the viewer. Later turns leave that card in its original place.
 
-Shift+Cmd+C, or Ctrl+Shift+M off macOS, shows the window, focuses it from beside it, or puts it away when it has focus. Cmd+N starts a chat and Cmd+K opens the list inside the window; elsewhere they retain their meaning. In the Vim preset Cmd+K focuses the agent, so the list uses Shift+Cmd+K. Escape closes a menu or stops a turn first; at rest it puts the window away. Closing stops no work. The entrance takes 160 milliseconds with a fade and slight scale; reduced motion uses only a short fade.
+Shift+Cmd+C, or Ctrl+Shift+M off macOS, shows the window, focuses it from beside it, or puts it away when it has focus. Cmd+N starts a chat and Cmd+K opens the list inside the window; elsewhere they retain their meaning. When another shortcut uses Cmd+K, as in the Vim preset, open the list with Cmd+Shift+K. Use Ctrl in place of Cmd on Windows and Linux. Escape closes a menu or stops a turn first; at rest it puts the window away. Closing stops no work. The entrance takes 160 milliseconds with a fade and slight scale; reduced motion uses only a short fade.
 
 ### A chat on screen
 
@@ -3850,6 +3908,10 @@ sessions.
 
 ### Finding a chat
 
+Use the arrow keys in the chat list to select a result. Press Enter to
+open it in the chat window, or Cmd+Enter on macOS and Ctrl+Enter on
+Windows and Linux to open it in the middle pane.
+
 Every past chat stays resumable, however old: from the window’s searchable list or <kbd>Cmd</kbd><kbd>P</kbd>, which lists the chats in a
 group of their own between Sessions and Projects, open and past, the one
 changed last first, each marked `chat`. Typing `chat` lists them all.
@@ -3906,11 +3968,11 @@ has them off until asked for, since they write into your configuration.
 They go where the harness keeps local, uncommitted settings,
 so they never turn up in a diff, and turning them off removes only what was
 added. A worktree Chord makes for a session gets them too, as
-[hooks](../hooks.md) describes.
+[hooks](hooks.md) describes.
 
 ## Sessions on other machines
 
-With another computer in the account, a row under the search field lists
+With [account access](settings.md#chord-account) and another computer signed in, a row under the search field lists
 All, this computer and each other computer. A window starts on this
 computer and remembers its choice across restarts. Choosing a computer
 changes the list and leaves the conversation on screen. Signing out or
@@ -3925,7 +3987,7 @@ one button opens the whole list and counts requests on the other
 computers. The number sits on the button's corner and takes no room, so
 a new request leaves the buttons in place.
 
-Each computer [reports its projects and sessions](../remote.md#watching-another-computer)
+Each computer [reports its projects and sessions](remote.md#watching-another-computer)
 even when the project has no Git remote, or is closed here.
 Chats stay on their computer. Sessions started by another hang under it.
 With the starter missing, a session still working or waiting stays in
@@ -4459,7 +4521,7 @@ again once the machine is back. A [row kept after a
 move](#after-a-session-goes-on-on-another-machine) reconnects by itself.
 
 Chord finds the session by its token among [the sessions the
-machine holds](../remote.md#the-sessions-a-machine-holds). For an integrated
+machine holds](remote.md#the-sessions-a-machine-holds). For an integrated
 conversation on the computer’s live list, Chord uses that row and reads
 the project details in the background. It checks the host for pending
 desktop questions once attached. When the listed run has ended, Chord

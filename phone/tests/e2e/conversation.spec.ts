@@ -59,6 +59,12 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
+test("a permission names the project its session is in", async ({ page }) => {
+  await openConversation(page, { snapshot: relaySnapshot(), history: relayHistory() }, { sessions: list({ project: "/Users/me/work/garden", projectName: "garden" }) });
+  await tellEvent(page, ASKS_TO_RUN);
+  await expect(page.getByTestId("conversation-ask")).toContainText("In garden on studio.");
+});
+
 const box = async (page: Page, testid: string) => (await page.getByTestId(testid).boundingBox())!;
 
 const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";

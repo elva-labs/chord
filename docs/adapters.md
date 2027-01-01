@@ -1,24 +1,14 @@
 # Harnesses
 
-A harness is the program a coding agent runs in: a full-screen TUI that
-Chord runs in a pty, and that can often also run as a [session in
-Chord](integrated.md), driven in messages with the conversation drawn by
-the window. Everything above the harnesses sees a session with a harness
-id, a project, and an id to resume by. An agent, in Chord, is a role a
-session takes on rather than the program it runs in; the
-[settings](reference/settings.md#agents) keep them.
+[Compare the built-in harnesses](#side-by-side) or decide how to
+[add another one](#built-in-or-from-a-manifest). Start with a
+[manifest](manifests.md) when Chord already supports the way the
+program works.
 
-Every harness keeps one contract with the core. Three are built in:
-Claude Code, Codex CLI and Antigravity CLI, each with code of its own. More
-can be added without a build of Chord, each from a manifest file that
-describes it in plain data and leans on parts Chord already has;
-[adding a harness by manifest](manifests.md) is the page for writing one,
-and [Grok Build](grok.md) is given as one.
-
-This page describes the contract: what a harness provides, and how the
-core and the window use it. It then says what a manifest can give a
-harness and what stays code, how a built-in harness is added, and what
-the three built-in harnesses do within the contract.
+A harness is the program Chord runs, such as Claude Code, Codex CLI or
+Antigravity CLI. It can run in a terminal or exchange messages with
+[Chord’s conversation view](integrated.md). An [agent](reference/settings.md#agents)
+is the role you give a session.
 
 ## The contract
 
@@ -173,7 +163,7 @@ another, as Codex's Auto review is kept as Auto with Codex's reviewer
 beside it, says so, and the settings file holds it that way. When one
 session starts another on a different harness, the new one begins in the
 widest mode that goes no further on the scale, as [the orchestrator
-doc](orchestrator.md) describes. A harness's own details of a mode, such
+doc](reference/orchestrator.md) describes. A harness's own details of a mode, such
 as Codex's approval policy and sandbox, stay with the code that drives it,
 which has one entry for each mode described.
 
@@ -219,6 +209,8 @@ harness says; a manifest harness's are derived from its file, as
 | `coldAfterMinutes`, `startedColdAfterMinutes` | The minutes at rest after which a conversation's prompt cache is taken to have lapsed, and the same for a conversation another session started. Empty where it is never taken to have. | Judges a conversation cold by them. | 58 and 4 | 58, none | none, none |
 | `messageClosesQuestions` | A message sent while a conversation waits on a question of its own settles the question and is read in that turn. | Sends the message as the answer. | yes | yes | no |
 | `commands` | A conversation takes slash commands, listed once ready. | Offers them in the composer and sends one as a command. | yes | yes | yes |
+| `offersStepTools` | The harness accepts an explicit request for step tools. | Shows [Let Claude Code list its steps](reference/settings.md#let-claude-code-list-its-steps). | yes | no | no |
+| `reviews` | Can review a Git target or custom instructions. | Offers [Review…](reference/sessions.md#reviewing-code-with-codex) in the composer and a target picker for `/review`. | no | yes | no |
 | `hasProfiles` | A session can run under a named profile of its configuration. | Asks which profile when a session starts, and hands a starter's profile to a session it starts on the same harness and account. | no | yes | no |
 | `listsModels` | It lists its models at run time, under names of its own. | Reads its list and shows its models by the list's names. | no | yes | yes |
 | `defaultModelOnly` | The one model Chord names for it is `default`, its own configured one. | Starts a session on `default` with no model, and names on a row the model the harness says it runs on. | no | yes | no |
@@ -234,7 +226,7 @@ harness says; a manifest harness's are derived from its file, as
 | `drawsTurnBullets` | Its terminal draws a bullet before each thing a turn says or does. | Tells a turn's output from housekeeping by it. | yes | no | no |
 | `quitPresses` | How many times its terminal is pressed Ctrl+C to quit it, for one that writes down state as it shuts down. 0 for one that is hung up on at once. | Quits a terminal session so. | 5 | 0 | 0 |
 | `asksBeforeStart` | Its terminal asks the user itself before another session is started, in each mode but full access. | Compares no mode of such a terminal before a start, and takes the mode it was started in for its mode. | no | yes | no |
-| `carries` | Its conversations can be taken out and placed on another machine to continue there. | Nothing in the window reads it; the conformance checks hold it to the carry part. | yes | yes | no |
+| `carries` | Its conversations can be taken out and placed on another machine to continue there. | Nothing in the window reads it; the conformance checks hold it to the carry part. | yes | yes | yes |
 | `goals` | Who runs a session's goal: `native`, the harness's own goals, `chord`, Chord's judge, or none where its sessions take no goal. It is the harness's default; its own engine can send one session's goal to Chord's judge, as for a Claude Code session whose hooks are off, and the goal kept names the engine that actually runs it. A `/goal` typed in Antigravity CLI's own terminal is `agy`'s and not a goal Chord keeps. | Offers a goal for its sessions, and names the goal's checker from the engine the goal keeps, never from this. | native | native | chord |
 | `goalBudget` | A goal can be given a budget of tokens, which the harness keeps. Only a harness that runs goals natively has one. | Asks for a budget with a goal. | no | yes | no |
 
@@ -289,7 +281,7 @@ sessions of a project, of several projects at once from one read, what the
 harness calls a session now, and what a conversation said before, as the
 events a session of it would have sent. It also says how a conversation is
 taken up again (whole, missing, or from its notes where it is cold and
-large; see [going on from notes](tokens.md#going-on-from-notes)), the point a conversation is held at after
+large; see [going on from notes](reference/tokens.md#going-on-from-notes)), the point a conversation is held at after
 going back, the messages a conversation can go back to before and how it
 goes back, and the tokens of the last turn of a session in a terminal for
 its usage log. Each harness checks these in its own order: Claude Code
@@ -350,7 +342,7 @@ for anything that affects a conversation. Before the chats folder compares
 one of an installer's files with what Chord writes, the installer takes out
 what its harness writes there itself, such as the rules Claude Code keeps
 when the user allows a tool at its own prompt. The
-[hooks](hooks.md#what-is-installed) say what each writes. A
+[hooks](reference/hooks.md#what-is-installed) say what each writes. A
 harness whose adapter gives no installer, or an id no adapter has, has
 nothing installed for it: its turns in a terminal are not heard to end, a
 session of it that needs the tool server has the server named on its
@@ -451,7 +443,9 @@ the same conversation id, including subagents and tool results. Symbolic
 links below the account root are refused. Codex exports the thread's newest
 rollout and every rollout its history reaches, and never its databases,
 since it rebuilds its index of a thread from the rollout. Antigravity CLI
-does not carry conversations.
+requires the same resolved project path on both machines. See
+[moving a session here](reference/sessions.md#moving-a-session-here)
+for the checks before it accepts a conversation.
 
 Codex keeps a thread in the rollout its index names and never moves that
 entry to another file. A thread that comes back to a machine after a
@@ -517,13 +511,9 @@ The conformance checks run every registered harness through the contract:
   session's activity, and the text the turn ended with is told whole,
   which is what the judge reads and what a goal line is sent after.
 
-In the core, one test fails when a harness's id is written out as a string
-in code compiled outside tests and outside that harness's modules. A second
-fails when the count of paths into a harness's modules from each file
-outside them differs from the count recorded for that file, so a removal
-lowers the recorded count; a new harness's registration raises the one for
-the file that holds the registry's list. A third fails when a source file is
-not reached through the module tree, so no file escapes the other two.
+Core tests check that harness identifiers stay inside each harness,
+that the rest of the core reaches it through the registry and that the
+checks cover every module.
 
 In the window, a test fails when one of the built-in harnesses' ids is
 written out in the window's scripts or markup. Its list of allowed places is
@@ -613,10 +603,13 @@ by the loader's checks as it is read.
 
 ## The built-in harnesses
 
-Claude Code, Codex CLI and Antigravity CLI each implement the contract in
-code of their own. The rest of this page is what each does within it.
-
 ### Side by side
+
+The start and resume commands below are for terminal sessions. Chord adds
+`--no-daemon` only for Codex 0.156.0 or later. [Antigravity CLI
+conversations](integrated.md#how-antigravity-cli-is-started) require
+version 1.5.20 or later. [Workflows](#under-a-workflow) have additional
+requirements for the tools a session can call.
 
 |               | Claude Code                                                        | Codex CLI                                                | Antigravity CLI |
 | ------------- | ------------------------------------------------------------------ | -------------------------------------------------------- | --- |
@@ -628,9 +621,9 @@ code of their own. The rest of this page is what each does within it.
 | Earlier messages | Read from the session's transcript                              | Read through its own app-server, from the thread's turns and items | Read from the conversation's transcript |
 | Account       | `CLAUDE_CONFIG_DIR`, its configuration directory                   | `CODEX_HOME`, its home                                   | `HOME` on macOS, a home of its own; none elsewhere |
 | Session name  | The terminal title, stripped of the glyph and its own name        | The thread's name, else its title, else the first prompt | The conversation's title, else its preview |
-| Fewer tokens  | `ENABLE_TOOL_SEARCH=true`, see [tokens](tokens.md#tool-search)      | Nothing                                                  | Nothing |
+| Fewer tokens  | `ENABLE_TOOL_SEARCH=true`, see [tokens](reference/tokens.md#tool-search)      | Nothing                                                  | Nothing |
 | Workflow      | `--append-system-prompt-file`, `--disallowedTools`                 | `-c developer_instructions=…`, `-c features.multi_agent=false`, `-c features.multi_agent_v2.disable_native_tools=true`; in Chord, the same in the thread's start | A new conversation's system message from its first-prompt hook; in Chord, appended to its system prompt through the message that opens the conversation |
-| Chord's tools | `--allowedTools mcp__chord__<tool>…` for those that run without asking, see [the agent's tools](hooks.md#the-agents-tools) | An approval of each one's own in the server's entry | Approved by the hook before a tool |
+| Chord's tools | `--allowedTools mcp__chord__<tool>…` for those that run without asking, see [the agent's tools](reference/hooks.md#the-agents-tools) | An approval of each one's own in the server's entry | Approved by the hook before a tool |
 | Mode          | `--permission-mode <mode>`                                         | `--ask-for-approval <policy> --sandbox <sandbox>`, with `-c approvals_reviewer="auto_review"` for Auto review | `--mode=<mode>`, or `agentMode` in the session's own `--settings` for Default |
 
 ### Accounts
@@ -712,9 +705,9 @@ Every session is given a token Chord chose, in its environment as
 follows a workflow, which directs the others, and `CHORD_WAKE` for a
 session in a terminal whose project has the hooks on, which Chord
 can wake once its turn ends (see [when the user writes to
-it](orchestrator.md#when-the-user-writes-to-it)). The tool server and the hooks
+it](reference/orchestrator.md#when-the-user-writes-to-it)). The tool server and the hooks
 read them, and every call they make names the session by its token; see
-[who is calling](orchestrator.md#who-is-calling). Claude Code passes its whole
+[who is calling](reference/orchestrator.md#who-is-calling). Claude Code passes its whole
 environment to the servers it starts. Codex passes a server only the
 variables its entry names, so wherever a Codex session has the tool
 server, from its project's configuration or named for a workflow, the
@@ -726,7 +719,7 @@ in-Chord Codex session's thread gives the server the same time. A Codex
 session started outside Chord keeps whatever its configuration
 says, a minute unless the user set `tool_timeout_sec`. Named for a workflow where no
 configuration names it, it is given the approvals the
-[hooks](hooks.md#the-agents-tools) write: the server's own tools that
+[hooks](reference/hooks.md#the-agents-tools) write: the server's own tools that
 read, and those the window asks the user about every time, run without
 asking, each by an approval of its own, and the rest ask as the user's
 approval policy says. Named again
@@ -757,7 +750,7 @@ Codex passes a server the variables its entry names from 0.47.0 on. An
 older Codex takes the entry without a word and passes the server none of
 them, so every call its sessions make names no session, and is taken for
 one from [an agent Chord did not
-start](orchestrator.md#who-is-calling). A session under a workflow could
+start](reference/orchestrator.md#who-is-calling). A session under a workflow could
 then direct nothing, so one on a Codex older than 0.47.0 is refused in a
 terminal, saying to update; the version is what `codex --version` prints,
 and a Codex whose version cannot be read is started all the same. An
@@ -857,7 +850,7 @@ interpreter is not told the server either: it starts the server from its
 own configuration, which
 passes the server none of the session's variables, and every call the
 session makes names no session. Chord takes such a call for one
-from [an agent it did not start](orchestrator.md#who-is-calling). Its tools
+from [an agent it did not start](reference/orchestrator.md#who-is-calling). Its tools
 ask or not as the project's entry for the server says, as they do wherever
 the project's configuration names it.
 
@@ -897,7 +890,7 @@ not known here. A missing file, or a value not known, is `request-review`,
 the setting `agy` ships with. The window reads the standings when it starts,
 so a change to the setting shows after a restart.
 
-The [team command hook](teams.md#what-a-run-holds) denies a held
+The [team command hook](reference/teams.md#what-a-run-holds) denies a held
 handover and leaves other commands to the mode. Chord does not start
 team conversations or terminal workflows under `always-proceed` or on an `agy` older than 1.5.24
 unless the older version uses `strict`. A version `agy` does not print
@@ -907,7 +900,7 @@ is let through.
 from global files under `~/.gemini/config`, which it shares with the
 Antigravity app, so Chord keeps its hooks and its server there, and under
 each account's home that has been signed in or had a session started
-under it, as [hooks](hooks.md#what-is-installed) describes. Hooks run only for sessions Chord started.
+under it, as [hooks](reference/hooks.md#what-is-installed) describes. Hooks run only for sessions Chord started.
 Only the command check runs for conversations.
 
 What a terminal session does:

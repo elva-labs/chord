@@ -31,7 +31,6 @@ pub fn offer(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
         name,
         platform,
         chord_version,
-        digits,
         ..
     } = next(client, &mut pairing, |status| {
         matches!(status, Status::Open { .. })
@@ -40,17 +39,17 @@ pub fn offer(client: &Client) -> Result<(), Box<dyn std::error::Error>> {
         return Err("the code ran out before a phone used it".into());
     };
     println!("{name:?} ({platform:?}, Chord {chord_version:?}) asks to join.");
-    print!("The phone shows {digits}. Add it? [y/N] ");
+    print!("Type the six digits on the phone, or press Enter to cancel. ");
     std::io::stdout().flush()?;
     let mut typed = String::new();
     std::io::stdin().read_line(&mut typed)?;
-    if !matches!(typed.trim(), "y" | "Y" | "yes") {
+    if typed.trim().is_empty() {
         pairing.not_me(client)?;
         println!("Not added.");
         return Ok(());
     }
 
-    match pairing.add(client) {
+    match pairing.add(client, &typed.trim().replace(' ', "")) {
         Ok(_) => {}
         // The answer is made, and reading the pairing sends it again.
         Err(error) if passing(&error) && matches!(pairing.status(), Status::Adding { .. }) => {}

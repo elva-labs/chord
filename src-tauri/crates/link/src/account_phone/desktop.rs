@@ -5,6 +5,7 @@
 //! closed Settings but not a quit.
 
 use std::fmt;
+use subtle::ConstantTimeEq;
 
 use super::Error;
 use crate::account_api::{self, Api};
@@ -35,14 +36,11 @@ pub enum Status {
         /// When the code stops working, by the API's clock.
         expires: u64,
     },
-    /// A phone joined: its name, platform and version, and the digits to
-    /// compare, beside Not me and Add.
+    /// A phone joined: its name, platform and version.
     Request {
         name: String,
         platform: Platform,
         chord_version: String,
-        /// The digits as shown, `482 913`.
-        digits: String,
         /// When the time to press Add runs out, by the API's clock.
         expires: u64,
     },
@@ -203,7 +201,6 @@ impl DesktopPairing {
                 name: revealed.phone.name.clone(),
                 platform: revealed.phone.platform,
                 chord_version: revealed.phone.chord_version.clone(),
-                digits: revealed.digits.display(),
                 expires: self.expires,
             },
             Stage::Answered { phone, .. } => Status::Adding { phone: *phone },
@@ -382,7 +379,7 @@ impl DesktopPairing {
         };
     }
 
-    /// Add, once the person compared the digits and the window asked for
+    /// Add, once the person typed the digits and the window asked for
     /// the operating system's password or Touch ID. Draws the phone's
     /// device id, signs its certificate, seals its name as a label under
     /// the newest epoch key, seals the account key and the profile to it,
@@ -391,7 +388,18 @@ impl DesktopPairing {
     /// it trusts is no longer the one the reveal named, no answer is made:
     /// the pairing is cancelled and ended instead. Once made, an answer is
     /// settled by sending it and by the poll.
-    pub fn add(&mut self, client: &Client) -> Result<Status, Error> {
+    pub fn add(&mut self, client: &Client, digits: &str) -> Result<Status, Error> {
+        if let Stage::Revealed { revealed, .. } = &self.stage {
+            let expected = revealed.digits.as_string();
+            if !bool::from(expected.as_bytes().ct_eq(digits.as_bytes())) {
+                // Consume the attempt even when cancellation cannot reach the service.
+                self.end(true);
+                if let Ok((_, api, _)) = holder(client) {
+                    let _ = api.cancel_phone_pairing(self.offer.pairing());
+                }
+                return Err(Error::WrongDigits);
+            }
+        }
         let (record, api, this) = holder(client)?;
         let changed = self.changed(&record, &this);
         if matches!(self.stage, Stage::Revealed { .. }) && changed {
