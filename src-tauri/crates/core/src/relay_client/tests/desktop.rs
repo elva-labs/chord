@@ -429,4 +429,5 @@ impl Desktops {
     }
 }
 
-include!("latency.rs");
+#[path = "latency.rs"]
+mod latency;

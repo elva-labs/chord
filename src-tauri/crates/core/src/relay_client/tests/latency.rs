@@ -1,3 +1,5 @@
+use super::*;
+
 // Run alone with --include-ignored so the test core gets a scratch home.
 #[test]
 #[ignore = "manual relay latency measurement"]
