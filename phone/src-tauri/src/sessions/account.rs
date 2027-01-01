@@ -285,6 +285,10 @@ impl Relay for AccountRelay {
         self.relay.tell(event);
     }
 
+    fn metered(&self) {
+        self.relay.tell(chord_link::relay_client::Event::Metered);
+    }
+
     fn check(&self) {
         self.relay.tell(chord_link::relay_client::Event::Resume);
     }

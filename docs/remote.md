@@ -1143,13 +1143,14 @@ The wait for an accept starts when the client publishes the open. A slow
 read of the device list can delay publication. A request that times out
 in that queue gives no evidence about the connection.
 
-After two consecutive timeouts opening the same peer on the same connection,
-the client can renew the relay connection. The accept, a watch or phone
+Two consecutive timeouts within two minutes opening the same peer on the
+same connection can trigger a renewal. The accept, a watch or phone
 greeting, the initial list and the ping after replay all count. Delivery
 of fresh session data from another peer on that connection during the
 attempt rules out renewal. All peers share a delay between renewals for
 these timeouts. It starts at 30 seconds and doubles to ten minutes.
-A successful open clears that peer's failures and resets the delay.
+A successful open clears that peer's failures. It resets the shared
+delay only for the peer that triggered the last renewal.
 A timeout on a replaced connection cannot renew its successor.
 
 A ping waiting ten seconds in the queue ends the session. While a broker

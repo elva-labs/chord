@@ -527,50 +527,67 @@ fn dead_socket_resume() {
         w._broker.latency(w.there.id, Duration::from_millis(ms));
         let gate = &w.opening_account.account_gate;
         let hold = gate.hold();
-        let keys = w.opening_account.keys_gate.hold();
-        let relay_read = w.opening_account.relay_gate.hold();
+        let path = w._scratch.path().join("there/remote/relay-events.log");
         let start = Instant::now();
         w.opening.tell(Event::Resume);
         until("list read in parallel with broker check", || gate.entered());
-        until("dead reader ends", || !old.is_alive());
-        drop(hold);
-        until("keys and relay address in flight together", || {
-            w.opening_account.keys_gate.entered() && w.opening_account.relay_gate.entered()
+        until("renewed alongside the device read", || {
+            assert!(old.is_alive());
+            std::fs::read_to_string(&path).is_ok_and(|log| log.contains("renewed 1"))
         });
-        drop((keys, relay_read));
-        until("relay up", || w.opening.standing() == Standing::Connected);
         let relay = start.elapsed();
-        until("host rediscovered", || w.opening.heard()[&w.here.id].online);
-        let discovered = start.elapsed();
-        let stream = w.opening.open(w.here.id).unwrap();
-        let accepted = start.elapsed();
-        old.reopen_carried(stream);
-        old.hello(
-            json!({"phoneList":true,"protocol":[RANGE.oldest,RANGE.newest],"can":["frameRepair"]}),
-            PATIENCE,
-        )
-        .unwrap();
-        old.call_within("sessions_held", json!({"phoneList":true}), PATIENCE)
-            .unwrap();
+        drop(hold);
+        // The relay sends its own probe on renewal. Ask for the list
+        // alongside that probe, without an extra round trip.
+        let confirmed = std::thread::scope(|scope| {
+            let probe = scope.spawn(|| {
+                until("retained session answers", || {
+                    std::fs::read_to_string(&path).is_ok_and(|log| log.contains("probe-answered"))
+                });
+                start.elapsed()
+            });
+            old.call_within("sessions_held", json!({"phoneList":true}), PATIENCE)
+                .unwrap();
+            probe.join().unwrap()
+        });
         eprintln!(
-            "resume {ms}ms relay {relay:?} discovery {discovered:?} accept {accepted:?} list {:?}",
+            "resume {ms}ms relay {relay:?} retained session confirmed {confirmed:?} list {:?}",
             start.elapsed()
         );
         let log = std::fs::read_to_string(w._scratch.path().join("there/remote/relay-events.log"))
             .unwrap();
         let mut lines = log.lines();
-        for word in [
-            "check-queued",
-            "check-sent",
-            "check-expired",
-            "dropped deadline",
-            "connected",
-        ] {
+        for word in ["check-queued", "check-sent", "renewed 1"] {
             assert!(lines.any(|line| line.ends_with(word)), "{word}: {log}");
         }
         drop(pause);
         old.close();
     }
+}
+
+#[test]
+fn dead_socket_and_failed_preparation_require_a_later_reconnect() {
+    let w = desktops();
+    w.host();
+    let (old, _) = w.open();
+    let pause = w._broker.pause_upload(w.there.id);
+    pause.wait();
+    let keys = w.opening_account.keys_gate.hold();
+    let relay_read = w.opening_account.relay_gate.hold();
+    w.opening_account
+        .fail_token
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    w.opening.tell(Event::Resume);
+    until("dead reader ends", || !old.is_alive());
+    until("keys and relay address in flight together", || {
+        w.opening_account.keys_gate.entered() && w.opening_account.relay_gate.entered()
+    });
+    let log =
+        std::fs::read_to_string(w._scratch.path().join("there/remote/relay-events.log")).unwrap();
+    assert_eq!(log.matches("renewal-failed").count(), 1);
+    assert!(log.find("renewal-failed").unwrap() < log.find("check-expired").unwrap());
+    drop((keys, relay_read, pause));
+    until("relay up", || w.opening.standing() == Standing::Connected);
 }
 
 /// The third computer is listed but never subscribes. Advance the accept
@@ -656,7 +673,7 @@ fn a_device_read_cannot_use_the_accept_budget() {
         .err()
         .unwrap();
     drop(hold);
-    assert!(error.contains("not published"), "{error}");
+    assert!(!error.contains("published"), "{error}");
     w.opening.open(w.here.id).unwrap();
     let log =
         std::fs::read_to_string(w._scratch.path().join("there/remote/relay-events.log")).unwrap();

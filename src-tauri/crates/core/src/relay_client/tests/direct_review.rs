@@ -695,3 +695,26 @@ fn round11_an_open_waits_for_the_read_with_direct_on() {
     let why = answered.recv_timeout(PATIENCE).unwrap().err().unwrap();
     assert_eq!(why, "the machine does not let this one open it");
 }
+
+#[test]
+fn slow_return_keeps_the_session_and_direct_link() {
+    let pair = Pair::new();
+    let w = &pair.world;
+    let (connection, events) = w.open();
+    pair.linked();
+    let gate = &w.opening_account.token_gate;
+    let held = gate.hold();
+    let path = w._scratch.path().join("there/remote/relay-events.log");
+    w._broker.latency(w.there.id, Duration::from_millis(1500));
+    w.opening.tell(Event::Resume);
+    until("a slow broker answers while preparing credentials", || {
+        assert!(connection.is_alive());
+        gate.entered()
+            && std::fs::read_to_string(&path).is_ok_and(|log| log.contains("check-answered"))
+    });
+    drop(held);
+    pair.round(&connection, &events, 1);
+    pair.linked();
+    let log = std::fs::read_to_string(path).unwrap();
+    assert!(!log.contains("renewed ") && !log.contains("dropped "));
+}

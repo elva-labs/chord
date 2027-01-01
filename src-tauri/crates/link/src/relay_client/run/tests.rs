@@ -466,3 +466,19 @@ fn a_phone_allows_one_second_of_silence_after_the_check_leaves() {
         now + Duration::from_millis(1900)
     );
 }
+
+#[test]
+fn stale_failures_expire_and_a_neighbor_cannot_reset_backoff() {
+    use super::{Duration, Id, Instant, Recovery};
+    let mut recovery = Recovery::default();
+    let a = Id::from([1; 16]);
+    let now = Instant::now();
+    assert!(!recovery.due(a, now, now));
+    let later = now + Duration::from_secs(3600);
+    assert!(!recovery.due(a, later, later));
+    assert!(recovery.due(a, later, later));
+    recovery.connected();
+    recovery.success(Id::from([2; 16]));
+    assert!(!recovery.due(a, later, later));
+    assert!(!recovery.due(a, later, later));
+}

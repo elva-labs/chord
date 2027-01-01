@@ -479,7 +479,7 @@ impl Sessions {
         }
         if event == Recorded::NetworkProperties {
             if let Some(following) = self.following() {
-                following.foreground();
+                following.metered();
             }
         }
         if moved {
@@ -1242,7 +1242,8 @@ mod tests {
                 *relay.reconnected.lock().unwrap(),
                 *relay.checked.lock().unwrap(),
             );
-            assert!(renewed + checked > 0, "neither renewed nor checked");
+            assert_eq!((renewed, checked), (0, 0));
+            assert_eq!(*relay.metered.lock().unwrap(), 1);
         }
         // Identical capability reports preserve earlier diagnostic events.
         #[test]

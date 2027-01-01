@@ -130,6 +130,8 @@ pub enum Event<H: Hosts> {
     Check,
     /// Check a retained phone socket alongside device discovery.
     Resume,
+    /// Only the cost of the network changed.
+    Metered,
     Poll,
     Flush,
     Direct,
@@ -349,6 +351,8 @@ const UPLOAD_RETRY: Duration = Duration::from_secs(6);
 #[derive(Clone, Copy)]
 struct Check {
     quick: bool,
+    attempted: bool,
+    probe: bool,
     hard: Instant,
     sent: Option<Instant>,
     issued: bool,
@@ -362,6 +366,8 @@ impl Check {
     fn new(now: Instant) -> Self {
         Self {
             quick: false,
+            attempted: false,
+            probe: true,
             hard: now + CONNECT_TIMEOUT,
             sent: None,
             issued: false,
@@ -370,8 +376,10 @@ impl Check {
 
     fn deadline(&self, last_progress: Instant) -> Instant {
         self.sent.map_or(self.hard, |sent| {
-            self.hard
-                .min(sent.max(last_progress) + Duration::from_secs(if self.quick { 1 } else { 3 }))
+            self.hard.min(
+                sent.max(last_progress)
+                    + Duration::from_secs(if self.quick && !self.attempted { 1 } else { 3 }),
+            )
         })
     }
 }
@@ -614,7 +622,7 @@ enum Read {
     Head(Id, RemovalHead),
 }
 
-pub(super) const UNPUBLISHED: &str = "the session open was not published in time";
+pub(super) const UNPUBLISHED: &str = "Chord couldn’t send the connection request in time.";
 
 pub(super) const ACCEPT_EXPIRED: &str = "the machine did not answer through the relay: it is asleep, offline, or its Chord is not running";
 
@@ -627,6 +635,7 @@ type OpenReply = mpsc::Sender<Result<Carried, String>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reason {
+    Resume,
     Timed,
     Upload,
     Wake,
@@ -639,7 +648,8 @@ enum Reason {
 struct Recovery {
     next: Option<Instant>,
     delay: Duration,
-    failed: std::collections::HashSet<Id>,
+    failed: HashMap<Id, Instant>,
+    owner: Option<Id>,
     data: HashMap<Id, Instant>,
 }
 
@@ -651,12 +661,18 @@ impl Recovery {
 
     fn success(&mut self, peer: Id) {
         self.failed.remove(&peer);
-        self.next = None;
-        self.delay = Duration::ZERO;
+        if self.owner == Some(peer) {
+            self.owner = None;
+            self.next = None;
+            self.delay = Duration::ZERO;
+        }
     }
 
     fn due(&mut self, peer: Id, since: Instant, now: Instant) -> bool {
-        if self.failed.insert(peer)
+        if self
+            .failed
+            .insert(peer, now)
+            .is_none_or(|last| now.duration_since(last) > Duration::from_secs(120))
             || self.next.is_some_and(|next| now < next)
             || self
                 .data
@@ -666,12 +682,14 @@ impl Recovery {
             return false;
         }
         self.delay = (self.delay * 2).clamp(Duration::from_secs(30), Duration::from_secs(600));
+        self.owner = Some(peer);
         self.next = Some(now + self.delay);
         true
     }
 }
 
 pub struct Credentials {
+    number: u64,
     seq: u64,
     result: Result<super::lookup::Prepared, Unready>,
     retried: bool,
@@ -1090,9 +1108,15 @@ impl<H: Hosts> Running<H> {
                                         probe.restart_queue_wait(now);
                                     }
                                 }
-                            } else if up.check_due.take().is_some() {
+                            } else if let Some(check) = up.check_due.take() {
+                                if self.preparing == Some(Reason::Resume) && up.ended.is_none() {
+                                    self.preparing = None;
+                                    self.host.set_renewing(false);
+                                }
                                 self.journal.record(Recorded::CheckAnswered);
-                                self.probe(None, ProbeReason::Foreground, now);
+                                if check.probe {
+                                    self.probe(None, ProbeReason::Foreground, now);
+                                }
                             }
                         }
                     }
@@ -1279,15 +1303,19 @@ impl<H: Hosts> Running<H> {
                     self.pace = Turns::limited(frames);
                     let _ = done.send(());
                 }
-                Ok(request @ (Event::Check | Event::Resume)) => {
+                Ok(request @ (Event::Check | Event::Resume | Event::Metered)) => {
                     let mut due = Check::new(now);
                     due.quick = matches!(request, Event::Resume);
+                    due.probe = !matches!(request, Event::Metered);
                     if due.quick {
+                        if self.lookup.retry_now() {
+                            self.schedule_lookup(true);
+                        }
                         self.reread(Read::Resume);
                     }
                     if let Some(up) = &mut self.up {
-                        if let Some(check) = &mut up.check_due {
-                            check.quick |= due.quick;
+                        if let Some(waiting) = &mut up.check_due {
+                            waiting.probe |= due.probe;
                         } else {
                             self.journal.record(Recorded::CheckQueued);
                             up.check_due = Some(due);
@@ -1334,6 +1362,21 @@ impl<H: Hosts> Running<H> {
                     self.drive();
                     let now = Instant::now();
                     self.host_poll_through(now, drained);
+                    // A slow radio gets one parallel credential read. Until
+                    // takeover the old subscription can still win the race.
+                    if self.preparing.is_none()
+                        && self.up.as_mut().is_some_and(|up| {
+                            if !up.check_deadline().is_some_and(|due| drained >= due) {
+                                return false;
+                            }
+                            let check = up.check_due.as_mut().unwrap();
+                            let start = check.quick && !check.attempted;
+                            check.attempted = true;
+                            start
+                        })
+                    {
+                        self.renew(Reason::Resume);
+                    }
                     if self.preparing.is_none()
                         && self.up.as_ref().is_some_and(|up| {
                             up.upload_progress()
@@ -1594,12 +1637,13 @@ impl<H: Hosts> Running<H> {
                 Ok(Event::LocalAccess) => {
                     let _ = self.local_access();
                 }
-                Ok(Event::Look | Event::Woke | Event::Network) => {
+                Ok(Event::Look | Event::Woke | Event::Network | Event::Resume) => {
                     self.lookup.retry_now();
                     backoff.reset();
                     return false;
                 }
-                Ok(Event::Check | Event::Resume) => {
+                Ok(Event::Metered) => {}
+                Ok(Event::Check) => {
                     backoff.reset();
                     return false;
                 }
@@ -2823,9 +2867,13 @@ impl<H: Hosts> Running<H> {
             return false;
         };
         old.upload_retried |= old.upload.is_some();
-        if self.drivers.installed.iter().any(Option::is_some) || self.preparing.is_some() {
+        if reason == Reason::Resume
+            || self.drivers.installed.iter().any(Option::is_some)
+            || self.preparing.is_some()
+        {
             if let Some(pending) = &mut self.preparing {
-                if reason == Reason::Network
+                if *pending == Reason::Resume
+                    || reason == Reason::Network
                     || (*pending != Reason::Network && reason == Reason::Wake)
                 {
                     *pending = reason;
@@ -2846,7 +2894,9 @@ impl<H: Hosts> Running<H> {
         let (Some(old), Some(me)) = (&mut self.up, &self.me) else {
             return;
         };
-        old.renew_at = None;
+        if self.preparing != Some(Reason::Resume) {
+            old.renew_at = None;
+        }
         self.number = connection_number(unix_millis(), self.number);
         let (owner, device, number, seq) = (me.account, me.device, self.number, old.seq);
         let carrier = self.carriers[self.carrier % self.carriers.len()];
@@ -2866,6 +2916,7 @@ impl<H: Hosts> Running<H> {
                 stale.as_deref().map(String::as_str),
             );
             let _ = events.send(Event::Credentials(Box::new(Credentials {
+                number,
                 seq,
                 result,
                 retried,
@@ -2874,7 +2925,7 @@ impl<H: Hosts> Running<H> {
     }
 
     fn credentials(&mut self, credentials: Credentials) -> Option<Ended> {
-        if self.up.as_ref()?.seq != credentials.seq {
+        if self.up.as_ref()?.seq != credentials.seq || credentials.number != self.number {
             return None;
         }
         let reason = self.preparing?;
@@ -2988,7 +3039,7 @@ impl<H: Hosts> Running<H> {
                 }
             }
         }
-        if matches!(reason, Reason::Wake | Reason::Network)
+        if matches!(reason, Reason::Resume | Reason::Wake | Reason::Network)
             && self
                 .up
                 .as_ref()

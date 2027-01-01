@@ -480,7 +480,9 @@ leaves an empty list or search result in place. Removal, refusal, an
 incompatible version and an explicit sleep report take effect immediately.
 Each call needs an authorized live session throughout.
 
-The phone reopens a lost session as soon as the computer is online.
+The phone reopens a lost session as soon as the computer is online
+when the session lasted at least three seconds. Shorter connections
+count toward the retry delay even when the list arrived.
 It waits up to five seconds each for publication, the accept, the greeting
 and the list or replay on the first attempt. Each failure doubles these
 limits up to twenty seconds. The relay handshake has its own ten-second
@@ -494,9 +496,16 @@ for a ping reply queued behind those events before using any run. Without
 a complete list or when replay is unavailable, the phone requests the
 [fields for the list](../remote.md#the-sessions-a-machine-holds).
 
-On return the phone resets pending retries and checks the retained broker
-connection alongside refreshing the account and device list. A check
-that expires starts a new connection immediately. The phone looks up
+On return the phone retries a failed address lookup and checks the retained
+broker connection alongside refreshing the account and device list.
+After one second of silence following the check, the phone prepares one
+renewal while keeping the connection and sessions. An answer during
+preparation cancels that renewal. A successful renewal on the same
+broker keeps the sessions. A failed renewal leaves the original check
+running until its response deadline. A return leaves an existing check's
+deadline in place.
+
+When reconnecting from scratch the phone looks up
 the relay address while checking the account keys. It verifies the
 device list before connecting and asks who is online as soon as the
 relay is ready. A phone that closed its connections after three minutes
@@ -506,7 +515,7 @@ doubling up to a minute.
 
 A foreground check has a 30-second limit. Each socket write while a
 publish is pending restarts that limit until the check is issued. After
-the check is sent, only socket reads extend its one-second response
+the check is sent, only socket reads extend its three-second response
 window, within the remaining limit. The phone probes retained sessions
 on return to the foreground, after the broker check and on renewal.
 After a foreground check or a failed direct connection only the reply
@@ -526,7 +535,7 @@ underlying moves, so socket failure and foreground checks remain necessary.
 | Loss or lifecycle event | Detection limit | Visible result |
 | --- | --- | --- |
 | Idle broker stops replying | Normally the next 60-second ping and following 60-second response window; blocked TCP writes can take longer | Reconnect begins and retains rows during grace. |
-| Foreground broker check | 3 seconds after check, extended by reads within the 30-second limit above | Retry retains the rows and their colours. |
+| Foreground broker check | Renewal starts after one second of silence. The original check allows three seconds, extended by reads within the limit above. | A successful renewal keeps the sessions. |
 | Silent peer after a broker reply | 10 seconds from the first handoff of the ping's frame or the start of the [short wait after a failed link](../direct-connections.md#is-the-session-still-there), whichever comes later | The phone retries and keeps the conversation and draft open. |
 | Interrupted relay or computer connection | 12 seconds from the first interrupted list | The list and conversation report continuing trouble. |
 | Discovery after broker return | 31 seconds | An unheard computer shows as offline. |

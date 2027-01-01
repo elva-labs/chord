@@ -1784,7 +1784,7 @@ mod through_the_broker {
 
     #[test]
     fn relay_address_look_and_network_change_retry_a_failed_lookup() {
-        for event in [Event::Look, Event::Network] {
+        for event in [Event::Resume, Event::Look, Event::Network] {
             let world = world(RelayState::On);
             world.heard_host();
             let next = Broker::start(false);
@@ -1805,7 +1805,7 @@ mod through_the_broker {
 
     #[test]
     fn relay_address_retry_while_disconnected_after_an_outage() {
-        for event in [Event::Look, Event::Network] {
+        for event in [Event::Resume, Event::Look, Event::Network] {
             let world = world(RelayState::On);
             world.heard_host();
             let next = Broker::start(false);
