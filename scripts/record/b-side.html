@@ -121,7 +121,7 @@
     [beat(0), "the request", (t, s) => {
       // The record goes on turning behind the message box.
       fill(PINK); c.save(); c.beginPath(); c.rect(0, 0, W, 496); c.clip(); record(c, 960, 530, 452, { days: null, ...turning(t), label: "plain", arm: false }); c.restore();
-      take("ask" + typing(s), { x: 263 - 960 / 5.3, y: 265.5, z: 5.3 }, [0, 496, W, H - 496]);
+      fill("#ebebeb", 0, 496, W, H - 496); take("ask" + typing(s), { x: 263 - 960 / 5.3, y: 265.5, z: 5.3 }, [0, 496, W, H - 496]);
     }],
     [beat(1, 1.5), "the window", (t, s) => {
       take("window" + (s < 0.6 ? 0 : s < 1.1 ? 1 : s < 1.7 ? 2 : 3), between({ x: 0, y: 0, z: W / 900 }, { x: 318, y: 42, z: 3.3 }, ease((s - 0.4) / 1.1)));

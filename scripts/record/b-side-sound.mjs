@@ -27,10 +27,10 @@ function hands(cues) {
   const bell = (p, at, gain, pan = 0) => add(struck("vibes", p, 0.4), at, gain, pan, 0.6);
   for (const { kind, at, space, i } of cues) {
     if (kind === "key") { const x = new Float64Array(0.09 * RATE), body = (space ? 290 : 410) * 2 ** spread(0.22); tone(x, body, 0.45, 0.01, 0); breath(x, (space ? 1300 : 2000) * 2 ** spread(0.3), 0.8, 0.005); for (let j = 0; j < x.length; j++) x[j] *= rise(j / 60) * (1 - rise((j / RATE - 0.06) / 0.03)); add(x, at, 0.06 * 10 ** (spread(3) / 20), spread(0.16), 0.05); }
-    if (kind === "enter") tap(at < 20 ? 57 : 52, at, 0.09);
+    if (kind === "enter") tap(at < 20 ? 57 : 52, at, 0.06);
     if (kind === "tick") tap([69, 71, 74, 76, 78, 81][i], at, 0.055, -0.25 + i * 0.08, 0.07);
     if (kind === "yes") { bell(74, at, 0.05, -0.1); bell(78, at + 0.1, 0.05, 0.15); }
-    if (kind === "lid") { tap(47, at, 0.19, 0, 0.1); tap(54, at + 0.012, 0.08, 0, 0.08); }
+    if (kind === "lid") { tap(47, at, 0.125, 0, 0.1); tap(54, at + 0.012, 0.055, 0, 0.08); }
     if (kind === "lid opens") tap(54, at, 0.13, 0, 0.09);
     if (kind === "asks") { bell(78, at, 0.07, 0.15); bell(83, at + 0.13, 0.055, 0.25); }
     if (kind === "tap") tap(at < 18 ? 71 : at < 20 ? 69 : at < 24 ? 74 : at < 28 ? 71 : 73, at, 0.12, 0.05, 0.1);

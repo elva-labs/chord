@@ -68,7 +68,7 @@ try {
         const log = join(frames, size + ""), how = [...input, "-vf", `scale=${size}:flags=lanczos+accurate_rnd+full_chroma_int:in_range=pc:in_color_matrix=bt601,format=gbrp,scale=out_range=tv:out_color_matrix=bt709:flags=accurate_rnd+full_chroma_int,format=yuv420p`, "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-c:v", "libx264", "-threads", "4", "-preset", "slower", "-b:v", rate, "-passlogfile", log];
         for (const end of [["-pass", "1", "-f", "null", "-"], ["-pass", "2", "-movflags", "+faststart", file]]) await promisify(execFile)(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-y", ...how, ...end]);
       };
-      await Promise.all([encode(video, "1120k", "1920:1080"), encode(join(output, "page-silent.mp4"), "215k", "1280:720")]);
+      await Promise.all([encode(video, "1095k", "1920:1080"), encode(join(output, "page-silent.mp4"), "215k", "1280:720")]);
       const stage = await open();
       writeFileSync(join(output, "poster.png"), Buffer.from(await stage.evaluate(() => { draw(1799); return canvas.toDataURL("image/png").split(",")[1]; }), "base64"));
     }
