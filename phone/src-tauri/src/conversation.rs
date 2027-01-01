@@ -176,6 +176,7 @@ pub fn shape(
                     "knownDigest",
                     "preview",
                     "smallParts",
+                    "snapshot",
                 ])
             };
             params.insert("token".into(), json!(row.token));

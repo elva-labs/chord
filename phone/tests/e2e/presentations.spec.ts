@@ -1,7 +1,7 @@
 import { boundedDiagrams } from "../../../tests/fixtures/diagrams";
 import { readFileSync } from "node:fs";
 import { deflateSync, crc32 } from "node:zlib";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import { relaySnapshot } from "../conversations";
 import { end, finish, text } from "../../src/demo/sample";
@@ -154,6 +154,26 @@ for (const width of folder ? [320,412] : [320]) for (const look of folder ? ["mo
       await expect(page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe").getByText("Ferries to Vinga")).toBeVisible();
     });
   }
+
+test("a page opens past a missing part and resumes that gap on reconnect", async ({ page }) => {
+  await open(page);
+  await media(page);
+  const html = " ".repeat(4 * 24576) + "<p>Recovered timetable</p>";
+  const file = { ...copy(html, "text/html"), snapshot: "page-read", digest: createHash("sha256").update(html).digest("base64url") };
+  const host = { snapshot: null, history: null, media: rows, presented: { "page/0": file } };
+  await setConversation(page, "ferry", { ...host, holdOffset: 24576 });
+  await page.getByTestId("media-row").last().click();
+  const calls = async () => (await heard(page)).calls.filter(c => c.method === "phone_presented_file" &&
+    c.params.id === "page" && !c.params.preview);
+  await expect.poll(async () => (await calls()).some(c => c.params.offset === 3 * 24576)).toBe(true);
+  await setSessions(page, list(false));
+  await expect(page.getByTestId("presentation-viewer").getByText("Studio is asleep")).toBeVisible();
+  await setConversation(page, "ferry", host);
+  await setSessions(page, list());
+  await expect(page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe").getByText("Recovered timetable")).toBeVisible();
+  expect((await calls()).some(c => c.params.offset === 24576 && c.params.knownDigest === file.digest)).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new Event("release-resource")));
+});
 
 test("a wide image fits between the screen edges", async ({ page }) => {
   await open(page, "modern", "light", true, markdown, true);
@@ -1711,4 +1731,19 @@ for (const changed of [false,true]) test("resuming a PNG when changed="+changed,
   await expect(img).toHaveJSProperty("naturalWidth",changed?200:300,{timeout:8000});
   expect(await img.getAttribute("src")).toBe("data:image/png;base64,"+(changed?two:one).toString("base64"));
   expect((await reads())[4]).toEqual([73728,"one"]);
+});
+
+test("an uncached page waits for a held conversation and starts reading when it returns", async ({ page }) => {
+  await open(page);
+  await media(page);
+  await setSessions(page, list(false));
+  await page.getByTestId("media-row").last().click();
+  const viewer = page.getByTestId("presentation-viewer");
+  await expect(viewer.getByText("Studio is asleep")).toBeVisible();
+  const reads = async () => (await heard(page)).calls.filter(c =>
+    c.method === "phone_presented_file" && c.params.id === "page" && !c.params.preview && !c.params.path);
+  expect(await reads()).toHaveLength(0);
+  await setSessions(page, list());
+  await expect(viewer.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe").getByText("Ferries to Vinga")).toBeVisible();
+  expect(await reads()).toHaveLength(1);
 });

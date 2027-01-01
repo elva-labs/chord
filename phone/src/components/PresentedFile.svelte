@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Stalled, contents, dataUrl, description, kind, title, type Swipe, type Copy, type Files, type Presentation, type Presented } from "../presentations";
+  import { Stalled, contents, dataUrl, description, kind, title, type PageRead, type Swipe, type Copy, type Files, type Presentation, type Presented } from "../presentations";
   import ZoomImage from "./ZoomImage.svelte";
   import Page from "./PresentedPage.svelte";
   import Document from "./PresentedDocument.svelte";
@@ -20,6 +20,12 @@
   let checked = $state(false);
   let failed = $state(false);
   let attempt = $state(0);
+  const read: PageRead = {};
+  $effect(() => {
+    if (file.kind === "page") return files.onResume(() => {
+      if (read.prefix) attempt++;
+    });
+  });
   const many = $derived(row.files.length > 1);
   const what = $derived(many ? description(row).replace(/^\d+ /, "") : kind(file).toLowerCase());
 
@@ -60,7 +66,7 @@
         placeholder = !!temporary;
         copy = value;
       }
-    }, false, undefined, smallParts)
+    }, false, undefined, smallParts, read)
       .then(async () => {
         await decoding;
         if (!controller.signal.aborted) checked = true;

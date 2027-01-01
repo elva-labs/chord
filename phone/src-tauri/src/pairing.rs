@@ -67,6 +67,8 @@ pub struct Account {
     pub api: Api,
     pub store: AccountStore,
     pub client: Client,
+    /// File reads can overlap each other and ordinary account commands.
+    pub media: parking_lot::RwLock<()>,
     /// Account commands finish before the account is wiped.
     pub calls: Arc<parking_lot::Mutex<()>>,
 }
@@ -358,6 +360,18 @@ impl Pairing {
         self.in_account(generation, || {
             account.ok_or_else(|| Failure::new("Chord is still starting."))
         })
+    }
+
+    pub(crate) fn media_operation<T>(
+        &self,
+        generation: u64,
+        call: impl FnOnce() -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let account = self.account_of(generation)?;
+        let _reading = account.media.read();
+        self.in_account(generation, || Ok(()))?;
+        let answer = call();
+        self.in_account(generation, || answer)
     }
 
     /// Runs a network operation without holding the pairing state lock.
@@ -1376,6 +1390,7 @@ impl Shared {
         }
         let ended = {
             let _calling = account.calls.lock();
+            let _exclusive = account.media.write();
             chord_link::account_inbox::unregister(&account.client);
             match account.client.sign_out(UnkeptKey::Delete) {
                 Ok(result) if result.removed => Ended::SignedOut,
@@ -1400,6 +1415,7 @@ impl Shared {
     fn wipe_then(&self, run: u64, account: &Arc<Account>, ended: Option<Ended>) {
         let stopped = self.follower.stop();
         let _calling = account.calls.lock();
+        let _exclusive = account.media.write();
         if stopped && self.follower.clear_record() && wipe(&account.store) {
             let _ = std::fs::remove_file(account.store.folder().join(LEAVING));
             self.set_view(Some(run), View::Unpaired { ended });

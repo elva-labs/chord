@@ -376,6 +376,7 @@ impl Phone {
             api,
             store,
             client,
+            media: Default::default(),
             calls: Default::default(),
         }
     }
@@ -2645,4 +2646,20 @@ fn cancel_after_a_lost_finish_reports_the_remaining_registration() {
     assert!(phone.keeps_nothing());
     assert!(desk.phone_device().is_some());
     assert_eq!(phone.follower.followed(), 0);
+}
+
+#[test]
+fn file_reads_share_account_access_and_exclude_wiping() {
+    let (_desk, phone) = paired();
+    let generation = phone.pairing.seen().account.unwrap();
+    phone
+        .pairing
+        .media_operation(generation, || {
+            let account = phone.pairing.account_of(generation)?;
+            assert!(account.media.try_read().is_some());
+            assert!(account.media.try_write().is_none());
+            assert!(account.calls.try_lock().is_some());
+            Ok(())
+        })
+        .unwrap();
 }

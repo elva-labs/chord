@@ -1727,8 +1727,11 @@ alone leaves the computer’s connection status visible.
 Online, the phone waits up to half a second for a saved copy before
 reading from the computer. A saved copy that arrives later can still
 finish the read when its digest matches. A stalled check leaves a saved
-copy on screen. Without a saved copy, a part taking more than 15 seconds
-brings up **Try again**. Retrying after a stall uses 24 KiB parts.
+copy on screen. Each part has a 15 second deadline. While a page is
+open, the phone keeps its received parts in memory. It retries an
+interrupted read once and resumes on reconnect or return to the app.
+A changed page starts again at the first byte. Without a saved copy,
+a failed read offers **Try again**, which uses 24 KiB parts after a stall.
 Changing files stops the wait immediately.
 
 A card takes the place of the step the computer identifies. When the
@@ -1945,13 +1948,24 @@ send that copy's digest as `knownDigest` at offset zero. A match returns
 `unchanged: true` without `data` and ends the read. Both `changed` and
 `unchanged` can be true when the phone already has the edited version.
 
-Otherwise each part carries base64 `data`. Ask for the next byte after
-the decoded data on the same connection. All parts come from the version
-read at offset zero, even when the file is edited between parts.
+By default each part carries base64 `data`. All parts come from the
+version read when the file was opened, even when it is edited between
+parts. When the opening reply includes a `snapshot`, a phone can echo
+it to read aligned offsets in any order on the same connection. The
+snapshot belongs to that device, conversation, presentation, file and
+resource path. Replacing the file invalidates its snapshot. Without a
+snapshot on either side, ask for the next byte after the decoded data
+on the same connection.
 
-To resume a resource, send its `path`, the next nonzero `offset` and
-the first reply’s digest as `knownDigest`. The computer opens the
-resource again with the same checks and size allowance. It returns
+The phone starts with two requests in flight after the opening reply.
+It grows to four while replies stay quick and cuts back to two when they
+slow down. It counts bytes received across gaps and checks the SHA-256
+of the assembled file before displaying or saving it.
+
+To resume an HTML page or resource, send the first missing nonzero
+`offset` and the opening digest as `knownDigest`. Include `path` only
+for a resource. The computer opens the file again with the same checks
+and size allowance. It returns
 the current digest and data starting at that offset when the digest
 matches and the offset is inside the file. Otherwise it starts at zero.
 Older computers refuse a digest at a nonzero offset. The phone then
@@ -1962,9 +1976,18 @@ Parts hold up to 24 KiB before encoding. A computer advertising
 full file or resource. Each data reply then includes `large: true` and
 holds up to 96 KiB before encoding. Previews keep the smaller limit.
 
+When the computer advertises `phonePresentedUtf8`, the phone also asks
+for `utf8: true` on large reads of a presented file. For HTML, a reply
+can carry the original text in `utf8` in place of `data`. This lets a
+96 KiB part fit in one frame on both the relay and a direct connection.
+A part that cuts through a character, contains invalid UTF-8 or needs
+too many JSON escapes uses base64. Offsets, progress and the digest
+always refer to the original bytes.
+
 The computer sends up to 16 ordinary lines before taking the next
 waiting picture or presented file reply. A connection can have two
-requests in progress and one unfinished file. Starting at offset zero
+active presentation reads, two queued snapshot requests and one
+buffered file. Starting at offset zero
 or resuming with a digest replaces that connection's unfinished file.
 The computer reserves up to four slots per device, dropping the least
 recently used unfinished file
@@ -1974,8 +1997,8 @@ releases its buffered bytes.
 The desktop limits apply to keep memory and disk reads bounded. Each file
 can hold up to 8 MiB. Each Markdown document or HTML page can load up
 to 64 additional files totalling 16 MiB. The allowance follows the
-presentation across connections and starts over on each read of the
-document or page at offset zero, including a cache hit. Preview
+presentation across connections and starts over on each opening of the
+document or page, including a page resume or cache hit. Preview
 requests leave the allowance alone.
 The computer counts each resource name once at its current size,
 including on a cache check. Removing a resource frees its space and slot.

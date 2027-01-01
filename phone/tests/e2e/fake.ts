@@ -21,7 +21,7 @@ export interface FakeConversation {
   history: ReadHistory | null;
   journal?: ReadHistory["presentations"];
   media?: import("../../src/presentations").Presentation[];
-  presented?: Record<string, import("../../src/presentations").Copy>;
+  presented?: Record<string, import("../../src/presentations").Copy & { snapshot?: string }>;
   mediaError?: boolean;
   holdResource?: string;
   holdOffset?: number;
@@ -377,7 +377,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           if (followed.holdPreview && params.preview) {
             await new Promise<void>(resolve => window.addEventListener("release-preview", () => resolve(), { once: true }));
           }
-          if (followed.holdResource && params.path === followed.holdResource && params.offset === (followed.holdOffset ?? 0)) {
+          if ((followed.holdResource || followed.holdOffset) && params.path === followed.holdResource && params.offset === (followed.holdOffset ?? 0)) {
             await new Promise<void>(resolve => window.addEventListener("release-resource", () => resolve(), { once: true }));
           }
           const file = followed.presented?.[[params.id, params.index, params.path].filter(v => v !== undefined).join("/")];
