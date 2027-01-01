@@ -87,7 +87,7 @@ test("Media over a session that is gone says so", async ({ page }) => {
 test("a file that never showed is not opened by the next start", async ({ page }) => {
   const phone = options("image", { holdFull: true });
   await start(page, phone, { viewer: "guide", index: 0, media: true });
-  await expect(viewer(page)).toContainText("Loading…");
+  await expect(viewer(page)).toContainText("map.svg");
   expect((await record(page)).opening).toBe(true);
   const next = await crash(page, phone);
   await expect(next.getByTestId("media")).toContainText("Field guide");
@@ -99,7 +99,7 @@ test("a file that never showed is not opened by the next start", async ({ page }
 
 test("a lock while a file loads is not held against it", async ({ page }) => {
   await start(page, options("image", { holdFull: true }), { viewer: "guide", index: 0 });
-  await expect(viewer(page)).toContainText("Loading…");
+  await expect(viewer(page)).toContainText("map.svg");
   await tellGate(page, { state: "locked", ask: false });
   await expect(page.getByTestId("locked")).toBeVisible();
   await page.reload();

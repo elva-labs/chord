@@ -879,13 +879,6 @@ impl Transfers {
             .find(|c| c.id == source.id)
             .ok_or(INVALID)?;
         let file = call.files.get_mut(index).ok_or(INVALID)?;
-        if offset != 0
-            && known_digest.is_some()
-            && source.path.is_none()
-            && show::media_type(file.location(call.at).0) != Some("text/html")
-        {
-            return Err(INVALID.into());
-        }
         let reservation = if snapshot.is_none() {
             Some(self.begin(&source, opening)?)
         } else {

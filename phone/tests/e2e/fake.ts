@@ -22,6 +22,12 @@ export interface FakeConversation {
   journal?: ReadHistory["presentations"];
   media?: import("../../src/presentations").Presentation[];
   presented?: Record<string, import("../../src/presentations").Copy & { snapshot?: string }>;
+  /** What a preview of a file is, where it is not the file itself. */
+  previews?: Record<string, import("../../src/presentations").Copy>;
+  /** How long each part of a whole file takes, in milliseconds. */
+  pace?: number;
+  /** Every read of a whole file fails. */
+  failFull?: boolean;
   mediaError?: boolean;
   holdResource?: string;
   holdOffset?: number;
@@ -379,7 +385,11 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           if ((followed.holdResource || followed.holdOffset) && params.path === followed.holdResource && params.offset === (followed.holdOffset ?? 0)) {
             await new Promise<void>(resolve => window.addEventListener("release-resource", () => resolve(), { once: true }));
           }
-          const file = followed.presented?.[[params.id, params.index, params.path].filter(v => v !== undefined).join("/")];
+          if (followed.pace && !params.preview) await new Promise(resolve => setTimeout(resolve, followed.pace));
+          // It can have changed while this part was on its way.
+          if (conversations[of]?.failFull && !params.preview) throw { message: "The file could not be read." };
+          const name = [params.id, params.index, params.path].filter(v => v !== undefined).join("/");
+          const file = (params.preview ? followed.previews?.[name] : undefined) ?? followed.presented?.[name];
           if (!file) throw { refused:true, message:"This file is not available to the phone." };
           const start = params.knownDigest && params.knownDigest !== file.digest ? 0 : Number(params.offset);
           const total = file.data.length / 4 * 3 - (file.data.endsWith("==") ? 2 : file.data.endsWith("=") ? 1 : 0);

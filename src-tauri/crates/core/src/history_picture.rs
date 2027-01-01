@@ -114,10 +114,11 @@ pub(crate) fn presented_preview<T: Send + 'static>(
 }
 
 pub(crate) fn thumbnail(data: &str) -> Option<String> {
-    bounded_thumbnail(data, PART)
+    bounded_thumbnail(data, PART).map(|(jpeg, _)| jpeg)
 }
 
-pub(crate) fn bounded_thumbnail(data: &str, limit: usize) -> Option<String> {
+/// The picture as a JPEG within `limit`, and the size it is drawn at whole.
+pub(crate) fn bounded_thumbnail(data: &str, limit: usize) -> Option<(String, (u32, u32))> {
     with_decoder(data, |mut decoder| {
         let mut limits = image::Limits::default();
         let (width, height) = decoder.dimensions();
@@ -128,6 +129,13 @@ pub(crate) fn bounded_thumbnail(data: &str, limit: usize) -> Option<String> {
         limits.reserve(decoder.total_bytes()).ok()?;
         decoder.set_limits(limits).ok()?;
         let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+        let whole = match orientation {
+            Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH => (height, width),
+            _ => (width, height),
+        };
         let mut picture = image::DynamicImage::from_decoder(decoder).ok()?;
         if picture.width().max(picture.height()) > 320 {
             picture = picture.thumbnail(320, 320);
@@ -152,7 +160,7 @@ pub(crate) fn bounded_thumbnail(data: &str, limit: usize) -> Option<String> {
                 .ok()?;
             let encoded = STANDARD.encode(bytes);
             if encoded.len() <= limit {
-                return Some(encoded);
+                return Some((encoded, whole));
             }
         }
         None

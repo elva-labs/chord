@@ -1706,19 +1706,31 @@ clears the remembered place.
 
 The phone keeps up to 64 previews in memory per open conversation,
 totalling at most 6 MiB of base64 data. Opening a file pauses background
-previews until the viewer closes. The viewer shows **Loading…** over the
-preview until the full image is ready to display. When neither a preview
-nor a saved copy is available, the viewer asks for a preview first,
-except for SVGs and images that fit in one part. Offline, a preview
-alone leaves the computer’s connection status visible.
+previews until the viewer closes. When neither a preview nor a saved
+copy of an image or a page is available, the viewer asks for a preview
+first, except for SVGs and files that fit in one part.
+
+An image or a page opens on its preview. The preview lies where the file
+will be, and the file takes its place once it is drawn. A page’s preview
+has the layout of the page, with a film as its poster. None of the
+page’s scripts run in it and it takes no taps. A file without a preview
+opens on its name.
+
+A line under the title bar shows how much of the file has arrived. After
+a second the amount appears too, such as “1.9 of 2.9 MB”. A file saved
+on the phone opens without either. When the connection drops, the
+preview dims and the viewer says which computer it is waiting for and
+how much is here. The rest follows when the computer is back. Screen
+readers hear when a file that takes a moment begins to open and when it
+is open.
 
 Online, the phone waits up to half a second for a saved copy before
 reading from the computer. A saved copy that arrives later can still
 finish the read when its digest matches. A stalled check leaves a saved
-copy on screen. Each part has a 15 second deadline. While a page is
+copy on screen. Each part has a 15 second deadline. While a file is
 open, the phone keeps its received parts in memory. It retries an
 interrupted read once and resumes on reconnect or return to the app.
-A changed page starts again at the first byte. Without a saved copy,
+A changed file starts again at the first byte. Without a saved copy,
 a failed read offers **Try again**, which uses 24 KiB parts after a stall.
 Changing files stops the wait immediately.
 
@@ -1905,7 +1917,8 @@ An HTML preview uses the same request and returns one part of
 `text/html` up to 24 KiB. For larger pages the computer drops large
 embedded media and fonts, tries to shrink up to four large embedded
 pictures within the same decoder limits and keeps the beginning of the
-page. The digest and byte count describe the preview. Opening the page
+page. A shrunk picture keeps the dimensions of the original, so the
+page’s layout stays the same. The digest and byte count describe the preview. Opening the page
 requests the full file. When an older computer refuses page previews,
 the phone can still read a page up to 1 MiB for the card.
 
@@ -1950,7 +1963,7 @@ It grows to four while replies stay quick and cuts back to two when they
 slow down. It counts bytes received across gaps and checks the SHA-256
 of the assembled file before displaying or saving it.
 
-To resume an HTML page or resource, send the first missing nonzero
+To resume a file or resource, send the first missing nonzero
 `offset` and the opening digest as `knownDigest`. Include `path` only
 for a resource. The computer opens the file again with the same checks
 and size allowance. It returns

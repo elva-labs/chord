@@ -80,6 +80,8 @@ async function open(page: Page, look = "modern", appearance = "light", supported
   await page.getByTestId("session-row").first().click();
   await expect(page.getByTestId("agent-text")).toBeVisible();
 }
+/** The file is on screen and its picture has gone. */
+const opened = (page: Page) => expect(page.getByTestId("presented-opening")).toHaveCount(0);
 async function media(page: Page) {
   await page.getByTestId("top-menu").click();
   await page.getByTestId("menu-media").click();
@@ -106,14 +108,15 @@ for (const width of folder ? [320,412] : [320]) for (const look of folder ? ["mo
       await shot("away");
       await setSessions(page, list());
       await expect(viewer.getByText("1 of 2")).toBeVisible();
-      await expect(viewer.locator("img")).toBeVisible();
+      await expect(viewer.locator("[data-zoom] img")).toBeVisible();
       expect((await viewer.boundingBox())!.width).toBe(width);
       await page.mouse.move(260, 310);
       await page.mouse.down();
       await page.mouse.move(48, 310);
       await page.mouse.up();
       await expect(viewer.getByText("2 of 2")).toBeVisible();
-      await expect(viewer.locator("img")).toBeVisible();
+      await expect(viewer.locator("[data-zoom] img")).toBeVisible();
+      await opened(page);
       await shot("viewer");
       if (page.context().browser()?.browserType().name() === "chromium") {
         const cdp = await page.context().newCDPSession(page);
@@ -121,7 +124,7 @@ for (const width of folder ? [320,412] : [320]) for (const look of folder ? ["mo
           await cdp.send("Input.dispatchTouchEvent", { type, touchPoints: gap ?
             [{ x: width/2-gap, y: 310 }, { x: width/2+gap, y: 310 }] : [] });
         }
-        await expect.poll(async () => (await viewer.locator("img").boundingBox())!.width).toBeGreaterThan(width*1.5);
+        await expect.poll(async () => (await viewer.locator("[data-zoom] img").boundingBox())!.width).toBeGreaterThan(width*1.5);
         await page.mouse.move(260, 310);
         await page.mouse.down();
         await page.mouse.move(48, 310);
@@ -167,7 +170,7 @@ test("a page opens past a missing part and resumes that gap on reconnect", async
     c.params.id === "page" && !c.params.preview);
   await expect.poll(async () => (await calls()).some(c => c.params.offset === 3 * 24576)).toBe(true);
   await setSessions(page, list(false));
-  await expect(page.getByTestId("presentation-viewer").getByText("Studio is asleep")).toBeVisible();
+  await expect(page.getByTestId("presentation-viewer").getByText("Waiting for Studio")).toBeVisible();
   await setConversation(page, "ferry", host);
   await setSessions(page, list());
   await expect(page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe").getByText("Recovered timetable")).toBeVisible();
@@ -178,7 +181,7 @@ test("a page opens past a missing part and resumes that gap on reconnect", async
 test("a wide image fits between the screen edges", async ({ page }) => {
   await open(page, "modern", "light", true, markdown, true);
   await page.getByTestId("presentation-card").click();
-  const picture = page.getByTestId("presentation-viewer").locator("img");
+  const picture = page.getByTestId("presentation-viewer").locator("[data-zoom] img");
   await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalHeight)).toBe(188);
   expect((await picture.boundingBox())!.width).toBe(page.viewportSize()!.width);
   await expect(picture).toHaveCSS("object-fit", "contain");
@@ -189,15 +192,15 @@ test("saved files open away and the next file appears on reconnection", async ({
   const card = page.getByTestId("presentation-card");
   await card.click();
   const viewer = page.getByTestId("presentation-viewer");
-  await expect(viewer.locator("img")).toBeVisible();
+  await expect(viewer.locator("[data-zoom] img")).toBeVisible();
   await viewer.getByTestId("media-close").click();
   await setSessions(page, list(false));
   await card.click();
-  await expect(viewer.locator("img")).toBeVisible();
+  await expect(viewer.locator("[data-zoom] img")).toBeVisible();
   await viewer.getByTestId("choose-file").last().click();
   await expect(viewer.getByText("Studio is asleep")).toBeVisible();
   await setSessions(page, list());
-  await expect(viewer.locator("img")).toBeVisible();
+  await expect(viewer.locator("[data-zoom] img")).toBeVisible();
   await viewer.getByTestId("choose-file").first().click();
   await expect.poll(async () => (await heard(page)).calls.some(c => c.method === "phone_presented_file" && c.params.knownDigest)).toBeTruthy();
 });
@@ -642,7 +645,7 @@ async function tap(page: Page, theme: string, mode: "ask" | "plain" | "away" | "
   }
   const viewer = page.getByTestId("presentation-viewer");
   await expect(viewer).toBeVisible();
-  if (!pages && mode !== "away") await expect(viewer.locator("img")).toBeVisible();
+  if (!pages && mode !== "away") await expect(viewer.locator("[data-zoom] img")).toBeVisible();
   // A drag at a spot of the page does not wait for the half second after an unlock.
   await expect(page.locator("html")).not.toHaveAttribute("data-rest");
   return viewer;
@@ -712,12 +715,12 @@ for (const width of shots ? [320, 412] : [320]) for (const theme of shots ? ["li
     await expect(viewer.getByTestId("question-decline")).toBeEnabled();
     await capture(page,"missing");
     await setSessions(page,list());
-    await expect(viewer.locator("img")).toBeVisible();
+    await expect(viewer.locator("[data-zoom] img")).toBeVisible();
     await expect(page.getByTestId("presentation-card")).toBeAttached();
     await setSessions(page,list(false));
     await viewer.getByTestId("media-close").click();
     await page.getByTestId("presentation-card").click();
-    await expect(viewer.locator("img")).toBeVisible();
+    await expect(viewer.locator("[data-zoom] img")).toBeVisible();
     await expect(viewer.getByText(/answer is sent when/)).toBeVisible();
     await viewer.getByTestId("question-option").last().click();
     await expect(viewer.getByTestId("question-send")).toBeEnabled();
@@ -741,7 +744,7 @@ test("presentation tap scrolls a long set of questions inside the sheet", async 
   await options.first().click();
   await options.last().click();
   await expect(viewer.getByTestId("question-send")).toBeEnabled();
-  await expect(viewer.locator("img")).toBeInViewport();
+  await expect(viewer.locator("[data-zoom] img")).toBeInViewport();
   await viewer.getByTestId("question-decline").click();
   await expect(viewer).toBeHidden();
 });
@@ -932,8 +935,9 @@ for (const caption of [null, "Harbour"]) test(`the viewer identifies each file d
     await expect(viewer.locator('header [aria-live="polite"]')).toContainText(name);
     await expect.poll(async () => (await heard(page)).calls.some(c =>
       c.params.id === "three" && c.params.index === index && !c.params.preview)).toBe(true);
-    await expect(viewer.locator("img")).toBeVisible();
-    await expect.poll(() => viewer.locator("img").evaluate((img: HTMLImageElement) => img.naturalHeight)).toBe(400 + index);
+    const still = viewer.getByTestId("presented-still").locator("img");
+    await expect(still).toBeVisible();
+    await expect.poll(() => still.evaluate((img: HTMLImageElement) => img.naturalHeight)).toBe(400 + index);
   }
   await page.evaluate(() => window.dispatchEvent(new Event("release-full")));
   await expect(viewer.getByText("3 of 3")).toBeVisible();
@@ -948,7 +952,7 @@ test("a stalled check keeps the complete saved image", async ({ page }) => {
   await setConversation(page, "ferry", { snapshot: null, history: null, presented });
   await card.click();
   const viewer = page.getByTestId("presentation-viewer");
-  const height = () => viewer.locator("img").evaluate((img: HTMLImageElement) => img.naturalHeight);
+  const height = () => viewer.locator("[data-zoom] img").evaluate((img: HTMLImageElement) => img.naturalHeight);
   await expect.poll(height).toBe(640);
   await viewer.getByTestId("media-close").click();
   await setConversation(page, "ferry", { snapshot: null, history: null, presented, holdFull: true });
@@ -957,65 +961,50 @@ test("a stalled check keeps the complete saved image", async ({ page }) => {
   await expect.poll(height).toBe(640);
   await page.clock.fastForward(16000);
   await expect(viewer.getByText("Couldn’t check the saved copy.")).toBeVisible();
-  await expect(viewer.locator("img")).toBeVisible();
+  await expect(viewer.locator("[data-zoom] img")).toBeVisible();
   expect(await height()).toBe(640);
 });
 
-for (const theme of ["light", "dark"]) test(`preview status stays over the image in ${theme}`, async ({ page }) => {
-  await open(page, "modern", theme);
+test("an image takes its picture's place once it is decoded", async ({ page }) => {
+  await open(page);
   const card = page.getByTestId("presentation-card");
   await expect(card.locator("img")).toHaveCount(2);
   const presented = { "two/0": copy(drawing(true)) };
   await setConversation(page, "ferry", { snapshot: null, history: null, presented, holdFull: true });
   await card.click();
   const viewer = page.getByTestId("presentation-viewer");
-  const image = viewer.locator("img");
-  const status = viewer.getByRole("status").filter({ hasText: "Loading…" });
-  await expect(status).toBeVisible();
-  await expect(image).toBeVisible();
-  await expect.poll(async () => (await heard(page)).calls.some(c =>
-    c.method === "phone_presented_file" && !c.params.preview)).toBe(true);
-  await image.evaluate((img: HTMLImageElement) => img.decode());
-  const before = (await image.boundingBox())!;
-  const label = (await status.boundingBox())!;
-  expect(label.y).toBeGreaterThanOrEqual(before.y);
-  expect(label.y + label.height).toBeLessThan(before.y + before.height);
-  if (process.env.CHORD_PREVIEW_SHOTS) {
-    await page.screenshot({ scale: "css", path: process.env.CHORD_PREVIEW_SHOTS + "/" + theme + ".png" });
-  }
-  const preview = await image.getAttribute("src");
+  const still = viewer.getByTestId("presented-still").locator("img");
+  await expect(still).toBeVisible();
+  const before = await still.boundingBox();
   await page.evaluate(() => {
     const decode = HTMLImageElement.prototype.decode;
     HTMLImageElement.prototype.decode = async function () {
-      if (!this.isConnected) {
-        document.body.dataset.decoding = "yes";
-        await new Promise(resolve => window.addEventListener("release-decode", resolve, { once: true }));
-      }
+      document.body.dataset.decoding = "yes";
+      await new Promise(resolve => window.addEventListener("release-decode", resolve, { once: true }));
       return decode.call(this);
     };
     window.dispatchEvent(new Event("release-full"));
   });
   await expect(page.locator("body")).toHaveAttribute("data-decoding", "yes");
-  await expect(status).toBeVisible();
-  expect(await image.getAttribute("src")).toBe(preview);
+  await expect(still).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new Event("release-decode")));
-  await expect(status).toHaveCount(0);
+  await expect(still).toHaveCount(0);
+  const image = viewer.locator("[data-zoom] img");
   await expect(image).toHaveAttribute("src", "data:image/svg+xml;base64," + presented["two/0"].data);
   expect(await image.boundingBox()).toEqual(before);
 });
 
-test("going offline with only a preview shows the asleep notice", async ({ page }) => {
+test("going offline before anything came keeps the picture and names the computer", async ({ page }) => {
   await open(page);
   const card = page.getByTestId("presentation-card");
   await expect(card.locator("img")).toHaveCount(2);
   await setConversation(page, "ferry", { snapshot: null, history: null, holdFull: true });
   await card.click();
   const viewer = page.getByTestId("presentation-viewer");
-  await expect(viewer.locator("img")).toBeVisible();
-  await expect(viewer.getByText("Loading…")).toBeVisible();
+  await expect(viewer.getByTestId("presented-still").locator("img")).toBeVisible();
   await setSessions(page, list(false));
   await expect(viewer.getByText("Studio is asleep")).toBeVisible();
-  await expect(viewer.locator("img")).toHaveCount(0);
+  await expect(viewer.getByTestId("presented-still")).toBeVisible();
 });
 
 test("the viewer shows stills during stalled reads, allows navigation and retries", async ({page}) => {
@@ -1028,13 +1017,14 @@ test("the viewer shows stills during stalled reads, allows navigation and retrie
   const viewer = page.getByTestId("presentation-viewer");
   const full = async () => (await heard(page)).calls.filter(c => c.method === "phone_presented_file" && !c.params.preview);
   await expect.poll(full).toHaveLength(1);
-  await expect(viewer.locator("img")).toBeVisible();
+  const still = viewer.getByTestId("presented-still").locator("img");
+  await expect(still).toBeVisible();
   await viewer.getByTestId("choose-file").last().click();
   await expect.poll(full).toHaveLength(2);
-  const height = () => viewer.locator("img").evaluate((img: HTMLImageElement) => img.naturalHeight);
-  await expect.poll(height).toBe(500);
+  const height = () => viewer.locator("[data-zoom] img").evaluate((img: HTMLImageElement) => img.naturalHeight);
+  await expect.poll(() => still.evaluate((img: HTMLImageElement) => img.naturalHeight)).toBe(500);
   await page.clock.fastForward(16000);
-  await expect(viewer.getByRole("alert")).toContainText("Couldn’t open this file.");
+  await expect(viewer.getByRole("alert")).toContainText("Couldn’t open this image");
   await setConversation(page, "ferry", { snapshot: null, history: null, presented });
   await viewer.getByRole("button", { name: "Try again" }).click();
   await expect.poll(height).toBe(640);
@@ -1054,7 +1044,7 @@ test("opening a row pauses pending previews and takes the next read", async ({pa
   await expect(page.getByTestId("presentation-viewer")).toBeVisible();
   await expect.poll(async () => (await reads()).length).toBe(2);
   await page.evaluate(()=>window.dispatchEvent(new Event("release-preview")));
-  await expect(page.getByTestId("presentation-viewer").locator("img")).toBeVisible();
+  await expect(page.getByTestId("presentation-viewer").locator("[data-zoom] img")).toBeVisible();
   await expect.poll(async () => (await reads()).length).toBe(3);
   const calls = await reads();
   expect(calls[0].params.preview).toBe(true);
@@ -1101,10 +1091,11 @@ test("touch drags an HTML page with the viewer and reveals a still preview", asy
   await expect(row.frameLocator("iframe").getByText("First timetable")).toBeVisible();
   await row.click();
   const viewer = page.getByTestId("presentation-viewer");
-  const frame = viewer.frameLocator("iframe").frameLocator("iframe");
+  const frame = viewer.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe");
   await expect(frame.getByText("First timetable")).toBeVisible();
   await viewer.getByTestId("choose-file").last().click();
   await expect(frame.getByText("Second timetable")).toBeVisible();
+  await opened(page);
   const cdp = await page.context().newCDPSession(page);
   const touch = (type:"touchStart"|"touchMove"|"touchEnd", ...xs:number[]) =>
     cdp.send("Input.dispatchTouchEvent",{type,touchPoints:xs.map(x=>({x,y:310}))});
@@ -1175,6 +1166,7 @@ test("touch drags an HTML page with the viewer and reveals a still preview", asy
     await viewer.getByTestId("choose-file").first().click();
     await expect(frame.getByText("First timetable")).toBeVisible();
   }
+  await opened(page);
   await touch("touchStart",175,235);
   await touch("touchMove",90,320);
   await touch("touchEnd");
@@ -1395,7 +1387,7 @@ test("the dock keeps the answer and names what is away", async ({page}) => {
     await expect(viewer.getByRole("status").first()).toBeInViewport();
   }
   await setSessions(page,list());
-  await expect(viewer.locator("img")).toBeVisible();
+  await expect(viewer.locator("[data-zoom] img")).toBeVisible();
   await expect(sheet).not.toContainText("too old");
   await expect(words).toHaveValue("Stack them");
 });
@@ -1498,7 +1490,7 @@ test("finished notice retries a failed card read in place", async ({page}) => {
   await expect(retry).toBeVisible();
   await setConversation(page,"ferry",{snapshot:null,history:{cut:false,items:[],presentations:[rows[0]]},presented:{"two/0":copy(drawing(false))}});
   await retry.click();
-  await expect(viewer.locator("img")).toBeVisible();
+  await expect(viewer.locator("[data-zoom] img")).toBeVisible();
 });
 
 test("finished notice keeps Close clear at large text sizes", async ({page}) => {
@@ -1561,7 +1553,7 @@ for (const width of [320,412]) for (const theme of pageShots ? ["light","dark"] 
     });
     const viewer = await tap(page,theme,"page");
     const sheet = viewer.getByTestId("presentation-sheet");
-    const frame = viewer.frameLocator("iframe").frameLocator("iframe");
+    const frame = viewer.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe");
     const main = frame.locator("main");
     await expect(frame.getByText("Ferries to Vinga")).toBeVisible();
     await expect(sheet).toContainText("Which layout should I build?");
@@ -1746,4 +1738,148 @@ test("an uncached page waits for a held conversation and starts reading when it 
   await setSessions(page, list());
   await expect(viewer.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe").getByText("Ferries to Vinga")).toBeVisible();
   expect(await reads()).toHaveLength(1);
+});
+
+/** A film's page in several parts, and the small copy of it a card draws. */
+function filmed(parts = 24) {
+  const poster = (size: string) => "data:image/svg+xml;base64," + Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" ${size}><rect width="100%" height="100%" fill="#ffa0b4"/></svg>`).toString("base64");
+  const html = (padding: number) => `<!doctype html><html style="height:100%"><style>body{margin:0;min-height:100%;display:grid;place-items:center;background:#2b1830}video{width:100%;display:block}</style><video controls poster="${poster('width="1600" height="900"')}"></video><script>document.body.dataset.ran = "yes"</script><!--${"x".repeat(padding)}--></html>`;
+  const whole = html(parts * 24576 - 1000);
+  const file = { index: 0, name: "b-side.html", size: whole.length, kind: "page" as const };
+  const row: Presentation = { id: "film", caption: "The B side", at: NOW, files: [file] };
+  return { row, whole, host: (over = {}) => ({ snapshot: null, media: [row], history: { cut: false, items: [], presentations: [row] },
+    presented: { "film/0": { ...copy(whole, "text/html"), snapshot: "film-read", digest: createHash("sha256").update(whole).digest("base64url") } },
+    previews: { "film/0": copy(html(0), "text/html") }, ...over }) };
+}
+async function openFilm(page: Page, over = {}, appearance = "light", parts?: number) {
+  const film = filmed(parts);
+  await installFakePhone(page, { sessions: list(), appearance: { look: { look: "modern", appearance }, themes: [] }, conversations: { ferry: film.host(over) } });
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  await expect(page.getByTestId("presentation-card").getByTestId("page-preview")).toBeVisible();
+  return film;
+}
+const width = (page: Page) => page.getByTestId("presented-line").locator("i").evaluate(el => Number(el.style.transform.slice(7, -1)));
+
+for (const theme of ["light", "dark"]) test(`a page opens on its picture and takes its place, ${theme}`, async ({ page }) => {
+  await openFilm(page, { holdOffset: 5 * 24576 }, theme);
+  await page.getByTestId("presentation-card").click();
+  const viewer = page.getByTestId("presentation-viewer");
+  const still = viewer.getByTestId("presented-still");
+  await expect(still).toHaveCSS("opacity", "1");
+  const picture = still.frameLocator("iframe").frameLocator("iframe");
+  const before = (await picture.locator("video").boundingBox())!;
+  expect(before.width).toBe(page.viewportSize()!.width);
+  // Nothing of the picture runs or can be pressed.
+  await expect(picture.locator("body")).not.toHaveAttribute("data-ran", "yes");
+  await expect(picture.locator("video")).not.toHaveAttribute("controls");
+  await page.mouse.click(before.x + 40, before.y + 40);
+  await expect(still).toBeVisible();
+  const line = viewer.getByTestId("presented-line");
+  await expect.poll(() => width(page)).toBeGreaterThan(0.9);
+  expect(await width(page)).toBeLessThan(1);
+  const header = (await viewer.locator("header").boundingBox())!;
+  const edge = (await line.boundingBox())!;
+  expect(edge.height).toBe(2);
+  expect(edge.y).toBe(header.y + header.height);
+  await expect(viewer.getByTestId("presented-amount")).toHaveText("564 of 589 KB");
+  await expect(viewer.getByTestId("presented-amount")).toHaveCSS("opacity", "1");
+  await expect(viewer.getByTestId("presented-said")).toHaveText("Opening b-side.html");
+  await page.evaluate(() => window.dispatchEvent(new Event("release-resource")));
+  await opened(page);
+  await expect(line).toHaveCount(0);
+  await expect(viewer.getByTestId("presented-said")).toHaveText("b-side.html is open");
+  const real = viewer.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe");
+  await expect(real.locator("body")).toHaveAttribute("data-ran", "yes");
+  expect(await real.locator("video").boundingBox()).toEqual(before);
+});
+
+test("a dropped connection keeps the picture and what came, and goes on by itself", async ({ page }) => {
+  const film = await openFilm(page, { holdOffset: 5 * 24576 });
+  await page.getByTestId("presentation-card").click();
+  const viewer = page.getByTestId("presentation-viewer");
+  await expect.poll(() => width(page)).toBeGreaterThan(0.9);
+  const came = await width(page);
+  await setSessions(page, list(false));
+  await expect(viewer.getByText("Waiting for Studio")).toBeVisible();
+  await expect(viewer.getByText("564 of 589 KB is here. The rest follows by itself.")).toBeVisible();
+  await expect(viewer.getByTestId("presented-still")).toHaveCSS("filter", /brightness/);
+  await expect(viewer.getByTestId("presented-line")).toHaveClass(/quiet/);
+  await setConversation(page, "ferry", film.host({ holdOffset: 5 * 24576 }));
+  await setSessions(page, list());
+  await expect(viewer.getByText("Waiting for Studio")).toHaveCount(0);
+  expect(await width(page)).toBeGreaterThanOrEqual(came);
+  await setConversation(page, "ferry", film.host());
+  await page.evaluate(() => window.dispatchEvent(new Event("release-resource")));
+  await opened(page);
+});
+
+test("a failed page keeps its picture, and trying again keeps what came", async ({ page }) => {
+  const film = await openFilm(page, { holdOffset: 5 * 24576 });
+  await page.getByTestId("presentation-card").click();
+  const viewer = page.getByTestId("presentation-viewer");
+  await expect.poll(() => width(page)).toBeGreaterThan(0.9);
+  const came = await width(page);
+  await setConversation(page, "ferry", film.host({ failFull: true }));
+  await setSessions(page, list(false));
+  await setSessions(page, list());
+  await expect(viewer.getByRole("alert")).toContainText("Couldn’t open this page");
+  await expect(viewer.getByTestId("presented-still")).toBeVisible();
+  await expect(viewer.getByTestId("presented-line")).toHaveCount(0);
+  const reads = async () => (await heard(page)).calls.filter(c => c.method === "phone_presented_file" && !c.params.preview);
+  const before = (await reads()).length;
+  await setConversation(page, "ferry", film.host({ pace: 200 }));
+  await viewer.getByRole("button", { name: "Try again" }).click();
+  await expect.poll(() => width(page)).toBeGreaterThanOrEqual(came);
+  await opened(page);
+  expect((await reads())[before].params).toMatchObject({ offset: 5 * 24576 });
+});
+
+test("a page without a picture opens on its name, and a saved one on neither", async ({ page }) => {
+  const film = await openFilm(page, { holdOffset: 5 * 24576, previews: { "film/0": copy("<canvas></canvas><script>draw()</script>", "text/html") } });
+  await page.getByTestId("presentation-card").click();
+  const viewer = page.getByTestId("presentation-viewer");
+  await expect(viewer.getByTestId("presented-opening")).toContainText("b-side.html");
+  await expect(viewer.getByTestId("presented-still")).toHaveCount(0);
+  await expect(viewer.getByTestId("presented-amount")).toHaveCSS("opacity", "1");
+  await page.evaluate(() => window.dispatchEvent(new Event("release-resource")));
+  await opened(page);
+  await viewer.getByTestId("media-close").click();
+  await setConversation(page, "ferry", film.host());
+  await page.evaluate(() => {
+    new MutationObserver(() => {
+      if (document.querySelector("[data-testid=presented-line]")) document.body.dataset.line = "yes";
+    }).observe(document.body, { subtree: true, childList: true });
+  });
+  await page.getByTestId("presentation-card").click();
+  await opened(page);
+  expect(await page.locator("body").getAttribute("data-line")).toBeNull();
+});
+
+test("a swipe begun on the picture goes on after the page has taken its place", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium");
+  const film = await openFilm(page, { holdOffset: 5 * 24576 });
+  const two = { ...film.row, id: "two-films", files: [film.row.files[0], { ...film.row.files[0], index: 1 }] };
+  const { presented, previews } = film.host();
+  const both = (of: Record<string, object>) => ({ "two-films/0": of["film/0"], "two-films/1": of["film/0"] });
+  await setConversation(page, "ferry", { ...film.host(), media: [two], presented: both(presented), previews: both(previews), holdOffset: 5 * 24576 } as Parameters<typeof setConversation>[2]);
+  await page.getByTestId("top-menu").click();
+  await page.getByTestId("menu-media").click();
+  await page.getByTestId("media-row").first().click();
+  const viewer = page.getByTestId("presentation-viewer");
+  await expect(viewer.getByTestId("presented-still")).toHaveCSS("opacity", "1");
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type: "touchStart" | "touchMove" | "touchEnd", ...xs: number[]) =>
+    cdp.send("Input.dispatchTouchEvent", { type, touchPoints: xs.map(x => ({ x, y: 310 })) });
+  const left = async () => Math.round((await viewer.locator(".page").boundingBox())!.x);
+  await touch("touchStart", 300);
+  await touch("touchMove", 200);
+  await expect.poll(left).toBe(-100);
+  await page.evaluate(() => window.dispatchEvent(new Event("release-resource")));
+  await opened(page);
+  await touch("touchMove", 150);
+  await expect.poll(left).toBe(-150);
+  await touch("touchEnd");
+  await expect(viewer.getByText("2 of 2")).toBeVisible();
+  await expect.poll(left).toBe(0);
 });
