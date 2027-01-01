@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, viewport-fit=cover"><title>Chord, the B side: sketches</title>
+<style>
+  @font-face { font-family: Archivo; src: url(archivo-latin-600-normal.woff2); font-weight: 600 }
+  @font-face { font-family: Archivo; src: url(archivo-latin-800-normal.woff2); font-weight: 800 }
+  @font-face { font-family: Plex; src: url(ibm-plex-mono-latin-500-normal.woff2); font-weight: 500 }
+  * { box-sizing: border-box }
+  html, body { margin: 0; height: 100%; background: #ffa0b2; color: #2b1830; font: 600 16px/1.25 Archivo, system-ui, sans-serif; -webkit-text-size-adjust: 100% }
+  body { display: grid; grid-template-columns: minmax(320px, 31%) 1fr; overflow: hidden }
+  main { padding: 4.2vw 0 4.2vw 4.2vw; display: flex; flex-direction: column; justify-content: center; gap: 30px; z-index: 1 }
+  h1 { font: 800 clamp(54px, 7.4vw, 124px)/0.85 Archivo, sans-serif; letter-spacing: -0.05em; margin: 0 0 0 -0.05em }
+  h2 { font: 500 14px Plex, monospace; margin: 0 0 10px }
+  p { font: 500 14px/1.5 Plex, monospace; margin: 16px 0 0 }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; text-align: left; -webkit-tap-highlight-color: transparent }
+  button:focus-visible, canvas:focus-visible { outline: 3px solid #2b1830; outline-offset: 3px }
+  #play { background: #2b1830; color: #fff2e2; border-radius: 99px; padding: 14px 0; width: 132px; text-align: center; font-size: 18px }
+  .row { display: flex; align-items: center; gap: 18px } #date { font: 500 16px Plex, monospace }
+  #pieces button { display: block; width: 100%; padding: 12px 14px; border-radius: 10px; min-height: 44px }
+  #looks { display: flex; gap: 8px; margin-left: -8px } #looks button { padding: 8px 8px 10px; border-radius: 10px; text-align: center }
+  #looks canvas { display: block; width: 84px; height: 84px; margin-bottom: 7px }
+  #pieces { margin-left: -14px } [aria-pressed=true] { background: #fff2e2 }
+  #record { width: 100%; height: 100%; display: block; cursor: pointer; min-width: 0; min-height: 0 }
+  @media (max-aspect-ratio: 1/1) {
+    body { display: flex; flex-direction: column; height: auto; min-height: 100%; overflow: auto }
+    #record { order: -1; flex: none; height: 98vw; max-height: 58vh }
+    main { padding: 4px 20px 32px; gap: 20px; display: grid } h1 { font-size: 56px } header { order: 5 } p { margin-top: 10px }
+  }
+</style>
+<main>
+  <header><h1>Chord</h1><p id="about"></p></header>
+  <div class="row"><button id="play">Play</button><span id="date"></span></div>
+  <section><h2>Music</h2><div id="pieces"></div></section>
+  <section><h2>Record</h2><div id="looks"></div></section>
+</main>
+<canvas id="record" role="img" aria-label="A record with a groove for each day of the history"></canvas>
+<script src="../days.js"></script><script src="../record.js"></script><script src="minutes.js"></script><script src="pressed.js"></script>
+<script>/* the pieces */</script>
+<script>
+  // PIECES holds each piece's title, its plan and tune, and its sound as `data`.
+  const $ = (id) => document.getElementById(id), canvas = $("record"), c = canvas.getContext("2d");
+  const names = { grooves: "Grooves", strokes: "Strokes", dots: "Dots" }, LAST = MINUTES.length;
+  let piece = Object.keys(PIECES)[0], look = "grooves", ctx, speaker, source, sounds = {}, playing = false, zero = 0, held = null, pressed = {}, shown = null, again = null;
+  // Phones in silent mode still play what somebody has asked to hear.
+  if (navigator.audioSession) navigator.audioSession.type = "playback";
+  const clock = () => (playing ? ctx.currentTime - zero : held ?? 0);
+
+  const bytes = (text) => Uint8Array.from(atob(text), (x) => x.charCodeAt(0)).buffer;
+  const sound = (key) => (sounds[key] ??= ctx.decodeAudioData(bytes(PIECES[key].data)));
+  let asked = 0;
+  async function start(at, fade = 0.02) {
+    const mine = ++asked;
+    if (!ctx) { ctx = new AudioContext(); speaker = ctx.createGain(); speaker.connect(ctx.destination); }
+    ctx.resume();
+    const wanted = piece, t0 = ctx.currentTime, buffer = await sound(wanted);
+    if (mine !== asked) return;
+    // While the sound was being read, a piece that was playing has gone on.
+    const from = at + (playing ? ctx.currentTime - t0 : 0), s = ctx.createBufferSource(), g = ctx.createGain(), when = ctx.currentTime + 0.03;
+    s.buffer = buffer; s.connect(g).connect(speaker); g.gain.setValueAtTime(0, when); g.gain.linearRampToValueAtTime(1, when + fade); s.start(when, from);
+    stopSound(fade); source = { s, g }; zero = when - from; playing = true; shown = wanted; label();
+    Object.keys(PIECES).forEach(sound);
+  }
+  function stopSound(fade = 0.08) {
+    if (!source) return;
+    const { s, g } = source, now = ctx.currentTime; source = null;
+    g.gain.cancelScheduledValues(now); g.gain.setValueAtTime(g.gain.value, now); g.gain.linearRampToValueAtTime(0, now + fade); s.stop(now + fade + 0.05);
+  }
+  function pause() { asked++; held = clock(); playing = false; stopSound(); label(); }
+  const label = () => { $("play").textContent = playing ? "Pause" : "Play"; };
+  function toggle() { if (playing) return pause(); start(held ?? 0); }
+
+  /** The same place in another piece: the same day of the history, at the same hour. */
+  function across(t, a, b) {
+    if (t < a.lead) return t;
+    if (t >= a.land) return b.land + Math.min(t - a.land, 6);
+    const now = a.plan.findLast((p) => p.at <= t), part = (t - now.at) / now.long;
+    if (now.gap) { const g = b.plan.find((p) => p.gap); return g.at + part * g.long; }
+    const day = now.from + (now.to - now.from) * 0.5, then = b.plan.find((p) => !p.gap && !p.end && p.to > day);
+    return then.at + part * then.long;
+  }
+  function choose(key) {
+    if (key === piece) return;
+    const t = clock(), from = PIECES[shown ?? piece];
+    piece = key;
+    const to = across(t, from, PIECES[key]);
+    if (playing) start(to, 0.25); else if (held !== null) { held = to; shown = key; } else shown = key;
+    buttons();
+  }
+  function buttons() {
+    for (const [box, now] of [["pieces", piece], ["looks", look]]) for (const b of $(box).children) b.setAttribute("aria-pressed", b.dataset.key === now);
+  }
+
+  /** What stands on the record at a time of a piece: how far it has turned, where the needle is, and how much of it is cut. */
+  function state(t, p) {
+    const turned = (at) => 90 + (360 * (at - p.lead)) / p.bar;
+    if (t < p.lead) return { turn: turned(t - 0) , tip: mix(1.04, edge(0), ease(t / 0.5)), lift: 1 - ease((t - 0.1) / 0.35), cut: mix(LAST, DECEMBER, ease(t / (p.lead * 0.9))) };
+    if (t >= p.land) { const s = t - p.land, slow = 5; return { turn: turned(p.land) + (360 / p.bar) * (slow * (1 - Math.exp(-s / slow))), tip: mix(edge(LAST), 1.08, ease((s - 2.6) / 2.4)), lift: ease((s - 1.6) / 0.8), cut: LAST }; }
+    const now = p.plan.findLast((b) => b.at <= t), part = (t - now.at) / now.long;
+    if (now.gap) return { turn: turned(t), tip: part < 0.72 ? mix(edge(DECEMBER), edge(LAST - 1), part / 0.72) : mix(edge(LAST - 1), edge(DECEMBER), ease((part - 0.76) / 0.18)), lift: ease((part - 0.68) / 0.08) * (1 - ease((part - 0.92) / 0.08)), cut: DECEMBER };
+    const tip = mix(edge(now.from), edge(now.to), part);
+    return { turn: turned(t), tip, lift: 0, cut: Math.max(DECEMBER, dayAt(tip)), day: dayAt(tip) };
+  }
+  function plateOf(size, cut) {
+    const key = look + size;
+    if (!pressed[key]) { pressed = {}; const all = press(size), part = press(size); cutDays(all.c, look, 0, LAST); pressed[key] = { all, part, cut: -1 }; }
+    const p = pressed[key];
+    if (cut >= LAST) return p.all.canvas;
+    if (Math.abs(p.cut - cut) > 0.004) {
+      const k = p.part.c, r = edge(cut); k.save(); k.clearRect(-1.01, -1.01, 2.02, 2.02); k.beginPath(); k.arc(0, 0, 1.01, 0, TAU); k.arc(0, 0, r, TAU, 0, true); k.clip(); k.drawImage(p.all.canvas, -1.01, -1.01, 2.02, 2.02); k.restore(); p.cut = cut;
+    }
+    return p.part.canvas;
+  }
+  let drawn = "";
+  function draw() {
+    const p = PIECES[shown ?? piece]; let t = clock();
+    if (playing && t >= p.seconds) { playing = false; held = null; source = null; label(); again = p.seconds; }
+    const dense = Math.min(2, devicePixelRatio), w = canvas.clientWidth, h = canvas.clientHeight, key = [w, h, look, piece, playing, held, document.fonts.size].join();
+    if (playing || key !== drawn) {
+      drawn = key;
+      if (canvas.width !== Math.round(w * dense) || canvas.height !== Math.round(h * dense)) { canvas.width = Math.round(w * dense); canvas.height = Math.round(h * dense); }
+      c.setTransform(dense, 0, 0, dense, 0, 0); c.fillStyle = PINK; c.fillRect(0, 0, w, h);
+      const tall = w < h * 1.15 || innerWidth < innerHeight, R = Math.round(Math.min(w * (tall ? 0.45 : 0.43), h * 0.437)), x = w * (tall ? 0.485 : 0.47), y = h * 0.525;
+      const resting = !playing && held === null, s = resting ? { turn: again ? state(again, p).turn : -38, tip: 1.08, lift: 1, cut: LAST } : state(t, p), chips = [];
+      if (!resting) for (const n of p.tune) {
+        const age = t - n[0];
+        if (age < 0 || age > 1.3 || t > p.land + 0.1) continue;
+        const r = state(n[0], p).tip; chips.push({ r, a: needle(r) + (age / p.bar) * TAU - 0.03, long: 0.1 * (0.5 + n[1]), alpha: (1 - age / 1.3) ** 1.5 });
+      }
+      record(c, x, y, R, { days: [], cut: 0, plate: plateOf(R * dense, s.cut), turn: s.turn, tip: s.tip, lift: s.lift, chips });
+      const day = s.day ?? (!resting && t >= p.lead && t < p.land ? DECEMBER - 1 : null);
+      $("date").textContent = day === null ? "" : dateOf(Math.min(LAST - 1, Math.floor(day)));
+    }
+    requestAnimationFrame(draw);
+  }
+
+  for (const [key, { title }] of Object.entries(PIECES)) { const b = document.createElement("button"); b.textContent = title; b.dataset.key = key; b.onclick = () => choose(key); $("pieces").append(b); }
+  for (const [key, title] of Object.entries(names)) {
+    const b = document.createElement("button"), small = document.createElement("canvas"); small.width = small.height = 252;
+    // Cut large and brought down, so that the small ones are as soft as the real one seen from afar.
+    const plate = press(300); cutDays(plate.c, key, 0, LAST); const k = small.getContext("2d"); record(k, 126, 126, 124, { days: [], cut: 0, plate: plate.canvas, turn: -38, arm: false });
+    b.append(small, title); b.dataset.key = key; b.onclick = () => { look = key; buttons(); }; $("looks").append(b);
+  }
+  $("about").innerHTML = `${many(DAYS.reduce((a, b) => a + b))} commits<br>3 Sep \u2013 31 Dec 2026`;
+  $("play").onclick = canvas.onclick = toggle;
+  buttons(); draw();
+</script>
+</html>
