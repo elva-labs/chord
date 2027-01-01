@@ -902,6 +902,10 @@ test.describe("the account key on the Chord account page", () => {
     await page.getByTestId("new-key-make").click();
     await page.getByTestId("new-key-go").click();
     await expect(page.getByTestId("new-key-setup-warning")).toContainText("can't verify the new key");
+    await expect(page.getByTestId("new-key-setup-warning")).toContainText("phone");
+    await page.getByTestId("new-key-take-out").first().click();
+    await page.getByTestId("new-key-take-out").first().click();
+    await expect(page.getByTestId("new-key-setup-warning")).toHaveCount(0);
   });
 
   test("makes a new key: the ask, the machines it goes to, a list changed meanwhile, the key made", async ({ page }) => {
@@ -914,7 +918,7 @@ test.describe("the account key on the Chord account page", () => {
 
     const plan = page.getByTestId("new-key-plan");
     await expect(plan).toBeVisible();
-    await expect(plan.getByTestId("new-key-setup-warning")).toBeVisible();
+    await expect(plan.getByTestId("new-key-setup-warning")).toHaveText("Your other computers must be set up again, and phones added again.");
     const going = page.getByTestId("new-key-machine");
     await expect(going).toHaveCount(3);
     // This machine first, and no way to take it out.

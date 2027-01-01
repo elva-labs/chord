@@ -212,13 +212,13 @@
       <h3 class="s-title">The new key goes to</h3>
       <span class="s-hint">A machine you take out is removed</span>
     </div>
-    {#if goesTo.length > 1 && !goesTo[0].deviceProof}
+    {#if goesTo.length > 1}
       <p class="s-after changed" data-testid="new-key-setup-warning">
-        Your other computers will need setting up again to keep syncing.
-      </p>
-    {:else}
-      <p class="s-after changed" data-testid="new-key-setup-warning">
-        A computer that can't verify the new key will ask to be set up again.
+        {#if goesTo[0].deviceProof}
+          A computer that can't verify the new key will ask to be set up again. A phone that can't verify it must be added again.
+        {:else}
+          Your other computers must be set up again, and phones added again.
+        {/if}
       </p>
     {/if}
     {#if flow.changed}
