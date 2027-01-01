@@ -11,7 +11,7 @@ if (!output || !dir) throw Error("Set RECORDINGS to the output folder and CHORD_
 const rough = process.argv.includes("--rough"), picks = process.argv.indexOf("--frames");
 const base = (file) => readFileSync(file).toString("base64");
 /** Takes by name and the picture points they hold to a css one. */
-const density = (key) => (/^(digits|list|card|viewer|question|chosen|ideas)$/.test(key) ? 5 : /^ask/.test(key) ? 6 : /^full/.test(key) ? 1 : /^(early|right|day)/.test(key) ? 3 : 4);
+const density = (key) => (/^(digits|list|card|viewer|question|chosen|ideas)$/.test(key) ? 5 : /^ask/.test(key) ? 6 : /^full/.test(key) ? 1 : /^(early|open|right|day)/.test(key) ? 3 : 4);
 /** The page with its script and its face inside it, to be sent as one file. */
 if (process.argv.includes("--page")) {
   const part = (file) => readFileSync(join("scripts/record/last-light", file), "utf8");

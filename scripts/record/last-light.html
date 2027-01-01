@@ -87,6 +87,21 @@
     const i = shots[key], [l, , w] = RIGHT, n = 24, edge = l + (Math.ceil(shown * n) / n) * w;
     c.save(); c.beginPath(); c.rect(l, 0, edge - l, V); c.clip(); c.drawImage(i, l, 0, w, V); c.restore();
   }
+  /** The window's own steps as its pane opens, one to a frame. */
+  const opened = (key, steps, s) => { const n = Math.floor(s * 30 + 1e-6) + 1; return n <= steps ? key + n : key + "open"; };
+  /** One window, and the two parts of it the camera goes on to: it parts at css x `at`, and the seam ends at `seam`. Gives the camera on the right part. */
+  function apart(key, e, whole, at, seam, left, right) {
+    const x = Math.round(mix((at - whole.x) * whole.z, seam, e)), gap = 6 * e, eye = between({ ...whole, x: at }, right, e), pane = [x + gap, 0, W - x - gap, V];
+    if (key && !e) take(key, whole);
+    else if (key) { pair(); take(key, between(whole, left, e), [0, 0, x, V]); take(key, eye, pane); }
+    return { ...eye, pane };
+  }
+  /** A page in its place in the window, its columns set down one after another. */
+  function within({ x, y, z, pane }, key, box, shown = 1, round = 0) {
+    const l = pane[0] + (box.x - x) * z, t = (box.y - y) * z, w = box.width * z, h = box.height * z;
+    c.save(); c.beginPath(); c.rect(...pane); c.clip(); c.beginPath(); c.roundRect(l, t, w, h, round * z); c.clip();
+    c.beginPath(); c.rect(l, t, (Math.ceil(clamp(shown) * 24) / 24) * w, h); c.clip(); c.drawImage(shots[key], l, t, w, h); c.restore();
+  }
   /** The film's sun and the mark it becomes: a disc cut along a line, the part over the line apart from the rest. */
   function disc(x, y, r, turn, low, high, under, over) {
     c.save(); c.translate(x, y); c.rotate(turn);
@@ -177,9 +192,10 @@
       if (s > 0.5 && s < 1.8) { const e = ease((s - 0.6) / 0.6), b = boxes.team1.option; arrow(mix(1500, (b.x + b.width * 0.82 - near.x) * near.z, e), mix(820, (b.y + b.height / 2 - near.y) * near.z, e), clamp((s - 1.45) / 0.08) * clamp((1.7 - s) / 0.08)); }
     }],
     [30.9, "the build", (t, s) => {
-      pair();
-      take(s < 2.2 ? "gate1" : "gate2", TALK, LEFT);
-      if (s > 0.7) beside("early890", (s - 0.7) / 1.4);
+      if (s >= 2.2) { pair(); take("gate2", TALK, LEFT); }
+      const { page, steps } = boxes.media, push = ease((s - 1.35) / 0.6), z = V / page.height;
+      const eye = apart(s < 2.2 && (s < 0.3 ? "media0" : opened("media", steps, s - 0.3)), push, { x: 4, y: 0, z: W / 1108 }, page.x - 17, 1000, TALK, { x: page.x + (page.width - 914 / z) / 2, y: page.y, z });
+      if (s > 0.7) within(eye, "open890", page, (s - 0.7) / 1.2, 8 * (1 - push));
     }],
     [34.3, "refused", (t, s) => {
       pair(); take("record", { x: 31, y: boxes.record.finding.y - 38, z: 1000 / 208 }, LEFT); beside("early1140");
@@ -190,12 +206,13 @@
       beside(s > 0.9 ? "right1140" : "early1140");
     }],
     [43, "hour by hour", (t, s) => {
-      pair();
-      take(s < 4.1 ? "talk0" : "talk1", { x: 110, y: boxes.talk0.from.y - 11, z: 3.9 }, [0, 0, 760, V]);
-      const r = boxes.shown, z = 1154 / r.width, y = r.y - (V / z - r.height);
-      take("shown", { x: r.x, y, z }, [766, 0, 1154, V]);
-      const steps = [450, 480, 540, 600, 660, 720, 780, 840, 900, 960, 1020, 1080, 1100];
-      c.drawImage(shots["day" + steps[Math.min(12, Math.floor(Math.max(0, s - 0.5) / 0.28))]], 766, V - r.height * z, 1154, r.height * z);
+      const { page, steps } = boxes.shown, push = ease((s - 1.25) / 0.6), n = s < 1.85 ? 0 : s < 4.95 ? 1 : 2;
+      const key = s < 0.4 ? "shown0" : n ? ["", "shownstep", "shownright"][n] : opened("shown", steps, s - 0.4);
+      // The page with its address over it fills the height, and the seam stands where that leaves it.
+      const z = V / (page.height + 66), seam = W - page.width * z - 6;
+      const eye = apart(key, push, { x: 0, y: 0, z: W / 1260 }, page.x, seam, { x: 91, y: 656 - 42 - (V * 405) / seam, z: seam / 405 }, { x: page.x, y: page.y - 66, z });
+      const hours = [450, 480, 540, 600, 660, 720, 780, 840, 900, 960, 1020, 1080, 1100];
+      if (s > 0.95) within(eye, "day" + hours[Math.min(12, Math.floor(Math.max(0, s - 1.9) / 0.25))], page);
     }],
     [49.4, "go now", (t, s) => {
       const up = ease((s - 0.1) / 0.75);
