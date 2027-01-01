@@ -1,5 +1,5 @@
 // node scripts/record/b-side.mjs [--rough] [--page] [--frames 1.5,20 folder]
-// Cuts the film from the takes in CHORD_TAKES into RECORDINGS, with its poster and a smaller copy for the page. FFMPEG names the program to use.
+// Cuts the film from the takes in CHORD_TAKES into RECORDINGS, with its poster and a smaller copy for the page. FFMPEG names the program to use. --page packs the page alone, its music included, on a Mac.
 import { chromium } from "@playwright/test";
 import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -16,7 +16,13 @@ const density = (key) => (/^(digits|list|card|viewer|question|chosen)$/.test(key
 /** The page with its scripts and its faces inside it, to be sent as one file. */
 if (process.argv.includes("--page")) {
   const part = (file, as = "utf8") => readFileSync(join("scripts/record/b-side", file), as);
-  const page = part("index.html").replace(/<script src="(.*?)"><\/script>/g, (_, name) => `<script>\n${part(name)}</script>`).replace(/url\((.*?\.woff2)\)/g, (_, name) => `url(data:font/woff2;base64,${part(name, "base64")})`);
+  // The piece is played into a file for the page, in the system's own encoding.
+  const work = mkdtempSync(join(tmpdir(), "b-side-page-")), played = join(work, "piece.wav"), packed = join(work, "piece.m4a");
+  execFileSync(process.execPath, ["scripts/record/b-side/sound.mjs", played], { stdio: "inherit" });
+  execFileSync("afconvert", ["-f", "m4af", "-d", "aac", "-b", "128000", "-q", "127", "-s", "2", played, packed]);
+  const music = base(packed);
+  rmSync(work, { recursive: true });
+  const page = part("index.html").replace('"the piece"', () => `"${music}"`).replace(/<script src="(.*?)"><\/script>/g, (_, name) => `<script>\n${part(name)}</script>`).replace(/url\((.*?\.woff2)\)/g, (_, name) => `url(data:font/woff2;base64,${part(name, "base64")})`);
   writeFileSync(join(output, "b-side.html"), page.replace("<style>", () => `<!--\nThe typefaces are Archivo and IBM Plex Mono.\n${(part("archivo-LICENSE.txt") + "\n" + part("ibm-plex-mono-LICENSE.txt")).replaceAll("--", "- -")}\n-->\n<style>`));
   process.exit();
 }

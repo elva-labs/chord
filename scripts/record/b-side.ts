@@ -9,7 +9,7 @@ import { tokens, tell } from "../../tests/e2e/teamRun";
 import { STARTERS } from "../../src/lib/teamStarters";
 import { relaySnapshot, said } from "../../phone/tests/conversations";
 import { STUDIO, machine, session } from "../../phone/tests/lists";
-import { installFakePhone, setConversation, setPairing, tellEvent } from "../../phone/tests/e2e/fake";
+import { installFakePhone, setPairing, tellEvent } from "../../phone/tests/e2e/fake";
 
 // The takes of "The B side": the last day of 2026, and the history up to it.
 const dir = process.env.CHORD_TAKES!;
@@ -117,10 +117,10 @@ test("window", async ({ page: p }) => {
   await say(f, "I’ll draw two ideas: a wave and a record.", own);
   await p.clock.runFor(600);
   await snap(p, "window1");
-  await f.agent(`f.startTool("${own}","Write",{file_path:"ideas/wave.html"},{kind:"edit"})`);
+  await f.agent(`f.startTool("${own}","Write",{file_path:"ideas/wave.svg"},{kind:"edit"})`);
   await p.clock.runFor(1500);
   await snap(p, "window2");
-  await f.agent(`f.startTool("${own}","Write",{file_path:"ideas/record.html"},{kind:"edit"})`);
+  await f.agent(`f.startTool("${own}","Write",{file_path:"ideas/record.svg"},{kind:"edit"})`);
   await p.clock.runFor(1500);
   await snap(p, "window3");
 });
@@ -151,43 +151,33 @@ test("pair", async ({ page: p }) => {
   await mark("pair", { digits: f.id("phone-digits"), add: f.id("phone-add"), request: f.id("phone-request") });
 });
 
-/** A page with its scripts and its faces inside it, as it is sent. */
-function inlined(file: string) {
-  const part = (name: string, as?: BufferEncoding) => readFileSync(join("scripts/record/b-side", name), as ?? "utf8");
-  return part(file).replace(/<script src="(.*?)"><\/script>/g, (_, name) => "<script>\n" + part(name) + "</script>").replace(/url\((.*?\.woff2)\)/g, (_, name) => `url(data:font/woff2;base64,${part(name, "base64")})`);
-}
-/** The two ideas in one moving picture, one under the other, as the viewer shows it and as the card's small copy of its first frame. */
-async function ideas(browser: any) {
-  const shots: Buffer[] = [];
-  for (const deviceScaleFactor of [5, 1.6]) {
-    const tab = await browser.newPage({ viewport: { width: 390, height: 406 }, deviceScaleFactor });
-    await tab.setContent(inlined("ideas.html"));
-    await tab.waitForTimeout(700);
-    shots.push(await tab.screenshot(shots.length ? { type: "jpeg", quality: 58 } : {}));
-    await tab.close();
-  }
-  if (shots[1].length > 24 * 1024) throw Error("The card's copy is too large: " + shots[1].length);
-  return { full: shots[0], small: shots[1] };
-}
+/** The page with the two ideas, as the agent made it. It is small enough to reach the card whole. */
+const ideas = () => {
+  const from = (name: string) => readFileSync(join("scripts/record/b-side", name), "utf8");
+  const face = readFileSync("scripts/record/b-side/archivo-latin-800-normal.woff2", "base64");
+  const page = new Function("face", ["history.js", "record.js", "sketch.js"].map(from).join("\n") + "\nreturn ideasPage(face);")(face) as string;
+  if (page.length > 24 * 1024) throw Error("The card would get only a part of the page: " + page.length);
+  return page;
+};
 test("phone", async ({ browser }) => {
-  const drawn = await ideas(browser);
+  const drawn = ideas();
   const m = await browser.newPage({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 5, isMobile: true, hasTouch: true, timezoneId: "Europe/Stockholm" });
   const now = at(13, 26);
   await m.clock.install({ time: now });
   const caption = "Two ideas for the sleeve";
-  const media = { id: "two", caption, at: now, files: [{ index: 0, name: "ideas.gif", kind: "image", size: drawn.small.length }] };
+  const media = { id: "two", caption, at: now, files: [{ index: 0, name: "ideas.html", kind: "page", size: drawn.length }] };
   const events = [
     said("m1", ASK),
     { type: "turnStarted", messages: ["m1"] },
     { type: "text", block: "a", text: "Here are two ideas.", parent: null, done: true },
     { type: "toolStarted", call: "tool", parent: null, name: "mcp__chord__present", kind: "mcp" },
-    { type: "toolInput", call: "tool", parent: null, delta: null, truncated: false, input: { files: ["ideas.gif"], caption } },
+    { type: "toolInput", call: "tool", parent: null, delta: null, truncated: false, input: { files: ["ideas.html"], caption } },
     { type: "toolFinished", call: "tool", parent: null, changes: [], output: "", error: false, truncated: false },
   ];
   const conversation = {
     snapshot: { ...relaySnapshot(), model: "sonnet" },
     media: [media],
-    presented: { "two/0": { mime: "image/jpeg", digest: "two", data: drawn.small.toString("base64"), changed: false } },
+    presented: { "two/0": { mime: "text/html", digest: "two", data: Buffer.from(drawn).toString("base64"), changed: false } },
     history: { presentations: [media], items: events.map((event, n) => ({ at: now - 5000 + n * 1000, event })), cut: false },
   };
   await installFakePhone(m, {
@@ -220,19 +210,18 @@ test("phone", async ({ browser }) => {
   await snap(m, "list");
   await mark("list", { row: id("session-row") });
   await id("session-row").tap();
-  await id("presentation-card").locator("img").waitFor();
+  await id("presentation-card").locator("iframe.loaded").waitFor();
   await m.clock.runFor(1500);
   await snap(m, "card");
   await mark("card", { card: id("presentation-card") });
-  conversation.presented["two/0"] = { mime: "image/png", digest: "two-full", data: drawn.full.toString("base64"), changed: false };
-  await setConversation(m, "ll", conversation as never);
   await id("presentation-card").tap();
-  const image = m.locator("img:visible").last();
-  await image.waitFor();
+  const page = id("presented-page");
+  await page.waitFor();
   await m.clock.runFor(1000);
-  await m.waitForTimeout(800);
+  await m.waitForTimeout(1200);
+  await m.clock.runFor(1000);
   await snap(m, "viewer");
-  await mark("viewer", { image });
+  await mark("viewer", { page });
   await id("media-close").tap();
   await tellEvent(m, { type: "questionAsked", request: "q1", call: null, parent: null, questions: [{ question: QUESTION, header: TITLE, multiple: false, secret: false, other: true, options: ["A. Wave", "B. Record"].map((label) => ({ label, description: "" })) }] } as any);
   await id("question-option").last().waitFor();
@@ -400,7 +389,7 @@ async function opening(f: Take, key: string, ask: () => Promise<void>) {
 const keep = (key: string, what: unknown) => writeFileSync(join(dir, key + ".json"), JSON.stringify(what));
 const boxOf = (p: Page, id: string) => p.evaluate((id) => { const r = [...document.querySelectorAll(`[data-testid="${id}"]`)].map((e) => e.getBoundingClientRect()).find((r) => r.width)!; return { x: r.x, y: r.y, width: r.width, height: r.height }; }, id);
 /** What the developer has made: three new files. */
-const made = { files: ["index.html", "record.js", "days.js"], status: [["index.html", 96], ["record.js", 188], ["days.js", 3]].map(([path, add]) => ({ path, status: "A", add, del: 0, binary: false })) };
+const made = { files: ["index.html", "record.js", "history.js"], status: [["index.html", 96], ["record.js", 201], ["history.js", 124]].map(([path, add]) => ({ path, status: "A", add, del: 0, binary: false })) };
 test("media", async ({ browser, baseURL }) => {
   const p = await narrow(browser, baseURL, 1120, 612);
   const f = await desk(p, at(14, 20), made);
@@ -423,7 +412,7 @@ test("shown", async ({ browser, baseURL }) => {
   await say(f, "Opening the record.", run.own);
   const { steps, still } = await opening(f, "shown", () => request(f, "browser", { tool: "browser_open", arguments: { url: "http://attic.local:4080/" } }, "integrated-session-" + run.own.slice(4), THERE));
   const page = await p.evaluate(() => (window as any).__browser.rect);
-  await say(f, "Playing it from the start.", run.own);
+  await say(f, "Playing it from November.", run.own);
   await p.clock.runFor(1500);
   await still("shownplay");
   keep("shown", { steps, page });

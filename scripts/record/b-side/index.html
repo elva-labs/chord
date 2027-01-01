@@ -1,86 +1,99 @@
 <!doctype html>
 <html lang="en">
-<meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="description" content="A record cut from a Git history. Each slice is a day, each mark a commit."><title>Chord, the B side</title>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, viewport-fit=cover"><meta name="description" content="A record cut from a Git history. Each day is a groove, and once round is 24 hours."><title>Chord, the B side</title>
 <style>
   @font-face { font-family: Archivo; src: url(archivo-latin-600-normal.woff2); font-weight: 600 }
   @font-face { font-family: Archivo; src: url(archivo-latin-800-normal.woff2); font-weight: 800 }
   @font-face { font-family: Plex; src: url(ibm-plex-mono-latin-500-normal.woff2); font-weight: 500 }
   html, body { margin: 0; height: 100%; overflow: hidden; background: #ffa0b2 }
-  canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab }
-  canvas.held { cursor: grabbing }
-  button { position: absolute; left: 4.6vw; top: 4.6vw; font: 600 16px Archivo, system-ui, sans-serif; color: #fff2e2; background: #2b1830; border: 0; border-radius: 99px; padding: 11px 20px; cursor: pointer }
-  button:focus-visible, canvas:focus-visible { outline: 3px solid #2b1830; outline-offset: 3px }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none }
+  button { position: absolute; left: 4.6vw; top: 4.6vw; min-width: 104px; min-height: 46px; font: 600 17px Archivo, system-ui, sans-serif; color: #fff2e2; background: #2b1830; border: 0; border-radius: 99px; padding: 0 24px; cursor: pointer; -webkit-tap-highlight-color: transparent }
+  button:focus-visible, canvas:focus-visible { outline: 3px solid #2b1830; outline-offset: 3px } canvas:focus-visible { outline-offset: -6px }
 </style>
-<canvas tabindex="0" role="slider" aria-label="Day under the needle" aria-valuemin="0" aria-valuemax="119"></canvas><button>Play</button>
-<script src="days.js"></script>
+<canvas tabindex="0" role="slider" aria-label="Day under the needle" aria-valuemin="0"></canvas><button>Play</button>
+<script src="history.js"></script>
 <script src="record.js"></script>
+<script src="piece.js"></script>
 <script>
-  const canvas = document.querySelector("canvas"), c = canvas.getContext("2d"), button = document.querySelector("button");
-  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches, CUT = 7;
-  const cutAt = work(DAYS), notes = tune(DAYS);
-  // The record is cut once when the page opens. After that it is turned by the motor or by hand.
-  let turn = 0, speed = 0, playing = false, held = null, began = performance.now(), last = began, tip = { x: 1.1, v: 0 }, cutting = !calm, rings = [], heard = -1;
-  let air = null;
-  function sound() {
-    if (air) return air.ctx.resume();
-    const ctx = new AudioContext(), all = ctx.createDynamicsCompressor(), room = ctx.createConvolver(), tail = ctx.createBuffer(2, ctx.sampleRate * 2.2, ctx.sampleRate), pad = ctx.createGain(), dust = ctx.createGain();
-    for (const k of [0, 1]) { const d = tail.getChannelData(k); for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.exp((-i / d.length) * 7) * 0.25; }
-    room.buffer = tail; all.connect(ctx.destination); room.connect(all); pad.gain.value = dust.gain.value = 0; pad.connect(all); pad.connect(room); dust.connect(all);
-    for (const tone of [50, 57, 62, 66]) { const o = ctx.createOscillator(), g = ctx.createGain(); o.type = "triangle"; o.frequency.value = 440 * 2 ** ((tone - 69) / 12); g.gain.value = 0.05; o.connect(g).connect(pad); o.start(); }
-    const grit = ctx.createBuffer(1, ctx.sampleRate * 3, ctx.sampleRate), g = grit.getChannelData(0);
-    for (let i = 0; i < 60; i++) { const at = Math.floor(Math.random() * (g.length - 90)), a = Math.random() ** 3; for (let j = 0; j < 90; j++) g[at + j] += (Math.random() * 2 - 1) * a * Math.exp(-j / 16); }
-    const loop = ctx.createBufferSource(); loop.buffer = grit; loop.loop = true; loop.connect(dust); loop.start();
-    air = { ctx, all, room, pad, dust };
+  const PIECE = "the piece";
+  const canvas = document.querySelector("canvas"), c = canvas.getContext("2d"), button = document.querySelector("button"), score = written(WHOLE), tune = score.notes.filter((n) => n.inst === "tune");
+  const SPEED = 360 / WHOLE.bar, UP = 0.7, DOWN = 1.6, FIRST = WHOLE.lead, LAND = score.land;
+  if (navigator.audioSession) navigator.audioSession.type = "playback";
+  // state: "rest" with the arm beside the record, "held" with the needle in hand, "lowers" on its way down, "plays", "stands" paused on a groove, "ends" after the last note.
+  let state = "rest", turn = -38, speed = 0, tip = REST, lift = 1, day = 0, from = null, last = performance.now(), ctx, music, source, asked = 0, drawn = "", over = null;
+  async function ready() {
+    if (!ctx) { ctx = new AudioContext(); music = ctx.decodeAudioData(Uint8Array.from(atob(PIECE), (x) => x.charCodeAt(0)).buffer); }
+    ctx.resume();
+    return music;
   }
-  function strike({ tone, gain, pan }, ring = 2.2) {
-    const { ctx, all, room } = air, f = 440 * 2 ** ((tone - 69) / 12), t = ctx.currentTime, side = ctx.createStereoPanner(), g = ctx.createGain();
-    side.pan.value = pan; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(gain * 0.16, t + 0.008); g.gain.exponentialRampToValueAtTime(0.0001, t + ring); g.connect(side); side.connect(all); side.connect(room);
-    for (let k = 1; k <= 4; k++) { const o = ctx.createOscillator(), a = ctx.createGain(); o.frequency.value = f * k * (1 + 0.0004 * k * k); a.gain.setValueAtTime(Math.exp(-(k - 1) * 0.9), t); a.gain.exponentialRampToValueAtTime(0.0001, t + ring / k); o.connect(a).connect(g); o.start(t); o.stop(t + ring); }
+  function hush(fade = 0.09) {
+    if (!source) return;
+    const { s, g } = source, now = ctx.currentTime; source = null;
+    g.gain.cancelScheduledValues(now); g.gain.setValueAtTime(g.gain.value, now); g.gain.linearRampToValueAtTime(0, now + fade); s.stop(now + fade + 0.05);
   }
-  const under = () => clamp(turn / 3, 0, SLOTS);
-  function play(on) {
-    if (on && !cutting) { sound(); if (turn >= 360) { turn = 0; heard = -1; } }
-    playing = on && !cutting; button.textContent = playing ? "Pause" : "Play";
+  /** The moment of the piece that has a day's bar under the needle with the record turned as it is, so that the music comes in on the record's own beat. */
+  function moment(day, turn) {
+    const i = Math.max(0, WHOLE.bars.findLastIndex((b) => b.from <= day)), part = ((((turn - 90) / 360) % 1) + 1) % 1;
+    return FIRST + (i + part) * WHOLE.bar;
   }
+  /** Lowers the needle on a day, and plays from there once the record is up to speed. */
+  async function play(to) {
+    const mine = ++asked;
+    state = "lowers"; day = to; over = null; label();
+    const sound = await ready();
+    if (mine !== asked) return;
+    const wait = Math.max(0.35, UP * (1 - speed / SPEED)), way = (speed + SPEED) / 2 * UP * (1 - speed / SPEED) + SPEED * (wait - UP * (1 - speed / SPEED));
+    // From the first day the piece begins at its beginning, and the record waits for it there.
+    let at = moment(to, turn + way);
+    if (to === 0 && at > FIRST) at -= WHOLE.bar;
+    const begins = ctx.currentTime + wait, s = ctx.createBufferSource(), g = ctx.createGain();
+    s.buffer = sound; s.connect(g).connect(ctx.destination); g.gain.setValueAtTime(0, begins); g.gain.linearRampToValueAtTime(1, begins + 0.03); s.start(begins + Math.max(0, -at), Math.max(0, at));
+    hush(); source = { s, g }; from = { begins, at, turn: turn + way, base: turn + way - turned(WHOLE, at) };
+  }
+  const clock = () => from.at + ctx.currentTime - from.begins;
+  function stop(to) { asked++; hush(); state = to; label(); }
+  const label = () => { button.textContent = state === "plays" || state === "lowers" ? "Pause" : "Play"; };
+  function toggle() { if (state === "plays" || state === "lowers") stop("stands"); else play(state === "stands" ? day : 0); }
   function frame(now) {
-    const dt = Math.min(0.05, (now - last) / 1000), t = (now - began) / 1000, before = turn;
-    last = now;
-    let cut = DAYS.length, target, chips = [];
-    if (cutting) {
-      cut = cutAt(t / CUT); turn = cut * 3;
-      const i = Math.floor(cut); target = INNER + (cut - i) * rowsOf(DAYS[i] ?? 0) * PITCH; chips = cuttings(DAYS, (s) => cutAt(s / CUT), t);
-      if (t > CUT) { cutting = false; turn = 0; began = now; }
-    } else if (!held) {
-      // It takes a moment to come up to speed, and longer to come to rest. Near the last day it runs down by itself.
-      const want = playing ? SPEED : 0;
-      speed += (want - speed) * (1 - Math.exp(-dt / (playing ? 0.35 : 0.5)));
-      turn += speed * dt;
-      if (turn >= 360) { turn = 360; speed = 0; if (playing) { play(false); [50, 57, 62, 66, 69, 76].forEach((tone, i) => strike({ tone, gain: 0.8, pan: (i % 2 ? 1 : -1) * 0.25 }, 7)); rings = [{ from: now }]; } }
-      turn = Math.max(0, turn);
+    const dt = Math.min(0.05, (now - last) / 1000), before = turn; last = now;
+    const near = (x, to, s) => x + (to - x) * (1 - Math.exp(-dt / s));
+    if (state === "lowers" && source && ctx.currentTime >= from.begins) state = "plays";
+    if (state === "plays") {
+      const t = clock();
+      turn = from.base + turned(WHOLE, t); speed = SPEED;
+      if (t >= LAND) { state = "ends"; over = now; source = null; label(); }
+      else { day = dayOf(WHOLE, t); tip = near(tip, edge(day), 0.05); lift = near(lift, 0, 0.06); }
+    } else {
+      const want = state === "lowers" ? SPEED : state === "held" ? SPEED * 0.999 : 0, most = (SPEED / (want ? UP : state === "ends" ? 4 : DOWN)) * dt;
+      speed += clamp(want - speed, -most, most); turn += speed * dt;
+      if (state === "lowers") { tip = near(tip, edge(day), 0.09); lift = near(lift, 0, 0.16); }
+      if (state === "held") lift = near(lift, 1, 0.05);
+      if (state === "stands") lift = near(lift, 0, 0.1);
+      if (state === "ends" && now - over > 900) { lift = near(lift, 1, 0.15); if (now - over > 1300) tip = near(tip, REST, 0.45); if (now - over > 6400) state = "rest"; }
     }
-    const day = Math.floor(under()), on = playing || held || speed > 1;
-    target ??= on ? reach(DAYS[day] ?? 0) : 1.1;
-    for (let k = 0; k < 8; k++) { tip.v += ((on || cutting ? 1500 : 90) * (target - tip.x) - (on || cutting ? 52 : 19) * tip.v) * (dt / 8); tip.x += tip.v * (dt / 8); }
-    if (air && day !== heard) { if (on && !cutting) for (const n of notes) if (n.day === day) strike(n); heard = day; }
-    if (air) { air.pad.gain.setTargetAtTime(on ? fullness(DAYS, under()) * 0.9 : 0, air.ctx.currentTime, 0.08); air.dust.gain.setTargetAtTime(on ? 0.05 : 0, air.ctx.currentTime, 0.1); }
-    rings = rings.filter((r) => now - r.from < 1100);
-    const d = devicePixelRatio, w = innerWidth, h = innerHeight;
-    if (canvas.width !== Math.round(w * d) || canvas.height !== Math.round(h * d)) { canvas.width = w * d; canvas.height = h * d; }
-    c.setTransform(d, 0, 0, d, 0, 0);
-    sleeve(c, w, h, { low: true, turn, before: cutting ? turn : before, cut, tip: clamp(tip.x, 0.28, 1.12), lift: on || cutting ? 0 : 1, chips, under: on ? under() : null, rings: rings.map((r) => ({ at: 0.24 + ((now - r.from) / 1100) * 0.95, by: 1 - (now - r.from) / 1100 })) });
-    canvas.setAttribute("aria-valuenow", Math.min(119, day)); canvas.setAttribute("aria-valuetext", dateOf(Math.min(119, day)) + ", " + (DAYS[Math.min(119, day)]) + " commits");
+    const d = Math.min(2, devicePixelRatio), w = innerWidth, h = innerHeight, key = [w, h, d, state, turn.toFixed(2), tip.toFixed(4), lift.toFixed(3), document.fonts.size].join();
+    if (key !== drawn) {
+      drawn = key;
+      if (canvas.width !== Math.round(w * d) || canvas.height !== Math.round(h * d)) { canvas.width = Math.round(w * d); canvas.height = Math.round(h * d); }
+      c.setTransform(d, 0, 0, d, 0, 0);
+      const on = state !== "rest" && state !== "ends", since = over === null ? 9 : (now - over) / 1000, chips = state === "plays" ? lit(tune, (t) => edge(dayOf(WHOLE, t)), clock(), SPEED).filter((x) => x.r >= tip - 0.001) : [];
+      sleeve(c, w, h, { low: true, quick: true, turn, before, tip, lift, chips, under: on ? day : null, rings: since < 1.1 ? [{ at: 0.24 + since * 0.9, by: 1 - since / 1.1 }] : [] });
+      const i = on ? Math.min(MINUTES.length - 1, Math.floor(day)) : 0;
+      canvas.setAttribute("aria-valuenow", i); canvas.setAttribute("aria-valuetext", `${dateOf(i)}, ${many(MINUTES[i].length)} commits`);
+    }
     requestAnimationFrame(frame);
   }
-  const angle = (e) => { const p = layout(innerWidth, innerHeight); return Math.atan2(e.clientY - p.y, e.clientX - p.x) / RAD; };
-  canvas.onpointerdown = (e) => { const p = layout(innerWidth, innerHeight); if (cutting || Math.hypot(e.clientX - p.x, e.clientY - p.y) > p.R) return; sound(); held = { at: angle(e), moved: 0, time: e.timeStamp }; canvas.classList.add("held"); canvas.setPointerCapture(e.pointerId); };
-  canvas.onpointermove = (e) => {
-    if (!held) return;
-    const a = angle(e), by = ((a - held.at + 540) % 360) - 180, dt = Math.max(1, e.timeStamp - held.time) / 1000;
-    turn = clamp(turn + by, 0, 359.9); speed = clamp(by / dt, -400, 400); held = { at: a, moved: held.moved + Math.abs(by), time: e.timeStamp };
-  };
-  canvas.onpointerup = canvas.onpointercancel = () => { if (held && held.moved < 1) { rings = [{ from: performance.now() }]; play(!playing); } held = null; canvas.classList.remove("held"); };
-  canvas.onkeydown = (e) => { const by = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -7, PageUp: 7 }[e.key]; if (by) { e.preventDefault(); turn = clamp((Math.floor(under()) + by + 0.5) * 3, 0, 359.9); } else if (e.key === " ") { e.preventDefault(); play(!playing); } };
-  button.onclick = () => play(!playing);
-  document.fonts.ready.then(() => { began = last = performance.now(); requestAnimationFrame(frame); });
+  const reach = (e) => { const p = layout(innerWidth, innerHeight); return Math.hypot(e.clientX - p.x, e.clientY - p.y) / p.R; };
+  /** Whether a finger is on the record or on the head of the arm, wherever that stands. */
+  const grips = (e) => { const p = layout(innerWidth, innerHeight), a = needle(tip); return reach(e) < 1.02 || Math.hypot(e.clientX - p.x - p.R * tip * Math.cos(a), e.clientY - p.y - p.R * tip * Math.sin(a)) < Math.max(26, p.R * 0.12); };
+  const lead = (e) => { tip = clamp(reach(e), edge(MINUTES.length - 0.01), REST); day = dayAt(tip); };
+  canvas.onpointerdown = (e) => { if (!grips(e)) return; ready(); stop("held"); canvas.setPointerCapture(e.pointerId); lead(e); canvas.style.cursor = "grabbing"; };
+  canvas.onpointermove = (e) => { if (state === "held" && canvas.hasPointerCapture(e.pointerId)) lead(e); else canvas.style.cursor = grips(e) ? "grab" : ""; };
+  canvas.onpointerup = () => { if (state !== "held") return; if (tip > 1) stop("rest"); else play(day); canvas.style.cursor = "grab"; };
+  canvas.onpointercancel = () => { if (state === "held") stop("rest"); };
+  canvas.onkeydown = (e) => { const by = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -7, PageUp: 7 }[e.key], to = e.key === "Home" ? 0 : e.key === "End" ? MINUTES.length - 1 : by && clamp(Math.floor(day) + by, 0, MINUTES.length - 1); if (to !== undefined) { e.preventDefault(); day = to; if (state === "plays" || state === "lowers") play(to); else { state = "stands"; tip = edge(to); } } else if (e.key === " ") { e.preventDefault(); toggle(); } };
+  button.onclick = toggle;
+  canvas.setAttribute("aria-valuemax", MINUTES.length - 1);
+  document.fonts.ready.then(() => { last = performance.now(); requestAnimationFrame(frame); });
 </script>
 </html>
