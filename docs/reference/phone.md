@@ -1615,6 +1615,16 @@ Use **Media** in the conversation’s menu to see the latest presentations
 first. A row from another day includes the date. An older computer needs
 an update to show Media.
 
+Cards and **Media** show the top of an HTML page at reduced size. The
+phone draws only nearby previews, with scripts and network access off.
+Embedded pictures can appear, including a film’s poster. The preview
+does not fetch files from the page’s folder. Tap the card to interact
+with the page or load those files.
+
+Markdown previews use the app’s colours. The same colours appear behind
+a short excerpt or file name when the phone cannot draw a page, such
+as one that needs a script to fill it in.
+
 Unlocking returns to the open file, even when the phone had to restart
 Chord. The viewer remembers the file number, reading position and zoom.
 Back returns to the conversation, or to **Media** when you opened the
@@ -1731,8 +1741,8 @@ links. Section links scroll within the page. A fragment can also
 switch views without adding a Back step. Other unhandled links show
 a message and leave the page open.
 Turning the phone fits the page again. A swipe moves the page with
-your finger. Cards, Media and the next page visible during a swipe
-use a short excerpt when available, without running another page.
+your finger. During a swipe the next page shows a short excerpt when
+available, without running another page.
 
 The phone asks the computer for local images, stylesheets and fonts as
 they are needed, including those named by a stylesheet or added by a
@@ -1840,6 +1850,14 @@ decoder’s memory limits. The request waits up to three seconds for the
 decoder. A worker still finishing holds the single preview slot until
 it exits. Other image formats can still open in the viewer.
 
+An HTML preview uses the same request and returns one part of
+`text/html` up to 24 KiB. For larger pages the computer drops large
+embedded media and fonts, tries to shrink up to four large embedded
+pictures within the same decoder limits and keeps the beginning of the
+page. The digest and byte count describe the preview. Opening the page
+requests the full file. When an older computer refuses page previews,
+the phone can still read a page up to 1 MiB for the card.
+
 The computer applies the desktop page rules without **Load anyhow**.
 It refuses percent escapes, hidden names, absolute paths, parent steps,
 symlinks anywhere on the path and anything other than a regular file.
@@ -1897,7 +1915,8 @@ The desktop limits apply to keep memory and disk reads bounded. Each file
 can hold up to 8 MiB. Each Markdown document or HTML page can load up
 to 64 additional files totalling 16 MiB. The allowance follows the
 presentation across connections and starts over on each read of the
-document or page at offset zero, including a cache hit.
+document or page at offset zero, including a cache hit. Preview
+requests leave the allowance alone.
 The computer counts each resource name once at its current size,
 including on a cache check. Removing a resource frees its space and slot.
 

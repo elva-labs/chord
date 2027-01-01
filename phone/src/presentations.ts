@@ -142,6 +142,8 @@ export function unpaired(rows: Presentation[], media: Presentation[] | null, pai
 
 const PART = 24 * 1024;
 const LARGE = 4 * PART;
+const PREVIEW_LIMIT = 1024 * 1024;
+const fitsPreview = (copy: Copy) => copy.data.length <= Math.ceil(PREVIEW_LIMIT / 3) * 4;
 const MAX = 8 * 1024 * 1024;
 const image = /^image\/(png|jpeg|gif|webp|avif|x-icon|svg\+xml|bmp)$/;
 /** A document can only ask the computer for decoded names below it. */
@@ -222,12 +224,12 @@ export type ResourceRead = {
 
 export class Files {
   readonly viewing = writable(false);
-  private previews = new Map<string, Copy>();
+  private previews = new Map<string, Copy & { reduced?: boolean }>();
   previewOf(id: string, index: number) {
     return this.previews.get(JSON.stringify([id, index, null]));
   }
 
-  private remember(key: string, value: Copy) {
+  private remember(key: string, value: Copy & { reduced?: boolean }) {
     this.previews.delete(key);
     this.previews.set(key, value);
     let bytes = 0;
@@ -248,14 +250,18 @@ export class Files {
     show: (copy: Copy, placeholder?: boolean) => void, preview = false, path?: string, smallParts = false, resource?: ResourceRead) {
     const { phone, machine, token } = this;
     const key = JSON.stringify([id, file.index, path]);
-    const memory = this.previews.get(key);
+    const cached = this.previews.get(key);
+    // A reduced page must never run in the viewer or validate a full read.
+    const memory = !preview && cached?.reduced ? undefined : cached;
+    const page = file.kind === "page" && !path;
+    const pagePreview = preview && page;
     const still = file.kind === "image" && !path;
-    if (memory && preview) {
+    if (memory && preview && (!page || fitsPreview(memory))) {
       this.remember(key, memory);
       show(memory);
       return;
     }
-    if (memory && online) show(memory, still);
+    if (memory && online && !preview) show(memory, still);
     // A slow cache lookup can still spare the remaining parts once the
     // computer supplies the digest. A late result never paints on its own.
     const cache: { copy?: Copy | null } = {};
@@ -263,11 +269,12 @@ export class Files {
       : phone.presentedCache(machine, token, key, preview).catch(() => null).then(value => cache.copy = value);
     const saved = lookup && await within(signal, online ? 500 : READ_TIMEOUT, () => lookup).catch(() => null);
     signal.throwIfAborted();
-    if (saved) {
-      if (preview || (!path && file.kind === "page")) this.remember(key, saved);
+    if (saved && (!pagePreview || fitsPreview(saved))) {
+      if (preview || (page && fitsPreview(saved))) this.remember(key, saved);
       show(saved);
+      if (preview) return;
     }
-    if (!online || (preview && (saved || !still && file.size > 1024 * 1024))) return;
+    if (!online || (preview && !page && !still && file.size > PREVIEW_LIMIT)) return;
     if (still && !preview && !memory && !saved && file.size > (smallParts ? PART : LARGE)
         && !/\.svg$/i.test(file.name ?? "")) {
       // The card may only have fetched the first two images.
@@ -279,6 +286,7 @@ export class Files {
         // Some formats can only be opened at full size.
       }
     }
+    let reduced = pagePreview;
     const copy = await serial(machine, async () => {
       let first: Part | undefined;
       let matching: Promise<Copy | null> | undefined;
@@ -290,11 +298,17 @@ export class Files {
       const small = smallParts || offset % LARGE !== 0;
       for (;;) {
         signal.throwIfAborted();
-        const known = cache.copy ?? (still ? undefined : memory);
+        const singlePart = reduced || (preview && still);
+        const known = singlePart ? undefined : cache.copy ?? (still || pagePreview ? undefined : memory);
         const result = await readPart(signal, () => phone.conversationCall<Part>(machine, token, "phone_presented_file", {
           id, index: file.index, path, offset, ...(small ? { smallParts: true } : {}),
-          ...(preview && still ? { preview: true } : {}), knownDigest: resume?.digest ?? (offset === 0 ? known?.digest : undefined),
+          ...(singlePart ? { preview: true } : {}), knownDigest: resume?.digest ?? (offset === 0 ? known?.digest : undefined),
         }), matching).catch(error => {
+          // Image-only hosts refuse page previews. Keep their small-page path.
+          if (reduced && file.size <= PREVIEW_LIMIT && error?.message === "This file is not available to the phone.") {
+            reduced = false;
+            return null;
+          }
           // Older hosts refuse a digest at a nonzero offset.
           if (resume && error?.message === "This file is not available to the phone.") return null;
           throw error;
@@ -326,7 +340,8 @@ export class Files {
           : file.kind === "page" ? mime === "text/html"
           : file.kind === "image" ? image.test(mime)
           : file.kind === "document" ? mime === "text/markdown" : file.kind === "diagram" && mime === "text/vnd.mermaid";
-        if (!valid || part.large !== first.large || (preview && still && (part.large || part.total > PART)) ||
+        if (!valid || part.large !== first.large || (singlePart && (part.large || part.total > PART)) ||
+            (pagePreview && part.total > PREVIEW_LIMIT) ||
             part.start !== offset || !Number.isInteger(part.total) || part.total < offset ||
             part.total > MAX || part.total !== first.total || mime !== first.mime ||
             typeof first.digest !== "string" || !first.digest || typeof part.changed !== "boolean") {
@@ -335,7 +350,7 @@ export class Files {
         if (part.unchanged && !offset && known && known.digest === part.digest) return { ...known, changed: part.changed };
         if (typeof part.data !== "string" || part.data.length > size / 3 * 4 ||
             atob(part.data).length !== Math.min(size, part.total - offset)) throw new Error("Invalid file part.");
-        if (!offset && lookup) {
+        if (!offset && lookup && !pagePreview) {
           const match = (value: Copy | null) => value?.digest === part.digest && value.mime === mime
             ? { data: value.data, digest: part.digest, mime, changed: part.changed } : null;
           if (cache.copy === undefined) matching = lookup.then(match);
@@ -362,12 +377,12 @@ export class Files {
     signal.throwIfAborted();
     if (!copy) return;
     if (resource) resource.prefix = undefined;
-    if (cache.copy?.digest === copy.digest && cache.copy.changed === copy.changed) {
+    if (!pagePreview && cache.copy?.digest === copy.digest && cache.copy.changed === copy.changed) {
       if (!saved) show(copy);
       return;
     }
-    if (preview) this.remember(key, copy);
-    else if (!path && !still && (memory || file.kind === "page")) this.remember(key, copy);
+    if (preview) this.remember(key, reduced ? { ...copy, reduced } : copy);
+    else if (!path && !still && (page ? fitsPreview(copy) : memory)) this.remember(key, copy);
     show(copy);
     if (!preview) void phone.presentedCache?.(machine, token, key, false, copy).catch(() => {});
   }
