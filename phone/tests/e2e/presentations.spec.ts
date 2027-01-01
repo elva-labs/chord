@@ -1068,7 +1068,7 @@ test("touch drags an HTML page with the viewer and reveals a still preview", asy
   // What the page and each frame hear of a finger, for a tap that makes no click.
   await page.addInitScript(() => {
     const heard: string[] = (window as Window & {heard?: string[]}).heard = [];
-    for (const type of ["pointerdown","pointercancel","touchstart","touchend","touchcancel","click"])
+    for (const type of ["pointerdown","pointerup","pointercancel","touchstart","touchend","touchcancel","mousedown","mouseup","click"])
       addEventListener(type, e => heard.push(`${type} ${(e.target as Element).nodeName} ${Math.round(e.timeStamp)}`), true);
   });
   await open(page);
@@ -1111,13 +1111,18 @@ test("touch drags an HTML page with the viewer and reveals a still preview", asy
     await expect(viewer.getByText("1 of 2")).toBeVisible();
   }
   // Drawn over the whole page, as a mockup's own shade is.
-  const cover = async (html: string) => frame.locator("main").evaluate((el,html) => {
-    el.removeAttribute("style");
-    el.innerHTML = html;
-    const child = el.firstElementChild as HTMLElement;
-    child.style.cssText = "position:fixed;inset:0;width:100%;height:100%";
-    child.addEventListener("click",() => document.body.dataset.clicks = String(Number(document.body.dataset.clicks ?? 0)+1));
-  },html);
+  const cover = async (html: string) => {
+    await frame.locator("main").evaluate((el,html) => {
+      el.removeAttribute("style");
+      el.innerHTML = html;
+      const child = el.firstElementChild as HTMLElement;
+      child.style.cssText = "position:fixed;inset:0;width:100%;height:100%";
+      child.addEventListener("click",() => document.body.dataset.clicks = String(Number(document.body.dataset.clicks ?? 0)+1));
+    },html);
+    // A tap is sent only to a page already drawn. A frame loaded moments ago
+    // can hear the touch and make no click. A picture needs every frame drawn.
+    await viewer.screenshot();
+  };
   const body = frame.locator("body");
   const heard = () => (window as Window & {heard?: string[]}).heard?.slice(-12).join(", ");
   await cover('<input type="range">');
