@@ -856,6 +856,21 @@ fn gate_told(
     })
 }
 
+#[tauri::command]
+async fn pair_confirm(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+    number: u64,
+    added: bool,
+) -> Result<pairing::Seen, Failure> {
+    guarded_blocking(&phone, "pair_confirm", move || {
+        let pairing = app.state::<Pairing>();
+        pairing.confirm(number, added)?;
+        Ok(pairing.seen())
+    })
+    .await
+}
+
 /// Ends a pairing before the desktop's Add.
 #[tauri::command]
 async fn pair_cancel(
@@ -1218,6 +1233,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         pair_scan,
         pair_scan_cancel,
         pair_cancel,
+        pair_confirm,
         pair_retry,
         pair_reset,
         account_appearance,
@@ -1251,6 +1267,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         pair_scan,
         pair_scan_cancel,
         pair_cancel,
+        pair_confirm,
         pair_retry,
         pair_reset,
         account_appearance,

@@ -1,8 +1,8 @@
 # Platforms
 
-The app runs on macOS, Linux and Windows. The core has no platform-only
-paths that matter to the panes; what differs is the window, how harnesses are
-started, and what the platform will not say.
+[Open a folder from a terminal](#opening-folders-from-a-terminal)
+or check how Chord starts programs and handles windows on
+[macOS](#macos), [Linux](#linux) and [Windows](#windows).
 
 ## macOS
 
@@ -12,7 +12,7 @@ them; [layout](reference/layout.md#the-windows-own-chrome) has the details.
 Following a session into a worktree reads the process's working directory
 through the kernel's process information. The embedded browser has all of
 it here: tabs, and the tools an agent reads and drives a page with alike.
-See [browser](browser.md).
+See [browser](reference/browser.md).
 Each notification carries an identifier of the app's own, so the app can
 take it away or tell which was clicked: a click brings the window forward
 at what it was about, and the app takes it away once that is over. None
@@ -107,8 +107,8 @@ forward rather than opened twice.
 
 ## Remotes
 
-A project on another machine runs the daemon there. Builds ship for Linux
-x86_64 and aarch64 and both macOS architectures. On Linux and macOS the
-daemon keeps its sessions running when the connection drops; on Linux that
-takes lingering, which `chord-remote sign-in` asks to turn on, and Windows
-has no such daemon. See [remote](remote.md#the-daemon-that-stays).
+A remote project can run in another desktop app or on a server with
+[Chord account access](reference/settings.md#chord-account). The standalone
+daemon ships for x86_64 and aarch64 on Linux and macOS. On Linux,
+`chord-remote sign-in` asks to enable lingering so the daemon can run
+after logout. See [remote](reference/remote.md#the-daemon-that-stays).

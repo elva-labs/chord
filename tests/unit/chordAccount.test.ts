@@ -180,8 +180,8 @@ vi.mock("$lib/core", async (original) => ({
       fake.overview = signedIn({ phone: null });
       return told(fake.overview);
     },
-    accountPhoneAdd: async (pairing: string, password?: string) => {
-      fake.calls.push(["phoneAdd", pairing]);
+    accountPhoneAdd: async (pairing: string, digits: string, password?: string) => {
+      fake.calls.push(["phoneAdd", pairing, digits]);
       checkPassword(password);
       if (fake.key === null) return null;
       fake.overview = signedIn({ phone: phone({ status: "adding" }) });
@@ -1193,7 +1193,6 @@ function phone(fields: Partial<AccountPhone> = {}): AccountPhone {
     name: "Pixel 9",
     platform: "android",
     version: "1.0.0",
-    digits: "482 913",
     asked: NOW / 1000 - 5,
     device: null,
     suggestNewKey: false,
@@ -1227,21 +1226,28 @@ describe("adding a phone", () => {
     expect(chordAccount.phoneError).toBeNull();
   });
 
+  it("requires six digits before asking the owner", async () => {
+    adoptOverview(told(signedIn({ phone: phone() })));
+    await addPhone("");
+    await addPhone("12345x");
+    expect(fake.calls).toEqual([]);
+  });
+
   it("adds it once the check passed, and leaves it asking when the check was cancelled", async () => {
     adoptOverview(told(signedIn({ phone: phone() })));
     fake.key = null;
-    await addPhone();
+    await addPhone("482913");
     expect(chordAccount.overview.phone?.status).toBe("request");
     expect(chordAccount.phoneError).toBeNull();
     fake.key = "CHORD-TEST";
-    await addPhone();
+    await addPhone("482913");
     expect(chordAccount.overview.phone?.status).toBe("adding");
   });
 
   it("asks for the computer's password where the system cannot ask", async () => {
     adoptOverview(told(signedIn({ phone: phone() })));
     fake.password = "right";
-    const adding = addPhone();
+    const adding = addPhone("482913");
     await vi.waitFor(() => expect(chordAccount.keyAsk?.action).toBe("add"));
     answerKeyAsk("wrong");
     await vi.waitFor(() => expect(chordAccount.keyAsk?.wrong).toBe(true));
@@ -1255,7 +1261,7 @@ describe("adding a phone", () => {
   it("puts the password ask away when the phone stops asking", async () => {
     adoptOverview(told(signedIn({ phone: phone() })));
     fake.password = "right";
-    const adding = addPhone();
+    const adding = addPhone("482913");
     await vi.waitFor(() => expect(chordAccount.keyAsk?.action).toBe("add"));
     adoptOverview(told(signedIn({ phone: phone({ status: "gone" }) })));
     await adding;

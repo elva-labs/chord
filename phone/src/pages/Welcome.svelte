@@ -32,7 +32,7 @@
   <ol class="steps" data-testid="welcome-steps">
     <li><span class="num">1</span><span>On your desktop open <b>Settings › Your machines</b> and add a phone.</span></li>
     <li><span class="num">2</span><span><b>Scan the code</b> it shows, or type the short code under it.</span></li>
-    <li><span class="num">3</span><span><b>Check the six digits</b> match, and add the phone on the desktop.</span></li>
+    <li><span class="num">3</span><span>On your computer, <b>type the six digits</b> this phone shows.</span></li>
   </ol>
   <span class="grow"></span>
   {#if said}

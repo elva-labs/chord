@@ -63,8 +63,7 @@ pub fn read_code(text: &str, origin: &str) -> Result<Entered, Error> {
 pub enum Status {
     /// Joined; the computer has not revealed yet.
     Waiting,
-    /// The digits to compare with the computer's, and its name, while the
-    /// person presses Add there.
+    /// The digits to type on the computer and its name.
     Compare { digits: String, desktop: String },
     /// The phone is a device of the account.
     Paired(Paired),
@@ -188,6 +187,12 @@ pub fn look_up(
 }
 
 impl Joining {
+    /// Read the reveal as a phone would without advancing its poll state.
+    #[cfg(test)]
+    pub(super) fn preview_digits(&self, sealed: &[u8]) -> String {
+        self.joiner.open_reveal(sealed).unwrap().digits.as_string()
+    }
+
     pub fn pairing(&self) -> &Id {
         self.joiner.pairing()
     }

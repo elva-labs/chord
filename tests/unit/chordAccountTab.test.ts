@@ -90,8 +90,8 @@ vi.mock("$lib/core", async (original) => ({
       fake.calls.push(["phoneCancel", pairing]);
       return signedIn({ phone: null });
     },
-    accountPhoneAdd: async (pairing: string) => {
-      fake.calls.push(["phoneAdd", pairing]);
+    accountPhoneAdd: async (pairing: string, digits: string) => {
+      fake.calls.push(["phoneAdd", pairing, digits]);
       return signedIn({ phone: phone({ status: "adding" }) });
     },
     accountSwitch: async (part: "look" | "agentsAndPreferences", on: boolean) => {
@@ -136,7 +136,6 @@ function phone(fields: Partial<AccountPhone> = {}): AccountPhone {
     name: "Pixel 9",
     platform: "android",
     version: "1.0.0",
-    digits: "482 913",
     asked: nowSeconds(),
     device: null,
     suggestNewKey: false,
@@ -451,14 +450,15 @@ describe("phones", () => {
     expect(screen.queryByTestId("phone-app")).toBeNull();
 
     adoptOverview(signedIn({ phone: phone() }));
-    await waitFor(() => expect(screen.getByTestId("phone-digits")).toHaveTextContent("482 913"));
+    await waitFor(() => expect(screen.getByTestId("phone-digits")).toHaveValue(""));
     expect(screen.queryByTestId("add-phone-steps")).toBeNull();
     // Add waits a moment on a phone that asks where something else stood.
     expect(screen.getByTestId("phone-add")).toBeDisabled();
+    await fireEvent.input(screen.getByTestId("phone-digits"), { target: { value: "482913" } });
     await waitFor(() => expect(screen.getByTestId("phone-add")).toBeEnabled());
     await fireEvent.click(screen.getByTestId("phone-add"));
     await waitFor(() => expect(screen.getByTestId("phone-said")).toHaveAttribute("data-status", "adding"));
-    expect(fake.calls).toEqual([["phoneStart"], ["phoneAdd", "pair-1"]]);
+    expect(fake.calls).toEqual([["phoneStart"], ["phoneAdd", "pair-1", "482913"]]);
   });
 
   it("say by the button why no code was made, also under how the last one ended", async () => {
@@ -513,7 +513,7 @@ describe("phones", () => {
       expect(screen.getByTestId("phone-step-install")).toHaveTextContent("and open the file.");
     });
 
-    it.each([["a development build", true, "1.0.0-beta.48"], ["a version whose release has no file", false, "1.0.0"]])(
+    it.each([["a development build", true, "1.0.0-beta.48"], ["a version whose release has no file", false, "1.0.0-rc.1"]])(
       "opens the releases from %s",
       async (_what, development, version) => {
         vi.stubEnv("DEV", development);

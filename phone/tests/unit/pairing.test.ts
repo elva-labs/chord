@@ -1,5 +1,6 @@
 import {
   cancelPairing,
+  confirmPairing,
   endedWords,
   enterCode,
   followPairing,
@@ -37,6 +38,16 @@ describe("a typed code", () => {
     expect(typedCode("U*#é AB")).toBe("AB");
     expect(typedCode("HX4F9KQ2Z7")).toBe("HX4F9KQ2");
   });
+});
+
+it.each([true, false])("answers only a pending computer confirmation (%s)", async (added) => {
+  const { phone } = fakePhone();
+  await confirmPairing(phone, added);
+  expect(phone.pairConfirm).not.toHaveBeenCalled();
+  pairing.view = { state: "confirm", number: 7 };
+  await confirmPairing(phone, added);
+  expect(phone.pairConfirm).toHaveBeenCalledWith(7, added);
+  expect(pairing.view.state).toBe(added ? "paired" : "unpaired");
 });
 
 describe("the words", () => {

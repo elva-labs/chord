@@ -241,6 +241,8 @@
   <Page testid="starting">{outgoing.error ?? ""}</Page>
 {:else if open && paired.state === "joined"}
   <CheckDigits digits={paired.digits} desktop={paired.desktop} name={paired.phone} trouble={paired.trouble} />
+{:else if open && paired.state === "confirm"}
+  <Finishing trouble={false} confirm />
 {:else if open && paired.state === "finishing"}
   <Finishing trouble={paired.trouble} />
 {:else if open && paired.state === "cancelling"}

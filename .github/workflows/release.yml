@@ -13,9 +13,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # A pre-release tag, v1.0.0-beta.1, builds with the Chord account; a
-  # release without a suffix builds without it.
-  VITE_CHORD_ACCOUNT: ${{ contains(github.ref_name, '-') && '1' || '' }}
+  # Every release builds with the Chord account, which the phone app, other
+  # machines and sync need.
+  VITE_CHORD_ACCOUNT: "1"
 
 jobs:
   # The checks first, with the Windows and macOS jobs that a push does not
@@ -89,12 +89,12 @@ jobs:
             gh release create "${GITHUB_REF_NAME}" --draft $prerelease --title "Chord ${GITHUB_REF_NAME}" --notes ""
           fi
 
-  # Pushed beta tags and manual builds can reach the Android signing step. The
+  # Pushed stable and beta tags and manual builds can reach the Android signing step. The
   # app links to the file of the versions this runs for, by the rule and the
   # name in src/lib/androidFile.ts.
   android:
     name: Android preview (arm64)
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-beta.'))
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && (contains(github.ref_name, '-beta.') || !contains(github.ref_name, '-')))
     needs: draft
     runs-on: ubuntu-24.04
     timeout-minutes: 60

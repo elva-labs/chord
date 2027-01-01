@@ -14,9 +14,10 @@ export function androidFile(version: string): string {
   return `Chord.Android.preview.${version}.arm64.apk`;
 }
 
-/** Whether the release of `version` has the file: the betas do. */
+/** Whether the release of `version` has the file: the stable
+    ones and the betas do. */
 export function attachesAndroid(version: string): boolean {
-  return /^\d+\.\d+\.\d+-beta\.\d+$/.test(version);
+  return /^\d+\.\d+\.\d+(-beta\.\d+)?$/.test(version);
 }
 
 /** The address of this app's own version of the Android file, or null where

@@ -1,21 +1,19 @@
 # Grok Build as an added harness
 
-Besides its built-in harnesses, Chord runs a harness described by a
-manifest: a TOML file that says in plain data what the harness is called,
-the program that runs it and the arguments it takes. The manifest below
-adds Grok Build, xAI's coding agent and CLI. [Adding a harness by
-manifest](manifests.md) says what each of its keys does.
+Add Grok Build to **New session** with the TOML file below.
+For help adapting the file to another program, see the
+[manifest keys](manifests.md#the-keys).
 
 ## Adding it
 
 1. Install Grok Build and sign in to it.
 2. Save the manifest below as `grok.toml` in `~/.chord/harnesses/`.
-3. Open Settings, and turn Grok on under Added harnesses in the Setup tab.
-4. Restart Chord, which offers Grok from then on.
+3. In **Settings** open **Setup**. Choose **Check again** if the tab
+   was already open.
+4. Under **Added harnesses**, review the commands and turn on Grok.
 
-A manifest names a program Chord runs with your rights, so it stays off
-until you turn it on. A file that changes afterwards is off again until you
-turn it on again; see [turning it on](manifests.md#turning-it-on).
+Grok runs with your privileges. After editing the file outside Chord,
+restart Chord and [review the commands before enabling it again](manifests.md#turning-it-on).
 
 ## What to know first
 

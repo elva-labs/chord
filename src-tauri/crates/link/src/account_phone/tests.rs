@@ -157,28 +157,21 @@ fn code_of(pairing: &DesktopPairing) -> String {
     }
 }
 
-fn digits_of_desktop(status: &DesktopStatus) -> String {
-    match status {
-        DesktopStatus::Request { digits, .. } => digits.clone(),
-        other => panic!("no request: {other:?}"),
-    }
-}
-
 fn digits_of_phone(status: &PhoneStatus) -> String {
     match status {
-        PhoneStatus::Compare { digits, .. } => digits.clone(),
+        PhoneStatus::Compare { digits, .. } => digits.replace(' ', ""),
         other => panic!("nothing to compare: {other:?}"),
     }
 }
 
-/// The phone joined and both sides show their digits.
-fn to_digits(desk: &Desk, phone: &Phone, pairing: &mut DesktopPairing) -> Joining {
+/// The phone joined and shows the digits to enter.
+fn to_digits(desk: &Desk, phone: &Phone, pairing: &mut DesktopPairing) -> (Joining, String) {
     let mut joining = phone.joined(&link_of(pairing));
     assert_eq!(phone.poll(&mut joining).unwrap(), PhoneStatus::Waiting);
     let request = desk.poll(pairing).unwrap();
     let shown = phone.poll(&mut joining).unwrap();
-    assert_eq!(digits_of_desktop(&request), digits_of_phone(&shown));
-    joining
+    assert!(matches!(request, DesktopStatus::Request { .. }));
+    (joining, digits_of_phone(&shown))
 }
 
 /// The requests sent to a path, in order, with their bodies.
@@ -244,8 +237,8 @@ pub(crate) fn paired_phone() -> (Desk, Phone, crate::account_signin::Client, Id)
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     let device = paired(phone.poll(&mut joining).unwrap()).device;
     let client = phone_client(&desk, &phone, FakeClock::at(desk.server.state().now));
     let (record, api, _) = client.account_snapshot().unwrap();
@@ -268,7 +261,7 @@ fn a_phone_pairs_by_scanning() {
     assert!(link_of(&pairing).starts_with(&format!("{BASE}/phone#1.")));
     assert_eq!(desk.poll(&mut pairing).unwrap(), pairing.status());
 
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
     match pairing.status() {
         DesktopStatus::Request {
             name,
@@ -287,7 +280,7 @@ fn a_phone_pairs_by_scanning() {
         other => panic!("{other:?}"),
     }
 
-    let adding = pairing.add(&desk.world.client).unwrap();
+    let adding = pairing.add(&desk.world.client, &digits).unwrap();
     let DesktopStatus::Adding { phone: drawn } = adding else {
         panic!("{adding:?}");
     };
@@ -316,6 +309,47 @@ fn a_phone_pairs_by_scanning() {
 }
 
 #[test]
+fn a_server_join_cannot_get_an_answer_or_retry_after_a_wrong_entry() {
+    let desk = Desk::new();
+    let server = Phone::new(&desk);
+    let mut pairing = desk.open();
+    // The service has the id and public offer but never sees the code or link.
+    let id = *pairing.pairing();
+    let offer = server.api.phone_pairing_offer(&id).unwrap();
+    let join = PhoneJoiner::join(id, &offer, &ME).unwrap();
+    server.api.join_phone_pairing(&id, join.request()).unwrap();
+    desk.poll(&mut pairing).unwrap();
+    let reveal = server
+        .api
+        .poll_phone_pairing(&id, &join.secret())
+        .unwrap()
+        .reveal
+        .unwrap();
+    let correct = join
+        .open_reveal(reveal.as_slice())
+        .unwrap()
+        .digits
+        .as_string();
+    desk.server.state().offline = true;
+    let wrong = if correct == "000000" {
+        "000001"
+    } else {
+        "000000"
+    };
+    assert_eq!(
+        pairing.add(&desk.world.client, wrong),
+        Err(Error::WrongDigits)
+    );
+    assert_eq!(pairing.status(), DesktopStatus::Cancelled);
+    assert_eq!(
+        pairing.add(&desk.world.client, &correct),
+        Err(Error::NotNow)
+    );
+    assert!(bodies(&desk, "/answer").is_empty());
+    assert!(desk.server.state().phone_pairings[&id].answer.is_none());
+}
+
+#[test]
 fn a_phone_pairs_by_typing_the_code() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
@@ -324,11 +358,8 @@ fn a_phone_pairs_by_typing_the_code() {
     let mut joining = phone.joined(&typed);
     desk.poll(&mut pairing).unwrap();
     let shown = phone.poll(&mut joining).unwrap();
-    assert_eq!(
-        digits_of_desktop(&pairing.status()),
-        digits_of_phone(&shown)
-    );
-    pairing.add(&desk.world.client).unwrap();
+    let digits = digits_of_phone(&shown);
+    pairing.add(&desk.world.client, &digits).unwrap();
     let paired = paired(phone.poll(&mut joining).unwrap());
     assert_phone_is_a_device(&desk, &phone, &paired);
 }
@@ -416,7 +447,7 @@ fn the_desktop_takes_one_join_and_no_other() {
     let mut pairing = desk.open();
     let mut joining = phone.joined(&link_of(&pairing));
     desk.poll(&mut pairing).unwrap();
-    phone.poll(&mut joining).unwrap();
+    let digits = digits_of_phone(&phone.poll(&mut joining).unwrap());
     // The server shows another join afterwards.
     let offer = phone.api.phone_pairing_offer(pairing.pairing());
     assert_eq!(offer.unwrap_err(), account_api::Error::PairingClosed);
@@ -441,7 +472,7 @@ fn the_desktop_takes_one_join_and_no_other() {
         .join = Some(swapped.request().clone());
     assert_eq!(desk.poll(&mut pairing).unwrap_err(), Error::OtherJoin);
     assert_eq!(
-        pairing.add(&desk.world.client).unwrap_err(),
+        pairing.add(&desk.world.client, &digits).unwrap_err(),
         Error::OtherJoin
     );
 }
@@ -465,8 +496,8 @@ fn a_replaced_reveal_or_answer_is_refused_by_the_phone_and_nothing_is_kept() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     {
         let mut state = desk.server.state();
         let kept = state.phone_pairings.get_mut(pairing.pairing()).unwrap();
@@ -482,7 +513,7 @@ fn a_reveal_changed_after_the_phone_read_it_is_refused() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
+    let (mut joining, _) = to_digits(&desk, &phone, &mut pairing);
     {
         let mut state = desk.server.state();
         let kept = state.phone_pairings.get_mut(pairing.pairing()).unwrap();
@@ -531,8 +562,8 @@ fn a_join_whose_reply_was_lost_is_sent_again_byte_for_byte() {
     assert!(sent.len() >= 2);
     assert!(sent.iter().all(|body| *body == sent[0]));
     desk.poll(&mut pairing).unwrap();
-    phone.poll(&mut joining).unwrap();
-    pairing.add(&desk.world.client).unwrap();
+    let digits = digits_of_phone(&phone.poll(&mut joining).unwrap());
+    pairing.add(&desk.world.client, &digits).unwrap();
     paired(phone.poll(&mut joining).unwrap());
 }
 
@@ -579,15 +610,13 @@ fn a_reveal_and_an_answer_whose_replies_were_lost_are_sent_again_byte_for_byte()
     let reveals = bodies(&desk, "/reveal");
     assert_eq!(reveals.len(), 5);
     assert!(reveals.iter().all(|body| *body == reveals[0]));
-    assert_eq!(
-        digits_of_desktop(&request),
-        digits_of_phone(&phone.poll(&mut joining).unwrap())
-    );
+    assert!(matches!(request, DesktopStatus::Request { .. }));
+    let digits = digits_of_phone(&phone.poll(&mut joining).unwrap());
 
     desk.server.state().offline = true;
-    assert!(pairing.add(&desk.world.client).is_err());
+    assert!(pairing.add(&desk.world.client, &digits).is_err());
     desk.server.state().offline = false;
-    pairing.add(&desk.world.client).unwrap();
+    pairing.add(&desk.world.client, &digits).unwrap();
     let answers = bodies(&desk, "/answer");
     assert!(answers.len() >= 2);
     assert!(answers.iter().all(|body| *body == answers[0]));
@@ -606,10 +635,15 @@ fn a_reveal_and_an_answer_read_in_one_poll_still_show_the_digits_first() {
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
     let mut joining = phone.joined(&link_of(&pairing));
-    let request = desk.poll(&mut pairing).unwrap();
-    pairing.add(&desk.world.client).unwrap();
+    desk.poll(&mut pairing).unwrap();
+    let reveal = desk.server.state().phone_pairings[pairing.pairing()]
+        .reveal
+        .clone()
+        .unwrap();
+    let digits = joining.preview_digits(reveal.as_slice());
+    pairing.add(&desk.world.client, &digits).unwrap();
     let shown = phone.poll(&mut joining).unwrap();
-    assert_eq!(digits_of_desktop(&request), digits_of_phone(&shown));
+    assert_eq!(digits, digits_of_phone(&shown));
     assert!(phone.store.load().unwrap().is_none());
     assert!(bodies(&desk, "/finish").is_empty());
     let paired = paired(phone.poll(&mut joining).unwrap());
@@ -640,7 +674,7 @@ fn add_runs_out_five_minutes_after_the_join() {
     // Joined at the last second of the code, the person still has five
     // minutes from the join.
     desk.pass(CODE_LIFETIME - 1);
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
     desk.pass(JOIN_LIFETIME - 1);
     assert!(matches!(
         desk.poll(&mut pairing).unwrap(),
@@ -648,7 +682,10 @@ fn add_runs_out_five_minutes_after_the_join() {
     ));
     desk.pass(1);
     assert_eq!(desk.poll(&mut pairing).unwrap(), DesktopStatus::Expired);
-    assert_eq!(pairing.add(&desk.world.client).unwrap_err(), Error::NotNow);
+    assert_eq!(
+        pairing.add(&desk.world.client, &digits).unwrap_err(),
+        Error::NotNow
+    );
     assert_eq!(phone.poll(&mut joining).unwrap_err(), Error::Expired);
 }
 
@@ -657,8 +694,8 @@ fn finishing_runs_out_ten_minutes_after_the_answer() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     desk.pass(ANSWER_LIFETIME);
     assert_eq!(phone.poll(&mut joining).unwrap_err(), Error::Expired);
     assert_eq!(desk.poll(&mut pairing).unwrap(), DesktopStatus::Expired);
@@ -670,8 +707,8 @@ fn a_finish_cut_short_by_a_restart_is_made_again() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     let finish = format!("phone-pairings/{}/finish", pairing.pairing());
     desk.server.state().unreachable.insert(finish);
     assert!(matches!(
@@ -694,8 +731,8 @@ fn a_finish_whose_reply_was_lost_is_settled_by_a_ticket() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     let finish = format!("phone-pairings/{}/finish", pairing.pairing());
     desk.server.state().lose.insert(finish);
     assert!(phone.poll(&mut joining).is_err());
@@ -719,8 +756,8 @@ fn a_finish_whose_reply_was_lost_is_settled_by_a_ticket() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     let finish = format!("phone-pairings/{}/finish", pairing.pairing());
     desk.server.state().unreachable.insert(finish);
     assert!(phone.poll(&mut joining).is_err());
@@ -735,8 +772,8 @@ fn a_ticket_asked_for_while_the_finish_is_pending_keeps_the_keys() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     let finish = format!("phone-pairings/{}/finish", pairing.pairing());
     desk.server.state().unreachable.insert(finish);
     assert!(phone.poll(&mut joining).is_err());
@@ -771,8 +808,8 @@ fn a_ticket_asked_for_while_the_finish_is_pending_keeps_the_keys() {
 /// that made it a device was lost.
 fn unsettled(desk: &Desk, phone: &Phone) -> Joining {
     let mut pairing = desk.open();
-    let mut joining = to_digits(desk, phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(desk, phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     let finish = format!("phone-pairings/{}/finish", pairing.pairing());
     desk.server.state().lose.insert(finish);
     assert!(phone.poll(&mut joining).is_err());
@@ -851,8 +888,8 @@ fn a_removed_phone_is_refused_a_token_and_drops_what_it_kept() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     let paired = paired(phone.poll(&mut joining).unwrap());
     desk.server.state().removed.insert(paired.device);
     let client = phone_client(&desk, &phone, FakeClock::at(desk.server.state().now));
@@ -920,8 +957,8 @@ fn a_device_that_was_never_made_drops_what_the_phone_kept() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     let finish = format!("phone-pairings/{}/finish", pairing.pairing());
     desk.server.state().unreachable.insert(finish);
     assert!(phone.poll(&mut joining).is_err());
@@ -947,8 +984,8 @@ fn a_finish_without_device_keys_is_not_made() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     let finish = format!("phone-pairings/{}/finish", pairing.pairing());
     desk.server.state().unreachable.insert(finish);
     assert!(phone.poll(&mut joining).is_err());
@@ -975,7 +1012,7 @@ fn not_me_before_add_hands_nothing_over() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
+    let (mut joining, _) = to_digits(&desk, &phone, &mut pairing);
     assert_eq!(
         pairing.not_me(&desk.world.client).unwrap(),
         NotMe {
@@ -1006,8 +1043,8 @@ fn not_me_after_add_suggests_a_new_key_and_removes_a_finished_phone() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     assert_eq!(
         pairing.cancel(&desk.world.client).unwrap_err(),
         Error::NotNow
@@ -1027,8 +1064,8 @@ fn not_me_after_add_suggests_a_new_key_and_removes_a_finished_phone() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     let paired = paired(phone.poll(&mut joining).unwrap());
     assert_eq!(
         pairing.not_me(&desk.world.client).unwrap(),
@@ -1055,8 +1092,8 @@ fn not_me_after_add_that_failed_is_made_again_and_still_removes_the_phone() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     let paired = paired(phone.poll(&mut joining).unwrap());
     let remove = format!("devices/{}", paired.device);
     desk.server.state().unreachable.insert(remove);
@@ -1088,8 +1125,8 @@ fn not_me_after_add_suggests_a_new_key_after_a_lost_cancel_or_the_time_ran_out()
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     let cancel = format!("phone-pairings/{}/cancel", pairing.pairing());
     desk.server.state().lose.insert(cancel);
     assert!(pairing.not_me(&desk.world.client).is_err());
@@ -1111,8 +1148,8 @@ fn not_me_after_add_suggests_a_new_key_after_a_lost_cancel_or_the_time_ran_out()
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (_, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     desk.pass(ANSWER_LIFETIME);
     assert_eq!(desk.poll(&mut pairing).unwrap(), DesktopStatus::Expired);
     assert_eq!(
@@ -1157,9 +1194,12 @@ fn add_ends_the_pairing_when_the_desktops_key_changed_since_the_reveal() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
     replace_desktop_key(&desk, false);
-    assert_eq!(pairing.add(&desk.world.client).unwrap_err(), Error::Changed);
+    assert_eq!(
+        pairing.add(&desk.world.client, &digits).unwrap_err(),
+        Error::Changed
+    );
     assert_eq!(pairing.status(), DesktopStatus::Cancelled);
     assert!(bodies(&desk, "/answer").is_empty());
     assert_eq!(phone.poll(&mut joining).unwrap_err(), Error::Cancelled);
@@ -1171,10 +1211,10 @@ fn an_answer_made_before_the_key_changed_is_settled_by_sending_it() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    to_digits(&desk, &phone, &mut pairing);
-    let adding = pairing.add(&desk.world.client).unwrap();
+    let (_, digits) = to_digits(&desk, &phone, &mut pairing);
+    let adding = pairing.add(&desk.world.client, &digits).unwrap();
     replace_desktop_key(&desk, false);
-    assert_eq!(pairing.add(&desk.world.client).unwrap(), adding);
+    assert_eq!(pairing.add(&desk.world.client, &digits).unwrap(), adding);
     assert_eq!(desk.poll(&mut pairing).unwrap(), adding);
 
     // It never arrived, and the account refuses it now: the pairing ends
@@ -1182,10 +1222,10 @@ fn an_answer_made_before_the_key_changed_is_settled_by_sending_it() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
     let answer = format!("phone-pairings/{}/answer", pairing.pairing());
     desk.server.state().unreachable.insert(answer);
-    assert!(pairing.add(&desk.world.client).is_err());
+    assert!(pairing.add(&desk.world.client, &digits).is_err());
     desk.server.state().unreachable.clear();
     replace_desktop_key(&desk, true);
     assert_eq!(desk.poll(&mut pairing).unwrap_err(), Error::Changed);
@@ -1201,8 +1241,8 @@ fn a_paired_phone_opens_the_epoch_keys_at_its_first_read_of_the_keys() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     let paired = paired(phone.poll(&mut joining).unwrap());
     assert!(phone.store.load().unwrap().unwrap().epoch_keys().is_none());
 
@@ -1240,8 +1280,8 @@ fn a_phone_paired_before_a_new_account_key_follows_to_it() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     let paired = paired(phone.poll(&mut joining).unwrap());
     desk.poll(&mut pairing).unwrap();
 
@@ -1275,9 +1315,9 @@ fn an_account_with_all_its_devices_cannot_add_a_phone() {
         desk.server.state().devices.insert(id(n), device);
     }
     let mut pairing = desk.open();
-    to_digits(&desk, &phone, &mut pairing);
+    let (_, digits) = to_digits(&desk, &phone, &mut pairing);
     assert_eq!(
-        pairing.add(&desk.world.client).unwrap_err(),
+        pairing.add(&desk.world.client, &digits).unwrap_err(),
         Error::DeviceLimit
     );
 }
@@ -1287,8 +1327,8 @@ fn a_new_account_key_before_the_finish_sends_the_phone_back_to_the_start() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     desk.server.state().keys.as_mut().unwrap().keyring.latest = 2;
     assert_eq!(phone.poll(&mut joining).unwrap_err(), Error::Refused);
     assert!(phone.restarted().load().unwrap().is_none());
@@ -1299,8 +1339,8 @@ fn an_unfinished_pairing_left_from_before_a_reset_gives_way_to_a_new_one() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     let finish = format!("phone-pairings/{}/finish", pairing.pairing());
     desk.server.state().unreachable.insert(finish);
     assert!(phone.poll(&mut joining).is_err());
@@ -1318,8 +1358,8 @@ fn an_unfinished_pairing_left_from_before_a_reset_gives_way_to_a_new_one() {
     let mut joining = phone::look_up(&api, &store, entered, &ME).unwrap();
     joining.join(&api).unwrap();
     reset.poll(&mut pairing).unwrap();
-    digits_of_phone(&joining.poll(&api, &store).unwrap());
-    pairing.add(&reset.world.client).unwrap();
+    let digits = digits_of_phone(&joining.poll(&api, &store).unwrap());
+    pairing.add(&reset.world.client, &digits).unwrap();
     let paired = match joining.poll(&api, &store).unwrap() {
         PhoneStatus::Paired(paired) => paired,
         other => panic!("not paired: {other:?}"),
@@ -1336,8 +1376,8 @@ fn a_removed_phone_pairs_again() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     let first = paired(phone.poll(&mut joining).unwrap());
     desk.poll(&mut pairing).unwrap();
     assert_eq!(
@@ -1359,8 +1399,8 @@ fn a_removed_phone_pairs_again() {
     assert!(left.device_keys().is_none() && left.key().is_none());
 
     let mut again = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut again);
-    again.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut again);
+    again.add(&desk.world.client, &digits).unwrap();
     let second = paired(phone.poll(&mut joining).unwrap());
     assert_ne!(second.device, first.device);
     assert_phone_is_a_device(&desk, &phone, &second);
@@ -1371,8 +1411,8 @@ fn a_phone_in_an_account_does_not_pair_again() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);
     let mut pairing = desk.open();
-    let mut joining = to_digits(&desk, &phone, &mut pairing);
-    pairing.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
     paired(phone.poll(&mut joining).unwrap());
 
     // Told before the code is looked up.
@@ -1396,8 +1436,8 @@ fn a_phone_in_an_account_does_not_pair_again() {
     // answer.
     let other = Phone::new(&desk);
     let mut third = desk.open();
-    let mut joining = to_digits(&desk, &other, &mut third);
-    third.add(&desk.world.client).unwrap();
+    let (mut joining, digits) = to_digits(&desk, &other, &mut third);
+    third.add(&desk.world.client, &digits).unwrap();
     other
         .store
         .enter(&id(1))
