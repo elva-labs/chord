@@ -11,8 +11,8 @@ Ctrl+Shift+P and type at least two letters of its name. See
 
 Use **Light or dark** to follow the desktop or choose a fixed appearance.
 **Look** controls the shape and typography of the window. **Colour** lists
-the built-in palettes and your own themes. Each keeps its own
-[background](reference/settings.md#background) and [card
+the built-in palettes and your own themes. Use [Background image](reference/settings.md#background) to set a colour or
+gradient for each palette or theme. Each keeps its own background and [card
 transparency](reference/settings.md#cards).
 
 - **Compact window** hides the sessions pane until you move the pointer
@@ -27,11 +27,15 @@ See [Appearance](reference/settings.md#appearance) for the controls and
 
 ## Custom styles
 
-A stylesheet of your own, `user.css` beside the settings file, laid over the app's own. It can restyle anything, and it cannot load anything from outside. If it makes the app hard to use, Turn Off Custom Styles in the app's menu switches it off. See [custom styles](reference/settings.md#custom-styles) for what to aim it at.
+Put your stylesheet in `~/.chord/user.css` and turn on **Custom styles**.
+Chord sets the sheet aside while Settings is open. To recover from a
+style that makes the window hard to use, choose **Turn Off Custom Styles**
+from the app menu. See [custom styles](reference/settings.md#custom-styles)
+for allowed CSS and selectors.
 
 ## Sessions
 
-Choose **In Chord** or **In a terminal** for each harness that offers both.
+Under **Run**, choose **In Chord** or **In a terminal** for each harness that offers both.
 [Sessions](reference/sessions.md#sessions-in-chord) explains the difference.
 **Use defaults** clears the starting choices for a harness.
 
@@ -48,11 +52,17 @@ compaction, step lists and when inactive projects fold.
 
 ## Agents
 
-An agent is a role: a title, a description whose first line is what lists show, and the model, effort and whether it reads only. The Agents tab lists your teams first, then the agents Chord ships, which you can change and reset, then your own, which you make, change and remove there, and under them the agents you installed for Claude Code, Codex or Antigravity CLI, read from where those keep them and never written. Your own Antigravity CLI agents run as themselves, with their own tools, servers and model; a project's are told to the session instead. See [agents](reference/settings.md#agents).
+An agent is a role with a title, instructions and optional choices
+of model and effort. Open **Agents** to create your own, edit a built-in
+agent or see agents installed for your harnesses. See [agents](reference/settings.md#agents)
+for how Chord applies each role.
 
 ## Workflows
 
-A workflow names the model a session starts on, and the models it may hand work and review to. The roles are fixed: the orchestrator you talk to, workers that do a piece of work, and reviewers that check it. Each project can follow a workflow of its own. Workflows are kept in the settings file, with no tab of their own: the window offers teams in their place. While agents and teams are off, a project that follows a workflow in the file starts new sessions under it. While they are on, a project's workflow is ignored for a new session and nothing offers one to pick; a session already under one keeps it. See [workflows](reference/settings.md#workflows) and [orchestrator](orchestrator.md).
+Workflows assign work to an orchestrator, workers and reviewers.
+Configure them in [settings.json](reference/settings.md#workflows).
+Turn off **Agents and teams** to choose a workflow for new sessions.
+Sessions already following one keep it. See [the orchestrator](orchestrator.md).
 
 ## Teams
 
@@ -72,7 +82,7 @@ See [Setup](reference/settings.md#setup) for sign-in and the welcome screen.
 The stable release has no Chord account sign-in. Beta builds, the
 development server and builds made with `VITE_CHORD_ACCOUNT=1` offer it.
 In those builds, sign in with GitHub to sync appearance, agents and
-preferences. Review [changes from other machines](reference/settings.md#chord-account)
+preferences. Review [changes from other machines](reference/settings.md#reviewing-changes-from-other-machines)
 before accepting them.
 
 ## Your machines

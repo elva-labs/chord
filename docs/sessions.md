@@ -4,11 +4,19 @@ A session is one agent at work in one project. From the sessions menu, [open a f
 
 Click the arrow before a project to [collapse it](reference/sessions.md#collapsing-a-project) without leaving the session on screen. Its dot shows the most urgent activity and the number beside it counts sessions waiting for you. Click the name to go to the project. While the session on screen is folded away, its project's name is marked.
 
+On Windows and Linux, use Ctrl in place of Cmd unless a shortcut
+specifies otherwise.
+
 ## Starting and closing
 
-- Every new session starts in the command palette, <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>P</kbd>. A project's New session and the + open it there with the project chosen. One line says what the session starts on, such as `Claude Code · in Chord`, and <kbd>Enter</kbd> starts it. Change picks another harness, whether it runs in Chord or in a terminal, another account or, while agents and teams are off, workflow, and for Codex a [profile](reference/sessions.md#codex-profiles) where the account has any. With agents on, a session in Chord starts as the agent last picked in the project, and As picks another agent or a team for it to lead. Picked where sessions start in a terminal, an agent or a team starts in Chord that once.
-- <kbd>Cmd</kbd><kbd>P</kbd> goes to a session or project. Type a finished child’s name or id to find it.
-- Change opens on the way in use, so <kbd>Enter</kbd> keeps it. The way you pick is kept for the project until you switch the setting. New session in Chord or New session in a terminal in the palette starts one the other way at once.
+- Press Cmd+Shift+P and choose **New session**, or use the plus beside
+  a project. Press Enter to accept the choices shown.
+- Choose **Change** to pick a harness, account, way to run or
+  [Codex profile](reference/sessions.md#codex-profiles). Use **As** to
+  pick an agent or team. With **Agents and teams** off, you can choose
+  a [workflow](reference/settings.md#workflows).
+- Use Cmd+P to go to a session or project. Type a finished child’s
+  name or id to find it.
 - The × on a row moves the session into its project's Earlier fold, where it stays until it is active again. Opening it leaves it there. Nothing is stopped or deleted. Undo stands in the row's place while you are in the list. A finished session that another one started moves to Done under its starter instead. Stop session in the row's menu ends it, wherever it runs, and keeps it among the project's past sessions, with Resume in its place. Closing a project stops local sessions and leaves remote sessions started by another window or device running.
 - Closing asks first when it would lose unsaved edits or stop a shell that is still running something.
 
@@ -28,7 +36,7 @@ A row's time is when the session was last active: when you last wrote to it or i
 
 In All, a tag names the machine a remote session runs on. A child running elsewhere has a laptop icon that names its machine on hover.
 
-When the agent leaves a line for you, it shows under the row's name, with the model the session runs on and the Codex profile it runs under, if any. A session you have not looked at since it changed is marked unread. Stopping it yourself leaves the mark unchanged. With the window in the background, a system notification says when a session starts waiting for you ([notifications](settings.md#notifications)). <kbd>Cmd</kbd><kbd>.</kbd> goes to the next session that needs you.
+When the agent leaves a line for you, it shows under the row's name, with the model the session runs on and the Codex profile it runs under, if any. A session you have not looked at since it changed is marked unread. Stopping it yourself leaves the mark unchanged. With the window in the background, a system notification says when a session starts waiting for you ([notifications](reference/settings.md#notifications)). <kbd>Cmd</kbd><kbd>.</kbd> goes to the next session that needs you.
 
 In a conversation an agent can leave a question when it needs you to go on. Reading the row leaves the question in place. Send a message to settle it.
 
@@ -42,7 +50,7 @@ A click on a project's header, or a pick of it in go to, puts the project in fro
 
 ## Active and inactive
 
-A project you have not used for a week folds under Inactive at the foot of the pane. A project folds by itself only while no session under it runs or waits for you. Move to Inactive, in a project's menu, folds it there at once, and sessions at rest under it go on running. While a session works, waits for you or is unread, the item is disabled and says which. The span is a [setting](settings.md#sessions). See [active and inactive](reference/sessions.md#active-and-inactive).
+A project you have not used for a week folds under Inactive at the foot of the pane. A project folds by itself only while no session under it runs or waits for you. Move to Inactive, in a project's menu, folds it there at once, and sessions at rest under it go on running. While a session works, waits for you or is unread, the item is disabled and says which. The span is a [setting](reference/settings.md#sessions). See [active and inactive](reference/sessions.md#active-and-inactive).
 
 ## Past sessions
 
@@ -73,9 +81,20 @@ The changes pane follows the session on screen. When the agent moves into a git 
 
 ## Sessions in Chord
 
-A session runs either in a terminal, with the harness's own interface, or in Chord, as a conversation the window draws itself. Which one is a setting for each harness, [sessions](settings.md#sessions), in Chord to begin with on a new install. Either way the harness's own login, settings, skills and MCP servers apply, and the conversation is the same one: a session started one way resumes the other.
+Choose **In Chord** for a conversation or **In a terminal** for the
+harness’s own interface in [Settings](reference/settings.md#sessions).
+When the harness supports both, use the [row menu](reference/sessions.md#session-row-menu)
+to reopen the conversation the other way.
 
-In Chord, the agent's questions with choices dock over the composer. A permission offers Allow once, Allow for this session and Don't allow, each answered by its number key, with more behind More. A message you send while Claude Code or Codex waits on a question of its own is your reply to it, and the question closes. With Antigravity the question stays open and the message waits for the turn to end. Its slash commands work, and images and files can go with a message. A turn stopped at the usage limit says when the limit resets, and Claude Code and Codex conversations can Continue when it resets. When it goes on, by itself or because you wrote to it, the agent is given the message the limit cut short and the messages you sent after it that went unanswered, word for word and in order, with their images, also once the app was quit and opened again. The [reference](reference/sessions.md#sessions-in-chord) has the detail, and [sessions in Chord](integrated.md) how the harnesses are driven. The + on the composer picks an [agent](settings.md#agents) for the session to work as.
+In Chord, answer [questions and permissions](reference/sessions.md#permissions-and-questions)
+above the composer. Use **Agent or team** in the plus menu to choose a
+role. Type [`/`](reference/sessions.md#slash-commands-and-skills) for
+commands and skills, [`@`](reference/sessions.md#mentioning-files) for
+project files or [`!`](reference/sessions.md#running-a-command) to run
+a shell command yourself.
+
+When Claude Code or Codex reports a session limit with a future reset
+time, **Continue when it resets** can schedule an automatic resume. See [account limits](integrated.md#account-limits).
 
 Claude Code sometimes records a reply as thinking. Chord [recognizes these replies](reference/sessions.md#sessions-in-chord) and shows them between the steps of the work, including on the phone.
 
@@ -89,7 +108,7 @@ to [review a branch, commit or uncommitted changes](reference/sessions.md#review
 To branch off without changing the original, wait for the turn to finish
 and choose **Fork** in the row menu or **Fork this conversation** in the
 command palette. Claude Code and Codex also offer **Fork from here**
-before earlier messages. See [forking](integrated.md#forking).
+before earlier messages. See [forking a conversation](reference/sessions.md#forking-a-conversation).
 
 ### When the setting is switched
 
@@ -105,7 +124,7 @@ A row reads `New session` until something names it: the harness's title, a name 
 
 ## Accounts
 
-With [accounts](settings.md#accounts) set up, each project runs under one, named on its header, and a new session can be started under another. See [accounts](reference/sessions.md#accounts).
+With [accounts](reference/settings.md#accounts) set up, each project runs under one, named on its header, and a new session can be started under another. See [accounts](reference/sessions.md#accounts).
 
 ## Notes
 
@@ -159,58 +178,15 @@ You can write while the agent starts. The latest messages appear first.
 Find reads the remaining pages.
 An asleep or offline machine shows its last list dimmed. You can open the conversation once the machine returns.
 
-To bring a session to this machine, choose Move here in the menu of the
-tag that names its machine, in the row's menu or in the command palette. A Claude Code, Codex or
-Antigravity CLI conversation moves with its work, into this checkout or a
-new worktree. Antigravity CLI needs the same folder on both machines. A
-running turn finishes first, unless you choose Move now. One line above the
-composer says how the move stands. A dialog asks about files that would
-stay behind or an agent or account missing here. After Install or Sign in,
-the line lets you cancel or reopen the question until the move resumes
-automatically. Undo moves the session
-back until work goes on here, such as your first message from any device.
-The agent is told in one line what came along, and a question or permission
-it waited on comes back on its card.
+To move work between desktops, keep both awake and connected.
 
-To send a session to another machine, choose Move to in its row's menu or
-Move this session to… in the command palette and pick the machine. One that cannot take it is grey and says why. A machine
-missing the session's account stays available so you can choose another
-account there. The line follows the move, and queued messages go along,
-as do words not sent yet. The row keeps its place and says when the move
-needs an answer or fails. When the session on screen moves, Chord opens
-it live and selects it on the other computer. All stays selected if you
-were looking at All. The tagged row under this computer opens the same
-session, even after a restart. Removing that row leaves the session
-running on the other computer. You can keep typing during a brief
-reconnect. While the machine sleeps, you can read the last copy and
-see your draft. The session turns live again when the machine returns.
-Until your first message there, Undo on either computer brings the
-session back with your unsent draft.
-See [moving a session to another machine](reference/sessions.md#moving-a-session-to-another-machine).
+- Use [Move here](reference/sessions.md#moving-a-session-here) in the
+  row menu or command palette to bring work to this computer.
+- Use **Move to** in the row menu or [Move this session to…](reference/sessions.md#moving-a-session-to-another-machine)
+  in the palette to send it elsewhere.
+- Use **Take back** on the source computer to [cancel a pending move](reference/sessions.md#holding-a-session-for-a-move).
+  After arrival, **Undo** remains available until work continues.
 
-In either direction, notes travel with the session when both machines
-support it and have notes on. A conversation waiting for its briefing
-moves with the earlier conversation it needs when available. Otherwise
-the newest stored conversation moves. When both machines edited the
-brief independently, the older brief becomes a note. The arrival line
-says when command history stayed behind. It reports missing notes when
-the session record has room for the warning. Without a stored
-conversation the session stays where it is.
-
-Chord asks about a missing account before cloning
-when it can check the account in advance. When known, the question and
-arrival line say whether the whole conversation comes along or the
-session goes on from its notes. The earlier messages stay readable either
-way. After a restart, Try again checks a stopped move afresh.
-
-Both desktops must be awake and reachable. Chord can clone the git
-project on the other computer when needed. The source [holds the
-session](reference/sessions.md#holding-a-session-for-a-move) and sends a
-fresh encrypted copy through the account. Take back there cancels a
-pending move. Chord deletes the copies made for a move once it settles.
-
-When the account does not answer, Chord goes on asking until it knows
-where the session is. Such a move with no project in use appears under
-Waits on you at the foot of the sessions pane, above the chat bubble. A
-session on its way back takes no message here until the account answers. See
-[moving a session here](reference/sessions.md#moving-a-session-here).
+Claude Code, Codex and Antigravity CLI can move conversations.
+Antigravity CLI requires the same resolved folder path on both computers.
+Check the prompt for files that would stay behind or a change of login.

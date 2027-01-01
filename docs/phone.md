@@ -7,6 +7,8 @@ in a project on a computer or server, follow sessions, send
 messages and answer what an agent asks. Before pairing, [try the demo](reference/phone.md#try-the-demo)
 to explore six sample sessions offline.
 
+## Projects and sessions
+
 In **New session**, tap **Project** to [make a folder or clone a
 repository](reference/phone.md#making-projects-from-a-phone). Send the
 first message while the clone runs. The computer starts the session
@@ -19,13 +21,6 @@ that has used up its rounds. Tap **Reviewer waits for you** above the
 message box to read what was asked for, then allow another round or waive
 the approval with a reason. Tap the conversation's title to see the
 whole run. Answers need a connection to the computer.
-
-[The phone reference](reference/phone.md) covers installation, updates and
-the preview's capabilities. [Privacy](reference/phone.md#privacy) explains
-what access a paired phone has. On the same local network,
-Android can [connect directly to a Mac](reference/phone.md#direct-connection)
-while a conversation is open. [Building](building.md#the-phone-app)
-covers running the app from source.
 
 Use [View](reference/phone.md#folding-projects) to group requests above
 the projects or order the list by name. Tap a project to fold it. Its dot shows the most urgent activity and the
@@ -40,6 +35,8 @@ starter's count to see current children, then **Done** for finished
 ones. Search finds sessions inside every fold. The
 [sessions list reference](reference/phone.md#sessions-started-by-sessions)
 explains attention requests, filters and nested folds.
+
+## Working in a conversation
 
 Open the [composer controls](reference/phone.md#composer-controls) with
 the ellipsis to change model or effort, search commands and skills, or
@@ -73,13 +70,14 @@ told so too. A failed message stays at its writing time. You can try it again or
 [remove it with a short Undo](reference/phone.md#outgoing-messages).
 The [image reference](reference/phone.md#images-in-earlier-messages)
 covers availability and storage limits.
-The list and conversation stay quiet through short interruptions. The
-[connection reference](reference/phone.md#connection-recovery) describes
-the 12 seconds allowed for reconnection. The [conversation reference](reference/phone.md#catching-up-an-open-conversation)
-explains recovery, storage bounds and older desktops. The last listed
-sessions stay in the list while the computer is away. The
-[last listed sessions reference](reference/phone.md#last-listed-sessions)
-explains how that list is restored and cleared.
+## Connections and access
+
+On the same network, Android can [connect directly to a Mac](reference/phone.md#direct-connection)
+while a conversation is open. The phone [reconnects](reference/phone.md#connection-recovery)
+after a short interruption and keeps the [last session list](reference/phone.md#last-listed-sessions)
+while a computer is away. See [the phone reference](reference/phone.md)
+for installation, updates and privacy, or [Building](building.md#the-phone-app)
+to run the app from source.
 
 An unlocked, paired phone can [run a command offered by the agent](reference/phone.md#commands-offered-by-the-agent)
 as you on a connected computer. The mark beside the command opens a sheet

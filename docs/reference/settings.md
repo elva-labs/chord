@@ -333,29 +333,22 @@ tools they bring the agent, is in [hooks](../hooks.md).
 
 ## Sessions
 
-How each harness's sessions run: in a terminal, the harness's own
-interface, or in Chord, the conversation drawn by the window. A new install
-begins with every harness that can in Chord, written down at its first launch.
-An install that was used before the choice was written, its welcome gone
-through or a session kept, begins with a terminal. A harness the core says it can drive in messages offers the
-choice, and the tab says a harness that runs only in a terminal does. A
-session that follows a workflow runs the way its orchestrator's harness is
-set, as any other does. A change moves the sessions already open as well, each
-once it is at rest and opened, as [sessions](sessions.md#when-the-setting-is-switched)
-describes, and the tab says so under the choice. A single new session can be
-started the other way under Change, as [the palettes](../focus-model.md#the-palettes)
-describes, and the project's next ones start that way until this choice is
-switched. What an
-in-Chord session is like is in
-[sessions](sessions.md#sessions-in-chord), and the mode it starts in,
-which is the one the harness's own settings name as for a terminal session,
-in [sessions in Chord](../integrated.md#the-mode-a-session-starts-in). It is the
-user's to change, and an agent's settings tools refuse it.
+Under **Run**, each harness has its own row, such as **How Codex runs**.
+Choose **In Chord** for the conversation view or **In a terminal** for
+the harness’s interface. New installations default to **In Chord** where
+available. A terminal-only harness shows just **In a terminal**.
+A workflow follows the choice for its orchestrator’s harness.
 
-What a new session starts on, for each harness: the model, the effort and
-the mode the user last chose for it, as
-[sessions in Chord](../integrated.md#what-a-new-session-starts-on) describes, or the
-harness's own defaults where nothing is kept. Codex's Auto review is kept
+Open sessions [switch](sessions.md#when-the-setting-is-switched) when
+they are at rest and you open them. For a different choice in one project,
+select **Change** when [starting a session](../focus-model.md#the-palettes).
+The project remembers that choice until you change the harness setting.
+Only you can change how a harness runs.
+
+Under **New sessions**, each row, such as **Start Codex on**, shows
+the model, effort and mode you last picked for that harness. **Use defaults**
+restores the [harness’s starting choices](../integrated.md#what-a-new-session-starts-on).
+Codex's Auto review is kept
 as Auto with Codex's reviewer beside it, so a version of Chord that does
 not know Auto review begins in Auto. Codex's line also names the speed,
 the summary and the web search kept for it, and while Codex runs in a
@@ -958,6 +951,8 @@ The Chord account is optional and signed in with GitHub through the browser. It 
 
 The account shows only in a development build, a beta build and a build made with `VITE_CHORD_ACCOUNT=1`. In any other build there is no mark, no tab and no way to sign in, and the app does not follow the account. The welcome asks you to sign in once; see [the account's ask](#the-accounts-ask). A machine that went through the welcome before opens it again for the ask only in a build made with `VITE_CHORD_ACCOUNT=1`, as beta builds are.
 
+### Signing in and approving machines
+
 A machine syncs once it holds the account's keys. The first machine signed in to an account makes them by itself, along with the account key, and then opens a dialog to save that key: Show asks the system who is there first, and once shown the key can be copied or saved as a file. The dialog shows and saves only the key made here, and only until I have saved it, which it stays up for. The account key opens what syncs; it is needed only to add a machine when none of yours is at hand. The sign-in is kept in the system's keychain; on a machine with no keychain Chord can use, the tab says so and offers no sign-in. When the machine cannot reach the account to start syncing, it says so and tries again by itself.
 
 The sign-in keeps itself fresh while Chord runs, and each refresh replaces it: the one before is refused from then on. On macOS, Chord does not reach the account from the moment the computer goes to sleep until someone is at it again, the short wakes macOS makes on its own with the display off included; going to sleep waits up to 20 seconds for a refresh under way to be saved. On Linux and Windows Chord is not told of sleep. Quitting waits up to 5 seconds on every system. A refresh that gets no answer is tried once more at once. Each refresh is written to `~/.chord/account/refreshes.jsonl` with its time and how it went, never with the sign-in itself; the log keeps roughly the last two thousand.
@@ -970,9 +965,13 @@ The Chord account tab holds the account key, hidden until Show, which asks the s
 
 The Chord account tab stands apart at the foot of the Settings sidebar, under a rule, with the account's picture, or a person in outline signed out, beside two lines: Chord account, and under it the GitHub login, or Sign in signed out. The number of changes waiting for a yes shows at its end. In a window too short for every tab, the tabs above it scroll and it stays in place. The tab shows the account's GitHub name, or its login where it has none, with the login under it, and where the sync stands. Under that come the changes from other machines that wait for a yes, switches for what syncs, merged names and plugins offered by other machines. [Your machines](#your-machines) lists the account's computers and phones. A part last saved by a newer Chord is read only here, with Update Chord on its row. A machine that updates takes in what the older Chord on it passed over: once a new Chord has started, it reads from the account again each kind of record the older one did not know, and every kind when an older Chord read the account last. A custom style sheet over 96 KiB stays on the machine while the rest of the look syncs. Sign out asks first, and is refused while the account key exists only on this machine.
 
+### Signing out, exporting and deleting data
+
 Sign out everywhere asks first in its row on the Chord account tab. Every machine on the account stops syncing until it is signed in again with GitHub; each keeps what it holds and its account key, so signing in again needs no approval. A phone has no sign-in of its own, so it is removed from the account, and comes back when it is added again. Once done, the tab and the mark say Sign in again, and the tab says whether the account was signed out everywhere from this machine or another, and when this machine's sign-in could not be removed from its keychain. A machine that another has removed signs nobody out: it says so, and that it must sign in again first. When no answer comes, the machine reads the account to tell whether it went through. When that gets no answer either, nothing changes on the machine, syncing goes on, and the question says so with Try again, which is safe to ask twice.
 
 Your data, the tab's last group, exports and deletes the account. **Export my data** appears once the machine has joined the account and has its keys. It fetches every record the account stores, opens each on the machine, and writes one zip into the Downloads folder named for the day: the settings by field, opened with the account key, and what the server knows of the account in clear: the account and its machines, and the listings of the records, versions, transcripts and assets it keeps, with a README saying what each file holds. The row says how far it is, with Cancel, which leaves no file, and once done where the file went, with Show in Finder, Explorer or Files. Delete account opens a dialog over everything that says what goes and what stays and offers Export my data first; Delete account stays off until the GitHub login is typed. Deleting signs in through GitHub again in the browser, for this account, and then deletes at once, with no grace period: everything stored on the account is erased and every machine is signed out. This machine is signed out with the account key and every account record taken from its keychain, and its settings, sessions and notes stay as they are; the tab then says the account is deleted, and says so too when the keychain could not be cleared. A sign-in with a different GitHub account deletes nothing and says so, and makes no Chord account for a GitHub account that has none. Cancel or Escape while the browser waits ends the sign-in. Once past the sign-in the dialog says it is deleting and stays until the answer comes. A lost answer is settled as for signing out everywhere, and the dialog says when nothing changed here. Under the last group are links to the account's Terms and Privacy pages.
+
+### Reviewing changes from other machines
 
 A change made on another machine to an agent, a team, a workflow, the hooks or the plugins waits for a yes before it is used here. Each waits as a row that Look opens to the change itself, with the answer to use it here and the answer to keep this machine's. An answered row says what was kept and offers Undo, which puts the change back to wait, until Settings closes. Once per new change, an offer over the session says what waits and from which machine. A theme, style sheet, agent, team, workflow or harness manifest that is gone from the account without a deletion this machine can check stays here and joins the same list, with Remove here too and Write it back. Remove here too asks in the row before removing the copy from this machine.
 
@@ -986,6 +985,8 @@ style sheet, it applies the account copy and sets the local one aside.
 Only one sheet can be active.
 
 Each copy of an agent, team or workflow shows as a few lines: an agent's description, a workflow's starting model and steps, a team's lead, who plans and who builds, its members and its approvals. When those lines show every way the two copies differ, keeping the account's copy, or both, counts as approving the account's copy, so it is not asked about again until it changes. When a copy runs past the lines shown, or differs in something they leave out, such as an agent's model or whether it only reads, the account's copy waits for your approval with the other changes. So does the account's copy when keeping both could not rename this machine's. A new install where nobody has changed a setting takes the account's without the dialog, unless a style sheet, a plugin or a harness manifest on it differs from the account's.
+
+### Sync status
 
 The mark at the right end of the status bar is a person in outline signed out, the account's picture signed in, greyed while offline, and a plain disc while Chord checks the sign-in. It has words beside it only while sync is not happening or something waits: Offline, Sign in again, a count of changes to approve, Update to sync, Choose to sync, Not set up, Save your key, A machine asks to join. The count stays beside any other words until nothing waits. A turning ring shows while it syncs. Its popover names the account and where the sync stands, with the way out of a state that has one, and leads to the Chord account tab.
 

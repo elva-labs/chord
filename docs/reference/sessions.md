@@ -1,6 +1,6 @@
 # Sessions
 
-A session is one harness process in one project. In a terminal session it runs
+A session keeps a conversation and its work together across starts and stops. In a terminal session it runs
 in a pty of its own with its own terminal and scrollback; an in-Chord
 session has no terminal, and the window draws its conversation instead, as
 [sessions in Chord](#sessions-in-chord) describes. A project holds as
@@ -1174,14 +1174,20 @@ driven through the core in messages, as [sessions in Chord](../integrated.md)
 describes, and is a row like any other: it is listed, stopped from its menu,
 brought back after a restart and resumed the same way.
 
-A session's row has a menu, opened with a right click on the row, or with
-the menu key or Shift+F10 on the row under the pane's cursor. Its arrows
-walk it, Enter picks and Escape puts it away. It holds Mark as unread, or
-Mark as read on a row that is unread, as described under
-[what a row says](#what-a-row-says); Stop session for a
-row that runs; and for a session whose harness runs both ways and
-whose conversation's id is known, Reopen as a conversation for a terminal
-session and Reopen in a terminal for an in-Chord one. Reopening stops the
+### Session row menu
+
+Right-click a session row or focus it and press Shift+F10 or the menu
+key. Use the arrows to move, Enter to select and Esc to dismiss.
+
+- Choose **Mark as unread** or **Mark as read** to change the
+  [row indicator](#what-a-row-says).
+- For a running session, [Stop session](#closing-a-session) ends its run.
+- For a harness that supports both interfaces, use **Reopen as a
+  conversation** or **Reopen in a terminal** to switch in the same row.
+- Other actions depend on the session. See [forks](#forking-a-conversation),
+  [notes](#notes), [secrets](#secrets) and [moves](#sessions-on-other-machines).
+
+Reopening stops the
 session and, once its process has ended, resumes the same conversation the
 other way in the same row, with its name, its token, its place, its shells
 and the sessions it started, so the tools of the session and those of a
@@ -1526,6 +1532,8 @@ tree drawn in text, aligned output or a diff, keeps its lines, as does a
 block in any other language, and scrolls sideways, since wrapped code
 misleads.
 
+### Finding text in a conversation
+
 The conversation can be searched with find, which looks in all of it
 whether the thread draws it yet or not: the messages, the user's own as
 they read once drawn, what the agent wrote as it reads rendered rather than as
@@ -1564,6 +1572,8 @@ stays right and the current match stays on what holds it; words that had
 no match go to the first one that comes. A long conversation is counted
 a slice at a time, and typing never waits on it. The keys are in
 [focus](../focus-model.md#a-session-in-chord).
+
+### Permissions and questions
 
 A permission the agent asks for docks over the composer rather than in the
 thread, drawn as every ask is: who wants what on its first line, the agent
@@ -1746,6 +1756,8 @@ changes how it reads without being seen shows as a marker such as
 controls, format characters and every character Unicode says is drawn as
 nothing, line breaks and tabs aside.
 
+### The composer
+
 The composer under the dock takes several lines and files: an image
 dropped, pasted or picked with the paper clip goes with the message as a
 picture, and any other file dropped or picked goes as a mention of it (see
@@ -1828,13 +1840,16 @@ by the agent or never sent, can be put back in the composer. What is being
 written stays with its session while another is on screen. The keys are in
 [focus](../focus-model.md#a-session-in-chord).
 
-The plus on the composer offers Agent while the session works as none:
-one of the [agents](settings.md#agents) for it to work as. Once one is
+### Choosing an agent or team
+
+Open the plus menu and choose **Agent or team** to pick an
+[agent](settings.md#agents) or [team](../teams.md#in-the-window).
+Once one is
 picked, its chip comes first after Attach and names it. Its menu lists the
 agents by title, with a lock on each that reads only, and typing narrows
 it; a long list shows its first rows and how many more there are. Under
 each title is the first line of the agent's description. Before
-the first message the list starts with No agent and ends with New agent,
+the first message the list starts with **No agent** and ends with **New agent…**,
 which opens the settings on a new agent's form. After it, the heading says
 the agent works from the next message, and the agents are offered with
 the teams under them, starting with No agent while the session leads a
@@ -1951,15 +1966,22 @@ A resumed session, one another session started and a session in a terminal
 have no chip, and neither does any session while the settings have no
 workflow.
 
-A slash typed as the first thing in the composer opens a menu over the
-thread of the harness's slash commands, then its skills, for a harness that
-lists them, as Claude Code and Antigravity CLI do; Codex lists none, so
-there a slash is text. Each shows its argument hint, what it does, and
+### Slash commands and skills
+
+Type `/` at the start of the composer to see commands and skills.
+Claude Code and Antigravity CLI supply their own lists. For Codex,
+Chord lists `/compact`, `/rename`, [`/review`](#reviewing-code-with-codex)
+and available skills. Use `/rename <name>` to name the Codex thread
+without asking the model. Chord also offers [`/goal`](#the-goal-line) in
+conversations that support goals.
+
+Each shows its argument hint, what it does, and
 where it comes from: built in, a project, the user, a plugin or an MCP
 server. Typing narrows
 the list to names that begin with what was typed, then names with a later
 word that does, and marks the letters that match; the first is marked.
-Taking one puts it in the composer with a space after it, and its argument
+Choosing `/review` in Codex opens the target picker. Other entries go
+in the composer with a space after them. The argument
 hint waits in grey after the caret until something is typed; a second
 Enter sends it. Before the harness has listed its commands the menu says so
 and fills in place once it has, and until then a message that begins with
@@ -1969,8 +1991,8 @@ says when its first turn starts, so until then those that are not its own
 are listed as skills. An MCP server's prompt is offered by the name a
 message gives it, which starts with `mcp__`. For a harness Chord can ask to
 compact, as Claude Code, the compact command does not go as a message: the
-conversation is compacted through the harness's own compaction, with any
-words after the command for the summary to keep, and while a turn runs the
+conversation is compacted through the harness's own compaction, with optional
+summary instructions for Claude Code. Codex takes no instructions. While a turn runs the
 composer says it waits for the turn to end. A compaction that fails says
 so in the thread, with the harness's reason, and words that could not be
 sent to compact go back in the composer. A compaction stopped with Esc is
@@ -1984,6 +2006,8 @@ model as words. A run that resumes a conversation nothing was said in has
 none until a turn of its own is done. A compact asked at any of these
 times is refused with the reason. A message sent while the compaction
 runs waits for it.
+
+### Mentioning files
 
 An `@` typed at the start of the composer or after a space opens the
 project's files in the same kind of menu: the changed files first, with
@@ -2025,6 +2049,8 @@ composer give the mentions as they were typed. A message whose mentions
 were not kept, from another session or another window's store, shows its
 words as they are.
 
+### Emoji
+
 A colon typed at the start of the composer or after whitespace, followed by
 at least two letters, digits, underscores, plus signs or dashes, opens the
 same kind of menu with the emojis that name fits, each row the emoji and
@@ -2057,6 +2083,8 @@ Windows and Linux have no way for an app to open their palette, so the row
 does not show there. The emoji data comes from the
 emojibase-data package, under the MIT licence, whose text is kept beside the
 generated list.
+
+### Running a command
 
 A `!` typed as the first thing in the composer makes what follows a
 command for the shell, which the empty composer's hint names. The field
@@ -2103,6 +2131,8 @@ of it, starts no turn. Should Codex refuse the turn, it ends as failed,
 saying the agent did not go on from the command and why, and what waited
 goes on.
 
+### Going back to a message
+
 A session at rest goes back to before one of the user's own messages, as
 [sessions in Chord](../integrated.md#going-back) describes, where its
 harness can go back; Antigravity CLI cannot, so its conversations offer
@@ -2148,7 +2178,9 @@ it comes again. Where going back fails, the composer says why, the thread
 is whole again, the words leave the composer where they stand unchanged,
 and a message sent meanwhile is not sent.
 
-A session at rest can also be forked, as [sessions in
+### Forking a conversation
+
+A session at rest can be forked, as [sessions in
 Chord](../integrated.md#forking) describes, where its harness forks: Fork
 in the row's menu, after Reopen in a terminal, and Fork this conversation
 in the palette for the session on screen, with its harness named beside
@@ -2309,10 +2341,6 @@ Read the **Review** card in the conversation. For a review with findings,
 **Fix these** adds a request to the end of your draft. Edit it and send it
 when ready. **Show changes** opens the [reviewed changes](layout.md#the-field-above-the-tree)
 when the review identifies a Git comparison.
-
-Two other built-in Codex commands are `/rename <name>`, which names the
-conversation without asking the model, and `/compact`, which summarises
-the thread to free context.
 
 ### Files an answer names
 
@@ -3942,7 +3970,7 @@ added. A worktree Chord makes for a session gets them too, as
 
 ## Sessions on other machines
 
-With another computer in the account, a row under the search field lists
+With [account access](settings.md#chord-account) and another computer signed in, a row under the search field lists
 All, this computer and each other computer. A window starts on this
 computer and remembers its choice across restarts. Choosing a computer
 changes the list and leaves the conversation on screen. Signing out or
