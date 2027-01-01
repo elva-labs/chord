@@ -20,6 +20,7 @@
     refusedWords,
     saveKey,
     setUpPage,
+    KEY_CHANGED_BODY,
     showKey,
     startAgain,
     startPairing,
@@ -208,6 +209,9 @@
           was not let in{:else if page === "approve" && joining?.status === "joining"}Joining your account{:else}Approve
           this machine{/if}
       </h2>
+      {#if overview.keys === "changed" && page === "approve"}
+        <p class="lede" data-testid="account-key-changed">{KEY_CHANGED_BODY}</p>
+      {/if}
       {#if page === "saveKey"}
         <p class="lede">
           You are signed in as {shownName}. This key opens what you sync. It was made on this machine and nobody else

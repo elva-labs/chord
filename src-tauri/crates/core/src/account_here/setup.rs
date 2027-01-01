@@ -194,6 +194,7 @@ pub struct PlanMachineView {
     pub added: u64,
     pub current: bool,
     pub left_out: Option<LeftOutWhy>,
+    pub device_proof: bool,
 }
 
 /// What making a new key did.
@@ -214,6 +215,7 @@ fn machine_views(plan: &new_key::Plan) -> Vec<PlanMachineView> {
             label: machine.label.as_ref().map(|label| label.to_string()),
             added: machine.added,
             current: machine.current,
+            device_proof: plan.device_proof,
             left_out: machine.left_out.map(|why| match why {
                 LeftOut::Certificate => LeftOutWhy::Certificate,
                 LeftOut::Removed if machine.unverified => LeftOutWhy::RemovedUnverified,

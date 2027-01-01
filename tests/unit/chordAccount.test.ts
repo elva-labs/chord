@@ -486,6 +486,14 @@ describe("what the mark and the pages say", () => {
     expect(said(signedIn({ newerKinds: ["theme"] }), NOW).line).toBe("Look is paused");
   });
 
+  it("offers both ways to set up a computer after an unverified rotation", () => {
+    const changed = signedIn({ keys: "changed", sync: { state: "off" } });
+    expect(said(changed, NOW)).toMatchObject({ state: "notSetUp", action: "setUp", body: expect.stringContaining("new key") });
+    expect(setUpPage(changed, null, false, NOW)).toBe("approve");
+    expect(setUpPage(changed, "key", false, NOW)).toBe("enterKey");
+    expect(setUpPage(changed, "reset", false, NOW)).toBe("reset");
+  });
+
   it("says a machine joining is not set up here yet, and offers to set it up", () => {
     const told = said(signedIn({ keys: "notHere", sync: { state: "off" } }), NOW);
     expect(told).toMatchObject({ state: "notSetUp", tone: "quiet", words: "Not set up", action: "setUp" });

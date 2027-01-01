@@ -245,6 +245,8 @@ pub enum KeysHere {
     /// The account has keys this machine does not hold: it is not set up
     /// on this machine.
     NotHere,
+    /// A later account key needs confirmation by pairing or typing it.
+    Changed,
     /// The account has no keys yet.
     None,
     /// The account has no keys and this machine holds a key it held
@@ -1479,6 +1481,7 @@ impl Inner {
         self.keep_not_held(&keys);
         let here = match &keys {
             Keys::Held | Keys::Made => KeysHere::Held,
+            Keys::NotHeld(_) if self.read()?.is_some_and(|r| r.needs_setup()) => KeysHere::Changed,
             Keys::NotHeld(_) => KeysHere::NotHere,
             Keys::None => KeysHere::None,
             Keys::Gone => KeysHere::Gone,
@@ -2080,17 +2083,37 @@ impl Inner {
     /// that does not end with them is made again after the runner's next
     /// pass.
     fn fetch_keys(&self, epoch: u32) {
-        let held = self.wiring().ok().and_then(|wiring| {
+        let _life = self.life();
+        let read = self.wiring().ok().and_then(|wiring| {
             let account = self.slot().seen.as_ref()?.account;
             let api = wiring.api().ok()?;
-            let _ = account_keys::ask(&api, &wiring.store, &account);
+            let answer = account_keys::ask(&api, &wiring.store, &account);
             let record = wiring.store.account(&account).ok().flatten()?;
-            Some(
-                record
-                    .epoch_keys()
-                    .is_some_and(|keys| keys.latest().epoch() >= epoch),
-            )
-        }) == Some(true);
+            Some((answer, record))
+        });
+        if let Some((Ok(Keys::NotHeld(keys)), record)) = &read {
+            if record.needs_setup() {
+                let runner = {
+                    let mut slot = self.slot();
+                    slot.keys = KeysHere::Changed;
+                    slot.not_held = Some(keys.clone());
+                    slot.keys_wanted = None;
+                    slot.asked = None;
+                    slot.set_engine(None);
+                    slot.runner.take()
+                };
+                if let Some(runner) = runner {
+                    stop_apart(runner);
+                }
+                self.poke();
+                return;
+            }
+        }
+        let held = read.is_some_and(|(_, record)| {
+            record
+                .epoch_keys()
+                .is_some_and(|keys| keys.latest().epoch() >= epoch)
+        });
         let runner = {
             let mut slot = self.slot();
             slot.keys_wanted = (!held).then_some(epoch);
@@ -2238,7 +2261,7 @@ impl Inner {
             newer_kinds: Vec::new(),
             style_too_large,
             new_keys_wanted: keys_wanted,
-            key_unshown: seen.key_unshown,
+            key_unshown: seen.key_unshown && keys != KeysHere::Changed,
             joining,
             pairing_blocked_until: seen.pairing_blocked_until,
             requests,
@@ -2330,7 +2353,8 @@ fn seen(record: &Account, now: u64) -> Seen {
 /// Whether the record holds the account's key, its epoch keys, and the
 /// device keys registered under a device id.
 fn holds_keys(record: &Account) -> bool {
-    record.key().is_some()
+    !record.needs_setup()
+        && record.key().is_some()
         && record.epoch_keys().is_some()
         && record.device().is_some()
         && record.device_keys().is_some()

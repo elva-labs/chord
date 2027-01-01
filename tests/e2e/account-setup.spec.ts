@@ -206,6 +206,17 @@ test.describe("the first machine", () => {
 });
 
 test.describe("a machine joining", () => {
+  test("explains an unverified key in the existing setup dialog", async ({ page }) => {
+    await open(page);
+    await signIn(page, { keys: "changed", sync: { state: "off" } });
+    const dialog = page.getByTestId("account-set-up");
+    await expect(dialog.getByTestId("account-key-changed")).toBeVisible();
+    await expect(dialog.getByTestId("set-up-code")).toBeVisible();
+    await centred(page, dialog);
+    await dialog.getByTestId("set-up-use-key").click();
+    await expect(dialog).toHaveAttribute("data-page", "enterKey");
+  });
+
   test("shows a code started as the page opens, and Try again after a mismatch or the code running out", async ({
     page,
   }) => {
@@ -894,6 +905,7 @@ test.describe("the account key on the Chord account page", () => {
 
     const plan = page.getByTestId("new-key-plan");
     await expect(plan).toBeVisible();
+    await expect(plan.getByTestId("new-key-setup-warning")).toBeVisible();
     const going = page.getByTestId("new-key-machine");
     await expect(going).toHaveCount(3);
     // This machine first, and no way to take it out.

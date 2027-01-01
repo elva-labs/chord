@@ -3472,7 +3472,7 @@ export { ACCOUNT_PAGES };
     is an account set up on another machine and not on this one; `none` an
     account with no keys yet; `gone` an account reset elsewhere; `unknown`
     an account not asked yet. */
-export type AccountKeys = "unknown" | "held" | "notHere" | "none" | "gone";
+export type AccountKeys = "unknown" | "held" | "notHere" | "changed" | "none" | "gone";
 
 /** Why the account's sync waits or stopped. */
 export type AccountReason =
@@ -4107,6 +4107,7 @@ export interface AccountPlanMachine {
   added: number;
   current: boolean;
   leftOut: AccountLeftOut | null;
+  deviceProof?: boolean;
 }
 
 /** What making a new key did: made, or the machines changed meanwhile and

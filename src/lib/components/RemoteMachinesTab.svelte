@@ -230,7 +230,7 @@
     const what = "a computer, a server or a phone can be added.";
     const then = `Then ${what}`;
     if (overview.keyUnshown) return { title: "Save your account key first", line: then, button: "Set up…", act: openSetUp };
-    if (overview.keys === "notHere") return { title: "Set up this machine first", line: then, button: "Set up…", act: openSetUp };
+    if (overview.keys === "notHere" || overview.keys === "changed") return { title: "Set up this machine first", line: then, button: "Set up…", act: openSetUp };
     if (overview.keys === "gone" || overview.keysError !== null)
       return { title: "Your account is not set up on this machine", line: `Once it is, ${what}`, button: "Chord account…", act: openChordAccount };
     return { title: "Setting up this machine", line: then, button: null, act: () => {} };
