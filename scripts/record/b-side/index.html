@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="description" content="A record cut from a Git history. Each slice is a day, each mark a commit."><title>Chord, the B side</title>
+<style>
+  @font-face { font-family: Archivo; src: url(archivo-latin-600-normal.woff2); font-weight: 600 }
+  @font-face { font-family: Archivo; src: url(archivo-latin-800-normal.woff2); font-weight: 800 }
+  @font-face { font-family: Plex; src: url(ibm-plex-mono-latin-500-normal.woff2); font-weight: 500 }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #ffa0b2 }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab }
+  canvas.held { cursor: grabbing }
+  button { position: absolute; left: 4.6vw; top: 4.6vw; font: 600 16px Archivo, system-ui, sans-serif; color: #fff2e2; background: #2b1830; border: 0; border-radius: 99px; padding: 11px 20px; cursor: pointer }
+  button:focus-visible, canvas:focus-visible { outline: 3px solid #2b1830; outline-offset: 3px }
+</style>
+<canvas tabindex="0" role="slider" aria-label="Day under the needle" aria-valuemin="0" aria-valuemax="119"></canvas><button>Play</button>
+<script src="days.js"></script>
+<script src="record.js"></script>
+<script>
+  const canvas = document.querySelector("canvas"), c = canvas.getContext("2d"), button = document.querySelector("button");
+  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches, CUT = 7;
+  const cutAt = work(DAYS), notes = tune(DAYS);
+  // The record is cut once when the page opens. After that it is turned by the motor or by hand.
+  let turn = 0, speed = 0, playing = false, held = null, began = performance.now(), last = began, tip = { x: 1.1, v: 0 }, cutting = !calm, rings = [], heard = -1;
+  let air = null;
+  function sound() {
+    if (air) return air.ctx.resume();
+    const ctx = new AudioContext(), all = ctx.createDynamicsCompressor(), room = ctx.createConvolver(), tail = ctx.createBuffer(2, ctx.sampleRate * 2.2, ctx.sampleRate), pad = ctx.createGain(), dust = ctx.createGain();
+    for (const k of [0, 1]) { const d = tail.getChannelData(k); for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.exp((-i / d.length) * 7) * 0.25; }
+    room.buffer = tail; all.connect(ctx.destination); room.connect(all); pad.gain.value = dust.gain.value = 0; pad.connect(all); pad.connect(room); dust.connect(all);
+    for (const tone of [50, 57, 62, 66]) { const o = ctx.createOscillator(), g = ctx.createGain(); o.type = "triangle"; o.frequency.value = 440 * 2 ** ((tone - 69) / 12); g.gain.value = 0.05; o.connect(g).connect(pad); o.start(); }
+    const grit = ctx.createBuffer(1, ctx.sampleRate * 3, ctx.sampleRate), g = grit.getChannelData(0);
+    for (let i = 0; i < 60; i++) { const at = Math.floor(Math.random() * (g.length - 90)), a = Math.random() ** 3; for (let j = 0; j < 90; j++) g[at + j] += (Math.random() * 2 - 1) * a * Math.exp(-j / 16); }
+    const loop = ctx.createBufferSource(); loop.buffer = grit; loop.loop = true; loop.connect(dust); loop.start();
+    air = { ctx, all, room, pad, dust };
+  }
+  function strike({ tone, gain, pan }, ring = 2.2) {
+    const { ctx, all, room } = air, f = 440 * 2 ** ((tone - 69) / 12), t = ctx.currentTime, side = ctx.createStereoPanner(), g = ctx.createGain();
+    side.pan.value = pan; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(gain * 0.16, t + 0.008); g.gain.exponentialRampToValueAtTime(0.0001, t + ring); g.connect(side); side.connect(all); side.connect(room);
+    for (let k = 1; k <= 4; k++) { const o = ctx.createOscillator(), a = ctx.createGain(); o.frequency.value = f * k * (1 + 0.0004 * k * k); a.gain.setValueAtTime(Math.exp(-(k - 1) * 0.9), t); a.gain.exponentialRampToValueAtTime(0.0001, t + ring / k); o.connect(a).connect(g); o.start(t); o.stop(t + ring); }
+  }
+  const under = () => clamp(turn / 3, 0, SLOTS);
+  function play(on) {
+    if (on && !cutting) { sound(); if (turn >= 360) { turn = 0; heard = -1; } }
+    playing = on && !cutting; button.textContent = playing ? "Pause" : "Play";
+  }
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000), t = (now - began) / 1000, before = turn;
+    last = now;
+    let cut = DAYS.length, target, chips = [];
+    if (cutting) {
+      cut = cutAt(t / CUT); turn = cut * 3;
+      const i = Math.floor(cut); target = INNER + (cut - i) * rowsOf(DAYS[i] ?? 0) * PITCH; chips = cuttings(DAYS, (s) => cutAt(s / CUT), t);
+      if (t > CUT) { cutting = false; turn = 0; began = now; }
+    } else if (!held) {
+      // It takes a moment to come up to speed, and longer to come to rest. Near the last day it runs down by itself.
+      const want = playing ? SPEED : 0;
+      speed += (want - speed) * (1 - Math.exp(-dt / (playing ? 0.35 : 0.5)));
+      turn += speed * dt;
+      if (turn >= 360) { turn = 360; speed = 0; if (playing) { play(false); [50, 57, 62, 66, 69, 76].forEach((tone, i) => strike({ tone, gain: 0.8, pan: (i % 2 ? 1 : -1) * 0.25 }, 7)); rings = [{ from: now }]; } }
+      turn = Math.max(0, turn);
+    }
+    const day = Math.floor(under()), on = playing || held || speed > 1;
+    target ??= on ? reach(DAYS[day] ?? 0) : 1.1;
+    for (let k = 0; k < 8; k++) { tip.v += ((on || cutting ? 1500 : 90) * (target - tip.x) - (on || cutting ? 52 : 19) * tip.v) * (dt / 8); tip.x += tip.v * (dt / 8); }
+    if (air && day !== heard) { if (on && !cutting) for (const n of notes) if (n.day === day) strike(n); heard = day; }
+    if (air) { air.pad.gain.setTargetAtTime(on ? fullness(DAYS, under()) * 0.9 : 0, air.ctx.currentTime, 0.08); air.dust.gain.setTargetAtTime(on ? 0.05 : 0, air.ctx.currentTime, 0.1); }
+    rings = rings.filter((r) => now - r.from < 1100);
+    const d = devicePixelRatio, w = innerWidth, h = innerHeight;
+    if (canvas.width !== Math.round(w * d) || canvas.height !== Math.round(h * d)) { canvas.width = w * d; canvas.height = h * d; }
+    c.setTransform(d, 0, 0, d, 0, 0);
+    sleeve(c, w, h, { turn, before: cutting ? turn : before, cut, tip: clamp(tip.x, 0.28, 1.12), lift: on || cutting ? 0 : 1, chips, under: on ? under() : null, rings: rings.map((r) => ({ at: 0.24 + ((now - r.from) / 1100) * 0.95, by: 1 - (now - r.from) / 1100 })) });
+    canvas.setAttribute("aria-valuenow", Math.min(119, day)); canvas.setAttribute("aria-valuetext", dateOf(Math.min(119, day)) + ", " + (DAYS[Math.min(119, day)]) + " commits");
+    requestAnimationFrame(frame);
+  }
+  const angle = (e) => { const p = layout(innerWidth, innerHeight); return Math.atan2(e.clientY - p.y, e.clientX - p.x) / RAD; };
+  canvas.onpointerdown = (e) => { const p = layout(innerWidth, innerHeight); if (cutting || Math.hypot(e.clientX - p.x, e.clientY - p.y) > p.R) return; sound(); held = { at: angle(e), moved: 0, time: e.timeStamp }; canvas.classList.add("held"); canvas.setPointerCapture(e.pointerId); };
+  canvas.onpointermove = (e) => {
+    if (!held) return;
+    const a = angle(e), by = ((a - held.at + 540) % 360) - 180, dt = Math.max(1, e.timeStamp - held.time) / 1000;
+    turn = clamp(turn + by, 0, 359.9); speed = clamp(by / dt, -400, 400); held = { at: a, moved: held.moved + Math.abs(by), time: e.timeStamp };
+  };
+  canvas.onpointerup = canvas.onpointercancel = () => { if (held && held.moved < 1) { rings = [{ from: performance.now() }]; play(!playing); } held = null; canvas.classList.remove("held"); };
+  canvas.onkeydown = (e) => { const by = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -7, PageUp: 7 }[e.key]; if (by) { e.preventDefault(); turn = clamp((Math.floor(under()) + by + 0.5) * 3, 0, 359.9); } else if (e.key === " ") { e.preventDefault(); play(!playing); } };
+  button.onclick = () => play(!playing);
+  document.fonts.ready.then(() => { began = last = performance.now(); requestAnimationFrame(frame); });
+</script>
+</html>

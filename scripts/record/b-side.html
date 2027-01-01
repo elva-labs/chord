@@ -1,0 +1,243 @@
+<!doctype html>
+<meta charset="utf-8" />
+<canvas width="1920" height="1080"></canvas>
+<script src="b-side/days.js"></script>
+<script src="b-side/record.js"></script>
+<script src="b-side/sketch.js"></script>
+<script>
+  // The cut of "The B side": every frame is drawn from the takes of the app and the page's own code.
+  const canvas = document.querySelector("canvas"), c = canvas.getContext("2d");
+  const shots = {}, boxes = {}, W = 1920, H = 1080, FPS = 30, GREY = "#dfe0e3", INK = "#15161b";
+  const between = (a, b, t) => ({ x: mix(a.x * a.z, b.x * b.z, t) / mix(a.z, b.z, t), y: mix(a.y * a.z, b.y * b.z, t) / mix(a.z, b.z, t), z: mix(a.z, b.z, t) });
+  const fill = (colour, x = 0, y = 0, w = W, h = H) => { c.fillStyle = colour; c.fillRect(x, y, w, h); };
+  /** Draws a take so that its css point x, y lies in the corner of the pane, z picture points to a css one. */
+  function take(key, { x = 0, y = 0, z }, pane = [0, 0, W, H]) {
+    const i = shots[key], [l, t, w, h] = pane;
+    if (!i) throw Error("No take " + key);
+    c.save(); c.beginPath(); c.rect(l, t, w, h); c.clip();
+    c.drawImage(i, l - x * z, t - y * z, (i.width / i.density) * z, (i.height / i.density) * z); c.restore();
+  }
+  /** Draws in a part of the picture as if it were a page of its own, w by h of its own points. */
+  function inside(x, y, w, h, z, draw, round = 0) {
+    c.save(); c.beginPath(); c.roundRect(x, y, w * z, h * z, round); c.clip(); c.translate(x, y); c.scale(z, z); draw(w, h); c.restore();
+  }
+  function touch(x, y, t) {
+    if (t < 0 || t > 0.5) return;
+    const r = mix(84, 58, out(t / 0.14));
+    c.save(); c.globalAlpha = clamp(t / 0.06) * clamp((0.5 - t) / 0.16);
+    c.beginPath(); c.arc(x, y, r, 0, 7); c.fillStyle = "#ffa0b266"; c.fill(); c.lineWidth = 6; c.strokeStyle = PLUM; c.stroke(); c.restore();
+  }
+  function arrow(x, y, press = 0) {
+    c.save(); c.translate(x, y); c.scale(1.6 - press * 0.14, 1.6 - press * 0.14);
+    const p = new Path2D("M0 0V43L10 34L17 51L25 47.6L18 31H32Z");
+    c.lineJoin = "round"; c.lineWidth = 6; c.strokeStyle = "#fff"; c.stroke(p); c.fillStyle = "#111"; c.fill(p); c.restore();
+  }
+  /** The phone with a take on its screen, laid so that the screen's css point x, y is in the corner of the pane. `live` draws over the screen. */
+  function phone(key, { x, y, z }, time, { pane = [0, 0, W, H], live } = {}) {
+    const [l, top, w, h] = pane;
+    c.save(); c.beginPath(); c.rect(l, top, w, h); c.clip(); fill(GREY, l, top, w, h);
+    c.translate(l - x * z, top - y * z); c.scale(z, z);
+    const box = (a, b, w, h, r, colour) => { c.beginPath(); c.roundRect(a, b, w, h, r); c.fillStyle = colour; c.fill(); };
+    box(389, 190, 19, 48, 3, INK); box(389, 262, 19, 92, 3, INK); box(-15, -15, 420, 810, 59, "#3a3c45"); box(-13, -13, 416, 806, 57, INK);
+    c.beginPath(); c.roundRect(0, 0, 390, 780, 44); c.clip(); c.drawImage(shots[key], 0, 0, 390, 780);
+    c.save(); live?.(); c.restore();
+    box(188, 11, 14, 14, 7, INK); box(135, 768, 120, 4, 2, "#55575f");
+    words(c, time, 30, 25, 15, { colour: "#24252a", tight: 0 }); c.restore();
+  }
+  const WHOLE = { x: -(W / 1.27 - 390) / 2, y: -(H / 1.27 - 780) / 2, z: 1.27 };
+  const close = (y, z) => ({ x: -(W / z - 390) / 2, y, z });
+
+  /** A turn of the sketched record, the same in every shot that shows it. */
+  const idle = (t) => t * SPEED;
+  const gone = (of) => (t) => ({ turn: of(t), before: of(t - 1 / FPS) });
+  // What the needle does in each shot: which day is under it, at seconds of that shot.
+  const buildAt = work(PART), restAt = work(DAYS, 89), openAt = work(DAYS);
+  const NEEDLE = {
+    build: { days: PART, name: "part", cutting: true, day: (s) => buildAt((s - 1.05) / 3.5) },
+    // Nobody lifts the needle: the reviewer stops the record, and it runs down over the bare part.
+    refused: { days: PART, name: "part", day: (s) => { const v = 10, from = 80, stop = 2.3, run = 1.5; return s < stop ? from + v * s : from + v * stop + (v * run * (1 - (1 - clamp((s - stop) / run)) ** 2)) / 2; } },
+    again: { days: DAYS, name: "days", cutting: true, day: (s) => restAt((s - 0.35) / 2.75) },
+    shown: { days: DAYS, name: "days", cutting: true, day: (s) => openAt((s - 0.95) / 6) },
+    plays: { days: DAYS, name: "days", day: (s) => 71 + 10.4 * s },
+    // It is at rest exactly on the turn, with the mark upright.
+    rest: { days: DAYS, name: "days", day: (s) => { const from = 71 + 10.4 * 3.3, v = 10.4, slow = 2.1, go = (120 - from - (v * slow) / 2.4) / v; return s < go ? from + v * s : 120 - ((v * slow) / 2.4) * (1 - clamp((s - go) / slow)) ** 2.4; }, still: 2.1 },
+  };
+  /** How a record stands at s seconds of a shot. */
+  function standing(name, s, more = {}) {
+    const { days, cutting, day, name: plate } = NEEDLE[name], at = day(s);
+    const under = (s) => { const d = day(s), i = Math.floor(d + 1e-9), n = days[i] ?? 0; return cutting && d <= (day === NEEDLE.again.day ? 89 : 0) ? INNER : cutting ? INNER + (d - i) * rowsOf(n) * PITCH : reach(n); };
+    return { days, name: plate, ...gone((s) => day(s) * 3)(s), cut: cutting ? at : days.length, tip: clamp(sprung(under, s), INNER - 0.03, 1), chips: cutting ? cuttings(days, day, s) : [], under: at, ...more };
+  }
+  /** One window in two: it parts at css x `at`, and the seam ends at `seam`. */
+  function apart(key, e, whole, at, seam, left, right) {
+    const x = Math.round(mix((at - whole.x) * whole.z, seam, e)), eye = between({ ...whole, x: at }, right, e), pane = [x, 0, W - x, H];
+    if (!e) take(key, whole); else { take(key, between(whole, left, e), [0, 0, x, H]); take(key, eye, pane); }
+    return { ...eye, pane };
+  }
+  function within({ x, y, z, pane }, box, draw, round = 0) {
+    c.save(); c.beginPath(); c.rect(...pane); c.clip(); inside(pane[0] + (box.x - x) * z, (box.y - y) * z, box.width, box.height, z, draw, round); c.restore();
+  }
+  const opened = (key, steps, s) => { const n = Math.floor(s * FPS + 1e-6) + 1; return n <= steps ? key + n : key + "open"; };
+  const sheet = (key, view, shut) => {
+    const top = H * shut;
+    c.save(); c.translate(0, top); c.scale(1, Math.max(0.001, 1 - shut)); take(key, view); c.restore();
+    c.fillStyle = `rgba(21,12,25,${0.7 * shut})`; c.fillRect(0, top, W, H - top);
+  };
+  const LEFT = [0, 0, 900, H], HALF = { x: 900, w: 1020 };
+  const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  /** The sketched record with its strokes as characters, from the label out to r. */
+  function sealed(x, y, R, turn, r, t) {
+    c.save(); c.translate(x, y); c.scale(R / 1000, R / 1000); c.rotate(turn * RAD);
+    c.fillStyle = VINYL; c.beginPath(); c.arc(0, 0, r * 1000, 0, TAU); c.arc(0, 0, 235, TAU, 0, true); c.fill();
+    c.font = "500 62px Plex"; c.textAlign = "center"; c.textBaseline = "middle"; c.fillStyle = PINK;
+    for (let k = 0; k < 10; k++) {
+      const q = 300 + k * 70, n = Math.floor((TAU * q) / 52);
+      if (q > r * 1000 - 20) break;
+      for (let i = 0; i < n; i++) { const id = k * 131 + i; c.save(); c.rotate((i / n) * TAU); c.translate(0, -q); c.globalAlpha = 0.55 + 0.45 * grain(id + 9); c.fillText(LETTERS[Math.floor(grain(id * 3.7 + Math.floor(t * 6 + grain(id) * 6) * 11.3) * 64)], 0, 0); c.restore(); }
+    }
+    c.restore();
+  }
+  const big = (lines, x, y, size, more) => lines.forEach((line, i) => words(c, line, x, y + i * size * 0.98, size, { weight: 800, tight: -0.045, ...more }));
+
+  /** Each shot: when it starts, and what it draws at t seconds of the film and s of its own. */
+  const CUTS = [
+    [0, "bare", (t, s) => {
+      fill(PINK);
+      // It takes most of a second to come up to speed.
+      const go = (s) => SPEED * (s < 0.9 ? (s * s) / 1.8 : s - 0.45), down = ease((s - 0.85) / 0.35);
+      record(c, 790, 560, 650, { days: [], name: "bare", ...gone(go)(Math.max(0, s)), label: "plain", tip: s < 0.3 ? 1.12 : mix(mix(1.12, 0.955, ease((s - 0.3) / 0.6)), 0.93, clamp((s - 1.2) / 1.2)), lift: 1 - down });
+    }],
+    [2.4, "the request", (t, s) => {
+      const typed = Math.min(59, 13 + Math.floor(Math.max(0, s - 0.3) * 16));
+      // The record goes on turning behind the message box.
+      fill(PINK); c.save(); c.beginPath(); c.rect(0, 0, W, 496); c.clip(); record(c, 960, 530, 452, { days: [], name: "bare", ...gone(idle)(t), label: "plain", arm: false }); c.restore();
+      take("ask" + typed, { x: 263 - 960 / 5.3, y: 265.5, z: 5.3 }, [0, 496, W, H - 496]);
+    }],
+    [6.6, "the window", (t, s) => {
+      take("window" + (s < 0.7 ? 0 : s < 1.25 ? 1 : s < 1.9 ? 2 : 3), between({ x: 0, y: 0, z: W / 900 }, { x: 318, y: 42, z: 3.3 }, ease((s - 0.45) / 1.2)));
+    }],
+    [9.3, "pairing", (t, s) => {
+      const n = Math.min(6, Math.floor(Math.max(0, s - 0.6) / 0.16)), from = { x: 247.5, y: 313, z: 3.6 }, add = boxes.pair.add;
+      fill("#fff"); take("pair" + n, from, [0, 0, 1130, H]);
+      phone("digits", { x: -(790 / 1.86 - 390) / 2, y: -34, z: 1.86 }, "13:14", { pane: [1130, 0, 790, H] });
+      if (s > 1.55) { const e = ease((s - 1.55) / 0.6); arrow(mix(1010, (add.x + add.width * 0.55 - from.x) * from.z, e), mix(960, (add.y + add.height / 2 - from.y) * from.z, e), clamp((s - 2.35) / 0.08)); }
+    }],
+    [12.3, "the lid", (t, s) => {
+      fill(PLUM);
+      const turn = (s) => 15 * 5 + idle(s), at = turn(s) / 15, i = Math.floor(at), R = 560;
+      const tip = sprung((s) => { const a = turn(s) / 15, k = Math.floor(a); return 0.34 + Math.min(1, (a - k) * 1.6) * (SKETCH[k] - 1) * 0.068; }, s, { stiff: 700, loose: 40 });
+      record(c, 1480, 590, R, { days: SKETCH, ...gone(turn)(s), plate: sketched(R, i + (at - i > 0.55 ? 1 : 0)), label: "plain", tip });
+      words(c, "attic", 96, 372, 54, { font: "Plex", weight: 500, tight: 0, colour: PINK });
+      big(["Laptop", "closed.", "Still", "working."], 88, 510, 156, { colour: PAPER });
+      if (s < 0.42) sheet("window3", { x: 0, y: 0, z: W / 900 }, ease(s / 0.42));
+    }],
+    [15.2, "needs you", (t, s) => {
+      const near = close(128, 3.3), v = between(WHOLE, near, ease((s - 1.05) / 0.6));
+      phone("list", v, "13:26"); touch((230 - v.x) * v.z, (243 - v.y) * v.z, s - 2.5);
+    }],
+    [18.1, "the card", (t, s) => {
+      const v = close(334, 3.55);
+      phone("card", v, "13:26"); touch((210 - v.x) * v.z, (470 - v.y) * v.z, s - 0.6);
+    }],
+    [19.1, "two ideas", (t, s) => {
+      const r = boxes.viewer.image, half = r.height / 2, z = H / half, a = close(r.y, z), b = close(r.y + half, z);
+      const v = s < 2.2 ? between(WHOLE, a, ease((s - 0.75) / 0.55)) : between(a, b, ease((s - 2.2) / 0.5));
+      phone("viewer", v, "13:26", { live: () => { c.translate(r.x, r.y); ideas(c, r.width, r.height, t); } });
+    }],
+    [22.9, "the answer", (t, s) => {
+      const v = between(WHOLE, close(456, 3.3), ease((s - 0.35) / 0.5)), { b, send } = boxes.question;
+      phone(s < 1.75 ? "question" : "chosen", v, "13:27");
+      touch((b.x + 130 - v.x) * v.z, (b.y + b.height / 2 - v.y) * v.z, s - 1.6); touch((send.x + send.width / 2 - v.x) * v.z, (send.y + send.height / 2 - v.y) * v.z, s - 2.9);
+    }],
+    [26.4, "sealed", (t, s) => {
+      fill(PINK);
+      const R = 620, x = 1470, y = 560, turn = idle(s), shut = 0.24 + 0.78 * ease((s - 0.45) / 0.55) * (1 - ease((s - 2.3) / 0.55));
+      // Sent from the phone, the answer is a ring through the grooves.
+      record(c, x, y, R, { days: SKETCH, ...gone(idle)(s), plate: sketched(R), label: "plain", arm: false, rings: s < 0.9 ? [{ at: 0.2 + s * 1.1, by: 1 - s / 0.95 }] : s > 2.8 && s < 3.7 ? [{ at: 1.1 - (s - 2.8) * 1.1, by: 0.8 * (1 - (s - 2.8) / 0.9) }] : [] });
+      if (shut > 0.26) sealed(x, y, R, turn, shut, s);
+      if (s > 0.5 && s < 2.45) big(["End-to-end", "encrypted."], 84, 530, 122);
+      if (s >= 2.45) big(["You own", "your data."], 84, 530, 122);
+    }],
+    [30.5, "the team", (t, s) => {
+      fill(PLUM);
+      const near = { x: 318, y: 178.5, z: 3.3 }, typed = Math.min(17, Math.floor(Math.max(0, s - 1.75) * 22)), open = ease(s / 0.42), b = boxes.team1.option;
+      sheet(s < 0.55 ? "team0" : s < 1.55 ? "team1" : "build" + typed, near, 1 - open);
+      if (s > 0.5 && s < 1.7) { const e = ease((s - 0.55) / 0.55); arrow(mix(1560, (b.x + b.width * 0.82 - near.x) * near.z, e), mix(940, (b.y + b.height / 2 - near.y) * near.z, e), clamp((s - 1.4) / 0.08)); }
+    }],
+    [33.4, "the build", (t, s) => {
+      const { page, steps } = boxes.media, push = ease((s - 1.9) / 0.7), z = HALF.w / page.width;
+      const near = { x: page.x + page.width * 0.3, y: page.y + page.height * 0.09, z: z * 1.55 };
+      const eye = apart(s < 0.35 ? "media0" : opened("media", steps, s - 0.35), push, { x: 93, y: 0, z: W / 1025 }, page.x - 17, HALF.x, { x: 111, y: 60, z: 2.69 }, near);
+      if (s > 0.35 + steps / FPS) within(eye, page, (w, h) => sleeve(c, w, h, standing("build", s, { under: null })), 8 * eye.z * (1 - push));
+    }],
+    [37.9, "refused", (t, s) => {
+      fill("#fff"); take("record", { x: 33, y: boxes.record.finding.y - 46 + 70 / 4.5, z: 4.5 }, [0, 70, 900, H - 70]);
+      inside(HALF.x, 0, HALF.w / 2.2, H / 2.2, 2.2, (w, h) => sleeve(c, w, h, standing("refused", s)));
+    }],
+    [42.6, "round 2", (t, s) => {
+      fill("#fff"); take(s < 3.1 ? "gate4" : "gate5", s < 3.1 ? { x: 104, y: 128, z: 2.66 } : { x: 102, y: 97, z: 2.62 }, LEFT);
+      const e = ease((s - 0.25) / 0.9), z = mix(1, 1.62, e);
+      c.save(); c.beginPath(); c.rect(HALF.x, 0, HALF.w, H); c.clip();
+      c.translate(HALF.x - 400 * e, -250 * e); c.scale(z, z); inside(0, 0, HALF.w / 2.2, H / 2.2, 2.2, (w, h) => sleeve(c, w, h, standing("again", s, { under: null }))); c.restore();
+    }],
+    [46.9, "it opens", (t, s) => {
+      const { page, steps } = boxes.shown, push = ease((s - 1.75) / 0.6), z = HALF.w / page.width;
+      const eye = apart(s < 0.25 ? "shown0" : s < 1.1 ? opened("shown", steps, s - 0.25) : "shownplay", push, { x: 93, y: 0, z: W / 1025 }, page.x, HALF.x, { x: 117, y: 96, z: 2.7 }, { x: page.x + page.width * 0.3, y: page.y + page.height * 0.09, z: z * 1.55 });
+      if (push === 1) fill("#fff", 0, 996, 898, 84);
+      if (s > 0.25 + steps / FPS) within(eye, page, (w, h) => sleeve(c, w, h, standing("shown", s, { under: null })));
+    }],
+    [49.7, "it plays", (t, s) => {
+      fill(PINK);
+      const R = mix(1180, 1120, s / 3.3);
+      record(c, 560, 300, R, standing("plays", s));
+      const day = Math.floor(NEEDLE.plays.day(s));
+      words(c, dateOf(day), W - 64, H - 56, 96, { weight: 800, tight: -0.03, align: "right" });
+    }],
+    [53, "the record", (t, s) => {
+      fill(PINK);
+      const still = s - LANDS, e = ease((s - LANDS + 1) / 0.95), R = mix(505, 450, e), done = clamp(still / 0.5), go = standing("rest", s);
+      record(c, mix(960, 1376, e), 540, R, { ...go, tip: still > 0.25 ? mix(INNER, 1.12, ease((still - 0.25) / 0.9)) : go.tip, lift: ease((still - 0.1) / 0.2), rings: still > 0 && still < 1.1 ? [{ at: 0.24 + still * 0.9, by: 0.9 * (1 - still / 1.1) }] : [] });
+      if (still >= 0) {
+        words(c, "Chord", 70, 400, 268, { weight: 800, tight: -0.05 });
+        words(c, `${many(DAYS.reduce((a, b) => a + b))} commits`, 84, 486, 40, { font: "Plex", weight: 500, tight: 0 });
+        words(c, `${dateOf(0)} \u2013 ${dateOf(119)} 2026`, 84, 540, 40, { font: "Plex", weight: 500, tight: 0 });
+      }
+      if (still >= 0.7) {
+        words(c, "Claude Code, Codex and Antigravity CLI.", 82, 690, 42, { tight: -0.015 }); words(c, "On your machines, and your phone.", 82, 746, 42, { tight: -0.015 });
+        words(c, "github.com/elva-labs/chord", 84, 850, 40, { font: "Plex", weight: 500, tight: 0 });
+      }
+    }],
+  ];
+  /** Seconds into the last shot when the record is at rest. */
+  const LANDS = (() => { let s = 0; while (NEEDLE.rest.day(s) < 119.985) s += 1 / FPS; return Math.ceil(s * FPS) / FPS; })();
+  const startOf = (name) => CUTS.find(([, n]) => n === name)[0];
+  function draw(n) {
+    const t = n / FPS, cut = CUTS.findLast(([at]) => at <= t + 1e-6);
+    c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, W, H); c.globalAlpha = 1; c.imageSmoothingQuality = "high"; c.textAlign = "left"; c.textBaseline = "alphabetic";
+    cut[2](t, t - cut[0]);
+  }
+  /** Everything that is heard, with the time of the frame it is seen on. Days sound when the needle reaches them. */
+  function cues() {
+    const list = [], at = (shot, s, kind, more = {}) => list.push({ at: Math.ceil((startOf(shot) + s) * FPS - 1e-6) / FPS, kind, ...more });
+    at("bare", 1.2, "drop");
+    for (let i = 14; i <= 59; i++) at("the request", 0.3 + (i - 13) / 16, "key", { space: "Make a record sleeve from our Git history. Two ideas first."[i - 1] === " " });
+    at("the window", 0, "enter"); for (let i = 1; i <= 6; i++) at("pairing", 0.6 + i * 0.16, "tick", { i }); at("pairing", 2.38, "yes");
+    at("the lid", 0.36, "lid"); at("needs you", 0, "note", { what: "needs you" }); at("needs you", 2.5, "tap"); at("the card", 0.6, "tap");
+    at("two ideas", 0, "wave"); at("two ideas", 2.3, "turn"); at("the answer", 1.6, "tap"); at("the answer", 2.9, "tap"); at("sealed", 0, "sent"); at("sealed", 0.45, "sealed"); at("sealed", 2.3, "open"); at("sealed", 2.85, "whole");
+    at("the team", 0.05, "lid opens"); at("the team", 1.42, "tap"); for (let i = 1; i <= 17; i++) at("the team", 1.75 + i / 22, "key", { space: "Build the record."[i - 1] === " " }); at("the build", 0, "enter");
+    at("the build", 0.36, "pane"); at("it opens", 0.26, "pane"); at("the record", LANDS, "chord");
+    const lasts = { build: ["the build", 4.5], refused: ["refused", 4.7], again: ["round 2", 4.3], shown: ["it opens", 2.8], plays: ["it plays", 3.3], rest: ["the record", LANDS] };
+    const full = [];
+    for (const [name, [shot, long]] of Object.entries(lasts)) {
+      const { days, day, cutting } = NEEDLE[name], notes = tune(days), from = startOf(shot);
+      let last = Math.floor(day(0)) - 1;
+      for (let s = 0; s < long; s += 1 / 240) {
+        const d = Math.floor(day(s) + 1e-9), moving = day(s + 0.01) > day(s);
+        if (moving && d > last) { for (const n of notes) if (n.day > last && n.day <= d) list.push({ at: from + s, kind: "day", ...n, cutting: !!cutting, shot: name }); last = d; }
+        full.push([from + s, moving ? fullness(days, day(s)) : 0]);
+      }
+      if (name === "refused") { let s = 0; while (day(s) < 89) s += 1 / 240; list.push({ at: from + s, kind: "bare" }); }
+    }
+    return { cues: list.sort((a, b) => a.at - b.at), full, cuts: CUTS.map(([at, shot]) => ({ at, shot })), lands: startOf("the record") + LANDS };
+  }
+</script>
