@@ -132,16 +132,18 @@ scene("move-to-another-computer", async (f) => {
     { title, there, now, row, reply, host, harbor },
   );
   await f.id("hosting-later").click();
-  await f.hold(12);
+  await f.hold(9);
+  await f.focus(300, 192, 1.6);
   await f.click(f.id("session-row").filter({ hasText: title }), "right");
   await f.click(f.id("session-menu-move-to"));
   await f.hold(9);
   await f.click(f.id("session-menu-move-to-d-studio"));
   await f.id("move-text").filter({ visible: true }).waitFor();
-  await f.hold(13);
+  await f.focus(496, 447, 1.58, 20);
+  await f.hold(9);
   await p.evaluate(() => (window.__taking = null));
   await f.id("moved-here").filter({ visible: true }).waitFor();
-  await f.hold(10);
+  await f.hold(7);
   const id = await prompt(f, "Run tests");
   await f.agent(`window.check=f.startTool("${id}","Bash",{command:"cargo test"},{kind:"command"})`);
   await p.clock.runFor(8000);

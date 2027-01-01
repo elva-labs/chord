@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Lighthouse</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f4f6fa;
+      --card: white;
+      --ink: #112445;
+      --line: #d5dfe8;
+      --sea: #087e76;
+    }
+    :root.dark {
+      color-scheme: dark;
+      --bg: #0e1931;
+      --card: #192b47;
+      --ink: #edf5ff;
+      --line: #344966;
+      --sea: #46dec1;
+    }
+    body {
+      margin: 0;
+      padding: 24px;
+      color: var(--ink);
+      background: var(--bg);
+      font: 16px system-ui;
+    }
+    header,
+    footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    header {
+      font-size: 20px;
+      font-weight: 650;
+    }
+    button {
+      font: 500 15px system-ui;
+      cursor: pointer;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      color: inherit;
+      padding: 6px 13px;
+    }
+    article {
+      margin-top: 24px;
+      background: var(--card);
+      padding: 20px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+    }
+    strong {
+      display: block;
+      font-size: 34px;
+      margin: 6px 0;
+    }
+    svg {
+      display: block;
+      width: 100%;
+      color: var(--sea);
+      margin: 10px 0;
+    }
+    footer {
+      font-size: 14px;
+      opacity: 0.85;
+    }
+  </style>
+  <header>Lighthouse <button>☾ Dark</button></header>
+  <article>
+    Requests this week<strong>18,420</strong>
+    <svg viewBox="0 0 300 94" aria-label="Daily requests">
+      <path stroke="var(--line)" d="M0 10H300M0 50H300M0 90H300" />
+      <path fill="currentColor" opacity=".14" d="M0 75 50 55 100 65 150 29 200 44 250 16 300 8V90H0Z" />
+      <path
+        stroke="currentColor"
+        stroke-width="4"
+        fill="none"
+        d="M0 75 50 55 100 65 150 29 200 44 250 16 300 8"
+      />
+    </svg>
+    <footer><span>Mon</span><span>Sun</span></footer>
+  </article>
+  <script type="module" src="/theme.js"></script>
+</html>

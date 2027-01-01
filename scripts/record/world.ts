@@ -102,16 +102,24 @@ export async function prompt(f: Film, words: string) {
   await f.page.clock.runFor(25000);
   return id;
 }
-export async function show(f: Film, file: string, source: string, from: number, to: number, note: string) {
+export async function show(
+  f: Film,
+  file: string,
+  source: string,
+  from: number,
+  to: number,
+  note: string,
+  project = harbor,
+) {
   await f.page.evaluate(({ file, source }) => window.__disk.write(file, source), { file, source });
-  await request(f, "show", { path: harbor + "/" + file, from, to, note });
+  await request(f, "show", { path: project + "/" + file, from, to, note }, "integrated-session-1", project);
   await f.id("viewer-note").waitFor();
   await f.page.locator("[data-moving]").waitFor({ state: "detached" });
   await f.page.clock.runFor(1200);
 }
-export async function diagram(f: Film, source: string, caption: string, chart?: string) {
-  const file = harbor + "/docs/flow.mmd",
-    page = harbor + "/docs/latency.html";
+export async function diagram(f: Film, source: string, caption: string, chart?: string, project = harbor) {
+  const file = project + "/docs/flow.mmd",
+    page = project + "/docs/latency.html";
   await f.page.evaluate(
     ({ file, source, page, chart }) => {
       window.__diagrams = { [file]: source };
@@ -119,7 +127,13 @@ export async function diagram(f: Film, source: string, caption: string, chart?: 
     },
     { file, source, page, chart },
   );
-  await request(f, "present", { files: chart ? [file, page] : [file], caption });
+  await request(
+    f,
+    "present",
+    { files: chart ? [file, page] : [file], caption },
+    "integrated-session-1",
+    project,
+  );
   await f.id("media-diagram").locator("img").waitFor();
   await f.page.clock.runFor(1200);
 }

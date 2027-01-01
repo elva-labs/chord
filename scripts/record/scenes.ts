@@ -1,5 +1,5 @@
 import { scene } from "./capture";
-import { open, name, say, harbor, start, request, send, prompt, show, diagram } from "./world";
+import { open, name, say, harbor, start, request, send, prompt } from "./world";
 import { team, tokens, tell } from "../../tests/e2e/teamRun";
 
 scene("a-team-with-gates", async (f) => {
@@ -71,61 +71,26 @@ scene("a-team-with-gates", async (f) => {
   }
   await step(0, "Building is on hold until Security approves the plan.", 10);
   await f.click(f.id("gate-line-toggle"));
-  await f.move(865, 305);
-  await step(1, "**Security reviewer** asked for a change. Keep the old name working.", 18);
-  await step(2, "**Round 2** · I added a compatibility alias to the plan.", 15);
-  await step(3, "**Plan approved.** The Developer is renaming the cache.", 15);
-  await step(4, "**Developer** added the alias. All 41 tests pass. Waiting for review.", 17);
-  await step(5, "**Reviewer** approved the change.", 12);
-  await step(6, "Ready to use **SessionCache**. The old name works for one release.", 2);
+  await f.move(865, 305, 4);
+  await f.focus(685, 350, 1.46);
+  await step(1, "**Security reviewer** asked for a change. Keep the old name working.", 32);
+  await step(2, "**Round 2** · I added a compatibility alias to the plan.", 13);
+  await step(3, "**Plan approved.** The Developer is renaming the cache.", 29);
+  await step(4, "**Developer** added the alias. All 41 tests pass. Waiting for review.", 12);
+  await step(5, "**Reviewer** approved the change.", 11);
+  await step(6, "Ready to use **SessionCache**. The old name works for one release.", 11);
   await f.agent(`f.endTurn("${own}")`);
 });
 
-scene("agent-uses-the-app", async (f) => {
-  await open(f);
-  await name(f);
-  await send(f, "Can we rename TokenCache without breaking clients?");
-  await say(f, "Yes. We can keep the old name as an alias for one release.");
-  await f.agent('f.endTurn("int-1")');
-  await f.hold(7);
-  await prompt(f, "Add the alias");
-  await say(f, "I kept both names pointing to one cache.");
-  await show(
-    f,
-    "src/lib.rs",
-    `mod cache;
-
-pub use cache::SessionCache;
-
-/// Use SessionCache for new code.
-#[deprecated(note = "use SessionCache")]
-pub type TokenCache = SessionCache;
-
-pub mod client;
-pub mod server;`,
-    6,
-    7,
-    "Older clients still compile.",
-  );
-  await f.move(805, 315);
-  await f.hold(25);
-  await diagram(
-    f,
-    "flowchart TD; A[Legacy client] --> B[TokenCache]; B -->|alias| C[SessionCache]; D[New client] --> C",
-    "One cache, two names",
-  );
-  await say(f, "Both clients pass the same tests.");
-  await f.agent('f.endTurn("int-1")');
-  await f.move(620, 460);
-  await f.hold(12);
-});
-
+import "./dashboard";
 scene("ask-for-a-new-look", async (f) => {
   await open(f);
   await name(f);
   await send(f, "How does the new cache look?");
   await say(f, "All 41 tests pass, including the compatibility check.");
   await f.agent('f.endTurn("int-1")');
+  await f.hold(6);
+  await f.focus(528, 460, 1.7);
   await prompt(f, "make it warmer");
   await say(f, "I’d use a honey background with terracotta accents.");
   await f.hold(11);
