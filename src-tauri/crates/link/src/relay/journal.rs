@@ -150,7 +150,14 @@ pub enum Event {
     DirectJoined,
     DirectEnded,
     Connected,
-    Dropped,
+    DropDeadline,
+    DropNetwork,
+    DropIdentity,
+    DropRenewal,
+    DropTransport,
+    DropDisconnected,
+    DropRefused,
+    DropTakeover,
     Renewed(usize),
     RenewalFailed,
     CheckQueued,
@@ -174,8 +181,18 @@ pub enum Event {
     LocalGap,
     PeerGap,
     PeerReconnected,
-    PeerGone,
+    PeerGone(Option<crate::account_crypto::wire::Platform>),
+    PeerHold,
+    Unpublished,
+    PeerTakeover,
     PeerClosed,
+    PeerBeforeHello,
+    PeerBeforeReply,
+    PeerWatch,
+    PeerClient,
+    PeerAuxiliary,
+    LocalFinish,
+    InterruptedFinish,
     AuthorizationChanged,
     Stopped,
     BrokerSessionEnded,
@@ -186,6 +203,8 @@ pub enum Event {
     HandshakeFailed,
     Unreadable,
     AcceptExpired,
+    OpenTimeout(crate::relay_client::follow::Stage),
+    OpenRenewal,
     FollowOpen,
     FollowHello,
     FollowList,
@@ -195,6 +214,16 @@ pub enum Event {
 }
 
 impl Event {
+    pub fn dropped(ending: &super::mqtt::Ending) -> Self {
+        use super::mqtt::Ending;
+        match ending {
+            Ending::NotAuthorized => Self::DropRefused,
+            Ending::TakenOver => Self::DropTakeover,
+            Ending::Dropped(_) => Self::DropTransport,
+            Ending::Disconnected => Self::DropDisconnected,
+        }
+    }
+
     pub fn ended(end: super::session::End) -> Self {
         use super::session::End;
         use crate::account_crypto::wire::CloseReason;
@@ -231,7 +260,14 @@ impl Event {
             Self::DirectJoined => "direct-joined",
             Self::DirectEnded => "direct-ended",
             Self::Connected => "connected",
-            Self::Dropped => "dropped",
+            Self::DropDeadline => "dropped deadline",
+            Self::DropNetwork => "dropped network",
+            Self::DropIdentity => "dropped identity",
+            Self::DropRenewal => "dropped renewal",
+            Self::DropTransport => "dropped transport",
+            Self::DropDisconnected => "dropped disconnected",
+            Self::DropRefused => "dropped refused",
+            Self::DropTakeover => "dropped takeover",
             Self::Renewed(_) => "renewed",
             Self::RenewalFailed => "renewal-failed",
             Self::CheckQueued => "check-queued",
@@ -255,7 +291,24 @@ impl Event {
             Self::LocalGap => "session-ended local-gap",
             Self::PeerGap => "session-ended peer-gap",
             Self::PeerReconnected => "peer-reconnected",
-            Self::PeerGone => "peer-gone",
+            Self::PeerTakeover => "peer-takeover",
+            Self::PeerHold => "peer-hold",
+            Self::Unpublished => "open-not-published",
+            Self::PeerGone(platform) => {
+                use crate::account_crypto::wire::Platform;
+                match platform {
+                    Some(Platform::Android | Platform::Ios) => "peer-gone phone",
+                    Some(_) => "peer-gone computer",
+                    None => "peer-gone unknown",
+                }
+            }
+            Self::PeerBeforeHello => "session-ended peer-close before-hello",
+            Self::PeerBeforeReply => "session-ended peer-close before-reply",
+            Self::PeerWatch => "session-ended peer-close watch",
+            Self::PeerClient => "session-ended peer-close client",
+            Self::PeerAuxiliary => "session-ended peer-close auxiliary",
+            Self::LocalFinish => "session-ended local-finish",
+            Self::InterruptedFinish => "session-ended interrupted-finish",
             Self::PeerClosed => "session-ended peer-close",
             Self::AuthorizationChanged => "session-ended authorization-changed",
             Self::Stopped => "stopped",
@@ -272,6 +325,16 @@ impl Event {
             Self::FollowRetry => "follow-retry",
             Self::FollowLive => "follow-live",
             Self::FollowReplay => "follow-replay",
+            Self::OpenTimeout(stage) => {
+                use crate::relay_client::follow::Stage;
+                match stage {
+                    Stage::Accept => "open-timeout accept",
+                    Stage::Hello => "open-timeout hello",
+                    Stage::List => "open-timeout list",
+                    Stage::Replay => "open-timeout replay",
+                }
+            }
+            Self::OpenRenewal => "open-renewal",
             Self::AcceptExpired => "session-ended accept-deadline",
         }
     }
@@ -378,6 +441,25 @@ impl Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drops_and_departures_use_only_fixed_categories() {
+        use crate::account_crypto::wire::Platform;
+        use crate::relay::mqtt::Ending;
+        assert_eq!(
+            Event::dropped(&Ending::Dropped("private detail".into())).words(),
+            "dropped transport"
+        );
+        assert_eq!(
+            Event::PeerGone(Some(Platform::Android)).words(),
+            "peer-gone phone"
+        );
+        assert_eq!(
+            Event::PeerGone(Some(Platform::Macos)).words(),
+            "peer-gone computer"
+        );
+        assert_eq!(Event::PeerGone(None).words(), "peer-gone unknown");
+    }
 
     #[test]
     fn direct_reasons_are_limited_independently_across_clones() {

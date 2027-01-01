@@ -27,21 +27,43 @@ fn away(pair: &Pair, host: bool, event: impl Fn(&RelayClient)) {
 #[test]
 fn a_phone_that_changed_network_without_a_relay_links_again() {
     let pair = Pair::new();
-    let (first, _) = pair.world.open();
-    pair.linked();
+    // Joining has one second to collect outstanding relay receipts. Keep
+    // the ready message behind the receipts so this tests the network
+    // change independently of how quickly the broker threads run.
+    let link = |attempt| {
+        pair.mac.hold_ready.store(true, SeqCst);
+        let (connection, events) = pair.world.open();
+        let turns = &pair.world.opening_account.turns;
+        let before = turns.load(SeqCst);
+        until("the phone asked", || {
+            assert!(turns.load(SeqCst) - before < 1000, "the runner spins");
+            pair.phone.asks.load(SeqCst) >= attempt
+        });
+        until("the Mac listened", || {
+            pair.mac.listens.load(SeqCst) >= attempt
+        });
+        until("the phone dialled the offer", || {
+            pair.phone.dials.load(SeqCst) >= attempt
+        });
+        until("the Mac received the proof", || {
+            pair.mac.proof_stop.lock().unwrap().take().is_some()
+        });
+        // Each end sent its greeting and one direct record (ask or offer).
+        until("both greetings and direct records confirmed", || {
+            pair.mac.confirmed.load(SeqCst) >= 2 && pair.phone.confirmed.load(SeqCst) >= 2
+        });
+        pair.mac.hold_ready.store(false, SeqCst);
+        pair.mac.wake.notify_one();
+        pair.linked();
+        pair.round(&connection, &events, 1);
+        connection
+    };
+    let first = link(1);
     away(&pair, false, |c| c.network_changed());
     drop(first);
     pair.empty();
     pair.advance();
-    let (connection, events) = pair.world.open();
-    pair.round(&connection, &events, 1);
-    let turns = &pair.world.opening_account.turns;
-    let before = turns.load(SeqCst);
-    until("the new ask", || {
-        assert!(turns.load(SeqCst) - before < 1000, "the runner spins");
-        pair.phone.asks.load(SeqCst) >= 2
-    });
-    pair.linked();
+    let _second = link(2);
 }
 
 #[test]
@@ -383,7 +405,7 @@ fn outlives(link: bool, event: impl Fn(&RelayClient)) {
     world.opening.tell(Event::ExpireCheckForTest);
     world.opening.tell(Event::Poll);
     let (reply, result) = std::sync::mpsc::channel();
-    world.opening.tell(Event::Open(world.here.id, reply));
+    world.opening.tell(Event::Open(world.here.id, reply, None));
     barrier(&world.opening);
     assert!(matches!(
         result.try_recv(),
@@ -682,7 +704,9 @@ fn round11_an_open_waits_for_the_read_with_direct_on() {
     world.opening.look();
     until("the read for the head", || world.account_gate.entered());
     let (answer, answered) = std::sync::mpsc::channel();
-    world.hosting.tell(Event::Open(world.there.id, answer));
+    world
+        .hosting
+        .tell(Event::Open(world.there.id, answer, None));
     barrier(&world.hosting);
     assert!(matches!(
         answered.try_recv(),
@@ -692,4 +716,27 @@ fn round11_an_open_waits_for_the_read_with_direct_on() {
     // The other device does not host.
     let why = answered.recv_timeout(PATIENCE).unwrap().err().unwrap();
     assert_eq!(why, "the machine does not let this one open it");
+}
+
+#[test]
+fn slow_return_keeps_the_session_and_direct_link() {
+    let pair = Pair::new();
+    let w = &pair.world;
+    let (connection, events) = w.open();
+    pair.linked();
+    let gate = &w.opening_account.token_gate;
+    let held = gate.hold();
+    let path = w._scratch.path().join("there/remote/relay-events.log");
+    w._broker.latency(w.there.id, Duration::from_millis(1500));
+    w.opening.tell(Event::Resume);
+    until("a slow broker answers while preparing credentials", || {
+        assert!(connection.is_alive());
+        gate.entered()
+            && std::fs::read_to_string(&path).is_ok_and(|log| log.contains("check-answered"))
+    });
+    drop(held);
+    pair.round(&connection, &events, 1);
+    pair.linked();
+    let log = std::fs::read_to_string(path).unwrap();
+    assert!(!log.contains("renewed ") && !log.contains("dropped "));
 }

@@ -38,7 +38,7 @@ impl Setup {
         }
     }
 
-    #[cfg(any(feature = "test-support", target_os = "android"))]
+    #[cfg(any(test, feature = "test-support", target_os = "android"))]
     pub fn phone(
         read: impl Fn() -> Option<Local> + Send + Sync + 'static,
         prompt: impl Fn(Id) + Send + Sync + 'static,
@@ -52,6 +52,9 @@ impl Setup {
                     read: read.clone(),
                     prompt: prompt.clone(),
                     asked: None,
+                    reading: None,
+                    worker: None,
+                    retired: None,
                 })
             }),
         }
@@ -147,10 +150,75 @@ impl Local {
 }
 
 #[cfg(any(test, feature = "test-support", target_os = "android"))]
+struct Worker {
+    jobs: std::sync::mpsc::SyncSender<Box<dyn FnOnce() + Send>>,
+    started: Arc<std::sync::Mutex<Option<Instant>>>,
+    thread: std::thread::JoinHandle<()>,
+    retired: Arc<AtomicBool>,
+}
+
+#[cfg(any(test, feature = "test-support", target_os = "android"))]
+impl Android {
+    // Bridge calls may block in the platform indefinitely. Retire at most
+    // one worker, and discard its queued jobs if it eventually returns.
+    fn worker(&mut self, now: Instant) -> Option<&Worker> {
+        use std::sync::atomic::Ordering;
+        if let Some(worker) = &self.worker {
+            let stuck = worker
+                .started
+                .lock()
+                .ok()?
+                .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_secs(60));
+            if worker.thread.is_finished() {
+                self.worker = None;
+                self.reading = None;
+            } else if stuck {
+                if self.retired.as_ref().is_some_and(|old| !old.is_finished()) {
+                    return None;
+                }
+                worker.retired.store(true, Ordering::Release);
+                self.retired = Some(self.worker.take()?.thread);
+                self.reading = None;
+            }
+        }
+        if self.worker.is_none() {
+            let (jobs, queue) = std::sync::mpsc::sync_channel::<Box<dyn FnOnce() + Send>>(1);
+            let started = Arc::new(std::sync::Mutex::new(None));
+            let running = started.clone();
+            let retired = Arc::new(AtomicBool::new(false));
+            let stop = retired.clone();
+            let thread = std::thread::Builder::new()
+                .name("direct-network".into())
+                .spawn(move || {
+                    for job in queue {
+                        if stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        *running.lock().unwrap() = Some(Instant::now());
+                        job();
+                        *running.lock().unwrap() = None;
+                    }
+                })
+                .ok()?;
+            self.worker = Some(Worker {
+                jobs,
+                started,
+                thread,
+                retired,
+            });
+        }
+        self.worker.as_ref()
+    }
+}
+
+#[cfg(any(test, feature = "test-support", target_os = "android"))]
 struct Android {
     read: Arc<dyn Fn() -> Option<Local> + Send + Sync>,
     prompt: Arc<dyn Fn(Id) + Send + Sync>,
     asked: Option<Local>,
+    reading: Option<oneshot::Receiver<Option<Local>>>,
+    worker: Option<Worker>,
+    retired: Option<std::thread::JoinHandle<()>>,
 }
 
 #[cfg(any(test, feature = "test-support", target_os = "android"))]
@@ -159,16 +227,57 @@ impl Network for Android {
         peer == Some(Platform::Macos)
     }
 
-    fn ask(&mut self, endpoint: &mut Endpoint, ends: SessionEnds) -> Option<Record> {
-        let local = (self.read)()?;
-        let ask = local
+    fn cancel_ask(&mut self) {
+        self.reading = None;
+        self.asked = None;
+    }
+
+    fn poll_ask(
+        &mut self,
+        endpoint: &mut Endpoint,
+        ends: SessionEnds,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Record>> {
+        if self.worker(Instant::now()).is_none() {
+            endpoint.note(Direct::Busy);
+            return Poll::Ready(None);
+        }
+        if self.reading.is_none() {
+            let (send, receive) = oneshot::channel();
+            let read = self.read.clone();
+            if self
+                .worker
+                .as_ref()
+                .unwrap()
+                .jobs
+                .try_send(Box::new(move || {
+                    if !send.is_closed() {
+                        let _ = send.send(read());
+                    }
+                }))
+                .is_err()
+            {
+                endpoint.note(Direct::Busy);
+                return Poll::Ready(None);
+            }
+            self.reading = Some(receive);
+        }
+        let answer = std::task::ready!(Pin::new(self.reading.as_mut().unwrap()).poll(cx));
+        self.reading = None;
+        let Ok(Some(local)) = answer else {
+            return Poll::Ready(None);
+        };
+        let Some(ask) = local
             .interfaces(|interfaces| endpoint.ask(ends, interfaces, local.index))
             .or_else(|| {
                 endpoint.note(Direct::Address);
                 None
-            })?;
+            })
+        else {
+            return Poll::Ready(None);
+        };
         self.asked = Some(local);
-        Some(ask)
+        Poll::Ready(Some(ask))
     }
 
     fn dial(&self, endpoint: &mut Endpoint, ends: SessionEnds, offer: Record) -> Option<Ready> {
@@ -184,11 +293,10 @@ impl Network for Android {
             endpoint.note(Direct::Stale);
             return None;
         }
-        let local = (self.read)()?;
-        if self.asked.as_ref()? != &local {
-            endpoint.note(Direct::Changed);
-            return None;
-        }
+        let local = self.asked.as_ref()?.clone();
+        let worker = self.worker.as_ref()?.jobs.clone();
+        let read = self.read.clone();
+        let journal = endpoint.journal.clone();
         if !local.allowed {
             if local
                 .interfaces(|interfaces| {
@@ -199,17 +307,40 @@ impl Network for Android {
                 endpoint.note(Direct::Invalid);
                 return None;
             }
-            endpoint.lease.as_ref()?.left()?;
+            let lease = endpoint.lease.clone()?;
+            lease.left()?;
+            let until = ask.until;
+            let prompt = self.prompt.clone();
             endpoint.ask = None;
-            (self.prompt)(ends.host);
+            worker
+                .try_send(Box::new(move || {
+                    if read().as_ref() != Some(&local) {
+                        if let Some(log) = journal {
+                            log.direct(Direct::Changed);
+                        }
+                    } else if tokio::time::Instant::now() < until && lease.left().is_some() {
+                        prompt(ends.host);
+                    }
+                }))
+                .ok()?;
             return None;
         }
-        let read = self.read.clone();
+        let until = ask.until;
         let asked = local.clone();
-        let journal = endpoint.journal.clone();
         local.interfaces(|interfaces| {
             endpoint.dial(ends, interfaces, local.index, offer, move |socket, _| {
-                if read()? != asked {
+                // Only the socket worker waits for the Android bridge.
+                let (send, answer) = std::sync::mpsc::channel();
+                worker
+                    .try_send(Box::new(move || {
+                        let _ = send.send(read());
+                    }))
+                    .ok()?;
+                if answer
+                    .recv_timeout(until.saturating_duration_since(tokio::time::Instant::now()))
+                    .ok()??
+                    != asked
+                {
                     if let Some(log) = &journal {
                         log.direct(Direct::Changed);
                     }
@@ -244,6 +375,39 @@ mod tests {
     use zeroize::Zeroizing;
 
     #[test]
+    fn one_stuck_bridge_worker_can_be_left_behind() {
+        let mut phone = Android {
+            read: Arc::new(|| None),
+            prompt: Arc::new(|_| {}),
+            asked: None,
+            reading: None,
+            worker: None,
+            retired: None,
+        };
+        let block = |worker: &Worker| {
+            let (started, entered) = std::sync::mpsc::channel();
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            worker
+                .jobs
+                .send(Box::new(move || {
+                    started.send(()).unwrap();
+                    let _ = wait.recv_timeout(Duration::from_secs(30));
+                }))
+                .unwrap();
+            entered.recv_timeout(Duration::from_secs(30)).unwrap();
+            release
+        };
+        let first = block(phone.worker(Instant::now()).unwrap());
+        let later = Instant::now() + Duration::from_secs(61);
+        let second = block(phone.worker(later).unwrap());
+        assert!(phone.worker(later + Duration::from_secs(61)).is_none());
+        drop(first);
+        phone.retired.take().unwrap().join().unwrap();
+        assert!(phone.worker(later + Duration::from_secs(61)).is_some());
+        drop(second);
+    }
+
+    #[test]
     fn only_a_current_local_offer_can_request_permission() {
         let local = Local {
             handle: 12,
@@ -261,15 +425,23 @@ mod tests {
             host: id,
             session: id,
         };
+        let session_thread = std::thread::current().id();
         let mut phone = Android {
-            read: Arc::new(move || Some(local.clone())),
+            read: Arc::new(move || {
+                assert_ne!(session_thread, std::thread::current().id());
+                Some(local.clone())
+            }),
             prompt: {
                 let prompts = prompts.clone();
                 Arc::new(move |_| {
+                    assert_ne!(session_thread, std::thread::current().id());
                     prompts.fetch_add(1, Ordering::Relaxed);
                 })
             },
             asked: None,
+            reading: None,
+            worker: None,
+            retired: None,
         };
         assert!(!phone.accepts(Some(Platform::Ios)));
         let mut endpoint = Endpoint::default();
@@ -282,7 +454,12 @@ mod tests {
                 remaining: Arc::new(|| Some(Duration::from_secs(30))),
             },
         });
-        let Record::Ask { ask_id, .. } = phone.ask(&mut endpoint, ends).unwrap() else {
+        let ask = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(poll_fn(|cx| phone.poll_ask(&mut endpoint, ends, cx)))
+            .unwrap();
+        let Record::Ask { ask_id, .. } = ask else {
             panic!()
         };
         for (ip, stale, expected) in [
@@ -303,6 +480,15 @@ mod tests {
                 address: std::net::SocketAddrV4::new(Ipv4Addr::new(192, 168, 4, ip), 4000),
             };
             assert!(phone.dial(&mut endpoint, ends, offer).is_none());
+            let (done, finished) = std::sync::mpsc::channel();
+            phone
+                .worker
+                .as_ref()
+                .unwrap()
+                .jobs
+                .send(Box::new(move || done.send(()).unwrap()))
+                .unwrap();
+            finished.recv_timeout(Duration::from_secs(30)).unwrap();
             assert_eq!(prompts.load(Ordering::Relaxed), expected);
         }
     }

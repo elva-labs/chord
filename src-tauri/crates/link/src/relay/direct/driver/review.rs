@@ -712,3 +712,56 @@ fn revoked_lease_rejects_input_and_output_after_the_runner_check() {
         assert!(mac.driver.live.is_none());
     }
 }
+
+#[test]
+fn cellular_network_lookup_never_runs_on_the_session_thread() {
+    let (a, b) = greeted();
+    let (mut phone, mut mac) = (End::new(a), End::new(b));
+    let (send, read) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    let blocked = std::sync::Mutex::new(blocked);
+    let runner = std::thread::current().id();
+    let setup = Setup::phone(
+        move || {
+            let id = std::thread::current().id();
+            send.send(id).unwrap();
+            if id != runner {
+                let _ = blocked.lock().unwrap().recv();
+            }
+            None
+        },
+        |_| unreachable!(),
+    );
+    let wake = phone.driver.wake.clone();
+    phone.driver = setup.install(phone.driver.access.clone(), Default::default(), move || {
+        wake.wake_by_ref()
+    });
+    phone.driver.select(phone.paths.id(), Instant::now());
+    phone.step();
+    assert_ne!(read.recv_timeout(Duration::from_secs(30)).unwrap(), runner);
+    phone
+        .paths
+        .send(
+            &Outgoing::Message(r#"{"method":"sessions_held","id":1}"#.into()),
+            Instant::now(),
+        )
+        .unwrap();
+    let now = Instant::now();
+    phone.paths.poll(now, now).unwrap();
+    let mut delivered = false;
+    while let Some(frame) = phone.sent.take_relay(&mut phone.paths, now).unwrap() {
+        let (header, body) = FrameHeader::parse(&frame).unwrap();
+        let received = mac.paths.frame(Path::Relay, &header, body, now).unwrap();
+        delivered |= received
+            .incoming
+            .iter()
+            .any(|line| matches!(line, Incoming::Line(line) if line.contains("sessions_held")));
+    }
+    assert!(delivered);
+    assert!(!phone.paths.linked());
+    release.send(()).unwrap();
+    phone.wakes.recv_timeout(Duration::from_secs(30)).unwrap();
+    phone.step();
+    assert!(phone.driver.current.is_none());
+    assert!(!phone.paths.take_failure());
+}

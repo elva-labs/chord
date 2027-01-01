@@ -80,7 +80,14 @@ pub trait Hosts: Send + 'static {
     }
 
     /// A frame the connection heard.
-    fn heard(&mut self, topic: &Topic, frame: &[u8], now: Instant, unix: u64) -> Vec<Self::Out>;
+    fn heard(
+        &mut self,
+        topic: &Topic,
+        frame: &[u8],
+        now: Instant,
+        unix: u64,
+        delivered: &mut Option<Id>,
+    ) -> Vec<Self::Out>;
     /// A line for a hosted session.
     fn line(&mut self, session: Id, line: &str, now: Instant) -> Vec<Self::Out>;
     /// A hosted session's far end is gone here.
@@ -151,7 +158,14 @@ impl Hosts for NoHost {
     ) -> Vec<Infallible> {
         Vec::new()
     }
-    fn heard(&mut self, _: &Topic, _: &[u8], _: Instant, _: u64) -> Vec<Infallible> {
+    fn heard(
+        &mut self,
+        _: &Topic,
+        _: &[u8],
+        _: Instant,
+        _: u64,
+        _: &mut Option<Id>,
+    ) -> Vec<Infallible> {
         Vec::new()
     }
     fn line(&mut self, _: Id, _: &str, _: Instant) -> Vec<Infallible> {

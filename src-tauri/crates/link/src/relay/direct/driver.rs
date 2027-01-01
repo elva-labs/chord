@@ -77,8 +77,14 @@ trait Network: Send {
     fn accepts(&self, _peer: Option<crate::account_crypto::wire::Platform>) -> bool {
         true
     }
-    fn ask(&mut self, _: &mut Endpoint, _: SessionEnds) -> Option<Record> {
-        None
+    fn cancel_ask(&mut self) {}
+    fn poll_ask(
+        &mut self,
+        _: &mut Endpoint,
+        _: SessionEnds,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Record>> {
+        Poll::Ready(None)
     }
     fn listen(&self, _: &mut Endpoint, _: SessionEnds, _: Record) -> Option<Listening> {
         None
@@ -157,6 +163,7 @@ pub struct Driver {
     retry: Option<Instant>,
     asked_at: Option<Instant>,
     delay: Duration,
+    asking: bool,
     current: Option<SessionEnds>,
     until: Option<Instant>,
     offer: Option<oneshot::Receiver<Record>>,
@@ -206,6 +213,7 @@ impl Driver {
             retry: None,
             asked_at: None,
             delay: super::ASK_INTERVAL,
+            asking: false,
             current: None,
             until: None,
             offer: None,
@@ -418,6 +426,8 @@ impl Driver {
         if let Some(test) = &self.endpoint.testing {
             test.linked.store(false, SeqCst);
         }
+        self.asking = false;
+        self.network.cancel_ask();
         self.endpoint.cancel();
         if let Some(journal) = self
             .endpoint
@@ -495,7 +505,18 @@ impl Driver {
         {
             self.request = None;
             self.begin(paths, now);
-            if let Some(ask) = self.network.ask(&mut self.endpoint, ends) {
+            self.asking = true;
+        }
+        if self.asking && self.current == Some(ends) {
+            let Poll::Ready(ask) = self.network.poll_ask(
+                &mut self.endpoint,
+                ends,
+                &mut Context::from_waker(&self.wake),
+            ) else {
+                return Ok(());
+            };
+            self.asking = false;
+            if let Some(ask) = ask {
                 self.asked_at = Some(now);
                 paths.send_record(&ask, now)?;
                 self.note(Direct::Ask);

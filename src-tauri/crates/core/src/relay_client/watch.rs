@@ -151,13 +151,20 @@ impl Watch {
                 if ended.try_iter().any(|s| s == Signal::Stop) {
                     break;
                 }
+                let attempt = client.follow_attempt(device);
                 let opened = client.open_within(device, wait).and_then(|stream| {
                     if ended.try_iter().any(|s| s == Signal::Stop) {
                         (stream.end)();
                         return Ok(false);
                     }
                     connection.reopen_carried(stream);
-                    Self::greet(&connection, &feed, &client, device, wait)
+                    let result = Self::greet(&connection, &feed, &client, device, wait);
+                    match &result {
+                        Ok(true) => attempt.succeeded(),
+                        Err(error) => attempt.failed(error),
+                        _ => {}
+                    }
+                    result
                 });
                 if let Err(error) = &opened {
                     match refused(error) {
@@ -563,7 +570,7 @@ impl Lists {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(super) fn observing(client: &RelayClient, owner: Id) -> impl Fn() -> Value + '_ {
     let (wake, _rx) = mpsc::sync_channel(1);
     let mut machines = Machines::new();

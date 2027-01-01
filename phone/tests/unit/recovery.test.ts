@@ -161,3 +161,27 @@ test("an already reported offline machine stays offline even after a recent conn
   display.resume();
   expect(shown()).toEqual(offline);
 });
+
+test("returning while the first list is pending hides the host timeout", () => {
+  const opening = { ...live, machines: [machine(STUDIO, "Studio", { follows: "connecting" })], sessions: [] };
+  take(opening);
+  display.leave(opening);
+  vi.advanceTimersByTime(200_000);
+  display.resume();
+  expect(display.pending(STUDIO)).toBe(true);
+  vi.advanceTimersByTime(12_000);
+  expect(display.pending(STUDIO)).toBe(false);
+});
+
+test("rediscovery just after return shares the remaining foreground grace", () => {
+  const away = { ...live, machines: [looking], sessions: [] };
+  take(away);
+  display.leave(away);
+  vi.advanceTimersByTime(200_000);
+  display.resume();
+  vi.advanceTimersByTime(2000);
+  take({ ...away, machines: [machine(STUDIO, "Studio", { follows: "connecting" })] });
+  expect(display.pending(STUDIO)).toBe(true);
+  vi.advanceTimersByTime(10_000);
+  expect(display.pending(STUDIO)).toBe(false);
+});

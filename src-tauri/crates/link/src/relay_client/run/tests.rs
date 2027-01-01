@@ -428,3 +428,57 @@ mod life {
         assert_eq!(deadline(&sessions), Some(handoff + 10 * SECOND));
     }
 }
+
+#[test]
+fn renewal_needs_two_same_peer_timeouts_and_backs_off_until_success() {
+    use super::{Duration, Id, Instant, Recovery};
+    let mut now = Instant::now();
+    let mut recovery = Recovery::default();
+    let a = Id::from([1; 16]);
+    let b = Id::from([2; 16]);
+    assert!(!recovery.due(a, now, now));
+    assert!(!recovery.due(b, now, now));
+    assert!(recovery.due(a, now, now));
+    for seconds in [30, 60, 120, 240, 480, 600, 600] {
+        recovery.connected();
+        now += Duration::from_secs(seconds - 1);
+        assert!(!recovery.due(a, now, now));
+        assert!(!recovery.due(a, now, now));
+        now += Duration::from_secs(1);
+        assert!(recovery.due(a, now, now));
+    }
+    recovery.success(a);
+    assert!(!recovery.due(a, now, now));
+    assert!(recovery.due(a, now, now));
+    assert_eq!(recovery.next, Some(now + Duration::from_secs(30)));
+}
+
+#[test]
+fn a_phone_allows_one_second_of_silence_after_the_check_leaves() {
+    use super::{Check, Duration, Instant};
+    let now = Instant::now();
+    let mut check = Check::new(now);
+    check.quick = true;
+    check.sent = Some(now);
+    assert_eq!(check.deadline(now), now + Duration::from_secs(1));
+    assert_eq!(
+        check.deadline(now + Duration::from_millis(900)),
+        now + Duration::from_millis(1900)
+    );
+}
+
+#[test]
+fn stale_failures_expire_and_a_neighbor_cannot_reset_backoff() {
+    use super::{Duration, Id, Instant, Recovery};
+    let mut recovery = Recovery::default();
+    let a = Id::from([1; 16]);
+    let now = Instant::now();
+    assert!(!recovery.due(a, now, now));
+    let later = now + Duration::from_secs(3600);
+    assert!(!recovery.due(a, later, later));
+    assert!(recovery.due(a, later, later));
+    recovery.connected();
+    recovery.success(Id::from([2; 16]));
+    assert!(!recovery.due(a, later, later));
+    assert!(!recovery.due(a, later, later));
+}

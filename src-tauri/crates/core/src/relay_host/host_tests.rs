@@ -16,6 +16,7 @@ use crate::account_crypto::wire::{
     NO_SESSION,
 };
 use crate::account_crypto::AccountSigningKey;
+use crate::relay::journal::Event as Recorded;
 use crate::relay::records::{Incoming, Outgoing};
 use crate::relay::session::{End, Opening, Session};
 
@@ -240,7 +241,7 @@ fn a_device_of_the_account_opens_the_host_and_lines_go_both_ways() {
     let out = world.host.client_gone(session_id, later);
     assert!(out.contains(&Out::Detach {
         session: session_id,
-        end: End::Close(CloseReason::Done)
+        end: Recorded::SessionEnded
     }));
     let (_, header, body) = &published(&out)[0];
     assert_eq!(header.kind, FrameKind::Close);
@@ -295,7 +296,7 @@ fn a_removal_closes_the_removed_devices_sessions_at_once() {
         .set_peers(peers(&world.ask, &list, log), false, now);
     assert!(out.contains(&Out::Detach {
         session: session_id,
-        end: End::Close(CloseReason::Removed)
+        end: Recorded::AuthorizationChanged
     }));
     let (to, header, body) = &published(&out)[0];
     assert_eq!(*to, Some(world.client.id));
@@ -639,7 +640,7 @@ fn disconnecting_a_device_closes_its_sessions_and_it_may_open_again() {
         .close_device(&world.client.id, CloseReason::Done, now);
     assert!(out.contains(&Out::Detach {
         session: first,
-        end: End::Close(CloseReason::Done)
+        end: Recorded::SessionEnded
     }));
     let (to, header, body) = &published(&out)[0];
     assert_eq!(*to, Some(world.client.id));
@@ -993,7 +994,7 @@ fn only_a_verified_normal_hello_replaces_its_devices_previous_client() {
     let out = world.host.heard(&topic, &hello[0], now, UNIX);
     assert!(out.starts_with(&[Out::Detach {
         session: old,
-        end: End::Close(CloseReason::Done)
+        end: Recorded::SessionEnded
     }]));
     assert_eq!(world.host.attached(), attached);
     let (_, header, body) = published(&out)
@@ -1205,7 +1206,7 @@ fn thirty_phone_reconnects_leave_one_client_and_one_copy_of_each_event() {
             .filter(|o| matches!(
                 o,
                 Out::Detach {
-                    end: End::Close(CloseReason::Expired),
+                    end: Recorded::SessionExpired,
                     ..
                 }
             ))
@@ -1260,7 +1261,7 @@ fn host_traffic_cannot_keep_an_abandoned_probe_or_update_alive() {
             world.host.poll(due),
             [Out::Detach {
                 session: id(n),
-                end: End::Close(CloseReason::Expired)
+                end: Recorded::SessionExpired
             }]
         );
         let (_, frame) = world.host.take_waiting(due).unwrap();
@@ -1735,7 +1736,7 @@ fn a_received_access_close_discards_host_output_for_the_session() {
         let out = w.host.heard(&topic, &client.close(reason), now, UNIX);
         assert!(out.contains(&Out::Detach {
             session: id(7),
-            end: End::Closed(reason)
+            end: Recorded::ended(End::Closed(reason))
         }));
         assert!(w.host.take_waiting(now).is_none());
     }

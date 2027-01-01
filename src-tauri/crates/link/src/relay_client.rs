@@ -33,7 +33,7 @@ mod run;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -132,6 +132,7 @@ pub struct Heard {
 /// heard, by device.
 #[derive(Default)]
 struct Shared {
+    connection: u64,
     background: bool,
     direct_epochs: [Option<Arc<std::sync::atomic::AtomicU64>>; 2],
     /// A quit fences every subsequent write of account files.
@@ -290,9 +291,8 @@ impl<H: Hosts> RelayClient<H> {
         result
     }
 
-    /// The devices heard here since the last call that were not online
-    /// before: asleep, gone, or never heard. A connection to one being
-    /// tried again can try it now.
+    /// Devices newly online or back after a disconnect notice, including
+    /// a takeover during the grace period. Pending connections can retry now.
     pub fn take_back(&self) -> Vec<Id> {
         std::mem::take(&mut lock(&self.shared).back)
     }
@@ -309,18 +309,67 @@ impl<H: Hosts> RelayClient<H> {
 
     /// Opens a session to `device`, ready for a hello.
     pub fn open(&self, device: Id) -> Result<Carried, String> {
-        self.open_within(device, OPEN_TIMEOUT)
+        let attempt = self.follow_attempt(device);
+        let stream = self.open_within(device, OPEN_TIMEOUT)?;
+        attempt.succeeded();
+        Ok(stream)
     }
 
-    /// A late accept closes its session when the caller has stopped waiting.
+    /// The local queue and the peer each have their own deadline. A caller
+    /// that leaves the queue before publication cancels the unsent open.
     pub fn open_within(&self, device: Id, within: Duration) -> Result<Carried, String> {
+        let start = Instant::now();
         let (reply, answer) = mpsc::channel();
+        let (publish, sent) = mpsc::channel();
         self.events
-            .send(Event::Open(device, reply))
+            .send(Event::Open(
+                device,
+                reply,
+                Some(run::Publication {
+                    by: start + within,
+                    sent: publish,
+                }),
+            ))
             .map_err(|_| "the relay client has stopped".to_string())?;
-        answer
-            .recv_timeout(within)
-            .map_err(|_| "the machine did not answer through the relay".to_string())?
+        let published = match sent.recv_timeout(within) {
+            Ok(seq) => Some(seq),
+            Err(mpsc::RecvTimeoutError::Disconnected) => None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.tell(Event::Unpublished);
+                return Err(run::UNPUBLISHED.into());
+            }
+        };
+        let result = match answer.recv_timeout(within) {
+            Ok(result) => result,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("the relay client has stopped".into())
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(run::ACCEPT_EXPIRED.into()),
+        };
+        if result.as_ref().is_err_and(|e| e == run::UNPUBLISHED) {
+            self.tell(Event::Unpublished);
+        }
+        if let Some(seq) = published {
+            if result.as_ref().is_err_and(|e| e == run::ACCEPT_EXPIRED) {
+                self.tell(Event::OpenResult(
+                    seq,
+                    device,
+                    start,
+                    Some(follow::Stage::Accept),
+                ));
+            }
+        }
+        result
+    }
+
+    /// A late failure on an old socket cannot replace its successor.
+    pub fn follow_attempt(&self, peer: Id) -> follow::Attempt {
+        let connection = lock(&self.shared).connection;
+        let start = Instant::now();
+        let events = self.events.clone();
+        follow::Attempt::new(move |stage| {
+            let _ = events.send(Event::OpenResult(connection, peer, start, stage));
+        })
     }
 
     /// The machine id `device` names itself by, asked of its daemon in a
@@ -451,8 +500,8 @@ impl<H: Hosts> RelayClient<H> {
                     shared.background = true;
                     None
                 }
-                Event::Check if !std::mem::take(&mut shared.background) => None,
-                Event::Check | Event::Locked(true) => Some(0..1),
+                Event::Check | Event::Resume if !std::mem::take(&mut shared.background) => None,
+                Event::Check | Event::Resume | Event::Locked(true) => Some(0..1),
                 Event::Host(None) => Some(1..2),
                 _ => Some(0..2),
             };

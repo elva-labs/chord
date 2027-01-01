@@ -84,8 +84,14 @@ impl Driver {
             if let Some(at) = &mut self.endpoint.next_ask {
                 *at -= advance;
             }
-            test.linked.store(paths.direct(), SeqCst);
-            test.confirmed.store(paths.confirmed_through(), SeqCst);
+            // The host can still be draining a previous session on the relay.
+            if self
+                .current
+                .is_none_or(|ends| ends == *paths.session().keys().ends())
+            {
+                test.linked.store(paths.direct(), SeqCst);
+                test.confirmed.store(paths.confirmed_through(), SeqCst);
+            }
             if paths.linked() && test.fail.swap(false, SeqCst) {
                 paths.failed(now)?;
             }
@@ -152,10 +158,15 @@ fn interfaces() -> [Interface<'static>; 1] {
 }
 
 impl Network for TestNetwork {
-    fn ask(&mut self, endpoint: &mut Endpoint, ends: SessionEnds) -> Option<Record> {
+    fn poll_ask(
+        &mut self,
+        endpoint: &mut Endpoint,
+        ends: SessionEnds,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Record>> {
         self.addresses.fetch_add(1, SeqCst);
         self.asks.fetch_add(1, SeqCst);
-        endpoint.ask(ends, &interfaces(), 1)
+        Poll::Ready(endpoint.ask(ends, &interfaces(), 1))
     }
     fn listen(&self, endpoint: &mut Endpoint, ends: SessionEnds, ask: Record) -> Option<Listening> {
         self.addresses.fetch_add(1, SeqCst);

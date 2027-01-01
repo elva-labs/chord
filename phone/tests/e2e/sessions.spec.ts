@@ -513,6 +513,24 @@ test("an unheard computer is looking and then offline", { tag: "@state" }, async
   await expect(page.getByText("doesn't let other machines open it", { exact: false })).toHaveCount(0);
 });
 
+test("returning while the first list is pending hides the host timeout", { tag: "@state" }, async ({ page }) => {
+  const list = mockupList();
+  list.sessions = [];
+  list.machines = [machine(STUDIO, "studio", { follows: "connecting" })];
+  await open(page, list);
+  const visibility = (value: string) => page.evaluate(value => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, value);
+  await visibility("hidden");
+  await page.clock.fastForward(200000);
+  await visibility("visible");
+  await expect(page.getByTestId("away-card")).toHaveCount(0);
+  await expect(page.getByTestId("sessions-loading")).toBeVisible();
+  await page.clock.fastForward(12000);
+  await expect(page.getByTestId("away-card")).toContainText("studio is online but isn’t answering.");
+});
+
 for (const resume of ["visibility", "unlock"]) {
   test(`recovery restarts on ${resume} even after a minute away`, { tag: "@state" }, async ({ page }) => {
     const list = mockupList();

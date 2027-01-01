@@ -174,8 +174,15 @@ impl Hosts for Desktop {
         self.with_host(|host| host.drive(change))
     }
 
-    fn heard(&mut self, topic: &Topic, frame: &[u8], now: Instant, unix: u64) -> Vec<Out> {
-        self.with_host(|host| host.heard(topic, frame, now, unix))
+    fn heard(
+        &mut self,
+        topic: &Topic,
+        frame: &[u8],
+        now: Instant,
+        unix: u64,
+        delivered: &mut Option<Id>,
+    ) -> Vec<Out> {
+        self.with_host(|host| host.heard_reporting(topic, frame, now, unix, delivered))
     }
 
     fn line(&mut self, session: Id, line: &str, now: Instant) -> Vec<Out> {
@@ -288,7 +295,7 @@ impl Hosts for Desktop {
                 if let Some(hosting) = &mut self.hosting {
                     hosting.link.detach(session);
                 }
-                Hosted::Ended(chord_link::relay::journal::Event::ended(end))
+                Hosted::Ended(end)
             }
             Out::ReadRemovals { from, head } => Hosted::ReadRemovals { from, head },
             Out::ReadDevices => Hosted::ReadDevices,

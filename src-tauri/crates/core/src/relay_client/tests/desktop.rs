@@ -72,6 +72,7 @@ struct FakeAccount {
     turns: std::sync::atomic::AtomicUsize,
     ticket: Mutex<Result<Option<String>, Unready>>,
     relay_gate: AccountReadGate,
+    keys_gate: AccountReadGate,
     account_gate: Arc<AccountReadGate>,
     access: Mutex<std::sync::Weak<chord_link::account_store::Access>>,
     address: Address,
@@ -98,6 +99,7 @@ impl HostAccount for FakeAccount {
         &self,
         from: &SigningPublicKey,
     ) -> Result<Option<Vec<SigningPublicKey>>, Unready> {
+        self.keys_gate.pass();
         Ok((*from == self.aspk).then(Vec::new))
     }
 
@@ -199,6 +201,7 @@ fn fake(
         turns: Default::default(),
         ticket: Mutex::new(Ok(None)),
         relay_gate: AccountReadGate::default(),
+        keys_gate: AccountReadGate::default(),
         account_gate: Arc::new(AccountReadGate::default()),
         access: Mutex::default(),
         device: of.id,
@@ -429,5 +432,333 @@ impl Desktops {
     }
 }
 
+#[test]
+fn cellular_watch_replaces_a_subscription_that_loses_greetings() {
+    let world = desktops();
+    world.host();
+    world._broker.lose_data(world.there.id);
+    let observe = watch::observing(&world.opening, account());
+    until("a fresh subscription receives the list", || {
+        observe()[world.here.id.to_string()]["state"] == "online"
+    });
+    for (folder, reason) in [
+        ("here", "session-ended peer-close watch"),
+        ("there", "open-timeout hello"),
+        ("there", "open-renewal"),
+    ] {
+        let path = world
+            ._scratch
+            .path()
+            .join(folder)
+            .join("remote/relay-events.log");
+        until(reason, || {
+            std::fs::read_to_string(&path)
+                .is_ok_and(|log| log.lines().any(|line| line.ends_with(reason)))
+        });
+    }
+}
+
+#[test]
+fn cellular_watch_replaces_a_subscription_that_loses_accepts() {
+    let world = desktops();
+    world.host();
+    world._broker.deafen(world.there.id);
+    let observe = watch::observing(&world.opening, account());
+    until("a fresh subscription receives the accept", || {
+        observe()[world.here.id.to_string()]["state"] == "online"
+    });
+}
+
+#[test]
+fn cellular_renewal_cannot_send_a_ping_before_hello() {
+    let world = desktops();
+    world.host();
+    let connection = Connection::unopened(Box::new(|_, _| {}));
+    connection.reopen_carried(world.opening.open(world.here.id).unwrap());
+    world.opening.woke();
+    let path = world._scratch.path().join("there/remote/relay-events.log");
+    until("the client renews", || {
+        std::fs::read_to_string(&path).is_ok_and(|log| log.contains("renewed 1"))
+    });
+    connection
+        .hello(
+            json!({"watchHeld":true,"can":["frameRepair"],"protocol":[RANGE.oldest,RANGE.newest]}),
+            PATIENCE,
+        )
+        .unwrap();
+    assert!(!std::fs::read_to_string(path)
+        .unwrap()
+        .contains("probe-queued"));
+    connection.close();
+}
+
+#[test]
+fn cellular_takeover_will_does_not_evict_a_live_reader() {
+    let world = desktops();
+    world.host();
+    world.opening.tell(Event::TakeoverWaitForTest(2 * PATIENCE));
+    let (connection, _) = world.open();
+    let _ = world.opening.take_back();
+    // The broker publishes the old will before subscribing the new socket.
+    world.hosting.woke();
+    until("the replacement wakes pending retries", || {
+        world.opening.take_back().contains(&world.here.id)
+    });
+    let path = world._scratch.path().join("there/remote/relay-events.log");
+    until("the new announcement cancelled the will", || {
+        std::fs::read_to_string(&path)
+            .is_ok_and(|log| log.contains("peer-takeover") && !log.contains("peer-gone"))
+    });
+    assert!(world.opening.heard()[&world.here.id].online);
+    connection
+        .call_within("ping", Value::Null, PATIENCE)
+        .unwrap();
+    connection.close();
+}
+
+#[test]
+fn dead_socket_resume() {
+    for ms in [100, 300] {
+        let w = desktops();
+        w.host();
+        let (old, _) = w.open();
+        let pause = w._broker.pause_upload(w.there.id);
+        pause.wait();
+        w._broker.latency(w.there.id, Duration::from_millis(ms));
+        let gate = &w.opening_account.account_gate;
+        let hold = gate.hold();
+        let path = w._scratch.path().join("there/remote/relay-events.log");
+        let start = Instant::now();
+        w.opening.tell(Event::Resume);
+        until("list read in parallel with broker check", || gate.entered());
+        until("renewed alongside the device read", || {
+            assert!(old.is_alive());
+            std::fs::read_to_string(&path).is_ok_and(|log| log.contains("renewed 1"))
+        });
+        let relay = start.elapsed();
+        drop(hold);
+        // The relay sends its own probe on renewal. Ask for the list
+        // alongside that probe, without an extra round trip.
+        let confirmed = std::thread::scope(|scope| {
+            let probe = scope.spawn(|| {
+                until("retained session answers", || {
+                    std::fs::read_to_string(&path).is_ok_and(|log| log.contains("probe-answered"))
+                });
+                start.elapsed()
+            });
+            old.call_within("sessions_held", json!({"phoneList":true}), PATIENCE)
+                .unwrap();
+            probe.join().unwrap()
+        });
+        eprintln!(
+            "resume {ms}ms relay {relay:?} retained session confirmed {confirmed:?} list {:?}",
+            start.elapsed()
+        );
+        let log = std::fs::read_to_string(w._scratch.path().join("there/remote/relay-events.log"))
+            .unwrap();
+        let mut lines = log.lines();
+        for word in ["check-queued", "check-sent", "renewed 1"] {
+            assert!(lines.any(|line| line.ends_with(word)), "{word}: {log}");
+        }
+        drop(pause);
+        old.close();
+    }
+}
+
+#[test]
+fn dead_socket_and_failed_preparation_require_a_later_reconnect() {
+    let w = desktops();
+    w.host();
+    let (old, _) = w.open();
+    let pause = w._broker.pause_upload(w.there.id);
+    pause.wait();
+    let keys = w.opening_account.keys_gate.hold();
+    let relay_read = w.opening_account.relay_gate.hold();
+    w.opening_account
+        .fail_token
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    w.opening.tell(Event::Resume);
+    until("dead reader ends", || !old.is_alive());
+    until("keys and relay address in flight together", || {
+        w.opening_account.keys_gate.entered() && w.opening_account.relay_gate.entered()
+    });
+    let log =
+        std::fs::read_to_string(w._scratch.path().join("there/remote/relay-events.log")).unwrap();
+    assert_eq!(log.matches("renewal-failed").count(), 1);
+    assert!(log.find("renewal-failed").unwrap() < log.find("check-expired").unwrap());
+    drop((keys, relay_read, pause));
+    until("relay up", || w.opening.standing() == Standing::Connected);
+}
+
+/// The third computer is listed but never subscribes. Advance the accept
+/// deadline only after the broker has received the opening frame.
+fn unanswered_open(w: &Desktops, peer: Id, during: impl FnOnce()) {
+    let topic = crate::account_crypto::wire::Topic::Device {
+        account: account(),
+        to: peer,
+        from: w.there.id,
+    }
+    .to_string();
+    let client = &w.opening;
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| client.open_within(peer, PATIENCE).is_err());
+        until("open published", || {
+            w._broker.next_published().topic == topic
+        });
+        during();
+        let (done, answer) = std::sync::mpsc::channel();
+        client.tell(Event::DrainForTest(Duration::from_secs(10), done));
+        answer.recv_timeout(PATIENCE).unwrap();
+        assert!(waiting.join().unwrap());
+    });
+    client.pace_for_test(80);
+}
+
+#[test]
+fn one_timeout_leaves_the_socket_alone() {
+    let stuck = machine(0x77, &ask(1));
+    let w = desktops_beside(Some(&stuck));
+    w.host();
+    let will = w._broker.will(w.there.id);
+    unanswered_open(&w, stuck.id, || {});
+    let log =
+        std::fs::read_to_string(w._scratch.path().join("there/remote/relay-events.log")).unwrap();
+    assert!(log.contains("open-timeout accept") && !log.contains("open-renewal"));
+    assert_eq!(will, w._broker.will(w.there.id));
+}
+
+#[test]
+fn a_stuck_computer_beside_a_working_one_keeps_the_subscription() {
+    let stuck = machine(0x77, &ask(1));
+    let w = desktops_beside(Some(&stuck));
+    w.host();
+    let (live, _) = w.open();
+    let will = w._broker.will(w.there.id);
+    let host_will = w._broker.will(w.here.id);
+    for _ in 0..4 {
+        let hosted = w.hosting.follow_attempt(stuck.id);
+        unanswered_open(&w, stuck.id, || {
+            live.call_within("ping", Value::Null, PATIENCE).unwrap();
+        });
+        hosted.failed("no answer to hello in time");
+        w.hosting.pace_for_test(80);
+    }
+    for (folder, stage) in [("there", "accept"), ("here", "hello")] {
+        let log = std::fs::read_to_string(
+            w._scratch
+                .path()
+                .join(folder)
+                .join("remote/relay-events.log"),
+        )
+        .unwrap();
+        assert_eq!(log.matches(&format!("open-timeout {stage}")).count(), 4);
+        assert!(!log.contains("open-renewal"));
+    }
+    assert_eq!(will, w._broker.will(w.there.id));
+    assert_eq!(host_will, w._broker.will(w.here.id));
+    live.close();
+}
+
+#[test]
+fn a_device_read_cannot_use_the_accept_budget() {
+    let w = desktops();
+    w.host();
+    let gate = &w.opening_account.account_gate;
+    let hold = gate.hold();
+    w.opening.look();
+    until("the list read starts", || gate.entered());
+    let error = w
+        .opening
+        .open_within(w.here.id, Duration::ZERO)
+        .err()
+        .unwrap();
+    drop(hold);
+    assert!(!error.contains("published"), "{error}");
+    w.opening.open(w.here.id).unwrap();
+    let log =
+        std::fs::read_to_string(w._scratch.path().join("there/remote/relay-events.log")).unwrap();
+    assert!(log.contains("open-not-published") && !log.contains("open-timeout"));
+}
+
+#[test]
+fn an_unanswered_will_during_an_open_expires_after_two_seconds() {
+    let w = desktops();
+    w.host();
+    w._broker.deafen(w.here.id);
+    let (reply, _answer) = std::sync::mpsc::channel();
+    w.opening.tell(Event::Open(w.here.id, reply, None));
+    w.opening.pace_for_test(80);
+    let topic = crate::account_crypto::wire::Topic::All {
+        account: account(),
+        from: w.here.id,
+    };
+    w._broker
+        .deliver(account(), &topic.to_string(), w._broker.will(w.here.id));
+    let path = w._scratch.path().join("there/remote/relay-events.log");
+    until("will held during open", || {
+        std::fs::read_to_string(&path).is_ok_and(|log| log.contains("peer-hold"))
+    });
+    assert!(w.opening.heard()[&w.here.id].online);
+    let (done, answer) = std::sync::mpsc::channel();
+    w.opening
+        .tell(Event::DrainForTest(Duration::from_secs(2), done));
+    answer.recv_timeout(PATIENCE).unwrap();
+    assert!(!w.opening.heard()[&w.here.id].online);
+}
+
+#[test]
+fn beta_51_reader_reopens_after_repeated_renewals() {
+    let w = desktops();
+    w.host();
+    // Beta 51 marks the computer offline on every current will. Its
+    // follower closes the reader and opens again upon rediscovery.
+    w.opening.tell(Event::TakeoverWaitForTest(Duration::ZERO));
+    let (mut reader, _) = w.open();
+    let path = w._scratch.path().join("there/remote/relay-events.log");
+    for n in 1..=3 {
+        let _ = w.opening.take_back();
+        w.hosting.woke();
+        until("the old reader sees the will and rediscovery", || {
+            w.opening.take_back().contains(&w.here.id)
+        });
+        assert_eq!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .matches("peer-gone computer")
+                .count(),
+            n
+        );
+        reader.close();
+        reader = w.open().0;
+        reader.call_within("ping", Value::Null, PATIENCE).unwrap();
+    }
+    reader.close();
+}
+
 #[path = "latency.rs"]
 mod latency;
+
+#[test]
+fn resume_during_metered_check_renews_without_losing_the_session() {
+    let w = desktops();
+    w.host();
+    let (reader, _) = w.open();
+    let pause = w._broker.pause_upload(w.there.id);
+    pause.wait();
+    let path = w._scratch.path().join("there/remote/relay-events.log");
+    w.opening.tell(Event::Metered);
+    until("the metered check has left", || {
+        std::fs::read_to_string(&path).is_ok_and(|log| log.contains("check-sent"))
+    });
+    w.opening.tell(Event::Resume);
+    until("the outstanding check prompted renewal", || {
+        assert!(reader.is_alive());
+        std::fs::read_to_string(&path).is_ok_and(|log| log.contains("renewed 1"))
+    });
+    reader.call_within("ping", Value::Null, PATIENCE).unwrap();
+    let log = std::fs::read_to_string(path).unwrap();
+    assert_eq!(log.matches("check-sent").count(), 1);
+    assert_eq!(log.matches("renewed ").count(), 1);
+    drop(pause);
+    reader.close();
+}

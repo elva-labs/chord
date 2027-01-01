@@ -62,8 +62,14 @@ impl<H: Hosts> Running<H> {
     }
 
     /// A frame the connection heard, for the hosting.
-    pub(super) fn host_heard(&mut self, topic: &Topic, frame: &[u8], now: Instant) {
-        let out = self.host.heard(topic, frame, now, unix_now());
+    pub(super) fn host_heard(&mut self, topic: &Topic, frame: &[u8], now: Instant, seq: u64) {
+        let mut delivered = None;
+        let out = self
+            .host
+            .heard(topic, frame, now, unix_now(), &mut delivered);
+        if let Some(peer) = delivered.filter(|_| seq == self.seq) {
+            self.recovery.data.insert(peer, now);
+        }
         self.apply_host(out);
     }
 
