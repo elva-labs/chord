@@ -1736,9 +1736,15 @@ use a short excerpt when available, without running another page.
 
 The phone asks the computer for local images, stylesheets and fonts as
 they are needed, including those named by a stylesheet or added by a
-script. The page stays visible during loading. Reconnecting checks
-these files without restarting an unchanged page. Missing resources stay
-blank and a line below the page says when something could not load.
+script. An image can show its alt text while it waits. Larger images
+can also show a faint background. CSS backgrounds, SVG images and
+video posters stay blank while they wait. A missing image keeps its
+alt text. A line below the page reports files that could not load.
+
+Large pictures pause to let small ones through. While the page is open,
+the phone keeps the parts it has read. When the connection returns,
+it asks for missing files, resumes paused reads and then checks finished
+files. A changed file starts again at the first byte.
 
 Pages use the browser’s own layout, SVG, canvas and event handling.
 External scripts do not load. Closing the viewer removes the frame.
@@ -1865,6 +1871,14 @@ Otherwise each part carries base64 `data`. Ask for the next byte after
 the decoded data on the same connection. All parts come from the version
 read at offset zero, even when the file is edited between parts.
 
+To resume a resource, send its `path`, the next nonzero `offset` and
+the first reply’s digest as `knownDigest`. The computer opens the
+resource again with the same checks and size allowance. It returns
+the current digest and data starting at that offset when the digest
+matches and the offset is inside the file. Otherwise it starts at zero.
+Older computers refuse a digest at a nonzero offset. The phone then
+starts a new read at zero.
+
 Parts hold up to 24 KiB before encoding. A computer advertising
 `phonePresentedLargeParts` accepts `large: true` on each request for a
 full file or resource. Each data reply then includes `large: true` and
@@ -1873,8 +1887,9 @@ holds up to 96 KiB before encoding. Previews keep the smaller limit.
 The computer sends up to 16 ordinary lines before taking the next
 waiting picture or presented file reply. A connection can have two
 requests in progress and one unfinished file. Starting at offset zero
-replaces that connection's unfinished file. The computer reserves up to
-four slots per device, dropping the least recently used unfinished file
+or resuming with a digest replaces that connection's unfinished file.
+The computer reserves up to four slots per device, dropping the least
+recently used unfinished file
 first. Closing a connection or leaving a transfer idle for 30 seconds
 releases its buffered bytes.
 
