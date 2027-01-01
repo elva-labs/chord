@@ -226,6 +226,7 @@ pub(crate) fn rotate_with(
     let from = keys.latest().epoch();
     let to = new_keys.latest().epoch();
     let mut statement = RotationStatement {
+        device_proof: None,
         account_id: *account,
         from_epoch: from,
         to_epoch: to,
@@ -381,13 +382,16 @@ pub struct ChainEnd {
 /// Verifies the statements that lead from the ASPK this machine trusts,
 /// at the epoch it holds, to the keys the server returned. Each statement
 /// must be for this account, start at the epoch the one before ended at,
-/// go up by one, and be signed by the ASPK the one before established. The
+/// go up by one, and be signed by the previous account key and a device
+/// known before this read that this machine has not seen removed. The
 /// chain must end at the server's ASPK and its keyring's newest epoch.
 pub fn verify_chain(
     trusted: &SigningPublicKey,
     account: &Id,
     held_epoch: u32,
     keys: &AccountKeys,
+    known: &std::collections::BTreeMap<Id, SigningPublicKey>,
+    removed: &RemovedDevices,
 ) -> Result<ChainEnd, Error> {
     if keys.keyring.latest < held_epoch {
         return Err(Error::Rollback {
@@ -410,6 +414,7 @@ pub fn verify_chain(
             return Err(Error::Chain("a statement skips an epoch"));
         }
         verify_hybrid(&end.aspk, &statement.signing_bytes(), &statement.signature)?;
+        statement.verify_device(known, removed)?;
         end = ChainEnd {
             epoch: statement.to_epoch,
             aspk: statement.aspk.clone(),

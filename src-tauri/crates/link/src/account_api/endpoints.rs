@@ -95,6 +95,18 @@ impl ApiClient<'_> {
         self.call(Call::get("devices".into()))
     }
 
+    pub(crate) fn rotation_devices(&self) -> Result<(DeviceList, bool), Error> {
+        #[derive(serde::Deserialize)]
+        struct List {
+            #[serde(flatten)]
+            list: DeviceList,
+            #[serde(default)]
+            rotation_device_proof: bool,
+        }
+        let answer: List = self.call(Call::get("devices".into()))?;
+        Ok((answer.list, answer.rotation_device_proof))
+    }
+
     /// `POST /v1/devices`.
     pub fn register_device(&self, device: &RegisterDevice) -> Result<Device, Error> {
         self.call(Call::change(Method::Post, "devices".into()).json(device)?)

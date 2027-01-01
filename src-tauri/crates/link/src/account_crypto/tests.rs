@@ -14,7 +14,7 @@ use super::keyring::{self, EpochKey, EpochKeys};
 use super::pairing::{self, Joiner, PairingCode, PairingError, PairingIds};
 use super::rng::Fixed;
 use super::rotation::{
-    self, open_sealed_key, plan, rotate_with, verify_chain, ChainEnd, LeftOut, RemovedDevices,
+    self, open_sealed_key, plan, rotate_with, ChainEnd, LeftOut, RemovedDevices,
 };
 use super::wire::{
     AccountKeys, AnswerPairing, Bytes, Device, DeviceCertificate, DeviceList, HybridSignature, Id,
@@ -1267,7 +1267,7 @@ fn rotation_reaches_the_other_devices() {
     let mut removed = RemovedDevices::default();
     removed.insert(id(0xd3));
     let plan = plan(&fleet.secrets.aspk(), &account(), &fleet.list, &removed);
-    let rotation = rotation::rotate(
+    let mut rotation = rotation::rotate(
         &plan,
         &fleet.secrets,
         &fleet.keys,
@@ -1276,6 +1276,10 @@ fn rotation_reaches_the_other_devices() {
         1_800_000_000,
     )
     .unwrap();
+    rotation
+        .request
+        .statement
+        .approve(id(0xd1), &fleet.devices[0].1);
     assert_eq!(rotation.left_out, [id(0xd3)]);
     let request = &rotation.request;
     assert_eq!(request.devices_version, 9);
@@ -1415,6 +1419,22 @@ fn end_of(secrets: &AccountSecrets, keys: &EpochKeys) -> ChainEnd {
     }
 }
 
+fn verify_chain(
+    trusted: &super::wire::SigningPublicKey,
+    account: &Id,
+    epoch: u32,
+    keys: &AccountKeys,
+) -> Result<ChainEnd, Error> {
+    rotation::verify_chain(
+        trusted,
+        account,
+        epoch,
+        keys,
+        &[(id(0xd1), device_keys(1).dsk_public())].into(),
+        &RemovedDevices::default(),
+    )
+}
+
 fn rotate_once(fleet: &Fleet, old: &AccountSecrets, keys: &EpochKeys) -> rotation::Rotation {
     let plan = plan(
         &old.aspk(),
@@ -1422,7 +1442,7 @@ fn rotate_once(fleet: &Fleet, old: &AccountSecrets, keys: &EpochKeys) -> rotatio
         &fleet.list_under(old),
         &RemovedDevices::default(),
     );
-    rotation::rotate(
+    let mut made = rotation::rotate(
         &plan,
         old,
         keys,
@@ -1430,7 +1450,11 @@ fn rotate_once(fleet: &Fleet, old: &AccountSecrets, keys: &EpochKeys) -> rotatio
         &id(0xd1),
         1_800_000_000,
     )
-    .unwrap()
+    .unwrap();
+    made.request
+        .statement
+        .approve(id(0xd1), &fleet.devices[0].1);
+    made
 }
 
 impl Fleet {
@@ -1513,7 +1537,10 @@ fn rotation_chains_verify_and_refuse_forgeries() {
         rotations,
         ..keys.clone()
     };
-    assert!(verify_chain(&trusted, &account(), 2, &tampered).is_ok());
+    assert_eq!(
+        verify_chain(&trusted, &account(), 2, &tampered),
+        Err(Error::Signature)
+    );
     let mut self_signed = forged.clone();
     self_signed.signature = forge(&forger, &self_signed);
     let mut rotations = statements.clone();

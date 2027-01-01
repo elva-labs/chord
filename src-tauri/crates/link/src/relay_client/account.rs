@@ -151,6 +151,9 @@ impl HostAccount for ClientAccount {
             .load()
             .map_err(|error| Unready::Failed(error.to_string()))?
             .ok_or(Unready::SignedOut)?;
+        if record.needs_setup() {
+            return Err(Unready::SignedOut);
+        }
         let (Some(device), Some(keys), Some(trusted)) =
             (record.device(), record.device_keys(), record.trusted())
         else {
@@ -184,8 +187,11 @@ impl HostAccount for ClientAccount {
     }
 
     fn devices(&self) -> Result<DeviceList, Unready> {
-        let (_, api, _) = self.client.account_snapshot().map_err(api_unready)?;
-        api.devices().map_err(api_unready)
+        let (record, api, _) = self.client.account_snapshot().map_err(api_unready)?;
+        let list = api.devices().map_err(api_unready)?;
+        crate::account_devices::remember(&self.client, &record, &list)
+            .map_err(|e| Unready::Failed(e.to_string()))?;
+        Ok(list)
     }
 
     fn labels(&self, list: &DeviceList) -> std::collections::HashMap<Id, String> {
@@ -224,13 +230,10 @@ impl HostAccount for ClientAccount {
         let (_, api, _) = self.client.account_snapshot().map_err(api_unready)?;
         match account_keys::ask(&api, self.client.store(), &account) {
             Ok(Keys::Held | Keys::Made) => {}
-            // Keys this machine cannot follow: the account was reset, and
-            // nothing it trusted stands. It reads as signed out until it
-            // signs out and in again.
+            // The account was reset or the next key needs explicit setup.
+            // No session can use it until setup succeeds.
             Ok(Keys::NotHeld(_) | Keys::None | Keys::Gone) => {
-                eprintln!(
-                    "the account was reset on another machine: sign this machine out and in again"
-                );
+                eprintln!("this machine cannot verify the account key. Set it up again");
                 return Err(Unready::SignedOut);
             }
             Err(account_keys::Error::Api(error)) => return Err(api_unready(error)),

@@ -180,6 +180,7 @@ fn a_new_key_is_kept_here_and_taken_up_on_the_other_machines() {
     let (fake, server, keyed) = world();
     let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
     let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    account_devices::list(&mini.client).unwrap();
     let air = Machine::holder(4, "Air", &fake, &server, &keyed);
 
     let plan = plan(&here.client).unwrap();
@@ -226,6 +227,7 @@ fn a_machine_left_out_reads_as_removed_when_the_server_still_answers_it() {
     let (fake, server, keyed) = world();
     let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
     let air = Machine::holder(4, "Air", &fake, &server, &keyed);
+    account_devices::list(&air.client).unwrap();
     let plan = plan(&here.client).unwrap();
     // A key sealed for the first epoch, as a later rotation that left the
     // machine out leaves it.
@@ -308,6 +310,7 @@ fn a_new_key_whose_answer_is_lost_is_taken_on_the_next_read() {
     let (fake, server, keyed) = world();
     let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
     let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    account_devices::list(&mini.client).unwrap();
     let plan = plan(&here.client).unwrap();
     server.state().lose.insert("account/keys/rotate".into());
 
@@ -504,6 +507,7 @@ fn a_new_key_whose_chain_does_not_verify_is_not_taken_up() {
     let (fake, server, keyed) = world();
     let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
     let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    account_devices::list(&mini.client).unwrap();
     let plan = plan(&here.client).unwrap();
     make(&here.client, &plan, &[], 2_000).unwrap();
     // The statement is not signed by the key the machine trusts.
@@ -524,6 +528,7 @@ fn a_sealed_key_that_does_not_derive_the_new_aspk_is_refused() {
     let (fake, server, keyed) = world();
     let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
     let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    account_devices::list(&mini.client).unwrap();
     let plan = plan(&here.client).unwrap();
     make(&here.client, &plan, &[], 2_000).unwrap();
     // Another key, sealed to the machine as a rotation seals one.
@@ -532,7 +537,11 @@ fn a_sealed_key_that_does_not_derive_the_new_aspk_is_refused() {
     let sealed = rotation::seal_key_to(&other, &account(), &id(3), &dxk, 2).unwrap();
     server.state().sealed.insert(id(3), sealed);
 
-    assert!(ask(&mini.api(&fake), &mini.store, &account()).is_err());
+    assert!(matches!(
+        ask(&mini.api(&fake), &mini.store, &account()),
+        Ok(Keys::NotHeld(_))
+    ));
+    assert!(mini.record().needs_setup());
     let record = mini.record();
     assert_eq!(record.key().unwrap().as_bytes(), keyed.key.as_bytes());
     assert_eq!(record.trusted().unwrap().epoch, 1);
@@ -789,6 +798,7 @@ fn a_removal_kept_before_a_new_key_stands_after_it() {
     let statement = removal(&mini, &certificate(&server, 3), id(4), &RemovalHead::EMPTY);
     let path = removals_path(here.store.folder());
     keep(&path, &here, 2, std::slice::from_ref(&statement), &[]);
+    account_devices::list(&here.client).unwrap();
     // Another machine, which the removal never reached, makes a new key.
     let theirs = plan_again(&mini);
     make(&mini.client, &theirs, &[], 2_000).unwrap();
@@ -967,6 +977,7 @@ fn a_rename_made_while_a_new_key_is_taken_up_is_kept() {
     let (fake, server, keyed) = world();
     let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
     let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    account_devices::list(&mini.client).unwrap();
     let plan = plan(&here.client).unwrap();
     make(&here.client, &plan, &[], 2_000).unwrap();
 
@@ -1004,4 +1015,139 @@ fn a_rename_made_while_a_new_key_is_taken_up_is_kept() {
         label,
     );
     assert_eq!(label.unwrap(), "Home Mini");
+}
+
+#[test]
+fn an_old_account_key_cannot_authorize_a_rival_rotation() {
+    for attack in [
+        "stripped",
+        "substituted",
+        "unknown",
+        "removed",
+        "log",
+        "missing",
+    ] {
+        let (fake, server, keyed) = world();
+        let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+        let away = Machine::holder(3, "Mini", &fake, &server, &keyed);
+        account_devices::list(&away.client).unwrap();
+        let rogue = Machine::holder(4, "Rival", &fake, &server, &keyed);
+        // A later device list can carry a valid certificate made with
+        // the compromised account key before the service shows the fork.
+        account_devices::list(&away.client).unwrap();
+        let maker = if attack == "unknown" { &rogue } else { &here };
+        if attack == "missing" {
+            let withheld = server.state().devices.remove(&id(2)).unwrap();
+            account_devices::list(&away.client).unwrap();
+            server.state().devices.insert(id(2), withheld);
+            account_devices::list(&away.client).unwrap();
+        }
+        if attack == "removed" {
+            away.store
+                .update(&account(), |record| {
+                    let mut removed = RemovedDevices::default();
+                    removed.insert(id(2));
+                    record.remember_removed(&removed);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        if attack == "log" {
+            let removed = removal(&away, &certificate(&server, 3), id(2), &RemovalHead::EMPTY);
+            keep(
+                &host_removals_path(away.store.folder()),
+                &away,
+                3,
+                &[removed],
+                &[],
+            );
+        }
+        make(&maker.client, &plan(&maker.client).unwrap(), &[], 2_000).unwrap();
+        {
+            let mut state = server.state();
+            let statement = &mut state.keys.as_mut().unwrap().rotations[0];
+            assert!(statement.device_proof.is_some());
+            match attack {
+                "stripped" => statement.device_proof = None,
+                "substituted" => statement.approve(id(2), rogue.record().device_keys().unwrap()),
+                _ => {}
+            }
+            crate::account_crypto::hybrid::verify_hybrid(
+                &keyed.keys.aspk,
+                &statement.signing_bytes(),
+                &statement.signature,
+            )
+            .unwrap();
+        }
+        assert!(
+            matches!(
+                ask(&away.api(&fake), &away.store, &account()),
+                Ok(Keys::NotHeld(_))
+            ),
+            "{attack}"
+        );
+        let record = away.record();
+        assert!(record.needs_setup());
+        assert_eq!(record.key().unwrap().as_bytes(), keyed.key.as_bytes());
+        assert_eq!(record.trusted().unwrap().epoch, 1);
+        assert!(server
+            .state()
+            .calls
+            .iter()
+            .all(|(_, path)| !path.ends_with("sealed-key")));
+    }
+}
+
+#[test]
+fn a_beta_rotation_needs_setup_and_then_becomes_trusted_history() {
+    use crate::account_join::{self, approve};
+    for by_code in [false, true] {
+        let (fake, server, keyed) = world();
+        let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+        let away = Machine::holder(3, "Mini", &fake, &server, &keyed);
+        account_devices::list(&away.client).unwrap();
+        server.state().legacy_rotations = true;
+        let old = plan(&here.client).unwrap();
+        assert!(!old.device_proof);
+        make(&here.client, &old, &[], 2_000).unwrap();
+        assert!(!here.record().needs_setup());
+        let Keys::NotHeld(keys) = ask(&away.api(&fake), &away.store, &account()).unwrap() else {
+            panic!("unsigned rotation followed")
+        };
+        assert!(keys.rotations[0].device_proof.is_none());
+        let client = restarted(&away, &fake);
+        assert!(client.store().load().unwrap().unwrap().needs_setup());
+        if by_code {
+            let mut joining =
+                account_join::start_pairing(&client, &keys, Platform::Macos, 1_000).unwrap();
+            let seen = here.api(&fake).pairing(joining.pairing()).unwrap();
+            approve::approve(&here.client, &seen, &joining.code(), 1_000).unwrap();
+            assert_eq!(
+                account_join::poll_pairing(&client, &mut joining, "Mini", Platform::Macos, 1_001)
+                    .unwrap(),
+                account_join::Status::Joined
+            );
+        } else {
+            let text = here.record().key().unwrap().to_text();
+            account_join::join_with_key(&client, &text, &keys, "Mini", Platform::Macos).unwrap();
+        }
+        assert!(!away.record().needs_setup());
+        account_devices::list(&client).unwrap();
+        assert_eq!(away.record().trusted(), here.record().trusted());
+        server.state().legacy_rotations = false;
+        make(&here.client, &plan(&here.client).unwrap(), &[], 2_100).unwrap();
+        let json = serde_json::to_vec(server.state().keys.as_ref().unwrap()).unwrap();
+        let beta: chord_account_wire::AccountKeys = serde_json::from_slice(&json).unwrap();
+        let mut damaged: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        damaged["rotations"][1]["device_proof"]["signature"]["ed25519"] = "bad".into();
+        let damaged: AccountKeys = serde_json::from_value(damaged).unwrap();
+        assert!(damaged.rotations[1].device_proof.is_none());
+        assert_eq!(beta.rotations.len(), 2);
+        assert_eq!(beta.aspk, here.record().trusted().unwrap().aspk);
+        assert_eq!(
+            ask(&away.api(&fake), &away.store, &account()).unwrap(),
+            Keys::Held
+        );
+        assert_eq!(away.record().trusted(), here.record().trusted());
+    }
 }

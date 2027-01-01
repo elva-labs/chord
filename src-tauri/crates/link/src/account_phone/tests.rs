@@ -248,6 +248,8 @@ pub(crate) fn paired_phone() -> (Desk, Phone, crate::account_signin::Client, Id)
     pairing.add(&desk.world.client).unwrap();
     let device = paired(phone.poll(&mut joining).unwrap()).device;
     let client = phone_client(&desk, &phone, FakeClock::at(desk.server.state().now));
+    let (record, api, _) = client.account_snapshot().unwrap();
+    crate::account_devices::remember(&client, &record, &api.devices().unwrap()).unwrap();
     (desk, phone, client, device)
 }
 
@@ -1243,6 +1245,8 @@ fn a_phone_paired_before_a_new_account_key_follows_to_it() {
     let paired = paired(phone.poll(&mut joining).unwrap());
     desk.poll(&mut pairing).unwrap();
 
+    let client = phone_client(&desk, &phone, FakeClock::at(desk.server.state().now));
+    crate::account_phone::keys::take_up(&client).unwrap();
     let plan = new_key::plan(&desk.world.client).unwrap();
     new_key::make(&desk.world.client, &plan, &[], 2_000).unwrap();
     let desktop = desk.world.record();

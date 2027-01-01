@@ -362,8 +362,8 @@ pub fn join_instead(
 /// "I have lost my key": resets the account, which deletes its keys, every
 /// device but this one, and every record, transcript and asset, and keeps
 /// the account, then goes on as the first machine through [`set_up`] with
-/// `api`, which must be `client`'s. Only a machine that holds no account
-/// key, made here or taken, may.
+/// `api`, which must be `client`'s. A paused machine retires its previous
+/// key only after the account accepts the reset.
 ///
 /// The check and `POST /v1/account/reset` run under the store's lock, so a
 /// key typed or paired in meanwhile, here or in another process, is either
@@ -379,13 +379,19 @@ pub fn reset(
 ) -> Result<Keys, Error> {
     let account = client.with_account_api(|api, session, _| {
         let (account, held) = session.with_record(|record, _| {
-            let held = record.key().is_some() || record.pending_keys().is_some();
+            let held = (record.key().is_some() && !record.needs_setup())
+                || record.pending_keys().is_some();
             (*record.id(), held)
         });
         if held {
             return Err(Error::KeyHeld);
         }
         api.reset_account()?;
+        session.with_record(|record, _| {
+            if record.needs_setup() {
+                record.retire_keys();
+            }
+        });
         Ok(account)
     })?;
     set_up(api, client.store(), &account, device)
@@ -512,7 +518,7 @@ fn held_or_not(record: &Account, account: &Id, keys: &AccountKeys) -> Keys {
     let held = record
         .key()
         .is_some_and(|key| key.check(account, &keys.aspk).is_ok());
-    if held {
+    if held && !record.needs_setup() {
         Keys::Held
     } else {
         Keys::NotHeld(Box::new(keys.clone()))

@@ -111,6 +111,7 @@ fn keyring() -> Keyring {
 
 fn statement() -> RotationStatement {
     RotationStatement {
+        device_proof: None,
         account_id: id(1),
         from_epoch: 1,
         to_epoch: 2,

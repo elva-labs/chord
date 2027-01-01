@@ -85,7 +85,15 @@ pub fn take_up(client: &Client) -> Result<(), Error> {
         .account_snapshot()
         .map_err(|error| removed_or(error.into()))?;
     match account_keys::ask(&api, client.store(), &account) {
-        Ok(Keys::Held | Keys::Made) => Ok(()),
+        Ok(Keys::Held | Keys::Made) => {
+            let record = held(client)?;
+            if record.known.is_empty() {
+                if let Ok(list) = api.devices() {
+                    crate::account_devices::remember(client, &record, &list)?;
+                }
+            }
+            Ok(())
+        }
         Ok(Keys::None | Keys::Gone | Keys::NotHeld(_)) => Err(removed_or(Error::OtherKeys)),
         Err(error) => {
             if error == account_keys::Error::Api(account_api::Error::DeviceRemoved) {

@@ -105,6 +105,9 @@ mod tag {
     /// The removals this machine signed, as JSON: the last one the account
     /// took and those not known to be taken. Absent for none.
     pub const SIGNED_REMOVALS: u8 = 23;
+    /// Device ids and their first verified signing keys, in id order.
+    pub const KNOWN: u8 = 24;
+    pub const SETUP_EPOCH: u8 = 25;
 }
 
 /// An account signing public key: the Ed25519 key and then the ML-DSA-65
@@ -476,6 +479,17 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
         let value = serde_json::to_vec(&account.signed_removals).expect("statements serialize");
         fields.push((tag::SIGNED_REMOVALS, Zeroizing::new(value)));
     }
+    if let Some(epoch) = account.setup_epoch {
+        fields.push((tag::SETUP_EPOCH, secret(&epoch.to_be_bytes())));
+    }
+    if !account.known.is_empty() {
+        let mut known = Zeroizing::new(Vec::new());
+        for (device, key) in &account.known {
+            known.extend_from_slice(device.as_bytes());
+            push_aspk(&mut known, key);
+        }
+        fields.push((tag::KNOWN, known));
+    }
     for (tag, value) in &account.unknown {
         fields.push((*tag, secret(value)));
     }
@@ -662,6 +676,14 @@ pub(super) fn decode_account_with(
             tag::SIGNED_REMOVALS => {
                 account.signed_removals =
                     serde_json::from_slice(value).map_err(|_| Unreadable::Corrupt)?;
+            }
+            tag::SETUP_EPOCH => account.setup_epoch = Some(u32::from_be_bytes(array(value)?)),
+            tag::KNOWN => {
+                let mut rest = value;
+                while !rest.is_empty() {
+                    let device = id(take(&mut rest, 16)?)?;
+                    account.known.insert(device, take_aspk(&mut rest)?);
+                }
             }
             other => account.unknown.push((other, secret(value))),
         }

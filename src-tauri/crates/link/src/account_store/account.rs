@@ -1,6 +1,7 @@
 //! What a machine keeps for one account, and the rules a change to it holds
 //! to.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use zeroize::Zeroizing;
@@ -10,7 +11,7 @@ use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::{EpochKey, EpochKeys};
 use crate::account_crypto::rotation::{ChainEnd, RemovedDevices};
-use crate::account_crypto::wire::{DeviceCertificate, Id};
+use crate::account_crypto::wire::{DeviceCertificate, Id, SigningPublicKey};
 
 use super::pairings::{Approvals, StartedPairings};
 use super::signed::SignedRemovals;
@@ -168,6 +169,8 @@ pub struct Account {
     pub(super) device_keys: Option<DeviceKeys>,
     pub(super) trusted: Option<ChainEnd>,
     pub(super) highest_seen: u32,
+    pub(crate) setup_epoch: Option<u32>,
+    pub(crate) known: BTreeMap<Id, SigningPublicKey>,
     pub(super) removed: RemovedDevices,
     pub(super) epoch_keys: Option<EpochKeys>,
     pub(super) tokens: Option<Tokens>,
@@ -207,6 +210,8 @@ impl Account {
             device_keys: None,
             trusted: None,
             highest_seen: 0,
+            setup_epoch: None,
+            known: BTreeMap::new(),
             removed: RemovedDevices::default(),
             epoch_keys: None,
             tokens: None,
@@ -399,12 +404,33 @@ impl Account {
         self.device_keys = Some(keys);
     }
 
+    /// Replacing any earlier epoch would orphan local work and change
+    /// the record ids this machine syncs under.
+    pub(crate) fn keeps_epochs(&self, next: &EpochKeys) -> bool {
+        self.epoch_keys().is_none_or(|held| {
+            held.iter().all(|old| {
+                next.get(old.epoch())
+                    .is_some_and(|k| k.as_bytes() == old.as_bytes())
+            })
+        })
+    }
+
+    /// A newer key was seen without proof from a trusted device.
+    pub fn needs_setup(&self) -> bool {
+        self.setup_epoch().is_some()
+    }
+
+    pub fn setup_epoch(&self) -> Option<u32> {
+        self.setup_epoch.filter(|epoch| self.highest_seen < *epoch)
+    }
+
     /// Trusts the end of a verified chain and keeps the epoch keys opened
     /// at it, which also makes its epoch the highest seen. Refused as
     /// [`Account::trust`] refuses, and when the keys' newest epoch is
     /// another.
     pub fn set_chain(&mut self, end: ChainEnd, keys: EpochKeys) -> Result<(), Error> {
         self.check_end(&end, Some(keys.latest().epoch()))?;
+        self.setup_epoch = None;
         self.highest_seen = end.epoch;
         self.trusted = Some(end);
         self.epoch_keys = Some(keys);
@@ -491,10 +517,12 @@ impl Account {
     /// machine registers again with new ones. Everything else stays, the
     /// device id among it. A record that trusts no chain end is left as it
     /// is.
-    pub(super) fn retire_keys(&mut self) {
+    pub(crate) fn retire_keys(&mut self) {
         let Some(trusted) = self.trusted.take() else {
             return;
         };
+        self.setup_epoch = None;
+        self.known.clear();
         self.retired.push(RetiredKeys {
             key: self.key.take(),
             unshown: std::mem::take(&mut self.key_unshown),
