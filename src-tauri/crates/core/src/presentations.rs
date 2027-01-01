@@ -491,6 +491,8 @@ pub(crate) fn history(core: &Core, token: &str) -> Result<Value, String> {
     ))
 }
 
+mod preview;
+
 const PART: usize = 24 * 1024;
 const LARGE_PART: usize = PART * 4;
 pub(crate) const BUSY: &str = "Another presentation is still transferring.";
@@ -868,15 +870,11 @@ impl Transfers {
                 (Some(_), _) => modified,
             };
             if preview {
-                if !mime.starts_with("image/") {
-                    return Err(INVALID.into());
-                }
-                let jpeg = crate::history_picture::presented_preview(data)
-                    .ok_or(crate::history_picture::UNSHOWABLE)?;
+                let (mime, bytes) = preview::make(mime, data)?;
                 use base64::{engine::general_purpose::STANDARD, Engine};
-                let bytes = STANDARD.decode(&jpeg).map_err(|_| INVALID)?;
                 return Ok(
-                    json!({"mime":"image/jpeg","start":0,"total":bytes.len(),"changed":changed,"digest":digest(&bytes),"data":jpeg}),
+                    json!({"mime":mime,"start":0,"total":bytes.len(),"changed":changed,
+                    "digest":digest(&bytes),"data":STANDARD.encode(bytes)}),
                 );
             }
             if save_budget {
