@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Two ideas</title>
+<style>
+  @font-face { font-family: Figtree; src: url(figtree.woff2); font-weight: 300 900 }
+  body { margin: 0; overflow: hidden; font-family: Figtree } div { position: relative; height: 203px; color: #fff6e6 } canvas { position: absolute; inset: 0; width: 100%; height: 100% }
+  b { position: absolute; left: 20px; top: 14px; font-weight: 640; font-size: 19px; letter-spacing: -.02em }
+  h1 { position: absolute; left: 18px; top: 50px; margin: 0; font-weight: 640; font-size: 54px; line-height: 1; letter-spacing: -.045em }
+</style>
+<div><canvas></canvas><b>A. Dial</b><h1>Not yet.</h1></div>
+<div style="color:#17162b"><canvas></canvas><b>B. Strip</b><h1>Not yet.</h1></div>
+<script src="light.js"></script>
+<script>
+  /** The two ideas the agent draws, in the middle of the morning. */
+  window.ideas = () => document.querySelectorAll("canvas").forEach((canvas, n) => {
+    const c = canvas.getContext("2d"), w = canvas.clientWidth, h = canvas.clientHeight, d = devicePixelRatio, m = 636;
+    const day = dayAt(Date.UTC(2027, 2, 29, 12), { lat: 41.15, lon: -8.61, zone: "Europe/Lisbon" });
+    canvas.width = w * d; canvas.height = h * d; c.scale(d, d);
+    if (n) return void picture(c, day, 1050, w, h, { from: 500, to: 1280 });
+    c.fillStyle = "#191a30"; c.fillRect(0, 0, w, h);
+    const r = h * 0.4, x = w * 0.765, y = h * 0.5;
+    const angle = (m) => -Math.PI * 1.5 + (m / 1440) * 2 * Math.PI;
+    for (let i = 0; i < 144; i++) {
+      const a = angle(i * 10 + 5);
+      c.strokeStyle = rgb(sky(day.altitude(i * 10 + 5))); c.lineWidth = r * 0.034; c.beginPath();
+      c.moveTo(x + Math.cos(a) * r * 0.62, y + Math.sin(a) * r * 0.62); c.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r); c.stroke();
+    }
+    c.fillStyle = PAPER; c.beginPath(); c.arc(x + Math.cos(angle(m)) * r * 0.81, y + Math.sin(angle(m)) * r * 0.81, r * 0.11, 0, 7); c.fill();
+  });
+</script></html>

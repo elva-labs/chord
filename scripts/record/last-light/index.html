@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Last Light</title>
+<style>
+  @font-face { font-family: Figtree; src: url(figtree.woff2); font-weight: 300 900 }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0e101e; font-family: Figtree, system-ui, sans-serif }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100% }
+  main { position: absolute; left: 16.5vw; top: 7vh; white-space: nowrap; color: #17162b }
+  h1 { font-weight: 640; font-size: clamp(50px, 13.4vw, 300px); line-height: .9; letter-spacing: -.045em; margin: 0 0 .13em -.05em }
+  p { font-weight: 560; font-size: clamp(17px, 2.5vw, 54px); letter-spacing: -.012em; margin: 0; line-height: 1.2 }
+  #ends { position: absolute; right: 2.6vw; top: 7vh; font-weight: 560; font-size: clamp(13px, 1.5vw, 34px); font-variant-numeric: tabular-nums; text-align: right; line-height: 1.4; color: #fff6e6 }
+  .tall main { left: 6.5vw; top: 5.5vh }
+  .tall h1 { font-size: 17.5vw } .tall p { font-size: max(4.6vw, 16px) }
+  .tall #ends { right: 6.5vw; top: auto; bottom: 4vh; font-size: max(3.6vw, 14px) }
+</style>
+<canvas></canvas><main aria-live="polite"><h1></h1><p></p></main><div id="ends"></div>
+<script src="light.js"></script>
+<script>
+  const PORTO = { name: "Porto", lat: 41.15, lon: -8.61, zone: "Europe/Lisbon" };
+  const canvas = document.querySelector("canvas"), c = canvas.getContext("2d"), $ = (s) => document.querySelector(s);
+  let place = PORTO, at = Date.parse(new URLSearchParams(location.search).get("at") ?? "") || null, minute = null;
+  function draw() {
+    const day = dayAt(at ?? Date.now(), place), m = minute ?? day.now, w = innerWidth, h = innerHeight, d = devicePixelRatio;
+    canvas.width = w * d; canvas.height = h * d; c.scale(d, d);
+    document.body.className = h > w * 0.9 ? "tall" : "";
+    picture(c, day, m, w, h);
+    [$("h1").textContent, $("p").textContent] = verdict(day, m);
+    $("#ends").innerHTML = `${place.name} ${clock(m)}<br>Sunset ${day.set === null ? "none" : clock(day.set)}`;
+  }
+  window.setTime = (m) => { minute = m; draw(); };
+  addEventListener("resize", draw); document.fonts.ready.then(draw); draw();
+</script>
+</html>
