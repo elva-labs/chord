@@ -2,7 +2,16 @@
 
 ## What CI runs
 
-A pull request runs only the jobs its changed files can affect. The gate job lists the files and sorts them into areas: Rust, the frontend, and the text the naming check reads. A change to the core, the app or the files the Rust tests read runs the core and the daemon build; a change to the frontend, its tests or the files they read runs the frontend and browser tests. A change that touches only documentation runs the naming check and nothing else, and a change to the workflows or the scripts, or to a file nobody has classified, runs everything. A pull request that adds or changes tests also runs them twenty times under load, as [testing](testing.md#stress-on-pull-requests) describes. A pull request runs the core's tests on Linux only; on macOS and Windows it stops after the lint, so code only those platforms reject still fails there, and it does not run the real app. Skipped jobs count as passed for `CI passed`. The merge queue, a manual run and the release always run everything, and `CI passed` fails there when a job that must run did not pass, a skipped one included.
+On a pull request, the gate selects jobs by the files changed. These
+include Rust, frontend, phone and wording checks. Most documentation
+edits run only the wording check. The [manifest examples](testing.md#checking-documentation)
+also trigger Rust checks. The README and app icon trigger frontend and
+browser tests. Unclassified files trigger the full set of applicable jobs.
+
+Pull requests run core tests on Linux and lint on macOS and Windows.
+They skip the driver tier. CI also repeats eligible new or changed tests
+[twenty times under load](testing.md#stress-on-pull-requests). Skipped
+jobs count as passed for `CI passed` only when the gate permits skipping them.
 
 The full run, which the queue makes, is the frontend checks with the unit and
 browser tiers and the real app through the driver tier on Linux, with a
@@ -42,19 +51,15 @@ installer for Windows. The macOS and Linux bundles carry the daemon for
 their own kind of machine, which the hooks and the agents' tools run. The
 daemons for other machines are attached beside the bundles.
 
-1. Set the version in `package.json`, the `tauri.conf.json` and the Cargo
-   manifests of the app and the phone app, and the Cargo manifests of the
-   core and the link, let the lock files follow,
-   add the release's row to the core's table of releases and the protocol
-   each speaks, and commit. The core's tests fail until the row is there.
-2. Tag it: `git tag v0.2.0 && git push origin v0.2.0`.
-3. The release workflow builds the daemons, then the bundles on all four
-   targets, and opens a draft release for the tag with everything attached.
-   It refuses a tag that does not match the version in each of those
-   places.
-   Attaching is a step of its own that retries and replaces what is already
-   there, so a run that fell over while uploading can be run again from the
-   Actions tab; the jobs that succeeded keep what they attached.
+1. Set the release version in the root npm package, both Tauri
+   configurations and the Cargo manifests for the desktop, phone, core
+   and link. Update the locks and the [protocol table](#the-protocol-between-the-desktop-and-the-daemon).
+   Commit these changes together.
+2. Tag the release commit with the version prefixed by `v`. For 1.0,
+   the commands are `git tag v1.0.0` and `git push origin v1.0.0`.
+3. After CI passes, the workflow checks the tag against those versions
+   and creates the draft. The daemon builds run before the desktop
+   bundles. Rerunning a failed upload replaces the affected attachment.
 4. Read the draft, then publish it.
 5. Put the release in the organisation's Homebrew tap. `scripts/cask.sh`
    with the version prints the cask for the app, and `scripts/formula.sh`
@@ -70,6 +75,10 @@ without touching releases; they are kept as workflow artifacts for a
 fortnight.
 
 ## Pre-releases
+
+The release workflow sets `VITE_CHORD_ACCOUNT=1` for prerelease tags.
+Stable desktop releases omit [account sign-in](reference/settings.md#chord-account).
+Only beta tags attach the [Android preview](#android-preview-builds).
 
 A pre-release is a version with a suffix, `1.0.0-beta.1`, tagged
 `v1.0.0-beta.1`. It is cut from main by the steps above, checked, built and
@@ -452,76 +461,23 @@ builds always require signing.
 
 ## The casks and formulas under the app's earlier name
 
-The app was called Agent Workbench, and its casks were `agent-workbench`
-and `agent-workbench@beta`. Either of those installs an app that keeps its
-settings and sessions in the same folder as Chord, so the two are never
-installed together. Each Chord cask names the other Chord cask as a conflict,
-and the old cask that the tap does not rename to it: `chord@beta` names
-`chord` and `agent-workbench`, and `chord` names `chord@beta` and
-`agent-workbench@beta`. Neither names the old cask renamed to it, since
-Homebrew follows the rename and would load that cask as the Chord cask
-itself, refusing every upgrade of it as a conflict with itself. Nothing is
-lost by it: installing over the old cask moves it onto the new token
-first. The tap moves
-a user from an old cask to the new one with a rename, which Homebrew
-follows by itself: `cask_renames.json` at the top of the tap maps the old
-token to the new, and the old cask's file is gone. `brew update` then moves
-the installed cask to the new token, and `brew upgrade` takes `Agent
-Workbench.app` out and puts `Chord.app` in, leaving settings and state
-where they are.
+Keep the Homebrew renames for both channels. A cask conflicts with the
+other channel and its earlier name. Listing its own previous name as a
+conflict would prevent a user from upgrading.
 
-The first Chord pre-release does this for the beta channel. Its version
-is newer than the last pre-release under the earlier name, 1.0.0-beta.4,
-so that `brew upgrade` takes the renamed cask forward. After it the tap
-holds:
+For the stable release, publish both channels at the stable version.
+Update the tap in one commit so Homebrew sees the replacements and
+renames together.
 
-- `Casks/chord@beta.rb`, printed by `scripts/cask.sh <version> beta`;
-- `Casks/agent-workbench.rb`, the last stable release under the old name,
-  printed again by `scripts/cask.sh <its version> earlier`: the same cask,
-  naming `chord` and `chord@beta` as conflicts as well, since Homebrew
-  checks a conflict only from the cask being installed, and without it
-  the old app would install beside Chord;
-- no `Casks/agent-workbench@beta.rb`;
-- `cask_renames.json` with `{ "agent-workbench@beta": "chord@beta" }`;
-- `Formula/agent-workbench-remote.rb` under its name, the daemon of that
-  last stable release.
+- Replace `Casks/agent-workbench.rb` with `Casks/chord.rb` and
+  `Formula/agent-workbench-remote.rb` with `Formula/chord-remote.rb`.
+- Add `"agent-workbench": "chord"` to `cask_renames.json` and
+  `"agent-workbench-remote": "chord-remote"` to `formula_renames.json`.
+  Preserve the beta entries.
+- Run `chord-remote migrate` on an upgraded server to bring over the
+  daemon’s data. See [remote installation](remote.md#setting-up-a-server).
 
-The daemon was called `agent-workbench-remote`, and its formulas were
-`agent-workbench-remote` and `agent-workbench-remote-beta`. They move the
-same way, through `formula_renames.json` at the top of the tap, which
-Homebrew reads as it reads the casks' map: `brew update` sees the old
-formula's file gone, the new one added and the map naming one for the
-other, and moves the installed formula onto the new name, Cellar, links
-and all. The daemon's binary is then `chord-remote`. What the old daemon
-kept on the machine is moved over by running `chord-remote migrate` there
-once, which the formula's caveats say. The release assets are named
-`chord-remote-<os>-<arch>`, and an install script or formula from before
-fetches the old name, which only releases from before carry.
-
-The beta channel's move is one commit and one push, so that `brew update`
-sees the rename and the removal together:
-
-- add `Casks/chord@beta.rb`, printed by `scripts/cask.sh <version> beta`,
-  when it is not there yet;
-- add `Formula/chord-remote-beta.rb`, printed by
-  `scripts/formula.sh <version> beta`;
-- delete `Formula/agent-workbench-remote-beta.rb`;
-- add `formula_renames.json` at the top of the tap:
-  `{ "agent-workbench-remote-beta": "chord-remote-beta" }`;
-- leave `Formula/agent-workbench-remote.rb` and the casks' map as they are.
-
-The first stable Chord release does the same for the stable channel, in
-one commit: it adds `Casks/chord.rb` and `Formula/chord-remote.rb`,
-removes `Casks/agent-workbench.rb` and `Formula/agent-workbench-remote.rb`,
-and adds `"agent-workbench": "chord"` to `cask_renames.json` and
-`"agent-workbench-remote": "chord-remote"` to `formula_renames.json`. It
-prints `chord@beta` and `chord-remote-beta` at the stable version too. A Homebrew older than
-4.1 does not read the renames, and its `brew upgrade` says the old cask is
-no longer available; `brew install --cask chord@beta`, or `chord`, after
-`brew uninstall --cask` of the old one, does it by hand.
-
-Each platform loses what pointed at the app by its earlier name, which the
-release notes of the first Chord release say:
+Include the following upgrade instructions in the release notes.
 
 - On macOS the app's tile in the Dock points at the app it was pinned
   from, so after the move it is pinned again. A Mac that has the app from
@@ -567,20 +523,8 @@ are so that what is kept under them is found.
 
 ## The repository's earlier address
 
-The repository is `elva-labs/chord`, which it moved to with the app's name.
-The earlier address, `elva-labs/agent-workbench`, still works: GitHub sends
-every request for it to the new one, the pages, `git` over either
-transport, the API, release downloads and raw files. Copies already
-installed rely on that. The casks and formulas published before the move
-download their bundles and daemons from it, an install script of
-1.0.0-beta.4 or older fetches the daemon from it, and the line in the docs
-of those versions that pipes the install script into a shell names it too.
-
-The redirect lasts only while no repository takes that name. Never give
-the earlier address, `agent-workbench`, to a new repository in the
-organisation, nor rename another repository to it, not even for a moment:
-GitHub then serves that repository there, and every copy above breaks, or
-fetches from whatever the new repository holds. The plugins repository is
-`elva-labs/chord-plugins`; an install that stored its earlier address,
-`elva-labs/agent-workbench-plugins`, is moved to the new one when the app
-starts.
+Keep the earlier address, `elva-labs/agent-workbench`, free. Installed
+casks, formulas and daemon installers rely on GitHub redirecting downloads
+to `elva-labs/chord`. Reusing the name would send those requests to a
+different repository. Chord also updates the saved plugin source
+`elva-labs/agent-workbench-plugins` to `elva-labs/chord-plugins`.

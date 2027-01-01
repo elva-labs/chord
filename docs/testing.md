@@ -1,6 +1,9 @@
 # Testing
 
-Four tiers, cheapest first. `npm run verify` runs the first three.
+Run `npm run verify` for the frontend type check and the first three
+tiers below. Run the driver tier separately on Linux or Windows.
+Run npm commands from the repository root. For Cargo commands without
+`--manifest-path`, use the Rust workspace (`cd src-tauri`).
 
 | Tier | Command | Covers |
 | --- | --- | --- |
@@ -10,6 +13,21 @@ Four tiers, cheapest first. `npm run verify` runs the first three.
 | Real app | `npm run test:driver` | The actual binary, driven over WebDriver, with fake harnesses on PATH |
 
 `npm run test:coverage` reports on the frontend and fails below 80% lines.
+
+## Checking documentation
+
+From the repository root, check the wording of the docs and load the
+TOML examples in [Grok Build](grok.md) and [Adding a harness](manifests.md)
+with the same parser Chord uses.
+
+```sh
+node scripts/chord-words.mjs --check
+cargo test --manifest-path src-tauri/Cargo.toml -p chord-core --lib docs_
+```
+
+The Markdown viewer tests also read the README
+and app icon. Run them with
+`npm run test:e2e -- tests/e2e/markdown-html.spec.ts`.
 
 ## What each tier is for
 
@@ -340,7 +358,7 @@ PANE_MOTION=1 CHORD_DEV_PORT=14538 npx playwright test tests/e2e/pane-motion.web
 The browser tier starts the dev server on port 1420 and, outside CI, reuses
 a server that already answers there. With two checkouts on one machine, a
 run in one would drive the other's server. Setting `CHORD_DEV_PORT`
-moves the dev server, and its HMR port beside it, to another port, for
+selects a port from 1024 through 65534. HMR uses the next port. For
 example `CHORD_DEV_PORT=14420 npm run test:e2e`. When it is set the
 tests never reuse a server and fail if the port is taken. The Tauri dev
 flow stays on 1420; the variable is only for running the browser tests.

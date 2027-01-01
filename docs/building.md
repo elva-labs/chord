@@ -2,16 +2,27 @@
 
 ## Running it from source
 
+Install Rust and Node.js. CI uses Node.js 26.14 or later in the 26.x
+series. On Ubuntu, install the build dependencies before starting Chord.
+
+```sh
+sudo apt-get install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 ```
-npm install
+
+From the repository root, install the locked packages and start the app.
+
+```
+npm ci
 npm run tauri dev
 ```
 
-A development build wears an icon of its own, its tile in the accent rather than dark, so it is told from the installed app in the dock. The icons are drawn from SVG sources beside them, and `node src-tauri/icons/generate.mjs` draws every size and bundle format from those, over the files in the tree. It needs Playwright's Chromium (`npx playwright install chromium`), and macOS for the disk image's background.
+The development icon has a coloured tile so you can distinguish it
+from the installed app in the Dock.
 
 A development build works in the same `~/.chord` as the installed app, so your sessions, settings and runs are there in both, and what a branch writes there the installed app reads afterwards.
 
-Linux needs the WebKitGTK development packages Tauri asks for, plus `libxdo-dev`, `libayatana-appindicator3-dev` and `librsvg2-dev`.
+The development server enables [Chord account](reference/settings.md#chord-account).
+The stable desktop build omits account sign-in.
 
 ## The phone app
 
@@ -29,7 +40,7 @@ A debug build installs as Chord Dev beside the release app and talks to the acco
 
 ### iPhone simulator
 
-The iPhone app targets iOS 18 and later. The simulator check runs on an Apple silicon Mac with Xcode 27 and the simulator runtime of the same version installed. It needs no Apple account. From the repository root, after `npm install`, run
+The iPhone app targets iOS 18 and later. The simulator check runs on an Apple silicon Mac with Xcode 27 and the simulator runtime of the same version installed. It needs no Apple account. From the repository root, after `npm ci`, run
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
@@ -51,7 +62,7 @@ Run `scripts/iphone-uploads.sh` to test that a message sealed on an iPhone reach
 
 ```
 npm run verify        # types, unit, Rust, end-to-end
-npm run test:driver   # the real binary, driven over WebDriver
+npm run test:driver   # the real binary on Linux or Windows
 ```
 
 [Testing](testing.md) says what each tier covers. The phone app has its own type check, unit tests and browser tests, `npm run phone:check`, `npm run phone:test:unit` and `npm run phone:test:e2e`. The device check runs its debug build on an emulator or phone; [Testing](testing.md#the-phone-app-on-a-device) says how.
