@@ -1062,6 +1062,9 @@ otherwise; a start cannot name one. A session that comes back after a
 restart runs under the profile it ran under, and one resumed from the past
 sessions under none.
 
+When the selected profile is missing from the account, choose
+**Resume without the profile** to continue without it.
+
 ## Names
 
 A project is its folder's name. Two open projects with the same name each
@@ -2286,6 +2289,31 @@ run began. That holds for an orchestrator's sessions and for an in-Chord
 session another session started, which comes back under its starter, as
 after a restart, when it waits to be resumed like any other.
 
+### Reviewing code with Codex
+
+In a Codex conversation, wait for the turn to finish. Open the plus menu
+and choose **Review…**, or enter `/review` without attachments.
+Choose what Codex should check.
+
+| Target | What to do |
+| --- | --- |
+| **Uncommitted changes** | Review the working tree. |
+| **Against a base branch** | Pick the branch to compare with the current work. |
+| **A commit** | Pick a recent commit. |
+| **Custom instructions** | Describe what to check and choose **Start review**. |
+
+To skip the picker, send the instructions after the command, for example
+`/review Check how the importer handles empty rows`.
+
+Read the **Review** card in the conversation. For a review with findings,
+**Fix these** adds a request to the end of your draft. Edit it and send it
+when ready. **Show changes** opens the [reviewed changes](layout.md#the-field-above-the-tree)
+when the review identifies a Git comparison.
+
+Two other built-in Codex commands are `/rename <name>`, which names the
+conversation without asking the model, and `/compact`, which summarises
+the thread to free context.
+
 ### Files an answer names
 
 A file's name in an agent's answer, written as code, is a link when the file
@@ -3479,7 +3507,7 @@ Chord's does not.
 ### The goal line
 
 A conversation of a harness that runs goals is offered one once it has
-begun, from Goal under the composer's plus, which lists it with what a goal
+begun, from **Goal…** under the composer's plus, which lists it with what a goal
 does while the conversation has none, and from `/goal`, which the slash menu lists for
 every such harness in place of any `/goal` of the harness's own. Either
 opens a form above the composer: the objective, a token budget where the
@@ -3742,7 +3770,7 @@ The window is 400 by 520 pixels, 8 pixels above the bubble in every pane width, 
 
 The whole window takes [file drops](#dropping-files) for the chat on screen. The title opens a searchable list of open and past chats. The plus starts a new chat. Open in the middle moves the conversation into the middle, and Float returns it to the window. Something presented is a card in the turn that presented it, with a thumbnail, file name, kind and Open, which shows it in the viewer. Later turns leave that card in its original place.
 
-Shift+Cmd+C, or Ctrl+Shift+M off macOS, shows the window, focuses it from beside it, or puts it away when it has focus. Cmd+N starts a chat and Cmd+K opens the list inside the window; elsewhere they retain their meaning. In the Vim preset Cmd+K focuses the agent, so the list uses Shift+Cmd+K. Escape closes a menu or stops a turn first; at rest it puts the window away. Closing stops no work. The entrance takes 160 milliseconds with a fade and slight scale; reduced motion uses only a short fade.
+Shift+Cmd+C, or Ctrl+Shift+M off macOS, shows the window, focuses it from beside it, or puts it away when it has focus. Cmd+N starts a chat and Cmd+K opens the list inside the window; elsewhere they retain their meaning. When another shortcut uses Cmd+K, as in the Vim preset, open the list with Cmd+Shift+K. Use Ctrl in place of Cmd on Windows and Linux. Escape closes a menu or stops a turn first; at rest it puts the window away. Closing stops no work. The entrance takes 160 milliseconds with a fade and slight scale; reduced motion uses only a short fade.
 
 ### A chat on screen
 
@@ -3849,6 +3877,10 @@ click the title and open **Done** under a chat to reach its finished
 sessions.
 
 ### Finding a chat
+
+Use the arrow keys in the chat list to select a result. Press Enter to
+open it in the chat window, or Cmd+Enter on macOS and Ctrl+Enter on
+Windows and Linux to open it in the middle pane.
 
 Every past chat stays resumable, however old: from the window’s searchable list or <kbd>Cmd</kbd><kbd>P</kbd>, which lists the chats in a
 group of their own between Sessions and Projects, open and past, the one

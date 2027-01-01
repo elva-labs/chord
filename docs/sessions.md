@@ -56,11 +56,16 @@ When the app starts again, the sessions that were open come back as rows with th
 
 A chat is a conversation with an agent that belongs to no project. A round bubble sits over the foot of the sessions pane, including when it is folded, or at the start of the status bar in compact mode. A click opens the chat asking first, then one with an unread answer, then the chat used last. Its tooltip names that chat. Only asking uses the accent on the bubble; an unread answer has a small accent dot.
 
-The chat opens in a 400 by 520 window, 8 pixels above the bubble, or above the status bar in compact mode. It gives up height to fit the app. Clicking outside leaves it open and keeps its draft. Shift+Cmd+C (Ctrl+Shift+M off macOS) shows it or puts it away when it has the keyboard. In the window, Cmd+N starts a chat and Cmd+K opens its searchable list. Escape closes a menu or stops a turn first, and at rest puts the window away. The header opens the chat in the middle; Float brings it back. A terminal chat opens in the middle.
+Press Cmd+Shift+C on macOS or Ctrl+Shift+M on Windows and Linux to
+toggle the chat window. With the window focused, Cmd+N starts a chat
+and Cmd+K [opens the chat list](reference/sessions.md#finding-a-chat)
+(Cmd+Shift+K with the Vim preset). Use Ctrl in place of Cmd on Windows and Linux.
+Open the chat in the middle from its header and choose **Float** to
+bring it back.
 
-New chat in the palette starts one in the window. Every past chat is reachable from its list or Cmd+P. A chat can start sessions in projects with the same tools any session has. Something presented appears as a card with Open, leaving the window in place.
-
-Every chat runs in one shared folder on this machine, never on a remote. A chat starts there without being asked to trust the folder while it holds only Chord's hooks. When it holds files Chord did not write that change what an agent does, such as a `CLAUDE.md`, the window names them once at start, and every chat asks before it starts and names them again. See [chats](reference/sessions.md#chats) and [the chats folder](reference/sessions.md#the-chats-folder).
+Chats share a [local folder](reference/sessions.md#the-chats-folder).
+Before the first message, use the account chip to [pick a login and
+harness](reference/sessions.md#starting-a-chat).
 
 ## Following the session
 
@@ -78,7 +83,13 @@ When an agent works through a list, press [the line above the message box](refer
 
 In Claude Code, Antigravity CLI and Codex, [MCP apps](reference/sessions.md#mcp-apps) appear below the folded work. Chord's own `present_app` starts the app automatically. Choose Open to run an app from another server. Views fetched through Codex can ask to call another tool.
 
-A conversation at rest can be forked into a new session that goes on from it while the original stays as it was: from its end with Fork in the row's menu or the palette, and for Claude Code and Codex from before one of your messages with Fork from here. The fork opens at the top of the project under the same name with a fork glyph, and each thread says where the other goes on. See [the reference](reference/sessions.md#sessions-in-chord) and [forking](integrated.md#forking).
+In Codex, choose **Review…** from the plus menu or enter `/review`
+to [review a branch, commit or uncommitted changes](reference/sessions.md#reviewing-code-with-codex).
+
+To branch off without changing the original, wait for the turn to finish
+and choose **Fork** in the row menu or **Fork this conversation** in the
+command palette. Claude Code and Codex also offer **Fork from here**
+before earlier messages. See [forking](integrated.md#forking).
 
 ### When the setting is switched
 
@@ -108,13 +119,20 @@ A Claude Code, Codex or Antigravity CLI conversation that is large and has gone 
 
 ## Secrets
 
-An agent that needs a password, a token or a key asks Chord for it by name, and the session shows a card with a masked field. The value the user types there goes to the core and stays in its memory for that session; the agent gets only the name, and runs commands with it through Chord, which hides the value in what they print. The row shows a lock while the session holds one, and Secrets in the row's menu forgets it. See [secrets](reference/sessions.md#secrets).
+Enter a requested secret in the masked field on the session card.
+The agent gets its name and can run commands that use it. A lock on the
+row means the session holds a secret. Open **Secrets** in the row menu
+or search for **Forget** and the name in the command palette.
+See [secrets](reference/sessions.md#secrets) for what commands can access.
 
 ## Goals
 
-A conversation can have a goal it works towards until it is met, kept by Chord with the conversation so it survives a resume and a restart. It is set, cleared, paused and resumed through Chord, and run by the harness's own goals or by Chord's judge, as the harness's description says. A Codex goal is Codex's own, set in a session running in Chord, and one set in Codex's own terminal shows once the conversation is resumed in Chord. Chord's judge checks after each turn with a small model on a harness the user is signed in to, and sends the session on until the goal is met, up to five tries in a row; it runs every Antigravity CLI goal, and a `/goal` typed in `agy`'s own terminal is `agy`'s and not one Chord keeps. See [goals](reference/sessions.md#goals).
-
-Once a conversation has begun, Goal under the composer's plus, or `/goal` with the objective after it, opens a small form above the composer for every harness that runs goals. Where the harness keeps a budget of tokens for a goal, the form takes one too, and the line measures what is spent against it. The budget is the goal's total, so Raise budget keeps what was spent and takes only a larger figure. Set, the goal is one quiet line in that place: the objective and the tokens and time spent on it, or a word for where it stands, such as Paused, Met, Stuck, Stopped after 5 tries or Budget spent, with Resume, Raise budget or Clear beside it where they apply. A session that leads a team's run shows the run and the goal in one box, the run on top. Opened, it shows the objective whole, who checks it, the last check that found it not met, the tries in a row, and Edit, Pause or Resume, and Clear goal. The thread marks where the goal was set, paused, resumed, met, stopped or cleared, or its budget changed, and folds each turn's checks into one line that opens on them. A goal met or stopped short says so on its row until the session is read. See [the goal line](reference/sessions.md#the-goal-line).
+Once a conversation has started, choose **Goal…** from the plus menu
+or type `/goal` followed by the objective. Set a token budget where
+available, then choose **Set goal**. Open the [goal line](reference/sessions.md#the-goal-line)
+above the composer to see progress, edit the objective or pause work.
+Use `/goal clear` to remove it. See [goals](reference/sessions.md#goals)
+for how each harness checks completion.
 
 ## Dropping files
 

@@ -27,13 +27,28 @@ In a Codex team run, even a separate
 `gh issue view` or `gh repo view` can still ask for approval to use the
 network. See [permissions](integrated.md#permissions).
 
+## Setting up a team
+
+In **Settings** › **Agents**, choose **New team**. With no teams, choose
+a starter or **Blank team**. Pick who leads,
+plans and builds. Under **Plan** add **Approval of the plan** to require
+a review before building. Under **Build** use **Approval of the change**
+to check the result. To limit an approval to particular files, open its
+menu and set **Only when it touches**, for example to `infra/**`.
+
+Set **Review rounds** to control when a reviewer who keeps requesting
+changes must wait for you. Add any other agents under **Can also call**.
+Choose **Save**, then pick the team from **Agent or team** in a new
+conversation. The same menu offers **New agent…** before the first
+message. See [team settings](reference/settings.md#teams) for the full flow.
+
 ## What a team holds
 
 A team has a name, optionally a lead (an agent by title and models in order
 of choice), optionally a planner and a builder (each one of its members by
 title; missing means the lead), its members and its approvals.
 
-A member is an [agent](settings.md#agents) by its title, with the models it
+A member is an [agent](reference/settings.md#agents) by its title, with the models it
 may run on, any where it lists none. Three sessions of a member may run at
 once; the team does not set it.
 

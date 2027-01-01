@@ -1,15 +1,11 @@
 # Hooks
 
-Each harness can run commands of the user's at points in a session: when a
-tool finishes, when a prompt is sent, when a turn ends, when permission is
-asked. The app can install a few of its own, chosen once in the settings for
-every project, with a word for any project that should go the other way.
-Each project is brought to that choice as it is opened. A fresh install has
-them on; a setup from before the choice keeps them off until asked, since
-they write into the project's own harness configuration. Such a setup is
-told once, in an offer over the agent pane, what turning them on gives. Turn
-on there turns them on for every project, as the settings do; the offer goes
-for good on Not now or once hooks are turned on anywhere.
+Hooks let a harness notify Chord when a prompt arrives, a tool finishes,
+a turn ends or a session needs permission. In **Settings** › **Sessions**,
+use **Let sessions talk to Chord** for the default and **By project** for
+exceptions. Chord applies the choice when it opens a project. Hooks are
+on for a fresh install and write to the project’s harness configuration.
+See [live updates](reference/settings.md#live-updates).
 
 The projects the window opens with are checked together: the machine here
 is asked once whether its daemon is in place, and each account's harness state

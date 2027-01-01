@@ -1,22 +1,17 @@
 # The orchestrator
 
-An orchestrator is a session that starts and steers other sessions. It is a
-session like any other, in a terminal or in Chord, in any project, and
-you talk to it the way you talk to any agent. Every session has a set of
-tools for the sessions around it: it can see the open projects, start a
-session in one of them with a prompt, send a running session a line, wait
-until one of them stops or asks for something, read what one has on
-screen, take one's work into a worktree of its own, and stop them. So any
-session becomes an orchestrator by being asked to start others.
+An orchestrator is a session that starts and directs other sessions.
+With [Chord’s tools](hooks.md#the-agents-tools) available, ask a session
+to divide the work, start sessions in open projects and report back.
+It can send instructions, wait for answers, read progress and stop work.
 
-To have a session direct the work rather than do it, start it under a
-workflow: with agents and teams off, a new session in a project that follows
-one starts under it, and one can also be picked from the workflow chip in a
-new conversation's composer or from the palette, which a project's
-new-session button opens as well, as
-[following a workflow](#following-a-workflow) describes. The session that
-follows a workflow is its orchestrator, and is told to direct work rather
-than do it, to start a session per piece in the project it belongs to, on a
+Use a [team](teams.md#setting-up-a-team) for named roles and approvals.
+[Workflows](reference/settings.md#workflows) use fixed roles.
+
+Turn off **Agents and teams** to choose a workflow in the composer or
+command palette. New sessions inherit the project’s workflow where set.
+See [following a workflow](#following-a-workflow). The orchestrator is told
+to start a session per piece in the project it belongs to, on a
 worktree of its own when pieces touch the same files, to name the model a
 piece calls for when it starts it, to start a new session for each new task
 rather than resume or send to one that did other work, and to relay a
@@ -747,6 +742,9 @@ the pointer text on the starter's line still says it has not heard it, and
 the next wait tells it.
 
 ## Following a workflow
+
+When a session’s workflow and its saved copy are both missing, choose
+**Resume without a workflow** to continue independently.
 
 A session runs one of two ways: under a workflow, as its orchestrator, or
 as one harness with no workflow. What the user picks is what starts. Picking

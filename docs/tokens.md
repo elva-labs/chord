@@ -1,6 +1,9 @@
 # Tokens
 
-Long work costs most where an agent reads a large conversation again. Each turn reads the whole context, and once the agent's prompt cache has lapsed, reading it again costs as much as writing all of it afresh. Chord does a few things to keep that down. None of them has a setting, and none changes what the agent can do. The full behaviour is in the [sessions reference](reference/sessions.md#going-on-from-the-notes) and the [orchestrator](orchestrator.md).
+Resuming a long conversation after its prompt cache expires can require
+the model to read the entire conversation again. **Settings** › **Sessions**
+› [Keep notes](reference/settings.md#keep-notes) lets Chord start a fresh
+conversation with a briefing. Turn it off to resume the whole conversation.
 
 ## Going on from notes
 
@@ -10,11 +13,9 @@ Going on starts a fresh conversation in the same row, with the same name and not
 
 This applies to your own sessions, the one on screen and sessions another session started. It is judged when a row starts again, when a running row comes on screen or the window returns, and when you send a message after a rest, unless it is a command, which goes to the run as it is. A terminal row left running is not judged, and neither is a run with something working in the background.
 
-Measured on the maintainer's own use over two days, 16 conversations went on from their notes. Their last requests carried a median of 170,000 tokens of context, and the first request of each fresh conversation a median of 48,000. Priced at list, those first requests cost $6.94 against an estimated $39.68 for resuming whole, 83% less. The estimate assumes each old conversation would have been resumed whole and cold, and it leaves out later requests, where a fresh conversation may read files again. One of the 16 was still warm and cost $0.44 more than a whole resume would have.
-
 ## Notes and the brief
 
-Every session keeps a brief, what is being built, notes, each a title, a summary and a few lines, and open items, one line each for what is still owed. The agent writes them as things settle, never keys or passwords. A later note can replace an earlier one, and an item is closed once it is done or dropped. At most twelve items are open at once, each read whole at the head of a fresh conversation's briefing, so what was agreed or promised and not yet done is not lost when the old conversation is left behind. They are stored under the session's token in Chord's folder in your home directory, readable by you alone, and nothing is written into the project. Show notes in a row's menu brings the session on screen and opens them. They are what makes the step above possible. What they leave out, such as files read and reasoning never written down, is lost unless the agent finds it in the old transcript.
+With **Keep notes** on, a session keeps a brief, what is being built, notes, each a title, a summary and a few lines, and open items, one line each for what is still owed. The agent writes them as things settle, never keys or passwords. A later note can replace an earlier one, and an item is closed once it is done or dropped. At most twelve items are open at once, each read whole at the head of a fresh conversation's briefing, so what was agreed or promised and not yet done is not lost when the old conversation is left behind. They are stored under the session's token in Chord's folder in your home directory, readable by you alone, and nothing is written into the project. Show notes in a row's menu brings the session on screen and opens them. They are what makes the step above possible. What they leave out, such as files read and reasoning never written down, is lost unless the agent finds it in the old transcript.
 
 ## The tools say less
 
@@ -26,7 +27,7 @@ The `sessions` listing for an orchestrating session gives open sessions in full 
 
 ## Tool search
 
-Every Claude Code session is started with `ENABLE_TOOL_SEARCH=true`: yours and those another session started, in a terminal or in Chord. Unless Claude Code turns tool search off itself, as it does where `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` is set, the ToolSearch tool is disallowed or the endpoint refuses its beta, the tools of its servers, Chord's among them, stay out of its context until the model loads one by name with Claude Code's own tool search, which tells the model how. A current Claude Code searches tools without the variable too, except in a conversation that has already run without tool search, which it keeps that way until it is compacted or cleared; the variable turns it on there as well. Chord leaves the variable out where you set it yourself, in your environment or in the `env` of a Claude Code settings file, for a Claude 3 model, which has no tool search, and on Vertex (`CLAUDE_CODE_USE_VERTEX`) for a model before Claude 4.5, which has none there. Codex is given nothing.
+By default, Chord starts Claude Code with `ENABLE_TOOL_SEARCH=true`: yours and those another session started, in a terminal or in Chord. Unless Claude Code turns tool search off itself, as it does where `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` is set, the ToolSearch tool is disallowed or the endpoint refuses its beta, the tools of its servers, Chord's among them, stay out of its context until the model loads one by name with Claude Code's own tool search, which tells the model how. A current Claude Code searches tools without the variable too, except in a conversation that has already run without tool search, which it keeps that way until it is compacted or cleared; the variable turns it on there as well. Chord leaves the variable out where you set it yourself, in your environment or in the `env` of a Claude Code settings file, for a Claude 3 model, which has no tool search, and on Vertex (`CLAUDE_CODE_USE_VERTEX`) for a model before Claude 4.5, which has none there. Codex is given nothing.
 
 ## Orchestration
 
@@ -38,7 +39,7 @@ A session started by another session:
 - is put away once its work is over and five minutes have passed with nothing open on it, so finished rows do not pile up. A line from its starter brings it back where it ran.
 - is reported to its starter together with others. While the starter's cache is warm, reports are held about half a minute and at most two minutes. Once it is cold, a wake waits until none of its sessions is working, or twenty minutes. A wait or a message from you is never held.
 
-Each started session is asked to end with a short report that someone without its context could go on from, so the starter reads that and does not ask for more. In a measured set of 11 orchestrations with three or more sessions, the starter itself was about a fifth of the list-price cost, and its sessions the rest.
+Each started session is asked to end with a short report that someone without its context could go on from, so the starter reads that and does not ask for more.
 
 ## Usage log
 
