@@ -1,10 +1,12 @@
 # Direct connections on a local network
 
-When an Android phone opens a conversation on a Mac on the same local
-network, the devices can move that session’s traffic off the relay.
-They stay connected to the relay for discovery and recovery. See
-[Direct connection](reference/phone.md#direct-connection) for the phone
-setting and [Permission](#permission) for the Android prompt.
+Open a conversation on your Mac from a paired Android phone on the
+same local network. The devices can switch that session to a direct
+connection automatically. They keep the relay connected for discovery
+and recovery.
+
+Check the phone’s [Direct connection](reference/phone.md#direct-connection)
+setting and [Android permission](#permission) before troubleshooting the link.
 
 ## Terms
 

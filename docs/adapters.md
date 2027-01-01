@@ -1,24 +1,14 @@
 # Harnesses
 
-A harness is the program a coding agent runs in: a full-screen TUI that
-Chord runs in a pty, and that can often also run as a [session in
-Chord](integrated.md), driven in messages with the conversation drawn by
-the window. Everything above the harnesses sees a session with a harness
-id, a project, and an id to resume by. An agent, in Chord, is a role a
-session takes on rather than the program it runs in; the
-[settings](reference/settings.md#agents) keep them.
+[Compare the built-in harnesses](#side-by-side) or decide how to
+[add another one](#built-in-or-from-a-manifest). Start with a
+[manifest](manifests.md) when Chord already supports the way the
+program works.
 
-Every harness keeps one contract with the core. Three are built in:
-Claude Code, Codex CLI and Antigravity CLI, each with code of its own. More
-can be added without a build of Chord, each from a manifest file that
-describes it in plain data and leans on parts Chord already has;
-[adding a harness by manifest](manifests.md) is the page for writing one,
-and [Grok Build](grok.md) is given as one.
-
-This page describes the contract: what a harness provides, and how the
-core and the window use it. It then says what a manifest can give a
-harness and what stays code, how a built-in harness is added, and what
-the three built-in harnesses do within the contract.
+A harness is the program Chord runs, such as Claude Code, Codex CLI or
+Antigravity CLI. It can run in a terminal or exchange messages with
+[Chord’s conversation view](integrated.md). An [agent](reference/settings.md#agents)
+is the role you give a session.
 
 ## The contract
 

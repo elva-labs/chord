@@ -1,7 +1,11 @@
 # Sessions in Chord
 
-In **Settings** under **Sessions**, choose **In Chord** for a harness
-to use Chord’s conversation view. The core exchanges messages with the
+Use Chord’s conversation view by choosing **In Chord** for a harness
+in **Settings** › **Sessions**. See [sessions](reference/sessions.md)
+for everyday controls. This page explains how Chord starts the harness
+and handles its messages.
+
+The core exchanges messages with the
 harness process. The harness still supplies the login, tools and model.
 
 Chord includes Claude Code, Codex and Antigravity CLI. An

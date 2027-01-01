@@ -1,5 +1,8 @@
 # CI and releases
 
+Check which jobs your pull request needs. To publish a build, follow
+[Cutting a release](#cutting-a-release) or [Pre-releases](#pre-releases).
+
 ## What CI runs
 
 On a pull request, the gate selects jobs by the files changed. These
@@ -13,25 +16,21 @@ They skip the driver tier. CI also repeats eligible new or changed tests
 [twenty times under load](testing.md#stress-on-pull-requests). Skipped
 jobs count as passed for `CI passed` only when the gate permits skipping them.
 
-The full run, which the queue makes, is the frontend checks with the unit and
-browser tiers and the real app through the driver tier on Linux, with a
-screenshot of the window kept as an artifact, and the core's format, lint
-and tests on Linux and macOS. Pull requests merge through the merge queue,
-which runs the same again on each group on top of main, with the core on
-Windows as well, before the group lands; a release runs the core on
-Windows too, with its tests split into two halves that run side by side on
-two runners. The browser tests run in parts side by side, the Chromium
-tests split over several runners and the WebKit tests on their own, each
-part on two workers. The queue requires one check, `CI passed`,
-which fails when any job failed or was cancelled. The core's tests run under
-cargo-nextest, each test in its own process with a time limit, so a test
-that hangs is killed and named in the log and a failure does not hide the
-others. The driver tier on Windows takes far longer, so it runs before
-every release, where a failure stops the build, or on request from the
-Actions tab. The queue also checks that the organisation's signing
-secrets reach this repository, so a grant lost on the organisation side
-fails the next merge and not the next release; pull requests skip that
-check, since a fork never sees secrets.
+The merge queue tests each group of changes on top of main. It requires
+`CI passed`. A failed or cancelled job blocks the merge.
+
+- Linux runs the frontend checks, unit tests, browser tests and driver
+  tests. CI saves a screenshot of the app. Chromium tests run across
+  several runners. WebKit runs separately. Each part uses two workers.
+- Linux, macOS and Windows run the core checks. Each core test runs in
+  its own process under cargo-nextest. A timeout ends that test and
+  names it in the log. Release builds split the Windows tests across
+  two runners.
+- The queue checks access to the organisation’s signing secrets.
+  Pull requests skip this check because forks cannot read the secrets.
+
+The Windows driver tests run before each release. A failure stops the
+build. You can also run them from the Actions tab.
 
 A push to main runs no tests, since the queue has already tested that
 exact commit. It lints the core and builds its tests on Linux, macOS and

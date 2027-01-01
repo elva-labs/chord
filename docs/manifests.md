@@ -1,16 +1,12 @@
 # Adding a harness by manifest
 
-Besides its three built-in harnesses, Chord runs a harness described by a
-manifest: a TOML file that says in plain data what the harness is called,
-the program that runs it, the arguments its terminal takes, and which of a
-few shapes Chord already knows each of its other parts has. A manifest
-never holds code, and adding one needs no build of Chord.
+Add a harness without rebuilding Chord. A manifest is a TOML file
+that names the program, gives its arguments and selects the features
+Chord can use with it.
 
-This page is for someone writing a manifest. It says where the file goes,
-how Settings turns it on, every key the file may hold, and what a manifest
-cannot say. [Grok Build](grok.md) is given as a whole manifest, and is the
-worked example for everything here. [Harnesses](adapters.md) describes the
-contract every harness keeps, built in or not.
+Start with the [worked example](#a-worked-example), save the file and
+[turn on the harness](#turning-it-on). For a ready-to-use manifest,
+follow the [Grok Build guide](grok.md).
 
 ## Where the file goes
 

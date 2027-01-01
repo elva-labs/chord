@@ -1,8 +1,8 @@
 # Platforms
 
-The app runs on macOS, Linux and Windows. The core has no platform-only
-paths that matter to the panes; what differs is the window, how harnesses are
-started, and what the platform will not say.
+[Open a folder from a terminal](#opening-folders-from-a-terminal)
+or check how Chord starts programs and handles windows on
+[macOS](#macos), [Linux](#linux) and [Windows](#windows).
 
 ## macOS
 

@@ -1,9 +1,13 @@
 # Building
 
+Build and run Chord locally to try a change. The development build
+shares `~/.chord` with the installed app. Changes to sessions and
+settings affect both.
+
 ## Running it from source
 
 Install Rust and Node.js. CI uses Node.js 26.14 or later in the 26.x
-series. On Ubuntu, install the build dependencies before starting Chord.
+series. On Ubuntu, install the build dependencies first.
 
 ```sh
 sudo apt-get install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
@@ -18,8 +22,6 @@ npm run tauri dev
 
 The development icon has a coloured tile so you can distinguish it
 from the installed app in the Dock.
-
-A development build works in the same `~/.chord` as the installed app, so your sessions, settings and runs are there in both, and what a branch writes there the installed app reads afterwards.
 
 The development server enables [Chord account](reference/settings.md#chord-account).
 The stable desktop build omits account sign-in.

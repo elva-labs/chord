@@ -1,8 +1,8 @@
 # Testing
 
-Run `npm run verify` for the frontend type check and the first three
-tiers below. Run the driver tier separately on Linux or Windows.
-Run npm commands from the repository root. For Cargo commands without
+Check a change with `npm run verify` from the repository root. It runs
+the frontend type check and the first three tiers below. Run the driver tier separately on Linux or Windows.
+For Cargo commands without
 `--manifest-path`, use the Rust workspace (`cd src-tauri`).
 
 | Tier | Command | Covers |

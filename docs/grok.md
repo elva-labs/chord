@@ -1,10 +1,8 @@
 # Grok Build as an added harness
 
-Besides its built-in harnesses, Chord runs a harness described by a
-manifest: a TOML file that says in plain data what the harness is called,
-the program that runs it and the arguments it takes. The manifest below
-adds Grok Build, xAI's coding agent and CLI. [Adding a harness by
-manifest](manifests.md) says what each of its keys does.
+Add Grok Build to **New session** with the TOML file below.
+For help adapting the file to another program, see the
+[manifest keys](manifests.md#the-keys).
 
 ## Adding it
 

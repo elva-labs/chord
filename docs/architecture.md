@@ -1,5 +1,8 @@
 # Architecture
 
+Use this guide to decide where a new feature belongs and trace a
+command from the window to the machine that runs it.
+
 ## The rule
 
 The Rust core manages terminals, Git queries, filesystem watches,
