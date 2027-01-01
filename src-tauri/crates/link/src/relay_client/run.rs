@@ -222,6 +222,7 @@ pub(super) fn start<H: Hosts>(
     thread::Builder::new()
         .name("relay-client".into())
         .spawn(move || {
+            crate::relay::scheduling::interactive();
             Running {
                 lookup: Lookup::default(),
                 broker_since: 0,
@@ -895,6 +896,7 @@ impl<H: Hosts> Running<H> {
         let heard = connection.take_heard();
         let events = self.events.clone();
         thread::spawn(move || {
+            crate::relay::scheduling::interactive();
             for item in heard {
                 if events.send(Event::Heard(seq, item)).is_err() {
                     return;

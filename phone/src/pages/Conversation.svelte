@@ -1029,7 +1029,7 @@
         {#if roundFor}
         <ApprovalCard {request} {...roundFor} {armed} answer={(choice) => unanswered.answer(request.request, choice)} />
         {:else}
-        <RequestCard touch place={`In chord on ${place}.`}
+        <RequestCard touch place={session?.projectName ? `In ${session.projectName} on ${place}.` : `On ${place}.`}
           {request}
           {conversation} {agent} who={null} root={session?.project ?? kept?.project ?? ""}
           {armed}

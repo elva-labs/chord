@@ -467,6 +467,19 @@ describe("what a project is called", () => {
     expect(projectLabel("C:\\Users\\ada\\dev\\demo")).toBe("dev/demo");
   });
 
+  // The machine's name stands beside a remote one, and the paths say nothing.
+  it("is the folder's name at the same path on two machines", () => {
+    workspace.open.push(repo("/home/ada/dev/harbor"), repo("chord://studio/home/ada/dev/harbor"));
+    expect(projectLabel("/home/ada/dev/harbor")).toBe("harbor");
+    expect(projectLabel("chord://studio/home/ada/dev/harbor")).toBe("harbor");
+  });
+
+  it("is still told apart from a third at another path", () => {
+    workspace.open.push(repo("/a/harbor"), repo("chord://studio/a/harbor"), repo("/b/harbor"));
+    expect(projectLabel("chord://studio/a/harbor")).toBe("a/harbor");
+    expect(projectLabel("/b/harbor")).toBe("b/harbor");
+  });
+
   it("is the folder's name for a path that is not open", () => {
     expect(projectLabel("/home/ada/dev/elsewhere")).toBe("elsewhere");
   });

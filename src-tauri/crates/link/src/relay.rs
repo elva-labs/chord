@@ -26,6 +26,7 @@ pub mod records;
 mod repair;
 pub use repair::paths;
 pub mod resend;
+pub mod scheduling;
 pub mod session;
 
 use std::io::{Read, Write};

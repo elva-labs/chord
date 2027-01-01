@@ -817,7 +817,7 @@ impl Transfers {
             id,
             index,
             path,
-            offset,
+            mut offset,
             known_digest,
             preview,
             large,
@@ -829,7 +829,7 @@ impl Transfers {
             || offset as u64 >= show::MEDIA_CAP
             || known_digest
                 .as_ref()
-                .is_some_and(|d| offset != 0 || d.len() > 64)
+                .is_some_and(|d| (offset != 0 && path.is_none()) || d.len() > 64)
         {
             return Err(INVALID.into());
         }
@@ -841,7 +841,10 @@ impl Transfers {
             index,
             path,
         };
-        let (reservation, previous) = self.begin(&source, offset)?;
+        // A resource resume opens a fresh snapshot and charges the same
+        // allowance as a new read, even when the previous slot is gone.
+        let opening = if known_digest.is_some() { 0 } else { offset };
+        let (reservation, previous) = self.begin(&source, opening)?;
         // Journal writes use atomic replacement. No lock spans a media read.
         let mut calls = load(&store)?;
         let call = calls
@@ -855,7 +858,7 @@ impl Transfers {
             data,
             modified,
             save_budget,
-        } = file.checked(call.at, source.path.as_deref(), offset == 0)?;
+        } = file.checked(call.at, source.path.as_deref(), opening == 0)?;
         let mut answer = json!({"mime":mime,"start":offset});
         let mut transfer = if let Some(data) = data {
             let content = digest(&data);
@@ -911,7 +914,12 @@ impl Transfers {
                 }
             }
             answer["digest"] = json!(content);
-            if known_digest.as_ref() == Some(&content) {
+            if offset != 0 {
+                if known_digest.as_ref() != Some(&content) || offset >= data.len() {
+                    offset = 0;
+                    answer["start"] = json!(0);
+                }
+            } else if known_digest.as_ref() == Some(&content) {
                 answer["unchanged"] = json!(true);
                 answer["total"] = json!(data.len());
                 answer["changed"] = json!(changed);

@@ -428,3 +428,6 @@ impl Desktops {
         (connection, events)
     }
 }
+
+#[path = "latency.rs"]
+mod latency;

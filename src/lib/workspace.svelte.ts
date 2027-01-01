@@ -190,7 +190,10 @@ export function projectLabelIn(path: string, scope: ProjectInfo[]): string {
       .split(/[\\/]+/)
       .filter((segment) => segment !== "");
   const own = segments(path);
-  const rest = others.map((other) => segments(other.path));
+  // One at the same path on another machine has no part of the path to be
+  // told apart by: the machine's name beside it does that.
+  const rest = others.map((other) => segments(other.path)).filter((other) => other.join("/") !== own.join("/"));
+  if (rest.length === 0) return project.name;
   for (let depth = 2; depth <= own.length; depth += 1) {
     const tail = own.slice(-depth).join("/");
     if (rest.every((other) => other.slice(-depth).join("/") !== tail))

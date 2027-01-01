@@ -90,6 +90,7 @@ security-framework = "3.7.0"
 android-native-keyring-store = "2.0.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_System_Threading"] }
 windows-native-keyring-store = { version = "1.1.0", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
