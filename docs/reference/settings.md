@@ -103,27 +103,17 @@ window's storage and not in the settings file, so each machine has its own.
 
 ## Colour
 
-Five palettes: teal, indigo, amber, rose and mono. Every colour in the app
-comes from a small set of semantic tokens, ink, surface, rule, accent, add,
-del, and a palette restates the accent and the cast of the greys for both
-appearances while add and del stay what they are. The terminal's sixteen
-ANSI colours are derived from the same tokens, so the harness's own interface
-sits in the palette rather than beside it, and the editor colours code in
-those sixteen too.
+Choose teal, indigo, amber, rose or mono. The terminal and editor
+use the same sixteen ANSI colours derived from the palette.
 
-Themes of your own sit after the five. A theme restates some of those
-tokens, for the light appearance and the dark, and may set a few measures of
-the chrome's shape: the corner radii and the padding inside a pane. A token
-it leaves out keeps the teal palette's value, and a colour it sets only for
-light gives way to teal's dark value in the dark, so a theme never paints
-the light ground into the dark appearance. Colours are taken only as hex and
-measures only as whole pixels within a limit, so a theme can recolour and
-reshape the window and do nothing else. A theme is chosen like a palette and
-deleted with the cross beside it; deleting the one in use goes back to
-teal. A theme colours the editor's code through the terminal colours it
-sets. An agent can make one for you, as [An agent changing them](#an-agent-changing-them) describes, and the
-file described under [where they are kept](#where-they-are-kept) holds them
-for editing by hand.
+Custom themes follow the built-in palettes. A theme can set colour
+tokens for light and dark appearances, corner radii and pane padding. Use
+hex colours and whole pixels. Missing values fall back to teal for
+the current appearance.
+
+Ask an [agent to create a theme](#an-agent-changing-them) or edit
+[the settings file](#where-they-are-kept). Click the cross beside a
+theme to delete it. Deleting the active theme switches to teal.
 
 ## Background
 

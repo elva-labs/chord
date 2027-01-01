@@ -10,16 +10,12 @@ browsers, passkeys and password manager extensions are unavailable.
 
 ## Where it lives
 
-A Browser fold sits under the tree, beside the folds for what the agent has
-presented and what runs under the project's sessions, standing even with
-nothing open since opening a tab is what the fold is for. Its header counts
-the tabs of the session on screen and carries the action that opens one; a
-row under it shows a tab's title or host, its address with the scheme left
-off and, ahead of the address, the word "agent" for a tab an agent opened,
-and a dot for whether it is loading or failed. A click or Enter on a row
-brings that tab to the front, the row of the tab on show is marked, and a
-hover action closes it. See [layout](layout.md#under-the-tree) for how the fold shares
-the column with the others.
+Expand **Browser** below the file tree to see the current session’s
+tabs. The header shows the count, even when the list is folded.
+Each row shows the title or host and the address. An “agent” label
+marks tabs the agent opened. A dot indicates loading or failure.
+
+Click a row or press Enter to switch tabs. Hover over a row to close it.
 
 The viewer shows the browser the way it shows a file: opening it puts away
 whatever file, presented media or plugin page the viewer held, and opening

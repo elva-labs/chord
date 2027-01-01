@@ -17,24 +17,14 @@ Choose **Open project** to get started. The changes pane appears when
 you open a project. With a project selected, choose **New session**
 to open the command palette.
 
-With no project open, the prompt reads `Open a project to start.`
-With projects open but none selected, it reads `Pick a project to start.`
-A selected project with no session on screen shows `No session open in`
-followed by the project name.
+If you see **Chord needs a coding agent**, follow the installation
+instructions for a harness and choose **Check again**. Chord looks for
+programs on your login shell’s PATH. A failed check can mean Chord
+couldn’t read that shell. Until it finds a harness, Chord checks again
+when the window comes to the front.
 
-Where no harness is found on the machine and no session is open, the pane is
-headed `Chord needs a coding agent`. Under the heading it says which programs
-Chord looked for on the login shell's PATH, or that the shell could not be
-read, and lists each harness with the command that installs it and its install
-guide. Where the check itself could not be made, it says that Chord could not
-check this machine, so an agent may be here all the same. Check again reads the
-login shell and looks once more. The list stays as it is while it looks, and
-once a harness is found the pane is as above, with the keyboard on its button.
-With a session open, one sentence in a row of its own under the session says
-what was not found, with the same Check again, so nothing covers the
-conversation or its composer. Once a harness is found the row goes, and the
-keyboard goes from its button to the composer or the terminal. Until one is
-found, Chord also looks again each time the window is shown or comes forward.
+With a session open, the warning appears below it. When Chord finds a
+harness, focus returns from **Check again** to the composer or terminal.
 
 **Reviewing** is the changes pane grown into a file viewer, with the sessions
 pane folded. Inside the pane the tree keeps the left column and the
@@ -51,51 +41,17 @@ restart. Reviewing stays what it is in agent mode; [editor
 mode](#editor-mode) has the editing shape's own rules, and
 [editor](editor.md) what the editor does.
 
-The viewer is a pane rather than a sheet over the terminal. A sheet traps
-focus and hides what you were watching; a pane takes its room from somewhere
-real. The tree is the same component in all three shapes, so it keeps its
-scroll position, open folders and selection across the transitions.
+The tree keeps its scroll position, open folders and selection as you
+switch views. The viewer starts at 60% of the window width or the
+combined width of the sessions and changes panes, whichever is larger.
+Switching files leaves the width alone. Drag the divider to set your own width.
+Chord remembers separate widths for working, reviewing and the tree.
 
-Opening a file costs the agent one resize: the pane opens at six tenths of
-the window, or wider when it and the sessions pane already came to more, and
-the agent gives up the difference. Clicking through files after that reflows
-nothing. Drag the viewer's divider and the
-app stops sizing it for you; working and reviewing widths, and the tree
-column, are remembered separately.
+## Contrast and backgrounds
 
-## Panes on the ground
-
-The window has a ground, its darkest tone: a step below the background in
-light, the background itself in dark. In the modern look the sessions pane,
-the pane headers and the status bar lie on it. What the agent, the changes
-pane and the terminal panel hold stands on it as a card with rounded
-corners under the pane's header. The cards stand 8 pixels apart, and the
-same gap in from the window's right edge and its foot. The sessions pane starts at
-the window's left edge and the header row at its top, so every header is
-one band of ground across the window. The card's top edge stands where a
-rule under the header would; the sessions pane's header, over its own list
-on the ground, keeps its rule. In light a card lifts off the ground with a
-faint shadow. The terminal look keeps its boxes on the ground instead, 6
-pixels apart inside the frame's padding, each with its header inside it.
-With a background of your own the cards and the boxes can let a little of
-it through, as [settings](settings.md#cards) describes.
-
-Every pane header is one height in a look, 40 pixels in the modern look and
-35 in the terminal look, the terminal list's top row included, and each
-title's line sits in its middle, so the titles stand on one line across the
-window whatever a header holds. What a header holds beside its title, such
-as a run's chip, is centred on that line.
-
-Inside a pane, a list beside what is read sits a step from the surface
-toward the ground: the tree beside the viewer or the editor, and the
-terminal panel's list beside its shells. In a group of shells the ones
-without the keyboard sit the same step down. Alone in its pane the tree is
-what is read, and keeps the surface.
-
-Where the system asks for more contrast, plain lines come back: each card
-takes an outline in the strong rule, a box's border takes it too, the rules
-on the ground and the status bar's rule do as well, and each divider inside
-a pane draws a line.
+Use [card transparency](settings.md#cards) to show more of a custom
+background. Increasing contrast in the operating system makes pane
+borders and dividers more visible.
 
 ## Dividers
 
@@ -413,65 +369,20 @@ Hide the changes pane to bring the agent back. Focus returns to the
 the viewer when it is still visible, or to the agent pane. Showing the
 changes pane again restores the tree and viewer.
 
-The agent pane keeps its width while hidden, so no pty resize is sent and the
-terminal comes back as it was, with nothing redrawn or rewrapped. The agent
-pane is hidden rather than unmounted for the same reason; unmounting would
-destroy the terminal.
+The hidden terminal keeps its width so its text does not rewrap.
 
 ## What moves
 
-Toggling the sessions pane eases its column between folded and open. What
-the pane holds keeps its open width throughout and the column cuts it off,
-so no row moves, and the panes beside it widen into the room it leaves, or
-narrow to make room as it returns. On macOS the column holds the traffic
-lights however far it is open, so the header beside it never moves for
-them. Opening and closing the viewer moves the
-same way: the sessions column eases folded or open while the changes column
-eases to its new width on the same curve, so the agent between them moves
-steadily from its old width to its new one and never below its minimum. When
-the pane folds because the window is too narrow for it, its column folds at
-once.
+Tab skips a pane as soon as it starts closing and reaches a pane as
+soon as it starts opening. Terminals resize once the pane stops moving.
+Switching between **Agent** and **Editor** changes the layout immediately.
 
-A terminal whose pane is widening or narrowing keeps the size it had until
-the column arrives, then is measured once. The agent is told one new size per
-toggle rather than one per frame, and does not redraw at every width in
-between. While the column moves, the terminal's grid is either short of its
-pane's new edge or clipped by it.
-
-What the changes pane and a conversation hold is laid out once, at the width
-it ends at, as the motion sets off, and the column moving cuts it off or
-stands short of it in the same way. The file tree's rows and the
-conversation's lines are not laid out again at each width on the way, so the
-motion's frames do not grow with the size of the tree or the length of the
-conversation, and nothing moves when it arrives. Opening and closing the viewer
-mounts and unmounts the viewer first; the columns set off once the frame
-that does it is drawn, so that work never takes the motion's first steps.
-The keyboard does not wait for a column: a pane that is folding is out of
-the walk with Tab from the moment it is asked to fold, and one that is
-opening is in it, however long its column takes to start. Until the window
-has drawn its first two frames, a change of shape lands at once.
-
-The terminal panel eases up and down the same way, and the panes above it
-give up and take back the height as it goes. The panel keeps its own height
-inside and is cut off at the window's foot while it moves, so it slides
-rather than squeezes, and its shells are measured once it arrives. Opened
-with no shell to list, it mounts the new one first and rises once that frame
-is drawn, as smoothly as when its shells are already there. In the
-sessions pane a row that goes fades where it stands, and the rows below it
-close the gap rather than jump into it; a row that arrives fades in. A row
-that gets another line pushes the ones below it down at once.
-
-Flipping between agent mode and editor mode puts the panes in another
-order, so no column eases into it: the layout lands in a single step, the
-agent is told one new size per flip, and none while it is hidden.
-
-None of this happens when the system asks for reduced motion. Panes and rows
-are then simply where they end up.
+Turn on reduced motion in the operating system to skip pane and row
+animations.
 
 ## The terminal panel
 
-Under every shape sits a strip for plain shells, the way an editor keeps a
-terminal below the editors. <kbd>Cmd</kbd><kbd>J</kbd> shows and hides it,
+<kbd>Cmd</kbd><kbd>J</kbd> shows and hides it,
 <kbd>Cmd</kbd><kbd>4</kbd> focuses it, and opening it gives it focus.
 Reviewing and editing neither open nor close it, and it keeps its height
 across the shapes.

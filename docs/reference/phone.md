@@ -1071,10 +1071,10 @@ that keyboard, and go when the app is left.
 
 ## Answers during reconnection
 
-Where answers can be [left in the account](#answers-left-in-the-account), a
-permission or a question can be answered while the computer reconnects or is
-away. The rest of this section is for one that can't be, as where the
-service or the computer is too old for it, and for a secret answer.
+You can [leave answers in the account](#answers-left-in-the-account)
+while a computer is away. Secrets always need a live connection.
+The following limits apply to secrets and to devices or services
+that cannot hold answers.
 
 Permission and question buttons stay usable during the 12 seconds allowed
 for reconnection. A tap without a live connection sends and queues nothing.
@@ -1128,10 +1128,8 @@ account.
 
 ## Outgoing messages
 
-A message goes straight to the computer, and where it can it is
-[left in the account](#messages-left-in-the-account) at the same time.
-This section says what holds for both, and for a message that goes only
-straight to the computer.
+The phone sends messages directly to the computer. When supported, it
+also [leaves a copy in the account](#messages-left-in-the-account).
 
 During reconnection a queued message that is not left in the account says
 “Waiting to send”. After the grace period it says “Goes when … is back”.

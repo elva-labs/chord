@@ -19,10 +19,8 @@ including Chord’s own data. Enable only plugins you trust.
   children, checks, reviews and requests for your review. Ask it to
   watch a pull request for the session.
 
-A source is a git repository, with a ref, or a directory on the machine
-for one being written. A source holds any number of plugins, named in one
-manifest at its root, `workbench-plugins.toml`, the way a compose file
-names its services:
+A source is a Git repository or local directory. List its plugins
+in `workbench-plugins.toml` at the root.
 
 ```toml
 [[plugin]]
