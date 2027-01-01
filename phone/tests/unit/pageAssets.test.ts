@@ -81,3 +81,67 @@ it.each(["same", "changed", "legacy"])("recovers a lost reply while still online
     assets.stop();
   } finally { vi.useRealTimers(); }
 });
+
+function transfers(count: number) {
+  const {phone} = fakePhone();
+  const log: string[] = [];
+  let down = false;
+  phone.conversationCall = vi.fn(async (_m, _t, _method, p) => {
+    await new Promise(resolve => setTimeout(resolve,100));
+    if (down) throw {message:"The connection closed.", unsure:true};
+    const name = p.path, start = p.offset;
+    log.push(name+"@"+start);
+    const total = name === "big.png" ? 4000000 : 100;
+    const size = p.smallParts ? 24576 : 98304;
+    const part = {start,mime:"image/png",total,digest:name,changed:false};
+    if (!start && p.knownDigest === name) return {...part,unchanged:true};
+    return {...part,large:!p.smallParts,data:btoa("a".repeat(Math.min(size,total-start)))};
+  }) as typeof phone.conversationCall;
+  phone.presentedCache = vi.fn(async () => null);
+  const assets = pageAssets(new Files(phone,"m","t"), "id",
+    {index:0,kind:"page",size:12,name:"a.html"}, true, vi.fn(), vi.fn());
+  assets.ask("big.png","");
+  for (let i=0;i<count;i++) assets.ask("s"+i+".png","");
+  return {assets,log,drop:(value:boolean) => down=value};
+}
+
+it.each([false,true])("a resumed read yields to late small pictures after a blip: %s", async blip => {
+  vi.useFakeTimers();
+  try {
+    const {assets,log,drop} = transfers(blip ? 0 : 1);
+    await vi.advanceTimersByTimeAsync(blip ? 450 : 700);
+    const before = log.length;
+    for (let i=0;i<6;i++) assets.ask("late"+i+".png","");
+    if (blip) {
+      drop(true);
+      await vi.advanceTimersByTimeAsync(900);
+      drop(false);
+    }
+    await vi.advanceTimersByTimeAsync(30000);
+    assets.stop();
+    expect(log.slice(before,before+9).filter(x=>x.startsWith("late"))).toHaveLength(6);
+    expect(log.at(-1)).toMatch(/^big/);
+  } finally { vi.useRealTimers(); }
+});
+
+it("a four megabyte picture advances on every reconnect before forty rechecks", async () => {
+  vi.useFakeTimers();
+  try {
+    const {assets,log,drop} = transfers(40);
+    await vi.advanceTimersByTimeAsync(5000);
+    for (let i=0;i<8;i++) {
+      drop(true);
+      assets.connect(false);
+      await vi.advanceTimersByTimeAsync(200);
+      const before = log.length;
+      drop(false);
+      assets.connect(true);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(log[before]).toMatch(/^big[.]png@/);
+      const parts = log.filter(x=>x.startsWith("big"));
+      expect(new Set(parts).size).toBe(parts.length);
+      if (parts.length === 41) break;
+    }
+    assets.stop();
+  } finally { vi.useRealTimers(); }
+});

@@ -285,7 +285,7 @@ export class Files {
       let resume = resource?.prefix;
       let data = resume?.data ?? "";
       let offset = resume?.offset ?? 0;
-      const fresh = !resume;
+      let canPause = true;
       // A prefix from a small-part host may not end at a large-part boundary.
       const small = smallParts || offset % LARGE !== 0;
       for (;;) {
@@ -301,6 +301,7 @@ export class Files {
         });
         signal.throwIfAborted();
         if (!result) {
+          canPause = false;
           resume = undefined;
           offset = 0;
           data = "";
@@ -310,6 +311,7 @@ export class Files {
         const { part } = result;
         if (resume) {
           if (part.start === 0) {
+            canPause = part.digest !== resume.digest;
             offset = 0;
             data = "";
           } else if (part.digest !== resume.digest || part.mime !== resume.mime || part.total !== resume.total) {
@@ -347,9 +349,9 @@ export class Files {
         if (offset >= part.total) return { mime, data, digest: first.digest, changed: first.changed };
         if (resource) {
           resource.prefix = { data, digest: first.digest, mime, total: part.total, offset };
-          if (fresh && part.total > LARGE) {
+          if (canPause && part.total > LARGE) {
             // Let sibling requests posted by the same frame reach the queue.
-            if (part === first && !resource.yieldToOthers()) {
+            if (part.start === 0 && !resource.yieldToOthers()) {
               await within(signal, READ_TIMEOUT, () => new Promise(resolve => requestAnimationFrame(resolve)));
             }
             if (resource.yieldToOthers()) return null;

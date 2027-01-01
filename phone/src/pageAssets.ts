@@ -36,13 +36,23 @@ export function pageAssets(files: Files, id: string, file: Presented, online: bo
     for (const timer of retrying) clearTimeout(timer);
     retrying.clear();
   }
-  let active = 0, bytes = 0;
+  const active = new Set<string>();
+  let bytes = 0;
+  function priority(path: string) {
+    const current = paths.get(path)!;
+    return current.read.prefix ? 1 : current.digest ? 2 : 0;
+  }
+  function yieldToOthers() {
+    return queue.some(path => priority(path) === 0) || [...active].some(path => priority(path) === 0);
+  }
   function pump() {
     const { signal } = controller;
-    while (!signal.aborted && active < 3 && queue.length) {
+    while (!signal.aborted && active.size < 3 && queue.length) {
+      // Keep equal priorities in arrival order, including late requests.
+      queue.sort((a,b) => priority(a) - priority(b));
       const path = queue.shift()!;
       const current = paths.get(path)!;
-      active++;
+      active.add(path);
       void files.open(id, file, online, signal, copy => {
         if (signal.aborted || current.digest === copy.digest) return;
         const size = atob(copy.data).length;
@@ -76,7 +86,8 @@ export function pageAssets(files: Files, id: string, file: Presented, online: bo
           if (!current.digest) miss(path);
         }
       }).finally(() => {
-        active--;
+        if (signal.aborted) return;
+        active.delete(path);
         pump();
       });
     }
@@ -90,7 +101,7 @@ export function pageAssets(files: Files, id: string, file: Presented, online: bo
       }
       send({ url, sheet, resolved: path });
       if (paths.has(path)) return;
-      paths.set(path, { bytes: 0, retries: 0, read: { yieldToOthers: () => active > 1 || queue.length > 0 } });
+      paths.set(path, { bytes: 0, retries: 0, read: { yieldToOthers } });
       queue.push(path);
       pump();
     },
@@ -100,13 +111,11 @@ export function pageAssets(files: Files, id: string, file: Presented, online: bo
       stop();
       controller = new AbortController();
       queue.length = 0;
-      const paused = [];
       for (const [path, current] of paths) {
         if (!online && current.digest) continue;
-        if (current.read.prefix) paused.push(path);
-        else queue.push(path);
+        queue.push(path);
       }
-      queue.push(...paused);
+      active.clear();
       pump();
     },
     stop,
