@@ -70,7 +70,7 @@ file to copy it or its path. See [viewer controls](reference/layout.md#inside-th
 
 ## Editor mode
 
-Choose **Editor** to [edit files](editor.md) while the agent keeps
+Choose **Editor** to [edit files](reference/editor.md) while the agent keeps
 working. Choose **Agent** to return to the conversation.
 
 ## Zoom

@@ -646,7 +646,7 @@ own tabs: opening, closing, listing and navigating one, reading it back as a
 snapshot of text with a ref on everything a click or a type can reach,
 clicking and typing by ref, reading its console, a screenshot, and running
 script in its page. See
-[browser](browser.md).
+[browser](reference/browser.md).
 
 Four more read and change Chord's own settings, the appearance,
 look, palette and its background, fonts, shortcuts and workflows, save a theme of the user's own and write

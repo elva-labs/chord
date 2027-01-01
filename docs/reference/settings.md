@@ -18,7 +18,7 @@ Turning off [Agents and teams](#agents-and-teams) hides **Agents**.
 
 ## Finding a setting
 
-The [command palette](../focus-model.md#the-palettes) finds the settings by
+The [command palette](focus-model.md#the-palettes) finds the settings by
 name from the second letter typed. An entry has the row's name, the tab it is on
 and, where a word says it, what it is set to. A setting is also found
 by other words for it, such as "dark" for Light or dark and "shortcut" for
@@ -72,7 +72,7 @@ that shortcut as it is bound.
 
 On or off, off to begin with, one choice for every file. On, the editor
 breaks a long line at its edge instead of scrolling sideways; [the
-editor](../editor.md#long-lines) describes it. The same choice is made from
+editor](editor.md#long-lines) describes it. The same choice is made from
 the command palette and by a shortcut, and the row, the command and the
 shortcut always show the one value.
 
@@ -345,7 +345,7 @@ A workflow follows the choice for its orchestrator’s harness.
 
 Open sessions [switch](sessions.md#when-the-setting-is-switched) when
 they are at rest and you open them. For a different choice in one project,
-select **Change** when [starting a session](../focus-model.md#the-palettes).
+select **Change** when [starting a session](focus-model.md#the-palettes).
 The project remembers that choice until you change the harness setting.
 Only you can change how a harness runs.
 
@@ -1330,7 +1330,7 @@ checking and updating do is in [plugins](../plugins.md).
 Choose **Default** or **Vim** under **Preset** and edit individual shortcuts. A shortcut
 that differs from its preset shows Reset beside it, and Reset all shortcuts at
 the end of the tab puts the default preset back. What the app may claim and why
-is in [focus](../focus-model.md).
+is in [focus](focus-model.md).
 
 A shortcut of two steps reads as both, Ctrl+X S, or ⌃X S on macOS. Clicking
 a shortcut and pressing a chord binds it at once; a second key pressed
@@ -1340,7 +1340,7 @@ step alone shows only once no second key came. Tab, Escape, and Cmd with W
 or comma (Ctrl off macOS) are never a second step: they keep the single
 chord, end the recording, and do what they always do. Which shortcuts are
 refused, how one waits and where it begins is in
-[focus](../focus-model.md#shortcuts-of-two-steps).
+[focus](focus-model.md#shortcuts-of-two-steps).
 
 A table kept by an earlier version reads as it did, with Send waiting
 messages now on its default. Where that table already gives Ctrl+X to

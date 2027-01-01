@@ -12,7 +12,7 @@ them; [layout](reference/layout.md#the-windows-own-chrome) has the details.
 Following a session into a worktree reads the process's working directory
 through the kernel's process information. The embedded browser has all of
 it here: tabs, and the tools an agent reads and drives a page with alike.
-See [browser](browser.md).
+See [browser](reference/browser.md).
 Each notification carries an identifier of the app's own, so the app can
 take it away or tell which was clicked: a click brings the window forward
 at what it was about, and the app takes it away once that is over. None

@@ -120,7 +120,7 @@ plugin before turning it on. See [plugin sources](plugins.md#where-plugins-come-
 
 Choose **Default** or **Vim**. Click a shortcut and press the keys
 you want. Use **Reset** for one shortcut or **Reset all shortcuts**
-for the entire preset. See [keyboard shortcuts](focus-model.md).
+for the entire preset. See [keyboard shortcuts](reference/focus-model.md).
 
 ## Notifications
 

@@ -49,7 +49,7 @@ editing, and so does <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>E</kbd> or the
 command palette. The mode belongs to the window and is remembered across a
 restart. Reviewing stays what it is in agent mode; [editor
 mode](#editor-mode) has the editing shape's own rules, and
-[editor](../editor.md) what the editor does.
+[editor](editor.md) what the editor does.
 
 The viewer is a pane rather than a sheet over the terminal. A sheet traps
 focus and hides what you were watching; a pane takes its room from somewhere
@@ -231,7 +231,7 @@ What the read came to is said to a screen reader once it ends. An
 account with no plan limits to show takes the same mark, its hover saying
 so, with no retry in the foot. How the bar's menus and the popover take
 the keyboard and give it back is in the
-[focus model](../focus-model.md#the-status-bar).
+[focus model](focus-model.md#the-status-bar).
 
 Short of room, the bar lets its parts go in this order: the words
 `login:` and `profile:`, then every figure but the one nearest its end,
@@ -509,7 +509,7 @@ code.
 Closing a session closes its shells, and closing a project every shell
 that started in it. While one of them has something running, either asks
 first, in the sessions pane, in the words the window uses before it
-closes; see [focus](../focus-model.md#closing-what-is-in-front). A session
+closes; see [focus](focus-model.md#closing-what-is-in-front). A session
 closed without the user being asked, as when the session that started it
 stops it, closes its idle shells and gives a busy one to the project's own,
 so what runs in it is never stopped unasked. A session that has only
@@ -524,7 +524,7 @@ the panel for it when it is closed; the + names the shortcut the table gives
 it. A row's × closes its shell, and
 <kbd>Cmd</kbd><kbd>W</kbd> closes the shell in front while the panel has the
 keyboard. A shell with something still running in it asks first, as
-[focus](../focus-model.md#closing-what-is-in-front) describes.
+[focus](focus-model.md#closing-what-is-in-front) describes.
 
 Shells come in groups, one group on screen at a time. A new shell is a group
 of its own; `split` opens one beside the current shell, in its group, taking
@@ -744,7 +744,7 @@ session switches the list at once. A stop button on the row ends the
 process, and nothing outside a session's or a shell's own tree can be
 reached from there. **Browser** is the embedded browser's
 tabs for the session on screen, one row per tab, standing even with none
-open since it is where a tab is opened from; see [browser](../browser.md). A
+open since it is where a tab is opened from; see [browser](browser.md). A
 plugin that sends sections adds a fold of its own under those;
 [plugins](../plugins.md) says what it holds.
 
@@ -820,7 +820,7 @@ the name "Sent image", or "Sent image 2 of 3" among several, from its
 thumbnail in the message; it is a view of the picture as it was sent, not a
 file, and it is not kept when the user switches to another session. The
 embedded browser takes the same place again, in place
-of a file or what was presented; [browser](../browser.md) has what it shows
+of a file or what was presented; [browser](browser.md) has what it shows
 there.
 
 Right-click an image file in the viewer. **Copy image** puts the
@@ -853,4 +853,4 @@ The column's header names the project, with the worktree a session follows,
 and holds buttons for a new file and a new folder; the editor's header holds
 its tabs and the views control, and stays with no file open. Peeked, the
 sessions pane covers the folded column and the tree's together. What the
-editor does is in [editor](../editor.md).
+editor does is in [editor](editor.md).

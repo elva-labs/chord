@@ -40,7 +40,7 @@ Clone a repository and Settings. The command palette also offers
 Open project and New project.
 Under it sits a field, `Go to a session or project` with the shortcut of go to (in the
 terminal look the words take the shortcut's room), which opens
-[go to](../focus-model.md#the-palettes), and beside it a button in the accent
+[go to](focus-model.md#the-palettes), and beside it a button in the accent
 that opens the palette's New session, as <kbd>Cmd</kbd><kbd>N</kbd> does in
 agent mode, with the project on screen filled in. It asks for the project
 first where none is on screen, or where the one on screen is not on the
@@ -59,7 +59,7 @@ pushes it out, and the list's scroll bar is drawn over the headers as it is
 over the rows. A hairline separates one project from the next. A new
 session from a project's own button or menu opens the palette's New session
 with the project already chosen, on one line of what the session starts on
-that Enter accepts; see [the palettes](../focus-model.md#the-palettes). It is
+that Enter accepts; see [the palettes](focus-model.md#the-palettes). It is
 the one way a session is started, whichever button or key asks for it.
 Nothing else changes until the session starts: the session on screen
 stays, the list keeps its order, and the project comes forward with the new
@@ -166,11 +166,11 @@ Closing a session that is not on screen changes nothing on screen. The same
 holds for a session its starter stops and for one Chord puts away.
 
 Closing a session also closes the browser tabs it owns; see
-[browser](../browser.md#whose-tabs-they-are), and the shells opened beside it;
+[browser](browser.md#whose-tabs-they-are), and the shells opened beside it;
 see [the terminal panel](layout.md#the-terminal-panel). Closing a session
 or a project whose editor tabs hold the only copy of unsaved edits asks
 first, at the top of the pane; see
-[the editor](../editor.md#nothing-unsaved-goes-unasked). So does closing one
+[the editor](editor.md#nothing-unsaved-goes-unasked). So does closing one
 while a shell that goes with it has something running, naming what runs.
 
 Stopping a terminal ends its process and clears the id. Resuming just after Stop gives the old process up
@@ -183,7 +183,7 @@ Picking a session in another project brings that project forward. A
 session that hangs under the session that started it, in another project,
 is drawn there. Picking it
 uses the starter's project, and while it is on screen the starter's project
-is the one on screen, for the pane and the [palette](../focus-model.md#the-palettes)
+is the one on screen, for the pane and the [palette](focus-model.md#the-palettes)
 alike. The project it runs in stays where it was in the list, and the
 changes pane, the terminal and the window's title still follow it, since
 that is the repository the session works in.
@@ -1573,7 +1573,7 @@ While the conversation changes, a reply streaming among it, the count
 stays right and the current match stays on what holds it; words that had
 no match go to the first one that comes. A long conversation is counted
 a slice at a time, and typing never waits on it. The keys are in
-[focus](../focus-model.md#a-session-in-chord).
+[focus](focus-model.md#a-session-in-chord).
 
 ### Permissions and questions
 
@@ -1840,7 +1840,7 @@ reaches it, and a lone digit
 sent then goes only on a second Enter, so it is not sent as a message by surprise. A message that was not delivered, refused
 by the agent or never sent, can be put back in the composer. What is being
 written stays with its session while another is on screen. The keys are in
-[focus](../focus-model.md#a-session-in-chord).
+[focus](focus-model.md#a-session-in-chord).
 
 ### Choosing an agent or team
 
@@ -1926,7 +1926,7 @@ value picked is kept for the conversation and, once Codex has taken it,
 for new Codex sessions, but for a session under a Codex profile.
 
 A new session in Chord can be given its agent before it starts, in the
-palette's New session, as [the palettes](../focus-model.md#the-palettes)
+palette's New session, as [the palettes](focus-model.md#the-palettes)
 describe. It starts as if the agent had been picked on the composer before
 the first message: the chip names it, its model and effort are set as
 picking it there sets them, and its description goes ahead of the first

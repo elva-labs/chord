@@ -614,7 +614,7 @@ builds on macOS alone. It runs a file of steps through the main window's
 own page, the way a person's script would, and after each step records what
 the page answered beside the frames the system really holds for every web
 view in the window, whether or not the window's own page agrees they are
-there. See [browser](browser.md) for what a tab's placement follows.
+there. See [browser](reference/browser.md) for what a tab's placement follows.
 
 Two environment variables drive it. `CHORD_PROBE_STEPS` names a file of
 steps to run, one per line: `resize:<width>x<height>` resizes the window,
