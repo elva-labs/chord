@@ -62,13 +62,13 @@ for how Chord applies each role.
 Workflows assign work to an orchestrator, workers and reviewers.
 Configure them in [settings.json](reference/settings.md#workflows).
 Turn off **Agents and teams** to choose a workflow for new sessions.
-Sessions already following one keep it. See [the orchestrator](orchestrator.md).
+Sessions already following one keep it. See [the orchestrator](reference/orchestrator.md).
 
 ## Teams
 
 Create a team in **Agents**, choose its lead, assign work and set
 approvals. Pick the team in the composer before the first message.
-See [teams](teams.md) and [team settings](reference/settings.md#teams).
+See [teams](reference/teams.md) and [team settings](reference/settings.md#teams).
 
 ## Setup
 

@@ -128,7 +128,7 @@ connections. The same binary is the tool server the agent talks to over MCP: a c
 log under the app's directory in the user's home, which the core tails and
 hands to the window as an event, and the one call that runs the other way,
 what the user is looking at, reads a record the window keeps beside the
-log. [Hooks](hooks.md) has the tools.
+log. [Hooks](reference/hooks.md) has the tools.
 
 ## Harnesses
 
@@ -242,4 +242,4 @@ script files among them by their whole addresses, and no other. The window
 lets each drawing go once it draws the page again or stops showing it, and
 the app keeps a bounded number, so a drawing's address answers nothing
 after. What it covers is in [the agent's
-tools](hooks.md#the-agents-tools).
+tools](reference/hooks.md#the-agents-tools).

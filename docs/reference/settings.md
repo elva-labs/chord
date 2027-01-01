@@ -333,7 +333,7 @@ agent pane, what turning them on gives, in every project. Turn on there turns th
 every project, as this section's choice does; Not now puts the offer away
 for good. What each means for the changes pane and for a session's
 row is in [sessions](sessions.md); what the hooks write and where, and the
-tools they bring the agent, is in [hooks](../hooks.md).
+tools they bring the agent, is in [hooks](hooks.md).
 
 ## Sessions
 
@@ -382,7 +382,7 @@ Don't allow. While Every time is on, Chord sets saved answers aside.
 Each **Always allow in this project** answer appears below the switch.
 The row names the project sessions start from, the destination when it
 differs and the account. A harness named there is the only one the
-answer covers. See [what the user is asked](../orchestrator.md#what-the-user-is-asked).
+answer covers. See [what the user is asked](orchestrator.md#what-the-user-is-asked).
 Remove takes back that answer in every window. Removing either project
 or the account removes its answers. Renaming an account keeps them.
 A new account with the same name starts with none. Changing the set
@@ -493,7 +493,7 @@ on to begin with, kept as `agentsOn`. Off:
 - no team's run begins: a session picked as a team's lead starts as a
   plain one, which its conversation says, and so does a lead resumed.
 
-[Workflows](../orchestrator.md) are offered to pick for a new session only
+[Workflows](orchestrator.md) are offered to pick for a new session only
 while agents and teams are off. While they are on, a project's workflow is
 ignored for a new session: it does not start under it, the
 [palette](#workflows) and the [composer](sessions.md#sessions-in-chord)
@@ -579,7 +579,7 @@ preserves the list when saving the agent.
 
 Automatic takeover applies to a team's approvers that read only.
 Agents that edit do not use the list automatically. The attempt keeps the
-list it began with. The [team run](../teams.md#reviewer-usage-limits) describes
+list it began with. The [team run](teams.md#reviewer-usage-limits) describes
 the handoff, the reset wait and the approval's record.
 
 Under them, the agents the user installed for the harnesses in the active
@@ -700,7 +700,7 @@ Direct is for directing work with no review: its orchestrator is on the
 same model, and its one step, Work, runs on any model, eight sessions at
 once at most, which is as many as a session may run. Its orchestrator hands
 each piece to a session of its own and does none itself, as
-[orchestrator](../orchestrator.md) describes. A settings file from before
+[orchestrator](orchestrator.md) describes. A settings file from before
 workflows existed gets the same two, and a list written before Direct
 shipped is given Direct once, at its end, unless it holds a workflow of
 that name or as many as it may. They are ordinary workflows, changed,
@@ -753,14 +753,14 @@ says; where that copy no longer reads either, the session does not start,
 its header says it waits for the user's choice, and the user is asked
 whether to resume it without a workflow. A session another session started follows
 none. How a workflow's session directs the others is in
-[orchestrator](../orchestrator.md).
+[orchestrator](orchestrator.md).
 
 A project's choices are kept with the settings, by project path.
 
 ## Teams
 
 A team names who leads, who plans, who builds, the other agents the lead
-may call and the approvals their work needs, as [teams](../teams.md)
+may call and the approvals their work needs, as [teams](teams.md)
 describes. The settings file keeps them in `teams`, a list in the order the
 user keeps them, beside `workflows`.
 
@@ -857,7 +857,7 @@ or builds off the team, as a settings file or another tool may, leaves
 that step to the lead. A team that a session in a run leads can be
 changed: a run in progress starts the agents the team then has, and keeps
 who leads, plans and builds and its approvals as it began, as
-[teams](../teams.md#a-teams-run) says. The rest of the change applies to
+[teams](teams.md#a-teams-run) says. The rest of the change applies to
 runs begun after it. The first change writes every team in use to
 the file as `teams`, and leaves its workflows as they were.
 
@@ -1076,7 +1076,7 @@ home:
   tool permission among them, and its MCP servers, hooks, agents, skills
   and plugins, all read from `.gemini` under the account's home. Chord
   writes its own hooks and tool server there once the account is signed
-  in, and again as a session starts under it, as [hooks](../hooks.md)
+  in, and again as a session starts under it, as [hooks](hooks.md)
   describes; anything else of the user's is
   copied or linked in by hand. Whether a folder is trusted is read from the
   user's own settings, as under Default.
@@ -1103,7 +1103,7 @@ in a project that names none, the account last picked there is the one a
 new session starts under, as [sessions](sessions.md#accounts) describes. Under an
 account it starts with the harness's directory set to the account's, its
 past sessions are read from there, and the tools the hooks bring are
-registered there too, as [hooks](../hooks.md) describes; an account with no
+registered there too, as [hooks](hooks.md) describes; an account with no
 directory for the harness runs it on the harness's own. What a project's row
 shows, and how one session can go another way, is in
 [sessions](sessions.md#accounts).
@@ -1118,7 +1118,7 @@ one whose folder is not there, runs under the project's account where the
 machine has its folder, else under Default. Its row says the account it
 started under and why, and a model or Codex profile the account it runs
 under does not have is left out. A start that named the account, picked
-in the palette or given to the [start tool](../orchestrator.md#the-tools),
+in the palette or given to the [start tool](orchestrator.md#the-tools),
 fails with a line saying the account's folder is not on that machine and
 naming the accounts that are, and an account picked in the palette is kept
 as the project's pick only once the start goes on. A machine running an
@@ -1373,7 +1373,7 @@ in the same moment, can both show it.
 
 ## An agent changing them
 
-An agent can read the settings and ask to change them, with tools Chord offers it alongside the others in [hooks](../hooks.md). They are for
+An agent can read the settings and ask to change them, with tools Chord offers it alongside the others in [hooks](hooks.md). They are for
 when the user asks the agent for a change to Chord itself, a darker
 appearance or a shortcut of their own, and the agent is told so.
 
@@ -1392,7 +1392,7 @@ window looks, as the look is, and the agent may ask for it.
 
 A change that will do is put to the user over the window, where a
 session's question to start another stands when it is not docked (see
-[the orchestrator](../orchestrator.md#what-the-user-is-asked)), and never in a
+[the orchestrator](orchestrator.md#what-the-user-is-asked)), and never in a
 dock. It waits while a question to start a session or for another round of
 review is up, docked or not, so only one question is up at a time. It says
 who is asking, the reason, and each setting from what it is to what it

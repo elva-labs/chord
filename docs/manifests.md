@@ -461,7 +461,7 @@ session's turns begin, end, fail and ask. Only one shape is spoken: the
 file is JSON whose `hooks` key maps an event's name to entries of
 commands, and each command reads the event as JSON on its standard input,
 with `session_id` and `hook_event_name` in it, as Claude Code's hooks are.
-[Hooks](hooks.md#what-is-installed) describes what is written.
+[Hooks](reference/hooks.md#what-is-installed) describes what is written.
 
 | Key | What it does |
 | --- | --- |

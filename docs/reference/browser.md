@@ -113,7 +113,7 @@ commands reachable from it.
 
 With the hooks on, ten more tools join the six every session already has:
 `browser_open` opens a tab at a `url` and shows the browser in the viewer,
-as the [show tool](../hooks.md#the-agents-tools) does: now for the session on
+as the [show tool](hooks.md#the-agents-tools) does: now for the session on
 screen, and for another the tab opens for that session behind whatever the
 user has in front, in whichever project, and the viewer shows it when they
 switch to the session; `browser_close` closes one. `browser_tabs` answers

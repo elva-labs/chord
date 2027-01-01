@@ -724,14 +724,14 @@ row per set of files under its caption, opening in the viewer. A row shows
 its files as they are now, or the copy kept of one presented from outside the
 project's own checkout once the file is gone. A file gone with no copy leaves
 its row, and a row left with no file leaves the list;
-[present](../hooks.md) says what is copied and when the list looks.
+[present](hooks.md) says what is copied and when the list looks.
 The [phone reference](phone.md#presented-files) describes which calls
 the computer can serve to a paired phone.
 **Sessions it started** follows it while the session on screen has started sessions
 of its own or worktrees they left behind. There is a row for each session,
 with the controls to stop
 them, send them a line and clean up after them; the
-[orchestrator](../orchestrator.md#in-the-panes) says what they are. It is
+[orchestrator](orchestrator.md#in-the-panes) says what they are. It is
 folded until you open it and never opens by itself; folded, its header says
 how many of them run and how many ask. **Processes** is
 what runs under the session on screen, its shells and the project's own
@@ -801,7 +801,7 @@ file has a third view, rendered as a reader sees it, drawn as what the agent
 presents is, with the same limits: an HTML page keeps to its own frame and
 fetches nothing from the network, and a Markdown document fetches an image
 from the web only when the user clicks Load on it (see
-[the agent's tools](../hooks.md#the-agents-tools)). The rendered view follows the file on disk.
+[the agent's tools](hooks.md#the-agents-tools)). The rendered view follows the file on disk.
 A Markdown document opens on it when it has no diff, and a rendered view
 chosen on one Markdown file carries to the next while the viewer is open. For HTML, Mermaid and SVG
 the rendered view lasts only for the file it was chosen on: any other file

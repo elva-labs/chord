@@ -900,7 +900,7 @@ of the prompt, any worktree and the account named by the computer.
 **Allow once** permits this start. **Don't allow** refuses it.
 Where offered, **Always allow in this project** shows which sessions,
 project and account it covers. It keeps the same
-[standing answer](../orchestrator.md#what-the-user-is-asked) as the computer.
+[standing answer](orchestrator.md#what-the-user-is-asked) as the computer.
 A review past its limit offers **Allow one more** and **Stop here**. A
 team's approval past its rounds has [a card of its own](#following-a-teams-run).
 
@@ -974,7 +974,7 @@ without this line, row or sheet, and the lead's question as an ordinary card.
 ### What the computer sends
 
 A computer that offers `phoneApprovals` in its greeting shares a summary of a
-[team's run](../teams.md#a-teams-run) with each listed session in it.
+[team's run](teams.md#a-teams-run) with each listed session in it.
 The computer counts approved, kept and waived approvals for the plan or
 the change. An approval that does not apply stays out of the count.
 The lead needs attention while any approval has used up its rounds

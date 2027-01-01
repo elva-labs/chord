@@ -586,7 +586,7 @@ quit stays put away, one whose work was over at the quit is put away after
 the same five minutes as before it, once its starter has heard the result.
 One the quit cut off at work stays until its starter lists its end, it is
 woken, closed or stopped; see
-[orchestrator](../orchestrator.md#when-the-work-is-over).
+[orchestrator](orchestrator.md#when-the-work-is-over).
 
 An initial snapshot alone cannot clear a restored mark. Chord checks
 reads reported by other devices and newer records of rows put away.
@@ -668,7 +668,7 @@ line showing the agent's words, in the accent while it asks you, or
 for a session that started others what those are doing; at its end is the
 model the session runs on, or for a session that started others how many
 of them it has not yet heard from, as the
-[orchestrator](../orchestrator.md#in-the-panes) describes. The two lines are
+[orchestrator](orchestrator.md#in-the-panes) describes. The two lines are
 laid out apart, so the model never narrows the name. A model is named as
 the composer names it: Claude's as they are said, `opus-4-1` as Opus 4.1,
 and Codex's by the names Codex's own list gives them for the account,
@@ -760,7 +760,7 @@ it on the row, with the words on hover and for a screen reader; the status
 bar spells the state out.
 
 In a conversation, an agent that needs your answer, approval or action
-to go on can leave a question at the end of its turn with [`needs_user`](../hooks.md).
+to go on can leave a question at the end of its turn with [`needs_user`](hooks.md).
 The row shows the question with a ring and counts once under **Needs you**.
 Opening it marks it read. The ring, line and count stay through background
 work, a remote machine's idle shutdown and a restart. Another question
@@ -907,7 +907,7 @@ half a minute for it; one older than that is from a session run elsewhere,
 which a resume of it here does not take for news. A turn Codex reports as
 aborted, which is what an Escape does there, is a stop that says the user
 cut it short. Neither turn cut short wakes a session that started others;
-see [orchestrator](../orchestrator.md#when-it-is-idle).
+see [orchestrator](orchestrator.md#when-it-is-idle).
 
 ## Subagents on the rail
 
@@ -1022,7 +1022,7 @@ under the account for every project, marked `this project's`. A pick is
 kept for the project only, and between runs. A session another session starts runs under
 the account the start names, else under the starter's when that was
 chosen for the starter, else under its project's, as the
-[orchestrator](../orchestrator.md#the-tools) describes; its row under the
+[orchestrator](orchestrator.md#the-tools) describes; its row under the
 starter names the account when it is not its project's. A resumed session uses the resolved login folder it started on, including after its account changes or is removed. When the session moves here, the login where it arrives replaces the saved login for both the conversation and the session. A missing folder that was recorded as existing stops resume. Where saved accounts exist, the status bar names the login, Default included, and shows its allowance. Without saved accounts it keeps the harness’s usual readout. Equal resolved folders for the same harness on the same machine share one set of figures, even when several accounts use them. The details name those accounts and the folder. An unreferenced retained login is labelled by its folder. Different folders may still share a provider allowance, which Chord cannot detect reliably.
 
 Past sessions are read once per distinct login folder and listed under their project without saving a login for each listed conversation. Listing keeps the source login in memory. Taking up a conversation saves it. With saved accounts, a past row names its login only when it is not Default. Project headers keep the bundle name; their tooltip lists its harness logins. With saved accounts, a new session’s line names its account, harness and login. Aliases of the same login are marked same login. Profile inheritance and cross-login approvals compare the resolved harness login, keeping the other approval rules.
@@ -1160,7 +1160,7 @@ sessions already open, as [when the setting is
 switched](#when-the-setting-is-switched) describes. A harness runs
 in Chord only where the core says it can drive it in messages, and the
 rest run in a terminal. A session under a
-[workflow](../orchestrator.md#following-a-workflow) runs the way the setting
+[workflow](orchestrator.md#following-a-workflow) runs the way the setting
 of its orchestrator's harness says, as any session does, and is told the
 workflow either way; so does a resumed one. The line a
 new session starts from says which way it runs, and Change on it, with the way
@@ -1278,7 +1278,7 @@ the thread's own notes, under From and that session's name, its time and a
 way to go to it. What Chord sends of its own, to wake a session
 that started others, stands the same way under Chord, with nothing to
 go to and nothing to put back in the composer; see
-[orchestrator](../orchestrator.md#when-it-is-idle). Each session in it is
+[orchestrator](orchestrator.md#when-it-is-idle). Each session in it is
 named as the user knows it: by its row's name, and once its row has gone,
 as it does when the starter stops it, by the name it was started with or
 known by, and as a session where none is kept. Its id is for the agent
@@ -1302,7 +1302,7 @@ and sending a message takes it to its foot.
 
 HTML in what the agent wrote, its thinking, its plans and a subagent's words
 included, draws the same elements as in a [presented
-document](../hooks.md#the-agents-tools): a paragraph, block or heading
+document](hooks.md#the-agents-tools): a paragraph, block or heading
 aligned, a link, a line break, a rule, details that fold open, keys, subscript
 and superscript, bold, italics, code, an image and a picture. A key is drawn
 as a key cap, and an image keeps its shape. An image or a picture's source is
@@ -1433,7 +1433,7 @@ Chord removes embedded documents from the page and from shadow roots
 created with `attachShadow`. In Chromium and WebKit, an iframe inside a
 declarative shadow root (`<template shadowrootmode="…">`) can still run
 scripts without a click. Chord applies the same
-[WebRTC and network restrictions](../hooks.md) to that frame as to
+[WebRTC and network restrictions](hooks.md) to that frame as to
 other frames in a presented page.
 
 Apps can use inline scripts and add script elements at runtime. Event
@@ -1845,7 +1845,7 @@ written stays with its session while another is on screen. The keys are in
 ### Choosing an agent or team
 
 Open the plus menu and choose **Agent or team** to pick an
-[agent](settings.md#agents) or [team](../teams.md#in-the-window).
+[agent](settings.md#agents) or [team](teams.md#in-the-window).
 Once one is
 picked, its chip comes first after Attach and names it. Its menu lists the
 agents by title, with a lock on each that reads only, and typing narrows
@@ -1856,7 +1856,7 @@ which opens the settings on a new agent's form. After it, the heading says
 the agent works from the next message, and the agents are offered with
 the teams under them, starting with No agent while the session leads a
 team; picking a team there, or leaving one, is described in
-[teams](../teams.md#in-the-window). Picking an agent sets
+[teams](teams.md#in-the-window). Picking an agent sets
 its model where that is on the session's harness, its effort where it names
 no model or one on that harness, lowered to the nearest the model takes, and
 whether the session reads only. The effort chip's title then says the agent
@@ -1933,12 +1933,12 @@ picking it there sets them, and its description goes ahead of the first
 message. The agent picked there, No agent included, is kept for the
 project, and between runs, and the next new session in the project starts
 as it while the agent is still listed. A team picked there starts the
-session as the team's [lead](../teams.md#in-the-window) and leaves the
+session as the team's [lead](teams.md#in-the-window) and leaves the
 agent kept as it was. With agents off the palette asks nothing about
 agents and the pick stays kept for when they are on again.
 
 A new session, until its first message, also shows the
-[workflow](../orchestrator.md#following-a-workflow) it follows in a chip
+[workflow](orchestrator.md#following-a-workflow) it follows in a chip
 after the mode: the project's workflow to begin with, or none. With agents
 and teams off, the plus offers Workflow to bring the chip up while the
 session follows none, and the chip opens a menu of no workflow, the agent
@@ -2660,7 +2660,7 @@ before each run as its permission rules say for Chord's `secret_run` tool,
 which can differ from its rules for its own shell commands: in Claude Code,
 `mcp__chord__secret_run` or `mcp__chord__*` among the allowed tools means
 runs are never asked while Bash still is. In a mode that asks for nothing,
-nobody is asked (see [hooks](../hooks.md)). That ask is the harness's, in
+nobody is asked (see [hooks](hooks.md)). That ask is the harness's, in
 front of its own tool call: a process under the session's harness can call
 Chord's channel itself, without being asked. The core runs the command through the
 user's shell in the session's folder, with the user's login environment, no
@@ -2817,7 +2817,7 @@ each of two hundred characters at most; one more is refused with a line
 telling the agent to close or merge items, and none is ever dropped.
 
 The agent keeps and reads them with Chord's own tools, as
-[hooks](../hooks.md#the-agents-tools) describes. It is told as it connects to
+[hooks](hooks.md#the-agents-tools) describes. It is told as it connects to
 keep a note whenever something settles: a decision and why, a finding,
 what the user asked for or prefers, and to open an item for each thing
 owed and not done in the same turn: a design agreed but not built, a fix
@@ -2834,7 +2834,7 @@ the user's home on the machine the session runs on, under the session's
 token, so they follow the session across its runs and across restarts of
 the app. The folder and its files are readable by the user alone, and
 nothing of them is written into the project. A call carrying a session's token keeps notes as
-that session, as [who is calling](../orchestrator.md#who-is-calling)
+that session, as [who is calling](orchestrator.md#who-is-calling)
 describes for the other tools.
 
 The list the agent is given, by the notes tool and when it goes on from
@@ -3574,7 +3574,7 @@ the budget both as they were, Set changes nothing and closes the form as
 Cancel does. With another objective written, the form sets a new goal.
 
 Set, the goal is one line above the composer. A conversation that leads
-a team's run shows the [run strip](../teams.md#in-the-window) and the goal
+a team's run shows the [run strip](teams.md#in-the-window) and the goal
 in one box, the run on top
 and the goal as its second line, each opening on its own; the box takes
 the accent while the run waits on the user, a softer accent while the
@@ -3968,7 +3968,7 @@ has them off until asked for, since they write into your configuration.
 They go where the harness keeps local, uncommitted settings,
 so they never turn up in a diff, and turning them off removes only what was
 added. A worktree Chord makes for a session gets them too, as
-[hooks](../hooks.md) describes.
+[hooks](hooks.md) describes.
 
 ## Sessions on other machines
 

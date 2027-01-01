@@ -173,7 +173,7 @@ another, as Codex's Auto review is kept as Auto with Codex's reviewer
 beside it, says so, and the settings file holds it that way. When one
 session starts another on a different harness, the new one begins in the
 widest mode that goes no further on the scale, as [the orchestrator
-doc](orchestrator.md) describes. A harness's own details of a mode, such
+doc](reference/orchestrator.md) describes. A harness's own details of a mode, such
 as Codex's approval policy and sandbox, stay with the code that drives it,
 which has one entry for each mode described.
 
@@ -291,7 +291,7 @@ sessions of a project, of several projects at once from one read, what the
 harness calls a session now, and what a conversation said before, as the
 events a session of it would have sent. It also says how a conversation is
 taken up again (whole, missing, or from its notes where it is cold and
-large; see [going on from notes](tokens.md#going-on-from-notes)), the point a conversation is held at after
+large; see [going on from notes](reference/tokens.md#going-on-from-notes)), the point a conversation is held at after
 going back, the messages a conversation can go back to before and how it
 goes back, and the tokens of the last turn of a session in a terminal for
 its usage log. Each harness checks these in its own order: Claude Code
@@ -352,7 +352,7 @@ for anything that affects a conversation. Before the chats folder compares
 one of an installer's files with what Chord writes, the installer takes out
 what its harness writes there itself, such as the rules Claude Code keeps
 when the user allows a tool at its own prompt. The
-[hooks](hooks.md#what-is-installed) say what each writes. A
+[hooks](reference/hooks.md#what-is-installed) say what each writes. A
 harness whose adapter gives no installer, or an id no adapter has, has
 nothing installed for it: its turns in a terminal are not heard to end, a
 session of it that needs the tool server has the server named on its
@@ -634,9 +634,9 @@ requirements for the tools a session can call.
 | Earlier messages | Read from the session's transcript                              | Read through its own app-server, from the thread's turns and items | Read from the conversation's transcript |
 | Account       | `CLAUDE_CONFIG_DIR`, its configuration directory                   | `CODEX_HOME`, its home                                   | `HOME` on macOS, a home of its own; none elsewhere |
 | Session name  | The terminal title, stripped of the glyph and its own name        | The thread's name, else its title, else the first prompt | The conversation's title, else its preview |
-| Fewer tokens  | `ENABLE_TOOL_SEARCH=true`, see [tokens](tokens.md#tool-search)      | Nothing                                                  | Nothing |
+| Fewer tokens  | `ENABLE_TOOL_SEARCH=true`, see [tokens](reference/tokens.md#tool-search)      | Nothing                                                  | Nothing |
 | Workflow      | `--append-system-prompt-file`, `--disallowedTools`                 | `-c developer_instructions=…`, `-c features.multi_agent=false`, `-c features.multi_agent_v2.disable_native_tools=true`; in Chord, the same in the thread's start | A new conversation's system message from its first-prompt hook; in Chord, appended to its system prompt through the message that opens the conversation |
-| Chord's tools | `--allowedTools mcp__chord__<tool>…` for those that run without asking, see [the agent's tools](hooks.md#the-agents-tools) | An approval of each one's own in the server's entry | Approved by the hook before a tool |
+| Chord's tools | `--allowedTools mcp__chord__<tool>…` for those that run without asking, see [the agent's tools](reference/hooks.md#the-agents-tools) | An approval of each one's own in the server's entry | Approved by the hook before a tool |
 | Mode          | `--permission-mode <mode>`                                         | `--ask-for-approval <policy> --sandbox <sandbox>`, with `-c approvals_reviewer="auto_review"` for Auto review | `--mode=<mode>`, or `agentMode` in the session's own `--settings` for Default |
 
 ### Accounts
@@ -718,9 +718,9 @@ Every session is given a token Chord chose, in its environment as
 follows a workflow, which directs the others, and `CHORD_WAKE` for a
 session in a terminal whose project has the hooks on, which Chord
 can wake once its turn ends (see [when the user writes to
-it](orchestrator.md#when-the-user-writes-to-it)). The tool server and the hooks
+it](reference/orchestrator.md#when-the-user-writes-to-it)). The tool server and the hooks
 read them, and every call they make names the session by its token; see
-[who is calling](orchestrator.md#who-is-calling). Claude Code passes its whole
+[who is calling](reference/orchestrator.md#who-is-calling). Claude Code passes its whole
 environment to the servers it starts. Codex passes a server only the
 variables its entry names, so wherever a Codex session has the tool
 server, from its project's configuration or named for a workflow, the
@@ -732,7 +732,7 @@ in-Chord Codex session's thread gives the server the same time. A Codex
 session started outside Chord keeps whatever its configuration
 says, a minute unless the user set `tool_timeout_sec`. Named for a workflow where no
 configuration names it, it is given the approvals the
-[hooks](hooks.md#the-agents-tools) write: the server's own tools that
+[hooks](reference/hooks.md#the-agents-tools) write: the server's own tools that
 read, and those the window asks the user about every time, run without
 asking, each by an approval of its own, and the rest ask as the user's
 approval policy says. Named again
@@ -763,7 +763,7 @@ Codex passes a server the variables its entry names from 0.47.0 on. An
 older Codex takes the entry without a word and passes the server none of
 them, so every call its sessions make names no session, and is taken for
 one from [an agent Chord did not
-start](orchestrator.md#who-is-calling). A session under a workflow could
+start](reference/orchestrator.md#who-is-calling). A session under a workflow could
 then direct nothing, so one on a Codex older than 0.47.0 is refused in a
 terminal, saying to update; the version is what `codex --version` prints,
 and a Codex whose version cannot be read is started all the same. An
@@ -863,7 +863,7 @@ interpreter is not told the server either: it starts the server from its
 own configuration, which
 passes the server none of the session's variables, and every call the
 session makes names no session. Chord takes such a call for one
-from [an agent it did not start](orchestrator.md#who-is-calling). Its tools
+from [an agent it did not start](reference/orchestrator.md#who-is-calling). Its tools
 ask or not as the project's entry for the server says, as they do wherever
 the project's configuration names it.
 
@@ -903,7 +903,7 @@ not known here. A missing file, or a value not known, is `request-review`,
 the setting `agy` ships with. The window reads the standings when it starts,
 so a change to the setting shows after a restart.
 
-The [team command hook](teams.md#what-a-run-holds) denies a held
+The [team command hook](reference/teams.md#what-a-run-holds) denies a held
 handover and leaves other commands to the mode. Chord does not start
 team conversations or terminal workflows under `always-proceed` or on an `agy` older than 1.5.24
 unless the older version uses `strict`. A version `agy` does not print
@@ -913,7 +913,7 @@ is let through.
 from global files under `~/.gemini/config`, which it shares with the
 Antigravity app, so Chord keeps its hooks and its server there, and under
 each account's home that has been signed in or had a session started
-under it, as [hooks](hooks.md#what-is-installed) describes. Hooks run only for sessions Chord started.
+under it, as [hooks](reference/hooks.md#what-is-installed) describes. Hooks run only for sessions Chord started.
 Only the command check runs for conversations.
 
 What a terminal session does:
