@@ -29,21 +29,38 @@
   addEventListener("click", link);
   addEventListener("auxclick", link);
   const paths = new Map(), files = new Map();
+  // Chromium paints a broken icon even without src when alt has text.
+  // Its image fallback supports generated content. WebKit draws alt alone.
+  const fallback = document.createElement("style");
+  fallback.textContent = `
+    img[data-chord-waiting] { background-color: rgba(128,128,128,.14) }
+    img[data-chord-alt] { visibility: hidden }
+    img[data-chord-alt]::before {
+      content: attr(alt); position: absolute; top: 0; left: 0; visibility: visible;
+      max-width: 100%; max-height: 100%; overflow: hidden;
+    }
+    img[data-chord-alt][data-chord-waiting]::before {
+      width: 100%; height: 100%; background-color: rgba(128,128,128,.14)
+    }
+    img[data-chord-static] { position: relative }`;
+  document.head.append(fallback);
+  const chromium = CSS.supports("-webkit-app-region: drag");
   const failed = new Set();
-  function label(words) {
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="136" height="48">
-      <rect width="100%" height="100%" rx="8" fill="#828282" opacity=".12"/>
-      <text x="50%" y="29" text-anchor="middle" font-family="system-ui,sans-serif" font-size="13" fill="#858585">${words}</text></svg>`;
-    return "data:image/svg+xml," + encodeURIComponent(svg);
-  }
-  const loading = label("Loading…"), unavailable = label("Image unavailable");
-  function picture(url) {
-    if (/^(data:|blob:)/i.test(url)) return url;
-    const file = asset(url);
-    if (file?.mime.startsWith("image/")) return file.value;
-    if (file) send({miss:true});
+  function pendingFile(url) {
     const key = JSON.stringify([url,""]);
-    return file || !paths.has(key) || failed.has(key) || failed.has(paths.get(key)) ? unavailable : loading;
+    const path = paths.get(key);
+    return paths.has(key) && !files.has(path) && !failed.has(path) && !failed.has(key);
+  }
+  function mark(el,waiting) {
+    const absent = !el.hasAttribute("src") && !el.hasAttribute("srcset") &&
+      !(el.parentElement?.matches("picture") && el.parentElement.querySelector("source[srcset]"));
+    const alt = absent && chromium;
+    el.toggleAttribute("data-chord-alt",alt);
+    if (alt && !el.hasAttribute("data-chord-static") && getComputedStyle(el).position === "static")
+      el.setAttribute("data-chord-static","");
+    if (!alt) el.removeAttribute("data-chord-static");
+    el.toggleAttribute("data-chord-waiting", absent && waiting && el.getAttribute("alt") !== "" &&
+      el.offsetWidth >= 48 && el.offsetHeight >= 32);
   }
   let expanded = 0, overLimit = false;
   function asset(url, sheet = "") {
@@ -107,21 +124,21 @@
     const set = el.matches("img,source") && el.getAttribute("srcset");
     const style = el.matches("style") ? el.textContent : el.getAttribute("style");
     let changed = false;
-    if (src !== old.drawn) {
+    if (src !== old.drawn && src !== old.url) {
       old.url = src && !/^(data:|blob:|#)/i.test(src) ? src : null;
       old.drawn = src;
       if (old.url && attr === "src") {
-        old.drawn = loading;
-        el.setAttribute(attr,loading);
+        el.removeAttribute(attr);
+        old.drawn = null;
       }
       changed = true;
     }
-    if (set !== old.candidates) {
+    if (set !== old.candidates && set !== old.set) {
       old.set = set;
       old.candidates = set;
       if (set) {
-        old.candidates = loading;
-        el.setAttribute("srcset",loading);
+        el.removeAttribute("srcset");
+        old.candidates = null;
       }
       changed = true;
     }
@@ -131,11 +148,15 @@
       changed ||= !!old.css;
     }
     if (old.sheet || old.css || old.url || old.set) {
+      if (attr === "src" && changed) mark(el,false);
       refs.set(el,{...old,attr});
       if (changed) refresh();
-    } else refs.delete(el);
+    } else {
+      if (old.attr === "src") mark(el,false);
+      refs.delete(el);
+    }
   }
-  function candidates(source) {
+  function candidates(source,ref) {
     const result = [];
     // Commas inside a URL (especially data URLs) belong to the URL.
     let at = 0;
@@ -151,7 +172,10 @@
         descriptor = source.slice(at,end < 0 ? source.length : end).trim();
         at = end < 0 ? source.length : end+1;
       }
-      result.push(picture(url) + (descriptor ? " "+descriptor : ""));
+      const file = /^(data:|blob:)/i.test(url) ? {mime:"image/",value:url} : asset(url);
+      if (!file) { ref.waiting ||= pendingFile(url); continue; }
+      if (!file.mime.startsWith("image/")) { send({miss:true}); continue; }
+      result.push(file.value + (descriptor ? " "+descriptor : ""));
     }
     return result.join(", ");
   }
@@ -160,13 +184,14 @@
     for (const [el,ref] of refs) {
       if (!el.isConnected) { refs.delete(el); continue; }
       if (ref.set) {
-        ref.candidates = candidates(ref.set);
-        if (el.getAttribute("srcset") !== ref.candidates) el.setAttribute("srcset",ref.candidates);
+        ref.waiting = false;
+        ref.candidates = candidates(ref.set,ref) || null;
+        if (el.getAttribute("srcset") !== ref.candidates) {
+          if (ref.candidates) el.setAttribute("srcset",ref.candidates);
+          else el.removeAttribute("srcset");
+        }
       }
-      if (ref.url && ref.attr === "src") {
-        ref.drawn = picture(ref.url);
-        if (el.getAttribute("src") !== ref.drawn) el.setAttribute("src",ref.drawn);
-      } else if (ref.url) {
+      if (ref.url) {
         const file = asset(ref.url);
         if (file && !file.mime.startsWith("image/")) send({miss:true});
         const data = file?.mime.startsWith("image/") ? file.value : null;
@@ -175,6 +200,11 @@
           if (data) el.setAttribute(ref.attr,data);
           else el.removeAttribute(ref.attr);
         }
+      }
+      if (ref.attr === "src") mark(el,ref.waiting || ref.url && pendingFile(ref.url));
+      if (ref.set && el.matches("picture > source")) {
+        const img = el.parentElement.querySelector("img");
+        if (img && !refs.has(img)) mark(img,ref.waiting);
       }
       if (ref.sheet || ref.css) {
         const sheet = ref.sheet && asset(ref.sheet);
@@ -225,16 +255,7 @@
     remeasure();
   };
   addEventListener("error", ({target}) => {
-    if (!(target instanceof HTMLImageElement)) return;
-    const source = target.currentSrc || target.src;
-    if (!/^(data:|blob:)/i.test(source) || source === loading || source === unavailable) return;
-    for (const file of files.values()) {
-      if (file.value === source && file.mime.startsWith("image/")) {
-        file.value = unavailable;
-        refresh();
-      }
-    }
-    send({miss:true});
+    if (target instanceof HTMLImageElement && /^(data:|blob:)/i.test(target.src)) send({miss:true});
   }, true);
   addEventListener("securitypolicyviolation", ({effectiveDirective,blockedURI}) => {
     // The first browser request for a local file can race the observer.

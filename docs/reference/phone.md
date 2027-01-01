@@ -1740,12 +1740,15 @@ use a short excerpt when available, without running another page.
 
 The phone asks the computer for local images, stylesheets and fonts as
 they are needed, including those named by a stylesheet or added by a
-script. Pictures show **Loading…** while they wait. A large picture
-can pause so smaller pictures can open first. Reconnecting checks
-the files without restarting an unchanged page. The phone keeps the
-parts it has received while the page is open and resumes each picture
-that has not changed. A missing or refused picture shows **Image
-unavailable**. A line below the page reports missing resources.
+script. An image can show its alt text while it waits. Larger images
+can also show a faint background. CSS backgrounds, SVG images and
+video posters stay blank while they wait. A missing image keeps its
+alt text. A line below the page reports files that could not load.
+
+Large pictures pause to let small ones through. While the page is open,
+the phone keeps the parts it has read. When the connection returns,
+it asks for missing files, resumes paused reads and then checks finished
+files. A changed file starts again at the first byte.
 
 Pages use the browser’s own layout, SVG, canvas and event handling.
 External scripts do not load. Closing the viewer removes the frame.
