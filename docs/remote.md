@@ -61,15 +61,10 @@ last had in that account, or the machine's host name the first time, and
 keeps a machine id of its own in `~/.chord/remote/machine`, which is never
 sent to the account.
 
-Its account record lives in the system keychain, the macOS keychain or a
-Secret Service on Linux, when it answers and can be written at sign-in.
-Otherwise, as in a remote login to a Mac where the login keychain is locked,
-on a Mac nobody is logged in at, or where no Secret Service runs, it lives in
-files under `~/.chord/remote/account` that only its user can read. The machine
-reads its record from where the sign-in kept it. Files that hold a record stay
-the place even once the keychain can be written, until the machine signs out
-and in again; a record kept in the keychain is read from it, and
-`chord-remote status` says the keychain is locked while it is.
+Run `chord-remote status` to check the sign-in. A locked keychain
+can prevent the daemon from using an existing sign-in. A server without
+a writable keychain at sign-in uses private files under the user’s home.
+Protect that account when granting shell access.
 
 Last, it installs a service that keeps the daemon running. On macOS that is a
 launchd agent in the user's background domain, which runs while any session of
@@ -975,7 +970,8 @@ opened from here is offered Update there once, and its refusal changes the row.
 A machine on this app's release or a newer one says Up to date. One whose
 version is missing or does not read as a version has no such word.
 
-The daemon was called `agent-workbench-remote` before Chord, and kept its files in `~/.agent-workbench`. On a machine with that folder, the daemon moves it over the way the desktop does its own, as [settings](reference/settings.md#an-install-from-before-chord) describes. It does so when the install script puts it there, when it is asked with `chord-remote migrate`, and whenever the daemon starts. When the move cannot finish, `chord-remote migrate` says why and exits with an error.
+The daemon follows the desktop’s [data migration](reference/settings.md#an-install-from-before-chord).
+It does so when the install script puts it there, when it is asked with `chord-remote migrate`, and whenever the daemon starts. When the move cannot finish, `chord-remote migrate` says why and exits with an error.
 
 ## When the connection goes away
 

@@ -140,7 +140,7 @@ A file dropped on a terminal types its path there. Dropped on a session in Chord
 
 ## Sessions on other machines
 
-With another computer in the account, [pick a computer](reference/sessions.md#sessions-on-other-machines)
+With [account access](reference/settings.md#chord-account) and another computer signed in, [pick a computer](reference/sessions.md#sessions-on-other-machines)
 below search to see its projects and sessions. The number beside it
 counts sessions that ask or are unread. All combines matching projects.
 The + and the pane's project menu work on the chosen computer, or here

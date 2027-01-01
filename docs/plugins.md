@@ -8,6 +8,14 @@ including Chord’s own data. Enable only plugins you trust.
 
 ## Where plugins come from
 
+**Settings** › **Plugins** offers three plugins from the built-in source.
+
+- **todos** lists TODOs in code and notes for the project.
+- **git** shows the branch, changes, stashes and commit graph.
+- **github** uses `gh` to show pull requests for a session and its
+  children, checks, reviews and requests for your review. Ask it to
+  watch a pull request for the session.
+
 A source is a git repository, with a ref, or a directory on the machine
 for one being written. A source holds any number of plugins, named in one
 manifest at its root, `workbench-plugins.toml`, the way a compose file

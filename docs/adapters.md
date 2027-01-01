@@ -219,6 +219,7 @@ harness says; a manifest harness's are derived from its file, as
 | `coldAfterMinutes`, `startedColdAfterMinutes` | The minutes at rest after which a conversation's prompt cache is taken to have lapsed, and the same for a conversation another session started. Empty where it is never taken to have. | Judges a conversation cold by them. | 58 and 4 | 58, none | none, none |
 | `messageClosesQuestions` | A message sent while a conversation waits on a question of its own settles the question and is read in that turn. | Sends the message as the answer. | yes | yes | no |
 | `commands` | A conversation takes slash commands, listed once ready. | Offers them in the composer and sends one as a command. | yes | yes | yes |
+| `offersStepTools` | The harness accepts an explicit request for step tools. | Shows [Let Claude Code list its steps](reference/settings.md#let-claude-code-list-its-steps). | yes | no | no |
 | `reviews` | Can review a Git target or custom instructions. | Offers [Review…](reference/sessions.md#reviewing-code-with-codex) in the composer and a target picker for `/review`. | no | yes | no |
 | `hasProfiles` | A session can run under a named profile of its configuration. | Asks which profile when a session starts, and hands a starter's profile to a session it starts on the same harness and account. | no | yes | no |
 | `listsModels` | It lists its models at run time, under names of its own. | Reads its list and shows its models by the list's names. | no | yes | yes |
@@ -235,7 +236,7 @@ harness says; a manifest harness's are derived from its file, as
 | `drawsTurnBullets` | Its terminal draws a bullet before each thing a turn says or does. | Tells a turn's output from housekeeping by it. | yes | no | no |
 | `quitPresses` | How many times its terminal is pressed Ctrl+C to quit it, for one that writes down state as it shuts down. 0 for one that is hung up on at once. | Quits a terminal session so. | 5 | 0 | 0 |
 | `asksBeforeStart` | Its terminal asks the user itself before another session is started, in each mode but full access. | Compares no mode of such a terminal before a start, and takes the mode it was started in for its mode. | no | yes | no |
-| `carries` | Its conversations can be taken out and placed on another machine to continue there. | Nothing in the window reads it; the conformance checks hold it to the carry part. | yes | yes | no |
+| `carries` | Its conversations can be taken out and placed on another machine to continue there. | Nothing in the window reads it; the conformance checks hold it to the carry part. | yes | yes | yes |
 | `goals` | Who runs a session's goal: `native`, the harness's own goals, `chord`, Chord's judge, or none where its sessions take no goal. It is the harness's default; its own engine can send one session's goal to Chord's judge, as for a Claude Code session whose hooks are off, and the goal kept names the engine that actually runs it. A `/goal` typed in Antigravity CLI's own terminal is `agy`'s and not a goal Chord keeps. | Offers a goal for its sessions, and names the goal's checker from the engine the goal keeps, never from this. | native | native | chord |
 | `goalBudget` | A goal can be given a budget of tokens, which the harness keeps. Only a harness that runs goals natively has one. | Asks for a budget with a goal. | no | yes | no |
 
@@ -452,7 +453,9 @@ the same conversation id, including subagents and tool results. Symbolic
 links below the account root are refused. Codex exports the thread's newest
 rollout and every rollout its history reaches, and never its databases,
 since it rebuilds its index of a thread from the rollout. Antigravity CLI
-does not carry conversations.
+requires the same resolved project path on both machines. See
+[moving a session here](reference/sessions.md#moving-a-session-here)
+for the checks before it accepts a conversation.
 
 Codex keeps a thread in the rollout its index names and never moves that
 entry to another file. A thread that comes back to a machine after a
