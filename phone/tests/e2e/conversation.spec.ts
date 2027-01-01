@@ -1641,13 +1641,17 @@ test("a replacement request clears the reconnecting notice", { tag: "@state" }, 
   await expect(page.getByTestId("dock-error")).toHaveCount(0);
 });
 
+const BOARD = readFileSync("../docs/orchestrator-board.png");
+// A PNG's header holds its width and height at bytes 16 and 20.
+const BOARD_SIZE = { width: BOARD.readUInt32BE(16), height: BOARD.readUInt32BE(20) };
+
 function pagedPictures(): FakeConversation {
   const conversation = imageConversation();
   const event = conversation.history!.items.at(-1)!.event;
   if (event.type !== "message") throw new Error("Missing photo fixture");
   event.text = "Here’s the board on my computer.";
-  event.images[0].picture = { id: "board", width: 1280, height: 800 };
-  conversation.images = { board: { mediaType: "image/png", data: readFileSync("../docs/orchestrator-board.png").toString("base64") } };
+  event.images[0].picture = { id: "board", ...BOARD_SIZE };
+  conversation.images = { board: { mediaType: "image/png", data: BOARD.toString("base64") } };
   conversation.thumbnails = { board: { mediaType: "image/png", data: PIXEL } };
   return conversation;
 }
@@ -1672,7 +1676,7 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(tile).toBeEnabled();
     await expect.poll(() => tile.locator("img").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(320);
     const frame = await tile.boundingBox();
-    expect(frame!.width / frame!.height).toBeCloseTo(1.6);
+    expect(frame!.width / frame!.height).toBeCloseTo(BOARD_SIZE.width / BOARD_SIZE.height);
     const requests = async () => (await heard(page)).calls.filter(c => c.method === "history_images").map(c => c.params);
     expect(await requests()).toEqual([{ picture: "board", full: false, offset: 0 }]);
     await pick(page, { name: "chord.png", mimeType: "image/png", buffer: readFileSync("../docs/app-icon.png") });
@@ -1682,7 +1686,7 @@ for (const scheme of ["light", "dark"] as const) {
     const viewer = page.getByTestId("picture-viewer");
     await expect(viewer).toBeVisible();
     const picture = viewer.locator("img");
-    await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1280);
+    await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(BOARD_SIZE.width);
     expect((await requests()).slice(1).map(p => p.offset)).toEqual(Array.from({ length: Math.ceil(data.length / 32768) }, (_, n) => n * 32768));
     expect((await picture.boundingBox())!.width).toBe(page.viewportSize()!.width);
     await shoot(page, `viewer-${scheme}`);
@@ -1698,7 +1702,7 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(tile).toBeVisible();
     const count = (await requests()).length;
     await tile.tap();
-    await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1280);
+    await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(BOARD_SIZE.width);
     expect((await requests()).length).toBe(count);
     await page.getByTestId("close-image").click();
     await expect(viewer).toHaveCount(0);
