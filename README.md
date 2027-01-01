@@ -60,10 +60,10 @@ Describe the look you want and the agent makes it. Nothing changes until you all
 ## Easy to miss
 
 - **[Jump to what needs you](docs/focus-model.md):** <kbd>Cmd</kbd><kbd>.</kbd> opens the next session waiting for an answer.
-- **[Rewind](docs/reference/sessions.md#going-back-to-a-message):** go back to an earlier message and try again from there.
+- **[Rewind](docs/sessions.md#trying-another-approach):** go back to an earlier message and try again from there.
 - **[Fork](docs/sessions.md#trying-another-approach):** try another idea in a copy of the conversation.
 - **[Goals](docs/reference/sessions.md#goals):** type `/goal` and the agent keeps going until it gets there.
-- **[Secrets](docs/reference/sessions.md#secrets):** give an agent a token without it ever seeing the value.
+- **[Secrets](docs/reference/sessions.md#secrets):** let an agent use a token without the value showing up in the conversation.
 - **[Quick chats](docs/sessions.md#chats):** ask something on the side without leaving what you're doing.
 - **[Plugins](docs/plugins.md):** keep your to-dos, Git changes or pull requests beside your sessions.
 - **[Long work costs less](docs/tokens.md):** a big conversation you come back to goes on from its notes instead of being read again.
