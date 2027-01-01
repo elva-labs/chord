@@ -26,6 +26,3 @@ available. Diff and Preview show the saved file. Press Cmd+Alt+Z to
 When the file changes on disk while you have unsaved edits, choose
 **Compare** first. **Keep mine** overwrites the disk copy.
 **Load from disk** replaces your edits with the disk copy.
-
-See the [editor reference](reference/editor.md) for selections, saving,
-conflicts and the File menu.

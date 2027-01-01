@@ -1,9 +1,9 @@
 # Keyboard shortcuts and focus
 
-Press Cmd+P to switch sessions or Cmd+Shift+P to find a command.
-The command palette also finds settings by name. These are the
-**Default** shortcuts. On Windows and Linux, use Ctrl in place of Cmd
-unless the table gives a separate shortcut.
+Press Cmd+P to switch sessions or Cmd+Shift+P to find a command or
+setting. On Windows and Linux, use Ctrl for these two shortcuts.
+
+## [Default shortcuts](reference/focus-model.md#what-the-app-claims)
 
 | Action | macOS | Windows and Linux |
 | --- | --- | --- |
@@ -20,8 +20,7 @@ unless the table gives a separate shortcut.
 
 ## Where typing goes
 
-Click a pane to give it the keyboard. In a terminal, Ctrl+C, Ctrl+R,
-Tab and Esc go to the running program. In a conversation, the composer
+In a terminal, Ctrl+C, Ctrl+R, Tab and Esc go to the running program. In a conversation, the composer
 has its own [editing and sending shortcuts](reference/focus-model.md#a-session-in-chord).
 
 ## Change a shortcut
@@ -29,6 +28,3 @@ has its own [editing and sending shortcuts](reference/focus-model.md#a-session-i
 Open **Settings** › **Keys**. Choose **Default** or **Vim**, or click
 an action’s shortcut and press the keys you want. A shortcut can take
 [two steps](reference/focus-model.md#shortcuts-of-two-steps).
-
-See the [full shortcut table](reference/focus-model.md#what-the-app-claims)
-and [how the palettes work](reference/focus-model.md#the-palettes).
