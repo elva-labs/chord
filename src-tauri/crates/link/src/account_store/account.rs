@@ -163,7 +163,7 @@ pub struct Account {
     pub(super) key: Option<AccountKey>,
     pub(super) device: Option<Id>,
     pub(super) device_keys: Option<DeviceKeys>,
-    pub(super) trusted: Option<ChainEnd>,
+    pub(super) trusted: Option<Box<ChainEnd>>,
     pub(super) highest_seen: u32,
     pub(crate) setup_epoch: Option<u32>,
     // A replacement phone pairing may be declined even after finish.
@@ -194,7 +194,7 @@ pub struct Account {
     /// device that replaced it is registered.
     pub(crate) superseded: Vec<Id>,
     /// A phone's pairing it holds the answer to and has not finished.
-    pub(super) phone_finish: Option<PhoneFinish>,
+    pub(super) phone_finish: Option<Box<PhoneFinish>>,
     /// The removals this machine signed.
     pub(super) signed_removals: SignedRemovals,
     /// Fields a later version wrote, saved again as they were read.
@@ -277,7 +277,7 @@ impl Account {
 
     /// The ASPK this machine trusts and the epoch it was verified at.
     pub fn trusted(&self) -> Option<&ChainEnd> {
-        self.trusted.as_ref()
+        self.trusted.as_deref()
     }
 
     /// The highest epoch this machine has held for the account, or 0 for
@@ -364,15 +364,15 @@ impl Account {
 
     /// The phone's pairing it holds the answer to and has not finished.
     pub fn phone_finish(&self) -> Option<&PhoneFinish> {
-        self.phone_finish.as_ref()
+        self.phone_finish.as_deref()
     }
 
     pub fn set_phone_finish(&mut self, finish: PhoneFinish) {
-        self.phone_finish = Some(finish);
+        self.phone_finish = Some(Box::new(finish));
     }
 
     pub fn take_phone_finish(&mut self) -> Option<PhoneFinish> {
-        self.phone_finish.take()
+        self.phone_finish.take().map(|finish| *finish)
     }
 
     /// The removals this machine signed. A reset empties the account's log,
@@ -469,15 +469,15 @@ impl Account {
     /// another.
     pub fn set_chain(&mut self, end: ChainEnd, keys: EpochKeys) -> Result<(), Error> {
         self.check_end(&end, Some(keys.latest().epoch()))?;
-        if let Some(held) = self.trusted.as_ref().filter(|held| held.aspk != end.aspk) {
+        if let Some(held) = self.trusted.as_deref().filter(|held| held.aspk != end.aspk) {
             self.previous.push(Self::fingerprint(&held.aspk));
         }
-        if self.trusted.as_ref() != Some(&end) {
+        if self.trusted.as_deref() != Some(&end) {
             self.refresh_signers = false;
         }
         self.setup_epoch = None;
         self.highest_seen = end.epoch;
-        self.trusted = Some(end);
+        self.trusted = Some(Box::new(end));
         self.epoch_keys = Some(keys);
         Ok(())
     }
@@ -491,7 +491,7 @@ impl Account {
         let kept = self.epoch_keys.as_ref().map(|keys| keys.latest().epoch());
         self.check_end(&end, kept)?;
         self.highest_seen = end.epoch;
-        self.trusted = Some(end);
+        self.trusted = Some(Box::new(end));
         Ok(())
     }
 
@@ -572,7 +572,7 @@ impl Account {
         self.retired.push(RetiredKeys {
             key: self.key.take(),
             unshown: std::mem::take(&mut self.key_unshown),
-            trusted,
+            trusted: *trusted,
             epoch_keys: self.epoch_keys.take(),
             highest_seen: std::mem::take(&mut self.highest_seen),
         });

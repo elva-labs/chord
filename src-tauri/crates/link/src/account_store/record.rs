@@ -562,7 +562,7 @@ pub(super) fn decode_account_with(
                 if !rest.is_empty() {
                     return Err(Unreadable::Corrupt);
                 }
-                account.trusted = Some(ChainEnd { epoch, aspk });
+                account.trusted = Some(Box::new(ChainEnd { epoch, aspk }));
             }
             tag::HIGHEST_SEEN => {
                 account.highest_seen = u32::from_be_bytes(array(value)?);
@@ -683,7 +683,7 @@ pub(super) fn decode_account_with(
                 }
                 account.superseded = ids.iter().map(|id| Id::from(*id)).collect();
             }
-            tag::PHONE_FINISH => account.phone_finish = Some(decode_phone_finish(value)?),
+            tag::PHONE_FINISH => account.set_phone_finish(decode_phone_finish(value)?),
             tag::SIGNED_REMOVALS => {
                 account.signed_removals =
                     serde_json::from_slice(value).map_err(|_| Unreadable::Corrupt)?;
