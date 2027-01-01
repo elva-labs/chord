@@ -907,7 +907,7 @@ fn a_cancel_while_finishing_signs_the_phone_out_and_keeps_nothing() {
         matches!(view, View::Finishing { .. })
     });
     assert!(phone.pairing.cancel().is_ok());
-    assert_eq!(phone.unpaired(), None);
+    assert_eq!(phone.unpaired(), Some(Ended::SignOutOffline));
     assert!(phone.keeps_nothing());
     desk.server.state().unreachable.clear();
     let phone = phone.restarted(&desk);
@@ -2406,3 +2406,33 @@ fn a_paired_view_is_published_only_after_its_outgoing_account_is_prepared() {
 
 #[path = "mail_tests.rs"]
 mod mail;
+
+#[test]
+fn no_offline_wipes_the_phone_and_reports_the_remaining_registration() {
+    let (desk, phone) = added(|_, _, _| {});
+    phone.until("confirmation", |view| *view == View::Confirm);
+    desk.server.state().unreachable.insert("devices/me".into());
+    phone.confirm(false);
+    assert_eq!(phone.unpaired(), Some(Ended::SignOutOffline));
+    assert!(phone.keeps_nothing());
+    assert!(desk.phone_device().is_some());
+    assert_eq!(phone.follower.followed(), 0);
+}
+
+#[test]
+fn cancel_after_a_lost_finish_reports_the_remaining_registration() {
+    let (desk, phone) = added(|desk, pairing, _| {
+        let path = format!("phone-pairings/{}/finish", pairing.pairing());
+        let mut state = desk.server.state();
+        state.lose.insert(path);
+        state.unreachable.insert("device-tickets".into());
+    });
+    phone.until("waiting for the account", |view| {
+        matches!(view, View::Finishing { trouble: true })
+    });
+    phone.pairing.cancel().unwrap();
+    assert_eq!(phone.unpaired(), Some(Ended::SignOutOffline));
+    assert!(phone.keeps_nothing());
+    assert!(desk.phone_device().is_some());
+    assert_eq!(phone.follower.followed(), 0);
+}

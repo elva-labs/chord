@@ -1071,14 +1071,22 @@ impl Shared {
     /// and is told Unpaired only once nothing is kept. A wipe that fails
     /// retains the cancellation intent and waits for Try again.
     fn undo(self: &Arc<Self>, run: u64, account: &Arc<Account>) {
-        if !matches!(account.store.load(), Ok(None)) {
-            if let Err(error) = account.client.sign_out(UnkeptKey::Delete) {
-                eprintln!("chord-phone: the cancelled pairing did not sign out: {error}");
-            }
-        }
-        if wipe(&account.store) && account.store.phone_cancelled().is_ok() {
-            self.set_view(Some(run), View::Unpaired { ended: None });
+        let ended = if matches!(account.store.load(), Ok(None)) {
+            lock(&self.state).left.take()
         } else {
+            match account.client.sign_out(UnkeptKey::Delete) {
+                Ok(result) if result.removed => None,
+                Ok(_) => Some(Ended::SignOutOffline),
+                Err(error) => {
+                    eprintln!("chord-phone: the cancelled pairing did not sign out: {error}");
+                    Some(Ended::SignOutOffline)
+                }
+            }
+        };
+        if wipe(&account.store) && account.store.phone_cancelled().is_ok() {
+            self.set_view(Some(run), View::Unpaired { ended });
+        } else {
+            lock(&self.state).left = ended;
             self.set_view(
                 Some(run),
                 View::Stuck {
