@@ -722,11 +722,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "chord-account-wire"
+version = "0.15.0"
+source = "git+https://github.com/elva-labs/chord-account?rev=d44787b104be67a43f52f848bfe9018e7c201850#d44787b104be67a43f52f848bfe9018e7c201850"
+dependencies = [
+ "base64 0.23.1",
+ "serde",
+]
+
+[[package]]
 name = "chord-core"
 version = "1.0.0-beta.51"
 dependencies = [
  "base64 0.23.1",
- "chord-account-wire",
+ "chord-account-wire 0.15.0",
  "chord-core",
  "chord-link",
  "dunce",
@@ -778,7 +787,8 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "chacha20poly1305",
- "chord-account-wire",
+ "chord-account-wire 0.14.0",
+ "chord-account-wire 0.15.0",
  "chord-link",
  "curve25519-dalek 5.1.1",
  "ed25519-dalek",

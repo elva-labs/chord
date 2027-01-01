@@ -1069,7 +1069,9 @@ fn an_old_account_key_cannot_authorize_a_rival_rotation() {
             assert!(statement.device_proof.is_some());
             match attack {
                 "stripped" => statement.device_proof = None,
-                "substituted" => statement.approve(id(2), rogue.record().device_keys().unwrap()),
+                "substituted" => {
+                    rotation::approve(statement, id(2), rogue.record().device_keys().unwrap())
+                }
                 _ => {}
             }
             crate::account_crypto::hybrid::verify_hybrid(
@@ -1137,13 +1139,12 @@ fn a_beta_rotation_needs_setup_and_then_becomes_trusted_history() {
         server.state().legacy_rotations = false;
         make(&here.client, &plan(&here.client).unwrap(), &[], 2_100).unwrap();
         let json = serde_json::to_vec(server.state().keys.as_ref().unwrap()).unwrap();
-        let beta: chord_account_wire::AccountKeys = serde_json::from_slice(&json).unwrap();
-        let mut damaged: serde_json::Value = serde_json::from_slice(&json).unwrap();
-        damaged["rotations"][1]["device_proof"]["signature"]["ed25519"] = "bad".into();
-        let damaged: AccountKeys = serde_json::from_value(damaged).unwrap();
-        assert!(damaged.rotations[1].device_proof.is_none());
+        let beta: chord_account_wire_beta::AccountKeys = serde_json::from_slice(&json).unwrap();
         assert_eq!(beta.rotations.len(), 2);
-        assert_eq!(beta.aspk, here.record().trusted().unwrap().aspk);
+        assert_eq!(
+            serde_json::to_value(beta.aspk).unwrap(),
+            serde_json::to_value(&here.record().trusted().unwrap().aspk).unwrap()
+        );
         assert_eq!(
             ask(&away.api(&fake), &away.store, &account()).unwrap(),
             Keys::Held

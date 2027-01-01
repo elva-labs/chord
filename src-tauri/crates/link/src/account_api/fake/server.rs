@@ -804,15 +804,12 @@ impl State {
                     return refuse(ErrorCode::DeviceRequired);
                 }
                 let list = DeviceList {
+                    rotation_device_proof: (!self.legacy_rotations).then_some(true),
                     devices: self.devices.values().cloned().collect(),
                     version: self.devices_version,
                     removals: self.removal_head(),
                 };
-                let mut body = serde_json::to_value(list).unwrap();
-                if !self.legacy_rotations {
-                    body["rotation_device_proof"] = true.into();
-                }
-                json(200, &body)
+                json(200, &list)
             }
             (Method::Delete, ["devices", "me"]) => {
                 let request: RemoveDevice = or_default(sent);
@@ -1442,11 +1439,13 @@ impl State {
             return refuse(ErrorCode::DeviceRevoked);
         }
         if let Some(proof) = &statement.device_proof {
-            let known = [(did, self.devices[&did].certificate.dsk.clone())].into();
             if proof.device_id != did
-                || statement
-                    .verify_device(&known, &Default::default())
-                    .is_err()
+                || verify_hybrid(
+                    &self.devices[&did].certificate.dsk,
+                    &statement.device_signing_bytes(&did),
+                    &proof.signature,
+                )
+                .is_err()
             {
                 return refuse(ErrorCode::BadRequest);
             }

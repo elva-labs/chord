@@ -277,7 +277,7 @@ fn account_keys_reads_a_signed_rotation_history_larger_than_one_mib() {
         .map(|from_epoch| RotationStatement {
             from_epoch,
             to_epoch: from_epoch + 1,
-            device_proof: Some(crate::account_crypto::wire::DeviceProof {
+            device_proof: Some(crate::account_crypto::wire::RotationDeviceProof {
                 device_id: id(2),
                 signature: signature(10),
             }),
@@ -294,6 +294,25 @@ fn account_keys_reads_a_signed_rotation_history_larger_than_one_mib() {
     let read = api.asking_once().account_keys(None);
     server.join().unwrap();
     assert_eq!(read.unwrap(), keys);
+}
+
+#[test]
+fn one_malformed_device_proof_does_not_hide_the_keyring_or_other_proofs() {
+    let s = setup();
+    let mut keys = account_keys();
+    let mut next = statement();
+    next.from_epoch = 2;
+    next.to_epoch = 3;
+    next.device_proof = Some(crate::account_crypto::wire::RotationDeviceProof {
+        device_id: id(2),
+        signature: signature(10),
+    });
+    keys.rotations.push(next);
+    keys.keyring.latest = 3;
+    let mut damaged = serde_json::to_value(&keys).unwrap();
+    damaged["rotations"][0]["device_proof"] = json!({"signature": "bad"});
+    s.fake.answer(200, &damaged);
+    assert_eq!(s.api.account_keys(None).unwrap(), keys);
 }
 
 #[test]
@@ -353,6 +372,7 @@ fn the_key_calls_send_their_requests() {
 fn the_device_calls_send_their_requests() {
     let s = setup();
     let list = DeviceList {
+        rotation_device_proof: None,
         devices: vec![device()],
         version: 3,
         removals: Default::default(),

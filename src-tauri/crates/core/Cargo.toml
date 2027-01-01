@@ -87,6 +87,6 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Networ
 chord-core = { path = ".", features = ["test-support"] }
 chord-link = { path = "../link", features = ["test-support"] }
 hex = "0.4.3"
-chord-account-wire = { git = "https://github.com/elva-labs/chord-account", tag = "wire-v0.14.0" }
+chord-account-wire = { git = "https://github.com/elva-labs/chord-account", rev = "d44787b104be67a43f52f848bfe9018e7c201850" }
 hmac = "0.13.0"
 rand_core = "0.10.1"

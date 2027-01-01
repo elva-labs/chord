@@ -1203,6 +1203,7 @@ fn fleet() -> Fleet {
     let secrets = key.derive(&account());
     let devices: Vec<_> = (1..=3u8).map(|n| (id(0xd0 + n), device_keys(n))).collect();
     let list = DeviceList {
+        rotation_device_proof: None,
         devices: devices
             .iter()
             .map(|(device, keys)| listed(device, certificate_for(&secrets, device, keys)))
@@ -1276,10 +1277,11 @@ fn rotation_reaches_the_other_devices() {
         1_800_000_000,
     )
     .unwrap();
-    rotation
-        .request
-        .statement
-        .approve(id(0xd1), &fleet.devices[0].1);
+    rotation::approve(
+        &mut rotation.request.statement,
+        id(0xd1),
+        &fleet.devices[0].1,
+    );
     assert_eq!(rotation.left_out, [id(0xd3)]);
     let request = &rotation.request;
     assert_eq!(request.devices_version, 9);
@@ -1451,9 +1453,7 @@ fn rotate_once(fleet: &Fleet, old: &AccountSecrets, keys: &EpochKeys) -> rotatio
         1_800_000_000,
     )
     .unwrap();
-    made.request
-        .statement
-        .approve(id(0xd1), &fleet.devices[0].1);
+    rotation::approve(&mut made.request.statement, id(0xd1), &fleet.devices[0].1);
     made
 }
 
@@ -1465,6 +1465,7 @@ impl Fleet {
     /// The device list as it reads once every device is certified by `secrets`.
     fn list_under(&self, secrets: &AccountSecrets) -> DeviceList {
         DeviceList {
+            rotation_device_proof: None,
             devices: self
                 .devices
                 .iter()

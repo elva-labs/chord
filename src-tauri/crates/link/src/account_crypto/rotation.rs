@@ -372,6 +372,14 @@ pub(crate) fn seal_key_to(
     seal_key(&mut rng::os(), key, account, device, dxk, to)
 }
 
+/// Bind the rotating device to the same statement the old account key signs.
+pub(crate) fn approve(statement: &mut RotationStatement, device_id: Id, keys: &DeviceKeys) {
+    statement.device_proof = Some(super::wire::RotationDeviceProof {
+        device_id,
+        signature: keys.sign(&statement.device_signing_bytes(&device_id)),
+    });
+}
+
 /// Where a verified chain of rotation statements ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChainEnd {
@@ -414,7 +422,16 @@ pub fn verify_chain(
             return Err(Error::Chain("a statement skips an epoch"));
         }
         verify_hybrid(&end.aspk, &statement.signing_bytes(), &statement.signature)?;
-        statement.verify_device(known, removed)?;
+        let proof = statement.device_proof.as_ref().ok_or(Error::Signature)?;
+        let key = known
+            .get(&proof.device_id)
+            .filter(|_| !removed.contains(&proof.device_id))
+            .ok_or(Error::Signature)?;
+        verify_hybrid(
+            key,
+            &statement.device_signing_bytes(&proof.device_id),
+            &proof.signature,
+        )?;
         end = ChainEnd {
             epoch: statement.to_epoch,
             aspk: statement.aspk.clone(),

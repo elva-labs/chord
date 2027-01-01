@@ -60,6 +60,7 @@ pub(crate) fn machine_with_keys(byte: u8, ask: &AccountSigningKey, keys: DeviceK
 
 pub(crate) fn listed(machines: &[&Machine]) -> DeviceList {
     DeviceList {
+        rotation_device_proof: None,
         devices: machines
             .iter()
             .map(|m| Device {

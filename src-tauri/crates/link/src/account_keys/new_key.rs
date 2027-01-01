@@ -128,7 +128,8 @@ pub fn plan(client: &Client) -> Result<Plan, Error> {
     if record.needs_setup() || record.key().is_none() || record.device() != Some(&this) {
         return Err(not_held());
     }
-    let (list, device_proof) = api.rotation_devices()?;
+    let list = api.devices()?;
+    let device_proof = list.rotation_device_proof.unwrap_or_default();
     account_devices::remember(client, &record, &list)?;
     let removed = held_removals::removed(&api, client.store(), &account, &list)?;
     if removed.devices.contains(&this) {
@@ -252,9 +253,11 @@ pub fn make(client: &Client, plan: &Plan, take_out: &[Id], now: u64) -> Result<(
         ..
     } = made;
     if plan.device_proof {
-        request
-            .statement
-            .approve(this, record.device_keys().ok_or_else(not_held)?);
+        rotation::approve(
+            &mut request.statement,
+            this,
+            record.device_keys().ok_or_else(not_held)?,
+        );
     }
     drop(record);
     let body = serde_json::to_vec(&request)
