@@ -335,6 +335,43 @@ test("Markdown shows alt text while waiting, keeps refused text and opens sealed
   expect(checks.filter(c => c.params.id === "doc").map(c => c.params.path)).toEqual([undefined, path]);
 });
 
+for (const theme of ["light", "dark"]) test("page pictures resume between parts in " + theme, async ({page, browserName}) => {
+  const maps = Array.from({length:10}, (_,i) => "map" + i + ".svg");
+  const html = `<style>body{background:${theme === "dark" ? "#212324;color:white" : "#fafafa"};font:16px system-ui}
+    img{width:31%;height:160px;object-fit:contain}</style><h2>Ferries to Vinga</h2>
+    <img alt="Overview" src="big.svg"><img src="gone.svg">
+    ${maps.map(name => `<img alt="Map" src="${name}">`).join("")}`;
+  await open(page,"modern",theme,true,markdown,false,html);
+  const host = { snapshot:null, history:null, media:rows, presented:{
+    "page/0":copy(html,"text/html"), "page/0/big.svg":{...copy(drawing(false)+" ".repeat(2200000)),digest:"large"},
+    ...Object.fromEntries(maps.map((name,i) => ["page/0/"+name,copy(drawing(true)+" ".repeat(15000+4400*i))])),
+  }};
+  await setConversation(page,"ferry",{...host,holdResource:"big.svg",holdOffset:49152});
+  await media(page);
+  await page.getByTestId("media-row").last().click();
+  const frame = page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe");
+  const big = frame.locator("img").first();
+  const reads = async () => (await heard(page)).calls.filter(c => c.params.path === "big.svg");
+  await expect.poll(async () => (await reads()).at(-1)?.params.offset).toBe(49152);
+  const gone = frame.locator("img").nth(1);
+  await expect.poll(() => frame.getByAltText("Map").evaluateAll(images =>
+    images.filter(img => (img as HTMLImageElement).naturalWidth === 300).length)).toBe(maps.length);
+  await setSessions(page,list(false));
+  await expect(big).toHaveAttribute("src",/Loading/);
+  await expect(gone).toHaveAttribute("src",/Image%20unavailable/);
+  await expect(big).toBeInViewport();
+  await expect(gone).toBeInViewport();
+  const shots = process.env.CHORD_RESUME_SHOTS;
+  if (shots && browserName === "chromium") await page.screenshot({path:`${shots}/${theme}-loading.png`,scale:"css"});
+  const before = (await reads()).length;
+  await setConversation(page,"ferry",host);
+  await setSessions(page,list());
+  await expect(big).toHaveJSProperty("naturalWidth",300,{timeout:15000});
+  await expect(big).toHaveAttribute("alt","Overview");
+  if (shots && browserName === "chromium") await page.screenshot({path:`${shots}/${theme}-loaded.png`,scale:"css"});
+  expect((await reads())[before].params).toMatchObject({offset:49152,knownDigest:host.presented["page/0/big.svg"].digest});
+});
+
 async function showPage(page: Page, html: string, theme="light") {
   await open(page,"modern",theme,true,markdown,false,html);
   const config = JSON.parse(readFileSync(new URL("../../src-tauri/tauri.conf.json",import.meta.url),"utf8"));

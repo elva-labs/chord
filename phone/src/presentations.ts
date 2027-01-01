@@ -214,6 +214,12 @@ async function serial<T>(machine: string, read: () => Promise<T>) {
   finally { if (queues.get(machine) === tail) queues.delete(machine); }
 }
 
+// Owned by one open page. Only complete copies enter the disk cache.
+export type ResourceRead = {
+  prefix?: { data: string; digest: string; mime: string; total: number; offset: number };
+  yieldToOthers: () => boolean;
+};
+
 export class Files {
   readonly viewing = writable(false);
   private previews = new Map<string, Copy>();
@@ -239,7 +245,7 @@ export class Files {
   constructor(private phone: Phone, private machine: string, private token: string) {}
 
   async open(id: string, file: Presented, online: boolean, signal: AbortSignal,
-    show: (copy: Copy, placeholder?: boolean) => void, preview = false, path?: string, smallParts = false) {
+    show: (copy: Copy, placeholder?: boolean) => void, preview = false, path?: string, smallParts = false, resource?: ResourceRead) {
     const { phone, machine, token } = this;
     const key = JSON.stringify([id, file.index, path]);
     const memory = this.previews.get(key);
@@ -276,16 +282,41 @@ export class Files {
     const copy = await serial(machine, async () => {
       let first: Part | undefined;
       let matching: Promise<Copy | null> | undefined;
-      let data = "";
-      for (let offset = 0; ;) {
+      let resume = resource?.prefix;
+      let data = resume?.data ?? "";
+      let offset = resume?.offset ?? 0;
+      const fresh = !resume;
+      // A prefix from a small-part host may not end at a large-part boundary.
+      const small = smallParts || offset % LARGE !== 0;
+      for (;;) {
         signal.throwIfAborted();
         const known = cache.copy ?? (still ? undefined : memory);
         const result = await readPart(signal, () => phone.conversationCall<Part>(machine, token, "phone_presented_file", {
-          id, index: file.index, path, offset, ...(smallParts ? { smallParts: true } : {}),
-          ...(preview && still ? { preview: true } : {}), knownDigest: offset === 0 ? known?.digest : undefined,
-        }), matching);
+          id, index: file.index, path, offset, ...(small ? { smallParts: true } : {}),
+          ...(preview && still ? { preview: true } : {}), knownDigest: resume?.digest ?? (offset === 0 ? known?.digest : undefined),
+        }), matching).catch(error => {
+          // Older hosts refuse a digest at a nonzero offset.
+          if (resume && error?.message === "This file is not available to the phone.") return null;
+          throw error;
+        });
+        signal.throwIfAborted();
+        if (!result) {
+          resume = undefined;
+          offset = 0;
+          data = "";
+          continue;
+        }
         if ("copy" in result) return result.copy;
         const { part } = result;
+        if (resume) {
+          if (part.start === 0) {
+            offset = 0;
+            data = "";
+          } else if (part.digest !== resume.digest || part.mime !== resume.mime || part.total !== resume.total) {
+            throw new Error("Invalid resumed file.");
+          }
+          resume = undefined;
+        }
         first ??= part;
         const size = part.large === true ? LARGE : PART;
         const mime = part.mime;
@@ -314,9 +345,21 @@ export class Files {
         data += part.data;
         offset += size;
         if (offset >= part.total) return { mime, data, digest: first.digest, changed: first.changed };
+        if (resource) {
+          resource.prefix = { data, digest: first.digest, mime, total: part.total, offset };
+          if (fresh && part.total > LARGE) {
+            // Let sibling requests posted by the same frame reach the queue.
+            if (part === first && !resource.yieldToOthers()) {
+              await within(signal, READ_TIMEOUT, () => new Promise(resolve => requestAnimationFrame(resolve)));
+            }
+            if (resource.yieldToOthers()) return null;
+          }
+        }
       }
     });
     signal.throwIfAborted();
+    if (!copy) return;
+    if (resource) resource.prefix = undefined;
     if (cache.copy?.digest === copy.digest && cache.copy.changed === copy.changed) {
       if (!saved) show(copy);
       return;

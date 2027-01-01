@@ -24,6 +24,7 @@ export interface FakeConversation {
   presented?: Record<string, import("../../src/presentations").Copy>;
   mediaError?: boolean;
   holdResource?: string;
+  holdOffset?: number;
   holdPreview?: boolean;
   holdFull?: boolean;
   /** Why the history could not be read, where it could not. */
@@ -375,15 +376,16 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           if (followed.holdPreview && params.preview) {
             await new Promise<void>(resolve => window.addEventListener("release-preview", () => resolve(), { once: true }));
           }
-          if (followed.holdResource && params.path === followed.holdResource) {
+          if (followed.holdResource && params.path === followed.holdResource && params.offset === (followed.holdOffset ?? 0)) {
             await new Promise<void>(resolve => window.addEventListener("release-resource", () => resolve(), { once: true }));
           }
           const file = followed.presented?.[[params.id, params.index, params.path].filter(v => v !== undefined).join("/")];
-          if (!file) throw Error();
-          const start = Number(params.offset);
-          const bytes = atob(file.data);
-          return { ...file, start, total: bytes.length, unchanged: params.knownDigest === file.digest,
-            data: params.knownDigest === file.digest ? undefined : btoa(bytes.slice(start, start + 24576)) };
+          if (!file) throw { refused:true, message:"This file is not available to the phone." };
+          const start = params.knownDigest && params.knownDigest !== file.digest ? 0 : Number(params.offset);
+          const total = file.data.length / 4 * 3 - (file.data.endsWith("==") ? 2 : file.data.endsWith("=") ? 1 : 0);
+          const unchanged = !start && params.knownDigest === file.digest;
+          return { ...file, start, total, unchanged,
+            data: unchanged ? undefined : file.data.slice(start / 3 * 4, start / 3 * 4 + 32768) };
         }
         case "phone_command_offers":
           if (!followed.commands) throw { message: "This session takes no commands.", refused: true };
