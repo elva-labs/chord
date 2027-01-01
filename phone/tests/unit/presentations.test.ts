@@ -425,3 +425,50 @@ describe("viewer cache and preview selection", () => {
     expect(show.mock.lastCall?.[0]).toEqual(full);
   });
 });
+
+describe("page previews", () => {
+  const page = { ...file, kind: "page" as const, size: 2_000_000 };
+  const part = { ...saved, mime: "text/html", start: 0, total: 2 };
+  const signal = new AbortController().signal;
+
+  it("uses one part even for a large page and never opens it as the full file", async () => {
+    const {phone} = fakePhone();
+    const call = vi.fn().mockResolvedValueOnce(part).mockResolvedValueOnce({...part, digest:"full"});
+    phone.conversationCall = call;
+    const files = new Files(phone,"m","t");
+    const show = vi.fn();
+    await files.open("one",page,true,signal,show,true);
+    await files.open("one",page,true,signal,show,true);
+    expect(show).toHaveBeenCalledTimes(2);
+    expect(call).toHaveBeenCalledOnce();
+    expect(call.mock.calls[0][3]).toMatchObject({preview:true,offset:0,knownDigest:undefined});
+    show.mockClear();
+    await files.open("one",page,true,signal,show);
+    expect(call.mock.calls[1][3].preview).toBeUndefined();
+    expect(call.mock.calls[1][3].knownDigest).toBeUndefined();
+    expect(show).toHaveBeenCalledOnce();
+    expect(show.mock.calls[0][0].digest).toBe("full");
+  });
+
+  it("only retries a small page on an image-only host", async () => {
+    const {phone} = fakePhone();
+    const refused = Error("This file is not available to the phone.");
+    const call = vi.fn().mockRejectedValueOnce(refused).mockRejectedValueOnce(refused).mockResolvedValue(part);
+    phone.conversationCall = call;
+    const files = new Files(phone,"m","t");
+    const show = vi.fn();
+    await expect(files.open("one",page,true,signal,show,true)).rejects.toThrow(refused);
+    await files.open("two",{...page,size:2},true,signal,show,true);
+    expect(call.mock.calls.map(args => args[3].preview)).toEqual([true,true,undefined]);
+    expect(show).toHaveBeenCalledOnce();
+  });
+
+  it("refuses multipart thumbnail replies without reading the next part", async () => {
+    const {phone} = fakePhone();
+    phone.conversationCall = vi.fn().mockResolvedValue({...part,total:24577,data:btoa("x".repeat(24576))});
+    const show = vi.fn();
+    await expect(new Files(phone,"m","t").open("one",page,true,signal,show,true)).rejects.toThrow();
+    expect(show).not.toHaveBeenCalled();
+    expect(phone.conversationCall).toHaveBeenCalledOnce();
+  });
+});

@@ -42,14 +42,51 @@ export function markPage(identity: string, retry: boolean) {
   } catch { return null; }
 }
 
-export function staticPage(html: string) {
-  const locked = policy.trim().replace(/script-src [^;]+/, "script-src 'none'");
+function inertPage(html: string, preview = false) {
   // Parse in inert template content. Even a scriptless document can issue
   // hints while parsing, including from nested srcdoc documents.
   const template = document.createElement("template");
-  template.innerHTML = html;
-  for (const node of template.content.querySelectorAll("link,iframe,frame,noscript,template")) node.remove();
-  return withPagePrelude("<!doctype html>" + template.innerHTML, `<meta http-equiv="Content-Security-Policy" content="${locked}"><meta http-equiv="x-dns-prefetch-control" content="off">`);
+  // An html context preserves the body's classes and inline colours.
+  const container = preview ? template.content.ownerDocument.createElement("html") : template;
+  container.innerHTML = html;
+  const root = preview ? container : template.content;
+  for (const node of root.querySelectorAll("link,iframe,frame,noscript,template")) node.remove();
+  return container;
+}
+
+export function pageThumbnail(html: string) {
+  const root = inertPage(html, true);
+  const scripted = !!root.querySelector("script,canvas");
+  for (const node of root.querySelectorAll("script,title,meta,base,object,embed,audio,source,[hidden]")) node.remove();
+  for (const node of root.querySelectorAll("[autofocus],[srcset]")) {
+    node.removeAttribute("autofocus");
+    node.removeAttribute("srcset");
+  }
+  const embedded = (src: string | null) => src && /^data:image\//i.test(src.trim()) ? src : null;
+  for (const img of root.querySelectorAll("img")) {
+    if (!embedded(img.getAttribute("src"))) img.remove();
+    else img.removeAttribute("loading");
+  }
+  const videos = root.querySelectorAll("video");
+  const poster = embedded(videos[0]?.getAttribute("poster"));
+  for (const video of videos) video.remove();
+  // Ignore styles when deciding whether scripts supply all the content.
+  const source = root.innerHTML;
+  for (const style of root.querySelectorAll("style")) style.remove();
+  const text = root.textContent?.trim() ?? "";
+  const picture = root.querySelector("img,svg");
+  if (poster && videos.length === 1 && !picture && text.length < 160) return { poster };
+  if (!text && !picture && (scripted || !/background(-image)?\s*:/i.test(source))) return null;
+  return { frame: lockedPage(source) };
+}
+
+export function staticPage(html: string) {
+  return lockedPage(inertPage(html).innerHTML);
+}
+
+function lockedPage(html: string) {
+  const locked = policy.trim().replace(/script-src [^;]+/, "script-src 'none'");
+  return withPagePrelude("<!doctype html>" + html, `<meta http-equiv="Content-Security-Policy" content="${locked}"><meta http-equiv="x-dns-prefetch-control" content="off">`);
 }
 
 type Assets = { ask(url: string, sheet: string): void };
