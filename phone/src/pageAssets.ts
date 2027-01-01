@@ -50,6 +50,10 @@ export function pageAssets(files: Files, id: string, file: Presented, online: bo
     while (!signal.aborted && active.size < 3 && queue.length) {
       // Keep equal priorities in arrival order, including late requests.
       queue.sort((a,b) => priority(a) - priority(b));
+      // A faster cache lookup must not put a recheck ahead of a resume
+      // in the computer's serial transfer queue.
+      const next = priority(queue[0]);
+      if (online && next === 2 && [...active].some(path => priority(path) < next)) break;
       const path = queue.shift()!;
       const current = paths.get(path)!;
       active.add(path);
