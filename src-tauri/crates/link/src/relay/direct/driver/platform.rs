@@ -54,6 +54,7 @@ impl Setup {
                     asked: None,
                     reading: None,
                     worker: None,
+                    retired: None,
                 })
             }),
         }
@@ -149,12 +150,75 @@ impl Local {
 }
 
 #[cfg(any(test, feature = "test-support", target_os = "android"))]
+struct Worker {
+    jobs: std::sync::mpsc::SyncSender<Box<dyn FnOnce() + Send>>,
+    started: Arc<std::sync::Mutex<Option<Instant>>>,
+    thread: std::thread::JoinHandle<()>,
+    retired: Arc<AtomicBool>,
+}
+
+#[cfg(any(test, feature = "test-support", target_os = "android"))]
+impl Android {
+    // Bridge calls may block in the platform indefinitely. Retire at most
+    // one worker, and discard its queued jobs if it eventually returns.
+    fn worker(&mut self, now: Instant) -> Option<&Worker> {
+        use std::sync::atomic::Ordering;
+        if let Some(worker) = &self.worker {
+            let stuck = worker
+                .started
+                .lock()
+                .ok()?
+                .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_secs(60));
+            if worker.thread.is_finished() {
+                self.worker = None;
+                self.reading = None;
+            } else if stuck {
+                if self.retired.as_ref().is_some_and(|old| !old.is_finished()) {
+                    return None;
+                }
+                worker.retired.store(true, Ordering::Release);
+                self.retired = Some(self.worker.take()?.thread);
+                self.reading = None;
+            }
+        }
+        if self.worker.is_none() {
+            let (jobs, queue) = std::sync::mpsc::sync_channel::<Box<dyn FnOnce() + Send>>(1);
+            let started = Arc::new(std::sync::Mutex::new(None));
+            let running = started.clone();
+            let retired = Arc::new(AtomicBool::new(false));
+            let stop = retired.clone();
+            let thread = std::thread::Builder::new()
+                .name("direct-network".into())
+                .spawn(move || {
+                    for job in queue {
+                        if stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        *running.lock().unwrap() = Some(Instant::now());
+                        job();
+                        *running.lock().unwrap() = None;
+                    }
+                })
+                .ok()?;
+            self.worker = Some(Worker {
+                jobs,
+                started,
+                thread,
+                retired,
+            });
+        }
+        self.worker.as_ref()
+    }
+}
+
+#[cfg(any(test, feature = "test-support", target_os = "android"))]
 struct Android {
     read: Arc<dyn Fn() -> Option<Local> + Send + Sync>,
     prompt: Arc<dyn Fn(Id) + Send + Sync>,
     asked: Option<Local>,
     reading: Option<oneshot::Receiver<Option<Local>>>,
-    worker: Option<std::sync::mpsc::SyncSender<Box<dyn FnOnce() + Send>>>,
+    worker: Option<Worker>,
+    retired: Option<std::thread::JoinHandle<()>>,
 }
 
 #[cfg(any(test, feature = "test-support", target_os = "android"))]
@@ -174,30 +238,18 @@ impl Network for Android {
         ends: SessionEnds,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Record>> {
-        // The Android bridge may wait for the UI thread. Only one read may
-        // outlive cancellation, and its answer belongs to this attempt alone.
+        if self.worker(Instant::now()).is_none() {
+            endpoint.note(Direct::Busy);
+            return Poll::Ready(None);
+        }
         if self.reading.is_none() {
-            if self.worker.is_none() {
-                let (worker, queue) = std::sync::mpsc::sync_channel::<Box<dyn FnOnce() + Send>>(1);
-                if std::thread::Builder::new()
-                    .name("direct-network".into())
-                    .spawn(move || {
-                        for job in queue {
-                            job();
-                        }
-                    })
-                    .is_err()
-                {
-                    return Poll::Ready(None);
-                }
-                self.worker = Some(worker);
-            }
             let (send, receive) = oneshot::channel();
             let read = self.read.clone();
             if self
                 .worker
                 .as_ref()
                 .unwrap()
+                .jobs
                 .try_send(Box::new(move || {
                     if !send.is_closed() {
                         let _ = send.send(read());
@@ -242,7 +294,7 @@ impl Network for Android {
             return None;
         }
         let local = self.asked.as_ref()?.clone();
-        let worker = self.worker.as_ref()?.clone();
+        let worker = self.worker.as_ref()?.jobs.clone();
         let read = self.read.clone();
         let journal = endpoint.journal.clone();
         if !local.allowed {
@@ -323,6 +375,39 @@ mod tests {
     use zeroize::Zeroizing;
 
     #[test]
+    fn one_stuck_bridge_worker_can_be_left_behind() {
+        let mut phone = Android {
+            read: Arc::new(|| None),
+            prompt: Arc::new(|_| {}),
+            asked: None,
+            reading: None,
+            worker: None,
+            retired: None,
+        };
+        let block = |worker: &Worker| {
+            let (started, entered) = std::sync::mpsc::channel();
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            worker
+                .jobs
+                .send(Box::new(move || {
+                    started.send(()).unwrap();
+                    let _ = wait.recv_timeout(Duration::from_secs(30));
+                }))
+                .unwrap();
+            entered.recv_timeout(Duration::from_secs(30)).unwrap();
+            release
+        };
+        let first = block(phone.worker(Instant::now()).unwrap());
+        let later = Instant::now() + Duration::from_secs(61);
+        let second = block(phone.worker(later).unwrap());
+        assert!(phone.worker(later + Duration::from_secs(61)).is_none());
+        drop(first);
+        phone.retired.take().unwrap().join().unwrap();
+        assert!(phone.worker(later + Duration::from_secs(61)).is_some());
+        drop(second);
+    }
+
+    #[test]
     fn only_a_current_local_offer_can_request_permission() {
         let local = Local {
             handle: 12,
@@ -356,6 +441,7 @@ mod tests {
             asked: None,
             reading: None,
             worker: None,
+            retired: None,
         };
         assert!(!phone.accepts(Some(Platform::Ios)));
         let mut endpoint = Endpoint::default();
@@ -399,6 +485,7 @@ mod tests {
                 .worker
                 .as_ref()
                 .unwrap()
+                .jobs
                 .send(Box::new(move || done.send(()).unwrap()))
                 .unwrap();
             finished.recv_timeout(Duration::from_secs(30)).unwrap();

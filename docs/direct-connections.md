@@ -58,7 +58,9 @@ The devices use the session itself, and announce nothing on the network.
 4. The phone checks the address and dials once. On Android the same
    background thread reads the network again before binding the socket
    or requesting permission. A dial can wait for that read while the
-   relay continues serving the session.
+   relay continues serving the session. When a call to Android has held
+   that thread for a minute, a new attempt can replace it. Only one
+   unanswered thread may remain behind the active one.
 
 ### Which address
 
