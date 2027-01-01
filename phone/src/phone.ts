@@ -347,6 +347,9 @@ export function words(error: unknown): string {
 /** Why a pairing ended, or why the phone left its account. */
 export type PairingEnded =
   | "key-changed"
+  | "cancel-offline"
+  | "reset-required"
+  | "account-restarted"
   | "signed-out"
   | "sign-out-offline"
   | "removed"
@@ -374,7 +377,7 @@ type PairingState =
   /** This build talks to no account service. */
   | { state: "no-service" }
   /** In no account; `ended` says why the last pairing ended. */
-  | { state: "unpaired"; ended: PairingEnded | null }
+  | { state: "unpaired"; ended: PairingEnded | null; paused?: boolean }
   /** Joined: the six digits and the desktop's name once the desktop has
       replied, the name the phone joined with, and whether the account
       could not be reached at the last try. */

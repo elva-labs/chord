@@ -19,8 +19,22 @@ afterEach(() => {
 });
 
 describe("Welcome", () => {
+  it.each([
+    ["expired", "ran out of time"],
+    ["device-limit", "as many devices"],
+    ["too-old", "newer Chord"],
+    ["cancelled", "Pairing was cancelled"],
+    ["cancel-offline", "Remove the new entry"],
+  ] as const)("keeps the reason and Reset when paused after %s", (ended, words) => {
+    pairing.view = { state: "unpaired", ended, paused: true };
+    render(Welcome);
+    expect(screen.getByTestId("welcome-said")).toHaveTextContent(words);
+    expect(screen.getByTestId("reset")).toBeEnabled();
+    expect(screen.getByTestId("scan")).toHaveClass("pri");
+  });
+
   it("offers a reversible reset confirmation while paused", async () => {
-    pairing.view = { state: "unpaired", ended: "key-changed" };
+    pairing.view = { state: "unpaired", ended: "key-changed", paused: true };
     render(Welcome);
     await fireEvent.click(screen.getByTestId("reset"));
     expect(screen.getByTestId("reset-words")).toHaveTextContent("unsent messages");

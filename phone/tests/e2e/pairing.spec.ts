@@ -220,14 +220,32 @@ test("a new key lets the phone start setup again", async ({ page }) => {
   await installFakePhone(page, { sessions: inAccount });
   await page.goto("/");
   await expect(page.getByTestId("sessions")).toBeVisible();
-  await setPairing(page, { state: "unpaired", ended: "key-changed" });
+  await setPairing(page, { state: "unpaired", ended: "key-changed", paused: true });
   await expect(page.getByTestId("welcome-said")).toHaveText("Your account got a new key. Add this phone again.");
   await page.getByRole("button", { name: "Add this phone again" }).click();
   await expect(page.getByTestId("typed-code")).toBeVisible();
 });
 
+for (const ended of ["reset-required", "account-restarted"] as const) {
+  test(`reset is the primary action after ${ended}`, async ({ page }) => {
+    await installFakePhone(page, { pairing: { state: "unpaired", ended, paused: true } });
+    await page.goto("/");
+    await expect(page.getByTestId("welcome-said")).toHaveText(
+      "This phone can't be added with what it still keeps. Reset it, then add it again.",
+    );
+    const reset = page.getByTestId("reset");
+    await expect(reset).toBeVisible();
+    expect((await box(reset)).y).toBeLessThan((await box(page.getByTestId("scan"))).y);
+    await reset.click();
+    const words = page.getByTestId("reset-words");
+    await expect(words).toBeVisible();
+    if (ended === "account-restarted") await expect(words).not.toContainText("old entry");
+    else await expect(words).toContainText("Then remove the old entry for this phone on a computer.");
+  });
+}
+
 test("resetting a paused phone explains the loss and waits for confirmation", async ({ page }) => {
-  await installFakePhone(page, { pairing: { state: "unpaired", ended: "key-changed" } });
+  await installFakePhone(page, { pairing: { state: "unpaired", ended: "key-changed", paused: true } });
   await page.goto("/");
   await page.getByTestId("reset").click();
   await expect(page.getByTestId("reset-words")).toContainText("unsent messages");

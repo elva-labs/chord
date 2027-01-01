@@ -149,6 +149,7 @@ describe("Stuck", () => {
     await fireEvent.click(screen.getByTestId("reset"));
     expect(fake.phone.pairReset).not.toHaveBeenCalled();
     expect(screen.getByTestId("reset-words")).toHaveTextContent("deletes everything this phone keeps");
+    expect(screen.getByTestId("reset-words")).toHaveTextContent("Then remove the old entry for this phone on a computer.");
     await fireEvent.click(screen.getByTestId("reset-keep"));
     expect(screen.queryByTestId("reset-words")).toBeNull();
     await fireEvent.click(screen.getByTestId("reset"));

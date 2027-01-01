@@ -11,14 +11,16 @@
   import Page from "./Page.svelte";
   import "../pairing/pairing.css";
   import { phone } from "../phone";
-  import { endedWords, pairing, resetPhone, scanCode, startDemo, typeCode } from "../pairing.svelte";
+  import { endedWords, pairing, removeOldPhone, resetPhone, scanCode, startDemo, typeCode } from "../pairing.svelte";
   import { account, stageWords } from "../stage.svelte";
 
   const stage = $derived(stageWords(account.stage));
   const view = $derived(pairing.view);
-  const said = $derived(pairing.said ?? (view.state === "unpaired" ? endedWords(view.ended) : null));
+  const said = $derived(pairing.said ?? (view.state === "unpaired" ? endedWords(view.ended, view.paused) : null));
   let confirming = $state(false);
-  const paused = $derived(view.state === "unpaired" && view.ended === "key-changed");
+  const paused = $derived(view.state === "unpaired" && view.paused === true);
+  const restarted = $derived(view.state === "unpaired" && view.ended === "account-restarted");
+  const needsReset = $derived(paused && view.state === "unpaired" && (restarted || view.ended === "reset-required"));
   const closed = $derived(view.state !== "unpaired");
 </script>
 
@@ -40,6 +42,7 @@
   {#if paused && confirming}
     <p class="pair-said" data-testid="reset-words" role="status">
       Resetting deletes this phone’s account keys, saved data and unsent messages. Your other devices and their sessions stay as they are.
+      {#if !restarted}{removeOldPhone}{/if}
     </p>
     {#if pairing.said}<p class="pair-said" role="alert">{pairing.said}</p>{/if}
     <div class="ways">
@@ -51,15 +54,18 @@
       <p class="pair-said" data-testid="welcome-said" role="status">{said}</p>
     {/if}
     <div class="ways">
-      <button class="pair-btn pri" data-testid="scan" disabled={closed} onclick={() => scanCode(phone())}>
+      {#if needsReset}
+        <button class="pair-btn pri" data-testid="reset" disabled={pairing.entering || pairing.scanning} onclick={() => (confirming = true)}>Reset this phone</button>
+      {/if}
+      <button class={["pair-btn", { pri: !needsReset }]} data-testid="scan" disabled={closed} onclick={() => scanCode(phone())}>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
           <path d="M4 8h3l2-2.5h6L17 8h3v11H4z" stroke-linejoin="round" />
           <circle cx="12" cy="13" r="3.5" />
         </svg>
         Scan the code
       </button>
-      <button class="pair-btn" data-testid="type-code" disabled={closed || pairing.entering} onclick={typeCode}>{paused ? "Add this phone again" : "Type the pairing code"}</button>
-      {#if paused}
+      <button class="pair-btn" data-testid="type-code" disabled={closed || pairing.entering} onclick={typeCode}>{paused && !needsReset ? "Add this phone again" : "Type the pairing code"}</button>
+      {#if paused && !needsReset}
         <button class="pair-btn quiet" data-testid="reset" disabled={pairing.entering || pairing.scanning} onclick={() => (confirming = true)}>Reset this phone</button>
       {/if}
       <button class="pair-btn quiet" data-testid="try-demo" disabled={pairing.entering || pairing.scanning} onclick={startDemo}>Try the demo, no computer needed</button>

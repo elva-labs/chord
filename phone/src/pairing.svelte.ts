@@ -131,14 +131,20 @@ export function whyTyped(end: ScanEnd["ended"]): string | null {
 
 /** What Welcome says of the last pairing, or of the account the phone
     left. */
-export function endedWords(ended: PairingEnded | null): string | null {
+export function endedWords(ended: PairingEnded | null, paused = false): string | null {
   switch (ended) {
+    case "reset-required":
+    case "account-restarted":
+      return "This phone can't be added with what it still keeps. Reset it, then add it again.";
+    case "cancel-offline":
+      return "Pairing was cancelled. Remove the new entry for this phone on a computer.";
     case "key-changed": return "Your account got a new key. Add this phone again.";
     case "signed-out": return "You signed out on this phone. Add it again from a desktop to come back.";
     case "sign-out-offline": return "This phone was wiped. Chord could not tell your account. On a desktop, open Settings › Your machines and remove this phone from your devices.";
     case "removed":
       return "This phone was removed from your account, and everything it kept is gone. You can add it again from a desktop.";
     case "cancelled":
+      if (paused) return "Pairing was cancelled. This phone kept its account.";
       return "The pairing was cancelled on the desktop. Nothing was kept.";
     case "expired":
       return "The pairing ran out of time. Add a phone again on your desktop for a new code.";
@@ -185,9 +191,11 @@ export function stuckWords(trouble: PairingTrouble): { title: string; body: stri
   }
 }
 
+export const removeOldPhone = "Then remove the old entry for this phone on a computer.";
+
 /** What resetting a damaged record does, said before it is done. */
 export const resetWords =
-  "Resetting deletes everything this phone keeps of your account, its keys included. Your machines and their sessions are not touched. Add the phone again from a desktop afterwards.";
+  `Resetting deletes everything this phone keeps of your account, its keys included. Your machines and their sessions are not touched. Add the phone again from a desktop afterwards. ${removeOldPhone}`;
 
 /** Deletes a damaged record and everything the phone keeps with it. */
 export async function resetPhone(phone: Phone): Promise<void> {
