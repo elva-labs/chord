@@ -415,11 +415,12 @@ try {
   // The system's own encoder: ffmpeg's leaves small ticks in long quiet notes.
   const set = (picture, rate, to) => ff("-i", picture, "-i", sound, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac_at", "-b:a", rate, "-movflags", "+faststart", to);
   set(film, "192k", done);
-  // The page carries the same small picture as the silent one.
-  const page = readFileSync(join(output, "film.html"), "utf8"), [src, data] = page.match(/data:video\/mp4;base64,([^"]+)/), small = join(work, "small.mp4");
-  writeFileSync(small, Buffer.from(data, "base64"));
+  // The film as one page to send, with a smaller picture, and the poster on it until it is played.
+  const small = join(work, "small.mp4"), still = join(work, "poster.jpg"), data = (file) => readFileSync(file).toString("base64");
+  for (const end of [["-pass", "1", "-f", "null", "-"], ["-pass", "2", small]]) ff("-i", film, "-an", "-vf", "scale=1280:720:flags=lanczos", "-c:v", "libx264", "-threads", "4", "-preset", "slower", "-b:v", "190k", "-passlogfile", join(work, "small"), ...end);
   set(small, "96k", join(work, "page.mp4"));
-  writeFileSync(join(output, "film-sound.html"), page.replace(src, () => "data:video/mp4;base64," + readFileSync(join(work, "page.mp4")).toString("base64")).replace(" muted ", " "));
+  ff("-i", join(output, "poster.png"), "-vf", "scale=800:-1:flags=lanczos", "-q:v", "7", still);
+  writeFileSync(join(output, "film-sound.html"), `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Last Light</title><style>body{margin:0;background:#0a0b10}video{width:100%;display:block}</style><video controls playsinline poster="data:image/jpeg;base64,${data(still)}" src="data:video/mp4;base64,${data(join(work, "page.mp4"))}"></video></html>`);
   await chart(stage, done, lines.cuts, events);
   if (process.env.EVENTS) writeFileSync(process.env.EVENTS, JSON.stringify(events, null, 1));
   console.log(done, loudness(done), events.length, "sounds, levelled by", (20 * Math.log10(gain)).toFixed(1), "dB");

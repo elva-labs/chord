@@ -22,7 +22,8 @@ const HOST = "chord://attic";
 const THERE = HOST + "/home/ada/last-light";
 const team = structuredClone(STARTERS.find((t) => t.name === "Ship with checks")!);
 const look = () => ({ appearance: "light", look: "modern", palette: "mono", backgrounds: {}, cards: {} });
-const at = (h: number, m: number) => new Date(2027, 2, 29, h, m).getTime();
+// Porto keeps UTC+1 on the film's day, wherever the film is recorded.
+const at = (h: number, m: number) => Date.UTC(2027, 2, 29, h - 1, m);
 const page = "file://" + resolve("scripts/record/last-light/index.html");
 
 test.use({ viewport: { width: 900, height: 471 }, deviceScaleFactor: 4, timezoneId: "Europe/Lisbon", locale: "en-GB" });
@@ -46,7 +47,7 @@ async function snap(p: Page, key: string) {
 /** Keeps where things stand on a take, for the camera and the pointer. */
 async function mark(key: string, what: Record<string, any>) {
   const boxes: Record<string, unknown> = {};
-  for (const [k, loc] of Object.entries(what)) boxes[k] = await loc.boundingBox();
+  for (const [k, loc] of Object.entries(what)) if (await loc.count()) boxes[k] = await loc.boundingBox();
   writeFileSync(join(dir, key + ".json"), JSON.stringify(boxes));
 }
 async function desk(p: Page, time: number, { files = [] as string[], status = [] as any[] } = {}) {
@@ -264,7 +265,7 @@ async function led(f: Take, shots: boolean) {
   const own = await sent(f, BUILD);
   return { own, token: (await tokens(p)).at(-1)!, members: [] } as Run;
 }
-const STEPS = ["Here is the plan.", "**Plan approved.** Building the strip.", "Built. The reviewers read it now.", "Changes asked for. " + FINDING, "**Round 2.** Fixed and tested.", "**Approved.** Handed over."];
+const STEPS = ["Here is the plan.", "**Plan approved.** Building the strip.", "Built. The reviewers read it now.", "**Reviewer:** " + FINDING.split(". ")[0] + ".", "**Fixed.** Sunset is at 19:55 now.", "**Approved.** Handed over."];
 type Run = { own: string; token: string; members: { agent: string; token: string; id: string }[] };
 /** Starts a member of the team for the lead. */
 async function member(f: Take, run: Run, agent: string, brief: string) {
@@ -332,7 +333,7 @@ test("gate", async ({ browser, baseURL }) => {
     await p.mouse.move(0, 0);
     await p.clock.runFor(600);
     await snap(p, key);
-    await mark(key, { line: f.id("gate-line") });
+    await mark(key, { line: f.id("gate-line"), who: f.id("gate-line-why").locator("b") });
     await p.setViewportSize({ width: 900, height: 560 });
   };
   for (const [n, time] of [[0, at(12, 50)], [1, at(12, 56)], [2, at(14, 52)]] as const) {
@@ -340,17 +341,15 @@ test("gate", async ({ browser, baseURL }) => {
     if (n > 1) await keep("gate" + n);
   }
   await step(f, run, 3, at(15, 20));
+  await keep("gate3");
   await toggle.click();
-  await p.setViewportSize({ width: 270, height: 560 });
+  // As wide as the record needs for its heading to stand on one line, and tall enough to have room over it.
+  await p.setViewportSize({ width: 430, height: 2000 });
   await f.id("gate-open").last().click();
   await p.clock.runFor(600);
   await p.mouse.move(0, 0);
-  // Only the record: the app behind it would show cut in the crop.
-  const alone = await p.addStyleTag({ content: "body * { visibility: hidden } [role=dialog], [role=dialog] * { visibility: visible }" });
   await snap(p, "record");
-  await alone.evaluate((style) => (style as HTMLElement).remove());
-  const finding = p.getByText(FINDING, { exact: true }).last();
-  await mark("record", { finding, open: p.getByText("Open session").last() });
+  await mark("record", { sheet: f.id("gate-record"), who: f.id("gate-record").locator("h2") });
   await p.keyboard.press("Escape");
   await p.clock.runFor(600);
   await p.evaluate(() => (document.activeElement as HTMLElement)?.blur());

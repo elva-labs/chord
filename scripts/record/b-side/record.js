@@ -167,7 +167,6 @@ function cuttings(days, tipAt, turnAt, t) {
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const dateOf = (i) => { const d = new Date((FIRST + i) * 864e5); return d.getUTCDate() + " " + MONTHS[d.getUTCMonth()]; };
 
-const many = (n) => n.toLocaleString("en-GB");
 function words(c, text, x, y, size, { font = "Archivo", weight = 600, colour = PLUM, tight = -0.02, align = "left" } = {}) {
   c.font = `${weight} ${size}px ${font}`; c.letterSpacing = size * tight + "px"; c.textAlign = align; c.textBaseline = "alphabetic"; c.fillStyle = colour; c.fillText(text, x, y); c.letterSpacing = "0px"; c.textAlign = "left";
 }
@@ -177,19 +176,12 @@ function layout(w, h) {
   if (wide) { const R = Math.min(h * 0.445, w * 0.25); return { wide, R, x: w - R * 1.2 - w * 0.022, y: h / 2, left: w * 0.046, size: w * 0.128 }; }
   const R = Math.min(w * 0.44, h * 0.37); return { wide, R, x: w / 2, y: Math.max(h * 0.04 + R * 1.06, h * 0.43), left: w * 0.06, size: w * 0.165 };
 }
-/** The page: the sleeve, and the record on it. In a narrow window the day stands at the top, or with `low` over the name. */
+/** The page: the sleeve, and the record on it. The day under the needle stands below the name, or beside it in a narrow window. */
 function sleeve(c, w, h, s) {
-  const { wide, R, x, y, left, size } = layout(w, h), days = s.days ?? MINUTES, total = days.flat().length, end = days.length - 1;
+  const { wide, R, x, y, left, size } = layout(w, h);
   c.fillStyle = PINK; c.fillRect(0, 0, w, h);
   record(c, x, y, R, s);
-  const mono = { font: "Plex", weight: 500, tight: 0 }, small = size * (wide ? 0.2 : 0.34), lines = [`${many(total)} commits`, `${dateOf(0)} \u2013 ${dateOf(end)} 2026`];
-  if (wide) {
-    words(c, "Chord", left - size * 0.05, h * 0.5, size, { weight: 800, tight: -0.05 });
-    lines.forEach((line, i) => words(c, line, left, h * 0.5 + small * (1.75 + 1.4 * i), small, mono));
-  } else {
-    const base = h * 0.965;
-    words(c, "Chord", left - size * 0.05, base, size, { weight: 800, tight: -0.05 });
-    lines.forEach((line, i) => words(c, line, w - left, base - small * 0.6 * 1.45 * (1 - i), small * 0.6, { ...mono, align: "right" }));
-  }
-  if (s.under != null) words(c, dateOf(clamp(Math.floor(s.under), 0, MINUTES.length - 1)), wide ? left : w * 0.06, wide ? h * 0.9 : s.low ? h * 0.965 - size * 0.95 : h * 0.07, small * (wide ? 1 : 0.72), mono);
+  const mono = { font: "Plex", weight: 500, tight: 0 }, small = size * (wide ? 0.2 : 0.25), base = wide ? h * 0.5 + size * 0.35 : h * 0.965;
+  words(c, "Chord", left - size * 0.05, base, size, { weight: 800, tight: -0.05 });
+  if (s.under != null) words(c, dateOf(clamp(Math.floor(s.under), 0, MINUTES.length - 1)), wide ? left : w - left, wide ? h * 0.9 : base, small, { ...mono, align: wide ? "left" : "right" });
 }

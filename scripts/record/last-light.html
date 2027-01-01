@@ -42,7 +42,7 @@
   }
 
   // The day along the foot of the picture. Its hours are bare until the strip is chosen.
-  const TIMES = [[0, "08:52"], [4.1, "08:52"], [4.5, "08:53"], [6.8, "08:53"], [7.3, "08:57"], [9.9, "08:57"], [12.5, "10:36"], [18.6, "10:36"], [19, "10:37"], [27.6, "10:37"], [28.5, "12:40"], [30.8, "12:41"], [31.1, "12:50"], [31.6, "12:56"], [33, "14:50"], [34.1, "14:52"], [34.4, "15:20"], [38.8, "15:20"], [39.3, "15:40"], [41, "16:04"], [43, "16:04"], [44, "18:20"], [49.2, "18:20"], [50.2, "19:13"], [54.5, "19:13"], [55.5, "19:55"]].map(([t, s]) => [t, min(s)]);
+  const TIMES = [[0, "08:52"], [4.1, "08:52"], [4.5, "08:53"], [6.8, "08:53"], [7.3, "08:57"], [9.9, "08:57"], [12.5, "10:36"], [18.6, "10:36"], [19, "10:37"], [27.6, "10:37"], [28.5, "12:40"], [30.8, "12:41"], [31.1, "12:50"], [31.6, "12:56"], [33, "14:50"], [34.2, "14:52"], [35, "15:20"], [38.8, "15:20"], [39.3, "15:40"], [41, "16:04"], [43, "16:04"], [44, "18:20"], [49.2, "18:20"], [50.2, "19:13"], [54.5, "19:13"], [55.5, "19:55"]].map(([t, s]) => [t, min(s)]);
   function now(t) {
     const i = TIMES.findLastIndex(([s]) => s <= t), a = TIMES[i], b = TIMES[i + 1];
     return b ? mix(a[1], b[1], ease((t - a[0]) / (b[0] - a[0]))) : a[1];
@@ -80,6 +80,13 @@
   }
 
   const TALK = { x: 88, y: 60, z: 2.72 };
+  /** The reviewer at work, and what comes of it. The line that says who reads rises in the picture, and halfway the record of the finding stands in its place, its heading on the same word and going on up. */
+  function reviewed(t) {
+    const { sheet, who } = boxes.record, line = boxes.gate2.who, z = 2.72, middle = (b) => b.y + b.height / 2;
+    const y = mix((middle(line) - TALK.y) * TALK.z, 180 + (middle(who) - sheet.y) * z, ease((t - 34.15) / 1.25));
+    if (y > 665) take("gate2", { ...TALK, y: middle(line) - y / TALK.z }, LEFT);
+    else take("record", { x: mix(0, sheet.x + (sheet.width - LEFT[2] / z) / 2, ease((665 - y) / 405)), y: middle(who) - y / z, z }, LEFT);
+  }
   const LEFT = [0, 0, 1000, V], RIGHT = [1006, 0, 914, V];
   function pair() { c.fillStyle = NIGHT; c.fillRect(0, 0, W, V); }
   /** A page in the right half, its columns set down one after another. */
@@ -192,17 +199,18 @@
       if (s > 0.5 && s < 1.8) { const e = ease((s - 0.6) / 0.6), b = boxes.team1.option; arrow(mix(1500, (b.x + b.width * 0.82 - near.x) * near.z, e), mix(820, (b.y + b.height / 2 - near.y) * near.z, e), clamp((s - 1.45) / 0.08) * clamp((1.7 - s) / 0.08)); }
     }],
     [30.9, "the build", (t, s) => {
-      if (s >= 2.2) { pair(); take("gate2", TALK, LEFT); }
+      if (s >= 2.2) { pair(); reviewed(t); }
       const { page, steps } = boxes.media, push = ease((s - 1.35) / 0.6), z = V / page.height;
       const eye = apart(s < 2.2 && (s < 0.3 ? "media0" : opened("media", steps, s - 0.3)), push, { x: 4, y: 0, z: W / 1108 }, page.x - 17, 1000, TALK, { x: page.x + (page.width - 914 / z) / 2, y: page.y, z });
       if (s > 0.7) within(eye, "open890", page, (s - 0.7) / 1.2, 8 * (1 - push));
     }],
     [34.3, "refused", (t, s) => {
-      pair(); take("record", { x: 31, y: boxes.record.finding.y - 38, z: 1000 / 208 }, LEFT); beside("early1140");
+      pair(); reviewed(t); beside("early1140");
     }],
     [38.8, "round 2", (t, s) => {
       pair();
-      if (s < 2.2) take("gate4", TALK, LEFT); else take("gate5", { x: 92, y: 66, z: 2.76 }, LEFT);
+      // The lead says it is fixed on the frame the page is put right.
+      if (s < 2.5) take(s > 0.9 ? "gate4" : "gate3", TALK, LEFT); else take("gate5", { x: 92, y: 66, z: 2.76 }, LEFT);
       beside(s > 0.9 ? "right1140" : "early1140");
     }],
     [43, "hour by hour", (t, s) => {

@@ -17,7 +17,7 @@ const ASK = "Make a record sleeve from our Git history. Two ideas first.";
 const BUILD = "Build the record.";
 const TITLE = "Record sleeve";
 const QUESTION = "Which one should I build?";
-const FINDING = "December is missing. Only part of the log was read.";
+const FINDING = "The record stops in November. December is missing.";
 const HOST = "chord://attic";
 const THERE = HOST + "/home/ada/chord";
 const team = structuredClone(STARTERS.find((t) => t.name === "Ship with checks")!);
@@ -45,7 +45,7 @@ async function snap(p: Page, key: string) {
 /** Keeps where things stand on a take, for the camera and the pointer. */
 async function mark(key: string, what: Record<string, any>) {
   const boxes: Record<string, unknown> = {};
-  for (const [k, loc] of Object.entries(what)) boxes[k] = await loc.boundingBox();
+  for (const [k, loc] of Object.entries(what)) if (await loc.count()) boxes[k] = await loc.boundingBox();
   writeFileSync(join(dir, key + ".json"), JSON.stringify(boxes));
 }
 async function desk(p: Page, time: number, { files = [] as string[], status = [] as any[] } = {}) {
@@ -260,7 +260,7 @@ async function led(f: Take, shots: boolean) {
   const own = await sent(f, BUILD);
   return { own, token: (await tokens(p)).at(-1)!, members: [] } as Run;
 }
-const STEPS = ["Here is the plan.", "**Plan approved.** Cutting the record.", "Built. The reviewers play it now.", "Changes asked for. " + FINDING.split(". ")[0] + ".", "**Round 2.** Fixed and tested.", "**Approved.** Handed over."];
+const STEPS = ["Here is the plan.", "**Plan approved.** Cutting the record.", "Built. The reviewers play it now.", "**Reviewer:** December is missing.", "**Fixed.** December is back.", "**Approved.** Handed over."];
 type Run = { own: string; token: string; members: { agent: string; token: string; id: string }[] };
 /** Starts a member of the team for the lead. */
 async function member(f: Take, run: Run, agent: string, brief: string) {
@@ -318,30 +318,28 @@ test("gate", async ({ browser, baseURL }) => {
   const run = await led(f, false);
   const toggle = f.id("gate-line-toggle").filter({ visible: true });
   // The conversation is as tall as the crop over the message box.
-  const keep = async (key: string) => {
-    await p.setViewportSize({ width: 450, height: 612 });
+  const keep = async (key: string, height = 612) => {
+    await p.setViewportSize({ width: 450, height });
     await p.mouse.move(0, 0);
     await p.clock.runFor(600);
     await snap(p, key);
-    await mark(key, { line: f.id("gate-line") });
+    await mark(key, { line: f.id("gate-line"), who: f.id("gate-line-why").locator("b") });
     await p.setViewportSize({ width: 900, height: 612 });
   };
   for (const [n, time] of [[0, at(14, 12)], [1, at(14, 20)], [2, at(14, 52)]] as const) {
     await step(f, run, n, time);
-    if (n) await keep("gate" + n);
+    // Lower for the reviewer at work, whose line is followed up the picture with the message box under it.
+    if (n > 1) await keep("gate" + n, 560);
   }
   await step(f, run, 3, at(15, 20));
   await toggle.click();
-  await p.setViewportSize({ width: 270, height: 560 });
+  // As wide as the record needs for its heading to stand on one line, and tall enough to have room over it.
+  await p.setViewportSize({ width: 430, height: 2000 });
   await f.id("gate-open").last().click();
   await p.clock.runFor(600);
   await p.mouse.move(0, 0);
-  // Only the record: the app behind it would show cut in the crop.
-  const alone = await p.addStyleTag({ content: "body * { visibility: hidden } [role=dialog], [role=dialog] * { visibility: visible }" });
   await snap(p, "record");
-  await alone.evaluate((style) => (style as HTMLElement).remove());
-  const finding = p.getByText(FINDING, { exact: true }).last();
-  await mark("record", { finding, open: p.getByText("Open session").last() });
+  await mark("record", { sheet: f.id("gate-record"), who: f.id("gate-record").locator("h2") });
   await p.keyboard.press("Escape");
   await p.clock.runFor(600);
   await p.evaluate(() => (document.activeElement as HTMLElement)?.blur());

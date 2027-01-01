@@ -77,9 +77,9 @@
       if (canvas.width !== Math.round(w * d) || canvas.height !== Math.round(h * d)) { canvas.width = Math.round(w * d); canvas.height = Math.round(h * d); }
       c.setTransform(d, 0, 0, d, 0, 0);
       const on = state !== "rest" && state !== "ends", since = ended === null ? 9 : (now - ended) / 1000, chips = state === "plays" ? lit(tune, (t) => edge(dayOf(WHOLE, t)), clock(), SPEED).filter((x) => x.r >= tip - 0.001) : [];
-      sleeve(c, w, h, { low: true, quick: true, turn, before, tip, lift, chips, under: on ? day : null, rings: since < 1.1 ? [{ at: 0.24 + since * 0.9, by: 1 - since / 1.1 }] : [] });
+      sleeve(c, w, h, { quick: true, turn, before, tip, lift, chips, under: on ? day : null, rings: since < 1.1 ? [{ at: 0.24 + since * 0.9, by: 1 - since / 1.1 }] : [] });
       const i = on ? Math.min(MINUTES.length - 1, Math.floor(day)) : 0;
-      canvas.setAttribute("aria-valuenow", i); canvas.setAttribute("aria-valuetext", `${dateOf(i)}, ${many(MINUTES[i].length)} ${MINUTES[i].length === 1 ? "commit" : "commits"}`);
+      canvas.setAttribute("aria-valuenow", i); canvas.setAttribute("aria-valuetext", dateOf(i));
     }
     requestAnimationFrame(frame);
   }
