@@ -19,7 +19,7 @@
     <span class="ic" aria-hidden="true"><Icon name={confirm ? "check" : "wait"} size={24} /></span>
     {#if confirm}
       <h1>Does your computer say it was added?</h1>
-      <p>Choose Yes only if this phone is listed. Choose No to remove the account from this phone.</p>
+      <p>Wait while your computer says “Adding”. Choose Yes when it says this phone is in your account. For any other message, choose No to remove the account from this phone.</p>
     {:else if cancelling}
       <h1>Cancelling the pairing</h1>
       <p>Chord is taking this phone out of your account again and deleting what it was handed.</p>

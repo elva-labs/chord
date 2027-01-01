@@ -203,7 +203,7 @@ fn passing(error: &Error) -> bool {
 /// Why it stopped, in words for the user.
 fn worded(error: &Error) -> String {
     match error {
-        Error::WrongDigits => "the digits did not match. Nothing was shared. Remove the account on the phone and start again with a new code.".into(),
+        Error::WrongDigits => "the digits did not match. Nothing was shared. Try again with a new code. If the phone asks whether it was added, choose No.".into(),
         Error::DeviceLimit => {
             "the account has as many machines and phones as it may; remove one first".into()
         }

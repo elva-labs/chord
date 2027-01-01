@@ -5003,7 +5003,7 @@ export async function installFakeCore(
           if (!heldAccount.key.passes) return null;
           if (digits !== "482913") return heldPhone({
             status: "failed",
-            error: "the digits did not match. Nothing was shared. Remove the account on the phone and start again with a new code.",
+            error: "the digits did not match. Nothing was shared. Try again with a new code. If the phone asks whether it was added, choose No.",
           });
           return heldPhone({ status: "adding" });
         },

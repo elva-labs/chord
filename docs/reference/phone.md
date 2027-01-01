@@ -128,10 +128,11 @@ A visit started with a screen lock continues after locking and unlocking.
    in [the desktop request](settings.md#adding-a-phone) and choose **Add**.
    On a desktop that displays digits instead, choose **Add** only when they
    match the phone.
-5. After typing the eight characters, check that the computer lists the
-   phone before answering **Yes** on the phone. The question stays through
-   a restart. **No** removes the account from the phone. A scan skips this
-   question.
+5. After typing the eight characters, wait while the computer says **Adding**.
+   Choose **Yes** on the phone when the computer says the phone is in your
+   account, for example “Pixel 9 is in your account”. For any other message,
+   choose **No** to remove the account from the phone. The question stays
+   through a restart. A scan skips this question.
 
 Android may display an additional installation check. Follow the phone's
 instructions. A work or school administrator may prevent APK installation.

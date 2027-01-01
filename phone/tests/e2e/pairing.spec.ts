@@ -62,6 +62,7 @@ for (const added of [true, false]) {
     await setPairing(page, { state: "confirm", number: 7 });
     await setSessions(page, inAccount);
     await expect(page.getByRole("heading")).toHaveText("Does your computer say it was added?");
+    await expect(page.getByTestId("confirm")).toContainText("Wait while your computer says “Adding”. Choose Yes when it says this phone is in your account.");
     await expect(page.getByTestId("sessions")).toHaveCount(0);
     await expect(page.getByTestId("confirm-no")).toBeInViewport();
     await page.getByTestId(added ? "confirm-yes" : "confirm-no").click();

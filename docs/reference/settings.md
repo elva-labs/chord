@@ -1012,7 +1012,7 @@ Show code puts a QR code to scan with Chord on the phone in its place, and the s
 
 Once a phone uses the code, its request replaces the steps and appears near the top of Chord account. The mark says A phone asks to join, as Your machines in the list of tabs does while another tab is open. The request names the phone and its platform.
 
-Type the six digits shown on the phone. Add becomes available when all six are in the field. It asks the system who is there every time, or for your computer password where the system cannot ask. The computer checks the digits before signing the phone's key and sending the account's keys. A mismatch ends the request without sharing anything. Remove the account on the phone and start again with a new code. [Pairing on the phone](phone.md#install) explains the final check after a typed code.
+Type the six digits shown on the phone. Add becomes available when all six are in the field. It asks the system who is there every time, or for your computer password where the system cannot ask. The computer checks the digits before signing the phone's key and sending the account's keys. A mismatch ends the request. Nothing was shared. Try again with a new code. If the phone asks whether it was added, choose No. [Pairing on the phone](phone.md#install) explains the final check after a typed code.
 
 Not me turns the phone away, also while the phone has yet to finish joining. How it went shows above the rows until it is closed. A phone that did not finish after Add, or was turned away after it, may have the account key, and the row then offers to make a new one.
 

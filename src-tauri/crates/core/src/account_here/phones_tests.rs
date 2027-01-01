@@ -422,17 +422,24 @@ fn signing_out_forgets_the_phone() {
 }
 
 #[test]
-fn missing_digits_end_the_request_even_for_a_waiting_poll() {
+fn missing_or_wrong_digits_end_the_request_even_for_a_waiting_poll() {
+    for entry in ["", "123456"] {
+        reject_entry(entry);
+    }
+}
+
+fn reject_entry(entry: &str) {
     let (desk, _, asks, digits) = asked();
     let read = waiting(&desk);
+    let wrong = if entry == digits { "654321" } else { entry };
     let result = desk
         .here
-        .phone_add(&asks.pairing, "")
+        .phone_add(&asks.pairing, wrong)
         .unwrap()
         .phone
         .unwrap();
     assert_eq!(result.status, S::Failed);
-    assert!(result.error.unwrap().contains("Nothing was shared"));
+    assert_eq!(result.error.unwrap(), "the digits did not match. Nothing was shared. Try again with a new code. If the phone asks whether it was added, choose No.");
     desk.here.inner().poll_phone(&asks.pairing, &read);
     assert!(desk.here.phone_add(&asks.pairing, &digits).is_err());
     assert_ne!(

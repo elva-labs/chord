@@ -128,7 +128,7 @@ test.describe("adding a phone", () => {
     await expect(page.getByTestId("phone-add")).toBeEnabled();
     await field.press("Enter");
     await expect(field).toHaveCount(0);
-    await expect(page.getByTestId("phone-said")).toContainText("Nothing was shared. Remove the account on the phone and start again with a new code.");
+    await expect(page.getByTestId("phone-said")).toContainText("The digits did not match. Nothing was shared. Try again with a new code. If the phone asks whether it was added, choose No.");
   });
 
   test("adds the phone that asks, then lists and counts it", async ({ page }) => {
