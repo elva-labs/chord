@@ -15,7 +15,7 @@ export default defineConfig({
   reporter: "list",
   timeout: 120000,
   outputDir: mkdtempSync(join(tmpdir(), "chord-shots-")),
-  use: { baseURL, viewport: { width: 1060, height: 650 }, actionTimeout: 8000 },
+  use: { baseURL, deviceScaleFactor: 2, viewport: { width: 1060, height: 650 }, actionTimeout: 8000 },
   webServer: [
     { cwd: process.cwd(), command: "npm run dev", url: baseURL },
     { cwd: process.cwd(), command: "npm run phone:dev", url: `http://localhost:${phonePort()}` },
