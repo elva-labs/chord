@@ -9,6 +9,9 @@ restart. [Layout](reference/layout.md#editor-mode) has the shape and what gives 
 when the window is narrow; [focus](focus-model.md#the-editor) has the
 keyboard.
 
+The shortcuts below use Cmd on macOS and Ctrl on Windows and Linux.
+See [the shortcut table](focus-model.md) for platform differences.
+
 ## Tabs
 
 Files open as tabs heading the editor's column. A file only looked at,
@@ -234,14 +237,14 @@ tab with the only copy of unsaved edits to the tabs shown next.
 
 ## The File menu
 
-On macOS a File menu holds New Session, New File, New File in Tree, New Shell, Save and
+On macOS a File menu holds New Session, New File, New File in Tree…, New Shell, Save and
 Close, each showing and answering the shortcut its action has in the
 [shortcut table](focus-model.md): move a shortcut there and the menu's moves with
 it. The shortcut New Session and New File share shows at New Session in agent
 mode and at New File in the editor, and the other shows none. New Session
 opens the palette's [New session](focus-model.md#the-palettes), and is greyed
 out with no project open or no agent ready. New File starts an [untitled file](#untitled-files), and New File in
-Tree names one in the tree first. Save is greyed out outside editor mode,
+Tree… names one in the tree first. Save is greyed out outside editor mode,
 or without a file in front to save, and the new files and New Shell without
 a project. Close closes what is in front, as its shortcut does, and is named
 for it: Close Tab, Close Shell, Close Viewer or Close Window; see
@@ -254,7 +257,7 @@ the menu button at the top left holds the same six items, named the same.
 ## New files and the row menu
 
 A new file is named in a field in place in the tree, from the button heading
-the tree's column, the row menu, New File in Tree, or
+the tree's column, the row menu, New File in Tree…, or
 <kbd>Alt</kbd><kbd>Cmd</kbd><kbd>N</kbd>, which flips to the editor from
 agent mode. It goes in the folder the tree's cursor is in, or at the top
 until the cursor has been put somewhere or a file chosen. Enter makes the

@@ -2,16 +2,10 @@
 
 ## The rule
 
-**The agent pane owns the keyboard.** Every keystroke goes to the agent
-unless the app has explicitly reserved it, and the app reserves as little as
-it can. The middle pane is a real TUI, not a text field. Claude Code binds
-<kbd>Ctrl+C</kbd>, <kbd>Ctrl+R</kbd>, <kbd>Esc</kbd> and
-<kbd>Shift+Tab</kbd>, and a shortcut that silently eats one of them turns
-into a bug report about the agent.
-
-This holds for a terminal session. An in-Chord session has no terminal:
-the pane is the app's own conversation, and what it takes from the keyboard
-is under [a session in Chord](#a-session-in-chord).
+A focused terminal receives keystrokes directly, including Ctrl+C,
+Ctrl+R, Tab and Esc. Chord reserves modifier shortcuts for window
+actions. The [conversation view](#a-session-in-chord) has its own
+composer and keyboard controls.
 
 ## What the app claims
 
@@ -40,21 +34,18 @@ may hold <kbd>Ctrl</kbd> on macOS too. The default preset:
 | <kbd>Alt</kbd><kbd>Cmd</kbd><kbd>N</kbd>                                | A new file in the tree, in editor mode                      |
 | <kbd>Cmd</kbd><kbd>S</kbd>                                              | Save the file in front, in editor mode                      |
 | <kbd>Cmd</kbd><kbd>W</kbd>                                              | Close what is in front: see [closing](#closing-what-is-in-front) |
-| <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>T</kbd>                              | Cycle theme: light, dark, system                            |
+| <kbd>Alt</kbd><kbd>Cmd</kbd><kbd>Z</kbd> | Toggle [word wrap](editor.md#long-lines) in the editor |
+| <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>T</kbd>                              | Cycle **Light or dark** through Light, Dark and System                            |
 | <kbd>Cmd</kbd><kbd>=</kbd> / <kbd>-</kbd> / <kbd>0</kbd>                | Larger or smaller text, or its usual size: in the terminal or the editor that has focus, and otherwise in the session on screen, a terminal alone or all conversations at once. See [zoom](reference/layout.md#zoom) |
-| <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>C</kbd>                              | Show or hide quick chats; <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>M</kbd> off macOS, where <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>C</kbd> copies in a terminal |
+| <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>C</kbd>                              | Show or hide quick chats |
 | <kbd>Cmd</kbd><kbd>P</kbd>                                              | Go to a session, chat or project                            |
 | <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>P</kbd>                              | Open the command palette                                    |
 | <kbd>Cmd</kbd><kbd>,</kbd>                                              | Open the settings                                           |
 
-Two shortcuts differ on Windows and Linux, where <kbd>Ctrl</kbd><kbd>T</kbd> is
-the process's in a terminal: a new shell is
-<kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>T</kbd> there, as in a terminal
-emulator, and cycling the theme is
-<kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>D</kbd>. A stored table with no shortcut
-for a new shell and the theme on <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>T</kbd>
-is read with the theme on <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>D</kbd> and the
-new shell on <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>T</kbd>.
+On Windows and Linux, three actions use different keys. Open a shell
+with Ctrl+Shift+T, cycle **Light or dark** with Ctrl+Shift+D and toggle
+quick chats with Ctrl+Shift+M. Ctrl+T stays with the terminal process
+and Ctrl+Shift+C copies terminal text.
 
 A new session and a new untitled file are the only two actions that may have
 one shortcut. The mode of the window decides which of them it is. Give either

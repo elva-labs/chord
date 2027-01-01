@@ -1,8 +1,9 @@
 # Browser
 
-A browser sits beside the agent for development: the app you are building
-running live, a doc, a pull request. It is not a browser for everyday use,
-and it keeps no bookmarks or history of its own beyond the tabs open in it.
+Under the file tree, choose **New tab** beside **Browser**. Enter an
+address such as `localhost:3000` and press Enter. The page opens in the
+viewer beside the agent. To let the agent inspect it, check the
+[platform limits](#platforms).
 
 It is the platform's own web view, WKWebView on macOS. A login page that
 refuses to run inside an embedded view refuses here for the same reason,
@@ -52,9 +53,9 @@ closes it first. Closing a project closes the tabs it owns. A session that
 has only stopped, and sits as a row, keeps them. A session resumed as a new
 row starts with no tabs, since the row it came from was closed.
 
-Above a tab sits a bar with back, forward, reload and home, each grey until
-there is somewhere to go, a strip of tabs, those of the session on screen,
-with a button to open another, and an address field. What you type there
+Use **Back**, **Forward**, **Reload** and **Home** above the page.
+The tab strip lists this session’s tabs. The plus opens a new one.
+What you type there
 becomes an address or is refused with a short reason: a bare word
 with no scheme becomes `https`, unless it looks like a machine nearby, in
 which case it gets `http` instead: `localhost`, an address ending in

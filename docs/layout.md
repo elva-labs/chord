@@ -16,6 +16,7 @@ The window has three panes: projects and sessions on the left, the agent in the 
 | <kbd>Cmd</kbd><kbd>\\</kbd> | Hide or show the right pane |
 | <kbd>Cmd</kbd><kbd>J</kbd> | Hide or show the terminal panel |
 | <kbd>Cmd</kbd><kbd>1</kbd> to <kbd>4</kbd> | Focus sessions, agent, changes or terminal |
+| <kbd>Cmd</kbd><kbd>5</kbd> | Focus the status bar |
 
 A folded sessions pane keeps a narrow column with each project's session dots, or one dot for a [collapsed project](reference/sessions.md#collapsing-a-project). When the window gets too narrow for three panes, the changes pane goes first, and the sessions pane folds only when it cannot keep 240 pixels beside the agent. They come back when there is room. See [what gives way](reference/layout.md#what-gives-way-in-order).
 
@@ -25,7 +26,7 @@ Drag the gap between two panes to resize them. Double-click it to go back to the
 
 ## Compact mode
 
-A setting under Appearance that takes the sessions pane out of the layout. It slides in over the other panes when the pointer reaches the window's left edge, or with <kbd>Cmd</kbd><kbd>1</kbd> or <kbd>Cmd</kbd><kbd>B</kbd>. See [compact mode](reference/layout.md#compact-mode).
+**Compact window** under **Appearance** takes the sessions pane out of the layout. It slides in over the other panes when the pointer reaches the window's left edge, or with <kbd>Cmd</kbd><kbd>1</kbd> or <kbd>Cmd</kbd><kbd>B</kbd>. See [compact mode](reference/layout.md#compact-mode).
 
 ## The status bar
 
@@ -33,7 +34,11 @@ The row along the window's foot names, for a session on another machine, that ma
 
 ## The terminal panel
 
-Plain shells under the panes. <kbd>Cmd</kbd><kbd>J</kbd> shows and hides the panel, <kbd>Cmd</kbd><kbd>T</kbd> opens a new shell, and <kbd>Cmd</kbd><kbd>W</kbd> closes the one in front. A shell belongs to the session that was on screen when it was opened, and goes with it. Shells can be split side by side. See [the terminal panel](reference/layout.md#the-terminal-panel).
+Use Cmd+J to show or hide the panel. Open a shell with Cmd+T on macOS
+or Ctrl+Shift+T on Windows and Linux. With the panel focused, Cmd+W
+(Ctrl+W) closes the current shell. Shells follow the session where you
+opened them. See [the terminal panel](reference/layout.md#the-terminal-panel)
+for splitting a shell and switching between shells.
 
 ## The field above the tree
 
@@ -45,7 +50,7 @@ Folds at the foot of the tree's column hold what the agent has presented (Media)
 
 ## The viewer
 
-The viewer shows a file's diff or its source, and renders Markdown, HTML, Mermaid and SVG, images and PDFs. The switch in its bar, or <kbd>Cmd</kbd><kbd>E</kbd>, goes between the views. A file an agent's answer names [opens here](reference/sessions.md#files-an-answer-names) with a click on its name. See [inside the viewer](reference/layout.md#inside-the-viewer).
+The viewer shows a file's diff or its source, and renders Markdown, HTML, Mermaid and SVG, images and PDFs. The switch in its bar, or <kbd>Cmd</kbd><kbd>E</kbd>, goes between the views. Right-click an image file to copy it or its path. A file an agent's answer names [opens here](reference/sessions.md#files-an-answer-names) with a click on its name. See [inside the viewer](reference/layout.md#inside-the-viewer).
 
 ## Editor mode
 
@@ -55,4 +60,4 @@ In editor mode the tree keeps a column on the left and the editor takes the rest
 
 <kbd>Cmd</kbd><kbd>=</kbd> and <kbd>Cmd</kbd><kbd>-</kbd> make the text larger or smaller, in the terminal or the editor that has focus and otherwise in the session on screen, and <kbd>Cmd</kbd><kbd>0</kbd> puts it back. See [zoom](reference/layout.md#zoom).
 
-On Windows and Linux, read <kbd>Ctrl</kbd> for <kbd>Cmd</kbd> throughout. A few shortcuts differ there; [focus](focus-model.md) has the full table.
+On Windows and Linux, read <kbd>Ctrl</kbd> for <kbd>Cmd</kbd> unless a different shortcut is given. See the [full shortcut table](focus-model.md).

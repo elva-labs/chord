@@ -1,7 +1,9 @@
 # Layout
 
-Three shapes, the transitions between them, and rules for what gives way
-when the window is too small.
+The layout depends on the active task and the width of the window.
+Use Cmd+1 through Cmd+4 to focus the panes and Cmd+5 for the
+[status bar](#the-status-bar). Use Ctrl in place of Cmd on Windows
+and Linux unless indicated otherwise.
 
 ## The three shapes
 
@@ -639,7 +641,7 @@ in files mode when the changes pane has focus, and
 <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>F</kbd> in lines mode from anywhere,
 opening the pane if it was closed.
 
-Show changes under a code review can list what the review looked at in
+**Show changes** under a [code review](sessions.md#reviewing-code-with-codex) can list what the review looked at in
 place of the working tree's changes: everything since the head left the
 base branch it was reviewed against, uncommitted changes to tracked files
 included, as `git diff <merge base>` shows it, or one commit's changes
@@ -835,6 +837,11 @@ file, and it is not kept when the user switches to another session. The
 embedded browser takes the same place again, in place
 of a file or what was presented; [browser](../browser.md) has what it shows
 there.
+
+Right-click an image file in the viewer. **Copy image** puts the
+picture on the clipboard. **Copy path** copies its location. For a local
+file, **Save image as…** lets you choose a destination and the menu also
+offers to reveal the file in the system file manager.
 
 What the viewer holds belongs to the session on screen. Switching to
 another session shows what that one had, the file at its place, what was

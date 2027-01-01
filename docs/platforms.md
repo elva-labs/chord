@@ -107,8 +107,8 @@ forward rather than opened twice.
 
 ## Remotes
 
-A project on another machine runs the daemon there. Builds ship for Linux
-x86_64 and aarch64 and both macOS architectures. On Linux and macOS the
-daemon keeps its sessions running when the connection drops; on Linux that
-takes lingering, which `chord-remote sign-in` asks to turn on, and Windows
-has no such daemon. See [remote](remote.md#the-daemon-that-stays).
+A remote project can run in another desktop app or on a server with
+[Chord account access](reference/settings.md#chord-account). The standalone
+daemon ships for x86_64 and aarch64 on Linux and macOS. On Linux,
+`chord-remote sign-in` asks to enable lingering so the daemon can run
+after logout. See [remote](remote.md#the-daemon-that-stays).
