@@ -84,6 +84,4 @@ ten above the desktop's.
 The recorder sets the clock and repeats the same actions. The GIFs can
 still differ between runs. The dashboard shows an available local port
 that can change each time. Fonts, browser animation timing and FFmpeg
-versions can also affect the output. The phone recording uses the
-permission card from the current checkout. To match the release GIF,
-use a build that names the project on that card.
+versions can also affect the output.
