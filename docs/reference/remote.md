@@ -736,7 +736,9 @@ refuses every other session at once, saying so.
 Each machine saves the signing keys from its first verified device list
 after setup or upgrade. It trusts that list as it stands. A new sign-in
 adds only this machine. Making or verifying a new account key refreshes
-the list from certificates signed with that key. A change hidden by the
+the list from certificates signed with that key. Until the list can be read,
+the machine keeps its previous signers and excludes known removals.
+A change hidden by the
 service goes unnoticed until the machine sees it. To follow a new account key, the machine checks every
 step after the key it already trusts. Each step needs two signatures, one from the preceding
 account key and one from a device the machine already knew and has not seen
@@ -744,7 +746,9 @@ removed. A certificate supplied with a new key cannot authorize that key.
 
 The machine keeps the removals it holds across a change of key. When it cannot
 verify a step, it closes its connections and waits for
-[setup](settings.md#chord-account). A machine joining with the
+[setup](settings.md#chord-account). Sync resumes automatically when a later
+read verifies the change or matches the trusted key, epoch and saved key history.
+A machine joining with the
 current key starts there and needs no proof for earlier steps.
 
 A device that asks for a version check, as every device answers for the
