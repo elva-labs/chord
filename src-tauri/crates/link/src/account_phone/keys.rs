@@ -107,6 +107,25 @@ pub fn take_up(client: &Client) -> Result<(), Error> {
     }
 }
 
+/// Only confirmation queues the previous registration. A failed removal
+/// stays queued for the next refresh without holding up record sync.
+pub(crate) fn remove_replaced(client: &Client) {
+    let Ok(record) = held(client) else {
+        return;
+    };
+    if record.needs_setup() {
+        return;
+    }
+    for old in &record.superseded {
+        if crate::account_devices::remove(client, old).is_ok() {
+            let _ = client.store().update(record.id(), |current| {
+                current.superseded.retain(|id| id != old);
+                Ok(())
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "keys_tests.rs"]
 mod tests;

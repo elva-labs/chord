@@ -294,6 +294,7 @@ impl Reader {
     pub fn refresh(&self) -> Result<Refreshed, Error> {
         let _turn = lock(&self.turn);
         let mut refreshed = Refreshed::default();
+        keys::remove_replaced(&self.client);
         match self.follow(&mut refreshed) {
             Ok(()) => Ok(refreshed),
             Err(error) => match keys::held(&self.client) {

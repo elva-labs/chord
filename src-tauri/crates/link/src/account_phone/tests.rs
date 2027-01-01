@@ -266,6 +266,7 @@ fn a_paused_phone_can_cancel_or_complete_a_replacement_without_losing_its_accoun
         let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
         pairing.add(&desk.world.client, &digits).unwrap();
         let next = paired(phone.poll(&mut joining).unwrap()).device;
+        assert!(desk.server.state().devices.contains_key(&original));
         assert_eq!(
             phone.store.finish_phone_replacement(accepted).unwrap(),
             !accepted
@@ -278,7 +279,13 @@ fn a_paused_phone_can_cancel_or_complete_a_replacement_without_losing_its_accoun
         );
         if accepted {
             assert!(held.retired()[0].epoch_keys.is_some());
-            take_up(&client).unwrap();
+            crate::account_records::Reader::new(client.clone())
+                .refresh()
+                .unwrap();
+            assert!(!desk.server.state().devices.contains_key(&original));
+            assert!(desk.server.state().devices.contains_key(&next));
+        } else {
+            assert!(desk.server.state().devices.contains_key(&original));
         }
     }
 }
@@ -730,6 +737,33 @@ fn finishing_runs_out_ten_minutes_after_the_answer() {
     assert_eq!(phone.poll(&mut joining).unwrap_err(), Error::Expired);
     assert_eq!(desk.poll(&mut pairing).unwrap(), DesktopStatus::Expired);
     assert!(phone.store.load().unwrap().is_none());
+}
+
+#[test]
+fn abandoning_an_unfinished_replacement_checks_the_restored_account() {
+    let (desk, phone, client, original) = paired_phone();
+    crate::account_phone::keys::take_up(&client).unwrap();
+    rotate(&desk, &[]);
+    desk.server.state().keys.as_mut().unwrap().rotations[0].device_proof = None;
+    assert!(crate::account_phone::keys::take_up(&client).is_err());
+    let mut pairing = desk.open();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
+    desk.server
+        .state()
+        .unreachable
+        .insert(format!("phone-pairings/{}/finish", pairing.pairing()));
+    assert!(matches!(
+        phone.poll(&mut joining),
+        Err(Error::Api(account_api::Error::Unreachable(_)))
+    ));
+    assert_eq!(
+        phone::prepare_account(&phone.store, &id(9)),
+        Err(Error::AlreadyPaired)
+    );
+    let restored = phone.store.load().unwrap().unwrap();
+    assert_eq!(restored.device(), Some(&original));
+    assert!(restored.needs_setup());
 }
 
 #[test]
@@ -1519,4 +1553,87 @@ fn an_older_app_is_told_so() {
             min_version: Some("2.0.0".into())
         }
     );
+}
+
+#[test]
+fn a_phone_can_pair_again_at_the_same_key_after_a_false_pause() {
+    use crate::account_phone::keys::take_up;
+    let (desk, phone, client, _) = paired_phone();
+    take_up(&client).unwrap();
+    let real = desk.server.state().keys.clone();
+    // The service shows a rival key once, then the real one again.
+    let rival = crate::account_crypto::key::AccountKey::generate().derive(&id(1));
+    let epochs = crate::account_crypto::keyring::EpochKeys::first().next();
+    desk.server.state().keys = Some(crate::account_crypto::wire::AccountKeys {
+        aspk: rival.aspk(),
+        keyring: crate::account_crypto::keyring::seal(&rival.kek, &id(1), &epochs),
+        rotations: Vec::new(),
+    });
+    assert!(matches!(
+        take_up(&client),
+        Err(crate::account_phone::keys::Error::SetupNeeded)
+    ));
+    desk.server.state().keys = real;
+    let mut pairing = desk.open();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
+    paired(phone.poll(&mut joining).unwrap());
+    phone.store.finish_phone_replacement(true).unwrap();
+    take_up(&client).unwrap();
+    assert!(!phone.store.load().unwrap().unwrap().needs_setup());
+}
+
+#[test]
+fn a_different_key_at_the_same_epoch_requires_an_explicit_phone_reset() {
+    use crate::account_phone::keys::take_up;
+    let (desk, phone, client, _) = paired_phone();
+    take_up(&client).unwrap();
+    rotate(&desk, &[]);
+    desk.server.state().keys.as_mut().unwrap().rotations[0].device_proof = None;
+    assert!(matches!(
+        take_up(&client),
+        Err(crate::account_phone::keys::Error::SetupNeeded)
+    ));
+    // The desktop starts the account again: a fresh key at epoch 1.
+    let key = crate::account_crypto::key::AccountKey::generate();
+    let secrets = key.derive(&id(1));
+    let epochs = crate::account_crypto::keyring::EpochKeys::first();
+    desk.server.state().keys = Some(crate::account_crypto::wire::AccountKeys {
+        aspk: secrets.aspk(),
+        keyring: crate::account_crypto::keyring::seal(&secrets.kek, &id(1), &epochs),
+        rotations: Vec::new(),
+    });
+    let held = desk.world.client.store().load().unwrap().unwrap();
+    let (device, keys) = (*held.device().unwrap(), held.device_keys().unwrap().clone());
+    desk.world
+        .client
+        .store()
+        .retire_keys(&id(1), held.trusted().unwrap())
+        .unwrap();
+    desk.world
+        .client
+        .store()
+        .update(&id(1), |r| {
+            r.set_key(key);
+            r.set_chain(
+                crate::account_crypto::rotation::ChainEnd {
+                    epoch: 1,
+                    aspk: secrets.aspk(),
+                },
+                epochs,
+            )?;
+            r.set_device(device, keys);
+            Ok(())
+        })
+        .unwrap();
+    let mut pairing = desk.open();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
+    assert!(matches!(phone.poll(&mut joining), Err(Error::Changed)));
+    assert!(phone.store.load().unwrap().unwrap().needs_setup());
+    phone.store.wipe_phone().unwrap();
+    let mut pairing = desk.open();
+    let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+    pairing.add(&desk.world.client, &digits).unwrap();
+    paired(phone.poll(&mut joining).unwrap());
 }

@@ -666,11 +666,15 @@ impl AccountStore {
         };
         // A tentative pairing has not superseded the paused account.
         // Cancellation can restore only that specific saved record.
+        let paused = record::decode_account(&id, &saved).map_err(unreadable(Item::Account(id)))?;
+        if !paused.needs_setup() || paused.paused_phone.is_some() {
+            return Err(Error::Corrupt(Item::Account(id)));
+        }
         if !accepted {
-            current = record::decode_account(&id, &saved).map_err(unreadable(Item::Account(id)))?;
-            if !current.needs_setup() || current.paused_phone.is_some() {
-                return Err(Error::Corrupt(Item::Account(id)));
-            }
+            current = paused;
+        } else if let Some(old) = paused.device().filter(|old| current.device() != Some(*old)) {
+            current.superseded.push(*old);
+            current.known.remove(old);
         }
         write_account(chain, built, &current)?;
         Ok(!accepted)

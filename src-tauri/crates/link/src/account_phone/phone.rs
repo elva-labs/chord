@@ -316,26 +316,19 @@ fn keep(
         epoch: answered.epoch,
         aspk: answered.secrets.aspk(),
     };
-    if let Some(held) = store.load()? {
-        if held.needs_setup() {
-            if held.id() != account {
-                return Err(Error::AlreadyPaired);
-            }
-        } else {
-            if held.device_keys().is_some() && held.phone_finish().is_none() {
-                return Err(Error::AlreadyPaired);
-            }
-            abandon(store)?;
-        }
-    }
+    prepare_account(store, account)?;
     store.enter(account)?;
     let device = answered.certificate.device_id;
     store.update_waiting(account, |record| {
         if record.needs_setup() {
-            if end.epoch <= record.highest_seen() || record.older_key(&end) {
+            let same = record.trusted() == Some(&end)
+                && record
+                    .key()
+                    .is_some_and(|key| key.as_bytes() == answered.account_key.as_bytes());
+            if !same && (end.epoch <= record.highest_seen() || record.older_key(&end)) {
                 return Err(Error::Changed);
             }
-            record.replace_phone();
+            record.replace_phone(same);
         } else if record.device_keys().is_some() {
             return Err(Error::AlreadyPaired);
         }
@@ -356,6 +349,28 @@ fn keep(
         });
         Ok(crate::account_store::Change::Save(()))
     })?;
+    Ok(())
+}
+
+pub(super) fn prepare_account(store: &AccountStore, account: &Id) -> Result<(), Error> {
+    if store
+        .load()?
+        .is_some_and(|held| held.phone_finish().is_some())
+    {
+        abandon(store)?;
+    }
+    // Abandoning a replacement may have restored a different account.
+    if let Some(held) = store.load()? {
+        if held.needs_setup() {
+            if held.id() != account {
+                return Err(Error::AlreadyPaired);
+            }
+        } else if held.device_keys().is_some() {
+            return Err(Error::AlreadyPaired);
+        } else {
+            store.wipe()?;
+        }
+    }
     Ok(())
 }
 

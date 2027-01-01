@@ -399,10 +399,14 @@ impl Account {
         self.ticket_time = time;
     }
 
-    pub(crate) fn replace_phone(&mut self) {
+    pub(crate) fn replace_phone(&mut self, same_key: bool) {
         self.paused_phone = Some(super::record::encode_account(self));
         self.drop_session();
-        self.retire_keys();
+        if same_key {
+            self.setup_epoch = None;
+        } else {
+            self.retire_keys();
+        }
     }
 
     pub fn set_device(&mut self, device: Id, keys: DeviceKeys) {
