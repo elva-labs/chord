@@ -162,6 +162,29 @@ for (const turns of [12, 200]) {
   });
 }
 
+test("a small downward layout shift cannot end an upward touch scroll", async ({ page }) => {
+  await openTurns(page, 12);
+  await foot(page);
+  const view = thread(page);
+  const top = await view.evaluate(el => {
+    // Keep both movements in the same task as the gesture. The reply
+    // grows by 34 px and shifts the view down 8 px before the drag lands.
+    for (const [type, clientY] of [["touchstart", 300], ["touchmove", 354]] as const) {
+      el.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { touches: [{ clientX: 180, clientY }] }));
+    }
+    el.style.paddingBottom = `${parseFloat(getComputedStyle(el).paddingBottom) + 34}px`;
+    el.scrollTop += 8;
+    el.dispatchEvent(new Event("scroll"));
+    el.scrollTop -= 39;
+    el.dispatchEvent(new Event("scroll"));
+    return el.scrollTop;
+  });
+  await view.dispatchEvent("touchend", { touches: [] });
+  await tellEvent(page, { type: "text", block: "live", parent: null, text: "More words below.", done: false });
+  await expect(page.getByTestId("jump-latest")).toBeVisible();
+  await expect.poll(() => view.evaluate(el => el.scrollTop)).toBeCloseTo(top, 0);
+});
+
 test("a sideways drag, a pinch and a trembling press keep following", async ({ page, browserName }) => {
   await openTurns(page, 12);
   const write = (block: string, text: string) => tellEvent(page, { type: "text", block, parent: null, text, done: true });
