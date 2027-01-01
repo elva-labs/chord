@@ -1,16 +1,16 @@
 # Testing
 
 Check a change with `npm run verify` from the repository root. It runs
-the frontend type check and the first three tiers below. Run the driver tier separately on Linux or Windows.
-For Cargo commands without
-`--manifest-path`, use the Rust workspace (`cd src-tauri`).
+the frontend type check and the first three tiers below. Run the
+driver tier separately on Linux or Windows. For Cargo commands
+without `--manifest-path`, use the Rust workspace (`cd src-tauri`).
 
 | Tier | Command | Covers |
 | --- | --- | --- |
 | Unit and component | `npm run test:unit` | The frontend's stores and components, in jsdom |
-| Rust | `npm run test:rust` | The core and link crates and the app: environment capture, PATH lookup, the agent seam, ptys, git against repositories built on the fly, the wire protocol, the daemon over stdio |
-| Browser | `npm run test:e2e` | The real frontend in a real browser against a fake core: layout, focus, theme, persistence, the dialogs |
-| Real app | `npm run test:driver` | The actual binary, driven over WebDriver, with fake harnesses on PATH |
+| Rust | `npm run test:rust` | Core, link and app behavior, including terminals, Git and the daemon |
+| Browser | `npm run test:e2e` | Layout, focus, appearance, persistence and dialogs against a fake core |
+| Real app | `npm run test:driver` | The built app over WebDriver with fake harnesses on PATH |
 
 `npm run test:coverage` reports on the frontend and fails below 80% lines.
 

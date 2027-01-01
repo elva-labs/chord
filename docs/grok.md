@@ -11,11 +11,9 @@ For help adapting the file to another program, see the
 3. In **Settings** open **Setup**. Choose **Check again** if the tab
    was already open.
 4. Under **Added harnesses**, review the commands and turn on Grok.
-   You can now choose it in **New session**.
 
-A manifest names a program Chord runs with your rights, so it stays off
-until you turn it on. A file that changes afterwards is off again until you
-turn it on again; see [turning it on](manifests.md#turning-it-on).
+Grok runs with your privileges. After editing the file outside Chord,
+restart Chord and [review the commands before enabling it again](manifests.md#turning-it-on).
 
 ## What to know first
 

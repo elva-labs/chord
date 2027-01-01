@@ -12,20 +12,13 @@ the list of open projects.
 
 ## The two halves
 
-The frontend talks to Rust through one seam: a small interface of commands,
-one output channel per pty, and a handful of events (a session ended, a
-session got its id, the tree moved, a hook fired, a request came from one
-of the agent's tools, where a connection to another machine stands).
-Tests install a fake behind that seam and drive the real frontend without
-Tauri, which is how the browser tier works.
+The frontend sends commands to Rust and receives events and a stream
+of output for each terminal. [Browser tests](testing.md) substitute a
+fake core for Rust.
 
-The seam's shapes are kept apart from its calls, so the parts of the
-frontend another device of the account can reuse import only the shapes and
-the calls that device answers: the drawing of a conversation, a permission
-or a question waiting on the user, and the painting of the theme. The window
-gives them what they need from it beyond that: its sessions' names and the
-way to each, what it kept of the messages sent from it, and where an answer
-goes.
+The desktop and phone share conversation, permission, question and
+theme components. Each supplies its own session list, sent messages
+and callbacks for answers.
 
 The Rust side is three crates. The **core** has no window attached: ptys, git,
 the watcher, file reads and writes, the transcript indexes, the hooks, the

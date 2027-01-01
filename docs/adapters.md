@@ -603,9 +603,6 @@ by the loader's checks as it is read.
 
 ## The built-in harnesses
 
-Claude Code, Codex CLI and Antigravity CLI each implement the contract in
-code of their own. The rest of this page is what each does within it.
-
 ### Side by side
 
 The start and resume commands below are for terminal sessions. Chord adds
