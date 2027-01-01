@@ -21,7 +21,7 @@ const FINDING = "Sunset is an hour early. The clocks changed yesterday.";
 const HOST = "chord://attic";
 const THERE = HOST + "/home/ada/last-light";
 const team = structuredClone(STARTERS.find((t) => t.name === "Ship with checks")!);
-const look = (dark = false) => ({ appearance: dark ? "dark" : "light", look: "modern", palette: "mono", backgrounds: {}, cards: {} });
+const look = () => ({ appearance: "light", look: "modern", palette: "mono", backgrounds: {}, cards: {} });
 const at = (h: number, m: number) => new Date(2027, 2, 29, h, m).getTime();
 const page = "file://" + resolve("scripts/record/last-light/index.html");
 
@@ -49,7 +49,7 @@ async function mark(key: string, what: Record<string, any>) {
   for (const [k, loc] of Object.entries(what)) boxes[k] = await loc.boundingBox();
   writeFileSync(join(dir, key + ".json"), JSON.stringify(boxes));
 }
-async function desk(p: Page, time: number, { dark = false, files = [] as string[], status = [] as any[] } = {}) {
+async function desk(p: Page, time: number, { files = [] as string[], status = [] as any[] } = {}) {
   const f = new Take(p);
   await p.clock.install({ time });
   const identity = { remote: "example.invalid/ada/last-light" };
@@ -60,7 +60,7 @@ async function desk(p: Page, time: number, { dark = false, files = [] as string[
   };
   await installFakeCore(p, {
     open: [THERE], fixture: { files, status }, projectIdentities: { [THERE]: { identity } },
-    settings: { integrated: ["claude-code"], teams: [team], ...look(dark) },
+    settings: { integrated: ["claude-code"], teams: [team], ...look() },
   } as never);
   await p.addInitScript((attic) => {
     localStorage.setItem("fake.relay", JSON.stringify({ relay: { state: "connected" }, machines: [attic] }));
@@ -93,7 +93,7 @@ async function sent(f: Take, text: string) {
 }
 
 test("ask", async ({ browser, baseURL }) => {
-  const p = await browser.newPage({ baseURL, viewport: { width: 458, height: 420 }, deviceScaleFactor: 4 });
+  const p = await browser.newPage({ baseURL, viewport: { width: 458, height: 420 }, deviceScaleFactor: 6 });
   const f = await desk(p, at(8, 52));
   const input = f.id("composer-input");
   await input.click();
@@ -125,7 +125,7 @@ test("window", async ({ page: p }) => {
 });
 
 test("pair", async ({ page: p }) => {
-  await p.setViewportSize({ width: 620, height: 470 });
+  await p.setViewportSize({ width: 620, height: 640 });
   const f = await desk(p, at(8, 57));
   await p.evaluate(() => {
     const now = Date.now() / 1000;
@@ -325,47 +325,51 @@ test("gate", async ({ browser, baseURL }) => {
   const f = await desk(p, at(12, 50));
   await tidy(f);
   const run = await led(f, false);
-  for (const n of [0, 1, 2]) {
-    await p.setViewportSize({ width: 900, height: 560 });
-    await step(f, run, n, at(15, 10));
-    await p.setViewportSize({ width: 458, height: 430 });
-    await p.clock.runFor(600);
-    await snap(p, "gate" + n);
-  }
-  await f.id("gate-line-toggle").filter({ visible: true }).click();
-  for (const n of [3, 4, 5]) {
-    await p.setViewportSize({ width: 900, height: 560 });
-    await step(f, run, n, n === 3 ? at(15, 20) : at(16, 4));
-    await p.setViewportSize({ width: 458, height: 560 });
-    await p.clock.runFor(600);
+  const toggle = f.id("gate-line-toggle").filter({ visible: true });
+  // The conversation is as tall as the crop over the message box.
+  const keep = async (key: string) => {
+    await p.setViewportSize({ width: 458, height: 556 });
     await p.mouse.move(0, 0);
-    await snap(p, "gate" + n);
-    if (n === 4) {
-      await f.id("gate-line-toggle").filter({ visible: true }).click();
-      await p.setViewportSize({ width: 458, height: 430 });
-      await p.mouse.move(0, 0);
-      await p.clock.runFor(600);
-      await snap(p, "round2");
-      await f.id("gate-line-toggle").filter({ visible: true }).click();
-    }
-    await mark("gate" + n, { last: f.id("gate-row").last(), line: f.id("gate-line") });
-    if (n !== 3) continue;
-    await p.setViewportSize({ width: 380, height: 480 });
-    await f.id("gate-open").last().click();
     await p.clock.runFor(600);
-    await snap(p, "record");
-    await p.keyboard.press("Escape");
-    await p.clock.runFor(600);
-    await p.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+    await snap(p, key);
+    await mark(key, { line: f.id("gate-line") });
+    await p.setViewportSize({ width: 900, height: 560 });
+  };
+  for (const [n, time] of [[0, at(12, 50)], [1, at(12, 56)], [2, at(14, 52)]] as const) {
+    await step(f, run, n, time);
+    if (n) await keep("gate" + n);
   }
+  await step(f, run, 3, at(15, 20));
+  await toggle.click();
+  await p.setViewportSize({ width: 270, height: 560 });
+  await f.id("gate-open").last().click();
+  await p.clock.runFor(600);
+  await p.mouse.move(0, 0);
+  // Only the record: the app behind it would show cut in the crop.
+  const alone = await p.addStyleTag({ content: "body * { visibility: hidden } [role=dialog], [role=dialog] * { visibility: visible }" });
+  await snap(p, "record");
+  await alone.evaluate((style) => (style as HTMLElement).remove());
+  const finding = p.getByText(FINDING, { exact: true }).last();
+  await mark("record", { finding, open: p.getByText("Open session").last() });
+  await p.keyboard.press("Escape");
+  await p.clock.runFor(600);
+  await p.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+  await p.setViewportSize({ width: 900, height: 560 });
+  await toggle.click();
+  await step(f, run, 4, at(15, 40));
+  await keep("gate4");
+  await step(f, run, 5, at(16, 4));
+  await f.agent(`f.endTurn("${run.own}")`);
+  await toggle.click();
+  await keep("gate5");
   await p.close();
 });
 test("shown", async ({ browser, baseURL }) => {
-  const p = await narrow(browser, baseURL, 1260, 530);
-  const f = await desk(p, at(18, 20), { dark: true, files: ["index.html", "light.js"] });
+  const p = await narrow(browser, baseURL, 1260, 577);
+  const f = await desk(p, at(18, 20), { files: ["index.html", "light.js"] });
   await tidy(f, true);
   const run = await led(f, false);
-  for (const n of [0, 1, 2, 3, 4, 5]) await step(f, run, n, at(18, 18));
+  for (const n of [0, 1, 2, 3, 4, 5]) await step(f, run, n, at(16, 4));
   await request(f, "browser", { tool: "browser_open", arguments: { url: "http://attic.local:4080/" } }, "integrated-session-" + run.own.slice(4), THERE);
   await p.waitForFunction(() => (window as any).__browser?.showing);
   await p.locator("[data-moving]").waitFor({ state: "detached" });
@@ -375,20 +379,19 @@ test("shown", async ({ browser, baseURL }) => {
   await snap(p, "shown");
   await pages(browser, "day", rect.width, rect.height, [450, 480, 540, 600, 660, 720, 780, 840, 900, 960, 1020, 1080, 1100]);
   await p.keyboard.press("ControlOrMeta+\\");
-  const talk = async (key: string, words: string) => {
-    await p.setViewportSize({ width: 1260, height: 530 });
+  for (const [key, words] of [["talk0", "Stepping through the day."], ["talk1", "Right, hour by hour."]]) {
+    await p.setViewportSize({ width: 1260, height: 577 });
     await say(f, words, run.own);
     if (key === "talk1") await f.agent(`f.endTurn("${run.own}")`);
-    await p.setViewportSize({ width: 380, height: 470 });
+    await p.setViewportSize({ width: 380, height: 860 });
     await p.clock.runFor(1500);
     await snap(p, key);
-  };
-  await talk("talk0", "Stepping through the day.");
-  await talk("talk1", "Right, hour by hour.");
+    await mark(key, { from: p.getByText("Round 2.").last(), last: p.getByText(words).last() });
+  }
   await p.close();
 });
 /** The page itself at minutes of the film's day. `early` is the version the reviewer refused, which takes January's clocks for the whole year. */
-async function pages(browser: any, key: string, width: number, height: number, minutes: number[], early = false) {
+async function pages(browser: any, key: string, width: number, height: number, minutes: number[], { early = false, live = false } = {}) {
   const tab: Page = await browser.newPage({ viewport: { width: Math.round(width), height: Math.round(height) }, deviceScaleFactor: width > 1000 ? 1 : 3 });
   if (early)
     await tab.route("**/light.js", (route) => {
@@ -397,16 +400,18 @@ async function pages(browser: any, key: string, width: number, height: number, m
       if (body === source) throw Error("The early version is the same as the right one");
       return route.fulfill({ contentType: "text/javascript", body });
     });
-  await tab.goto(page + "?at=2027-03-29T12:00Z");
-  await tab.evaluate(() => document.fonts.ready.then(() => true));
   for (const m of minutes) {
-    await tab.evaluate((m) => (window as any).setTime(m), m);
+    // Porto keeps UTC+1 on the film's day.
+    await tab.goto(page + "?at=" + new Date(Date.UTC(2027, 2, 29, 0, live ? m - 60 : 720)).toISOString());
+    await tab.evaluate(() => document.fonts.ready.then(() => true));
+    if (!live) await tab.evaluate((m) => (window as any).setTime(m), m);
     await tab.screenshot({ path: join(dir, key + m + ".png") });
   }
   await tab.close();
 }
 test("pages", async ({ browser }) => {
-  await pages(browser, "early", 457, 502, [890, 1140], true);
+  await pages(browser, "early", 457, 502, [890], { early: true, live: true });
+  await pages(browser, "early", 457, 502, [1140], { early: true });
   await pages(browser, "right", 457, 502, [1140]);
-  await pages(browser, "full", 1920, 1080, [1153]);
+  await pages(browser, "full", 1920, 1080, [1153], { live: true });
 });

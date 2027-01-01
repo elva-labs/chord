@@ -42,12 +42,12 @@
   }
 
   // The day along the foot of the picture. Its hours are bare until the strip is chosen.
-  const TIMES = [[0, "08:52"], [4, "08:52"], [4.5, "08:53"], [6.9, "08:53"], [7.5, "08:57"], [9.7, "08:57"], [10.3, "09:04"], [11.5, "09:06"], [14, "10:36"], [19.6, "10:36"], [20.2, "10:37"], [27.5, "10:37"], [28.5, "12:40"], [30.9, "12:41"], [31.5, "12:50"], [34.2, "14:50"], [34.9, "15:20"], [40.6, "15:20"], [41.4, "16:05"], [44.6, "16:10"], [45.6, "18:20"], [49.7, "18:20"], [50.7, "19:13"], [54.7, "19:13"], [55.7, "19:55"]].map(([t, s]) => [t, min(s)]);
+  const TIMES = [[0, "08:52"], [4.1, "08:52"], [4.5, "08:53"], [6.8, "08:53"], [7.3, "08:57"], [9.9, "08:57"], [12.5, "10:36"], [18.6, "10:36"], [19, "10:37"], [27.6, "10:37"], [28.5, "12:40"], [30.8, "12:41"], [31.1, "12:50"], [31.6, "12:56"], [33, "14:50"], [34.1, "14:52"], [34.4, "15:20"], [38.8, "15:20"], [39.3, "15:40"], [41, "16:04"], [43, "16:04"], [44, "18:20"], [49.2, "18:20"], [50.2, "19:13"], [54.5, "19:13"], [55.5, "19:55"]].map(([t, s]) => [t, min(s)]);
   function now(t) {
     const i = TIMES.findLastIndex(([s]) => s <= t), a = TIMES[i], b = TIMES[i + 1];
     return b ? mix(a[1], b[1], ease((t - a[0]) / (b[0] - a[0]))) : a[1];
   }
-  const SENT = 23.35;
+  const SENT = 23.3;
   function foot(t, m, top = V) {
     c.fillStyle = NIGHT; c.fillRect(0, top, W, H - top);
     for (let h = 360; h < 1320; h += 30) if (X(h) > 1) { c.fillStyle = h <= m ? (h % 60 ? "#8a8c94" : PAPER) : h % 60 ? "#2a2c36" : "#4a4d5a"; c.fillRect(X(h), H - (h % 60 ? 24 : 42), 2, 42); }
@@ -79,6 +79,7 @@
     c.textAlign = "left";
   }
 
+  const TALK = { x: 88, y: 60, z: 2.72 };
   const LEFT = [0, 0, 1000, V], RIGHT = [1006, 0, 914, V];
   function pair() { c.fillStyle = NIGHT; c.fillRect(0, 0, W, V); }
   /** A page in the right half, its columns set down one after another. */
@@ -95,99 +96,111 @@
     c.restore();
   }
 
-  const PHONE = { x: 0, z: W / 390 };
+  const DESK = "#cdced2";
+  /** The phone with a take on its screen, laid so that the screen's css point x, y is in the corner of the pane. */
+  function phone(key, { x, y, z }, t, pane = [0, 0, W, V]) {
+    const [l, top, w, h] = pane;
+    c.save(); c.beginPath(); c.rect(l, top, w, h); c.clip(); c.fillStyle = DESK; c.fillRect(l, top, w, h);
+    c.translate(l - x * z, top - y * z); c.scale(z, z);
+    const box = (a, b, w, h, r, colour) => { c.beginPath(); c.roundRect(a, b, w, h, r); c.fillStyle = colour; c.fill(); };
+    box(389, 190, 19, 48, 3, "#15161b"); box(389, 262, 19, 92, 3, "#15161b");
+    box(-15, -15, 420, 810, 59, "#3a3c45"); box(-13, -13, 416, 806, 57, "#15161b");
+    const i = shots[key];
+    c.beginPath(); c.roundRect(0, 0, 390, 780, 44); c.clip(); c.drawImage(i, 0, 0, 390, 780);
+    box(188, 11, 14, 14, 7, "#15161b"); box(135, 768, 120, 4, 2, "#55575f");
+    say(clock(Math.round(now(t))), 30, 25, 15, "#24252a", 640, 0);
+    c.restore();
+  }
+  /** The whole phone, upright in the middle of the picture. */
+  const WHOLE = { x: -(W / 1.17 - 390) / 2, y: -(V / 1.17 - 780) / 2, z: 1.17 };
+  const close = (y, z) => ({ x: -(W / z - 390) / 2, y, z });
   /** Each shot: when it starts, and what it draws at t seconds of the film and s of its own. */
   const CUTS = [
     [0, "the request", (t, s) => {
       const from = 16, typed = Math.min(62, from + Math.floor(Math.max(0, s - 0.35) * 19.5));
-      take("ask" + typed, between({ x: 100.5, y: 217, z: 5.58 }, { x: 107, y: 221, z: 5.8 }, s / 4.1));
+      take("ask" + typed, between({ x: 100.5, y: 212, z: 5.58 }, { x: 107, y: 221, z: 5.8 }, s / 4.1));
     }],
     [4.1, "the window", (t, s) => {
       const key = "window" + (s < 0.7 ? 0 : s < 1.3 ? 1 : s < 2.0 ? 2 : 3);
       take(key, between({ x: 0, y: 0, z: W / 900 }, { x: 312, y: 0, z: 3.265 }, ease((s - 0.25) / 1.7)));
     }],
-    [7.1, "pairing", (t, s) => {
+    [6.9, "pairing", (t, s) => {
       pair();
-      const n = Math.min(6, Math.floor(Math.max(0, s - 0.75) / 0.15));
-      take("pair" + n, { x: 249, y: 170, z: 3.42 }, [0, 0, 1100, V]);
-      take("digits", { x: 8, y: 20, z: 2.17 }, [1106, 0, 814, V]);
-      if (s > 1.7) { const e = ease((s - 1.7) / 0.65); arrow(mix(880, 972, e), mix(820, 607, e), clamp((s - 2.5) / 0.08)); }
+      const n = Math.min(6, Math.floor(Math.max(0, s - 0.75) / 0.15)), from = { x: 247.5, y: 322, z: 3.44 }, add = boxes.pair.add;
+      take("pair" + n, from, [0, 0, 1100, V]);
+      phone("digits", { x: -(814 / 1.8 - 390) / 2, y: -34, z: 1.8 }, t, [1106, 0, 814, V]);
+      if (s > 1.7) { const e = ease((s - 1.7) / 0.65); arrow(mix(980, (add.x + add.width / 2 - from.x) * from.z, e), mix(900, (add.y + add.height / 2 - from.y) * from.z, e), clamp((s - 2.5) / 0.08)); }
     }],
-    [10, "the lid", (t, s) => {
+    [9.9, "the lid", (t, s) => {
       c.fillStyle = NIGHT; c.fillRect(0, 0, W, V);
-      const shut = ease(s / 0.5);
+      const shut = ease(s / 0.45);
       if (shut < 1) {
         const top = V * shut;
         c.drawImage(shots.window3, 0, 0, shots.window3.width, shots.window3.height, 0, top, W, V - top);
         c.fillStyle = `rgba(12,13,18,${0.75 * shut})`; c.fillRect(0, top, W, V - top);
         return;
       }
-      const command = "chord-remote status | jq -c '{attached, integrated}'", n = Math.floor((s - 0.55) * 75);
-      c.font = "500 56px Mono"; c.fillStyle = "#9a9da8"; c.fillText("attic:~$", 90, 190);
-      c.fillStyle = PAPER; c.fillText(command.slice(0, clamp(n / 99) * 99).slice(0, 19), 400, 190);
-      c.fillStyle = "#9a9da8"; c.fillText(command.slice(19, Math.max(19, n)), 90, 270);
-      if (n > command.length + 6) { c.fillStyle = PAPER; c.fillText('{"attached":0,"integrated":1}', 90, 350); }
-      if (s > 1.45) say("Laptop closed. Still working.", 84, 860, 132);
+      say("attic", 90, 640, 54, "#a6a9b6", 560, -0.012);
+      say("Laptop closed. Still working.", 84, 800, 132);
     }],
-    [13.8, "needs you", (t, s) => {
-      c.fillStyle = NIGHT; c.fillRect(0, 0, W, V);
-      const near = { x: 0, y: 178, z: PHONE.z }, far = { x: -(W - 390 * 1.24) / 2 / 1.24, y: -13, z: 1.24 }, v = between(far, near, ease((s - 0.3) / 0.55));
-      take("list", v);
-      touch(900, (243 - 178) * PHONE.z, s - 1.95);
+    [12.5, "needs you", (t, s) => {
+      const near = close(133, 3.3), v = between(WHOLE, near, ease((s - 1.1) / 0.6));
+      phone("list", v, t);
+      touch((230 - v.x) * v.z, (243 - v.y) * v.z, s - 2.75);
     }],
-    [16.1, "the card", (t, s) => {
-      take("card", { x: 0, y: 330, z: PHONE.z }); touch(1000, 560, s - 0.5);
+    [15.6, "the card", (t, s) => {
+      const v = close(333, 3.24);
+      phone("card", v, t); touch((210 - v.x) * v.z, (470 - v.y) * v.z, s - 0.65);
     }],
-    [17, "two ideas", (t, s) => {
+    [16.6, "two ideas", (t, s) => {
       const top = boxes.viewer.image.y + (boxes.viewer.image.height - 406) / 2;
-      take("viewer", { x: 0, y: top + 203 * ease((s - 1.45) / 0.45), z: PHONE.z });
+      take("viewer", { x: 0, y: top + 203 * ease((s - 1.45) / 0.45), z: W / 390 });
     }],
-    [20.3, "the answer", (t, s) => {
-      const top = mix(507, 532, ease((s - 2.1) / 0.5));
-      take(s < 1.95 ? "question" : "chosen", { x: 0, y: top, z: PHONE.z });
-      touch(560, (617 - top) * PHONE.z, s - 1.8); touch(75.4 * PHONE.z, (712 - top) * PHONE.z, s - 2.9);
+    [19.9, "the answer", (t, s) => {
+      const v = close(474, 3.05), { b, send } = boxes.question;
+      phone(s < 1.85 ? "question" : "chosen", v, t);
+      touch((b.x + 110 - v.x) * v.z, (b.y + b.height / 2 - v.y) * v.z, s - 1.7); touch((send.x + send.width / 2 - v.x) * v.z, (send.y + send.height / 2 - v.y) * v.z, s - 3.15);
     }],
-    [23.8, "sealed", (t, s) => {
+    [23.7, "sealed", (t, s) => {
       const one = ease((s - 0.3) / 0.6) * W, two = ease((s - 2.25) / 0.6) * W;
       c.drawImage(shots.ideas, 0, 1015, 1950, 1015, 0, 0, W, V);
       if (one) { c.save(); c.beginPath(); c.rect(0, 0, one, V); c.clip(); sealed(s); say("End-to-end encrypted.", 84, 288, 168); c.restore(); }
       if (two) { c.save(); c.beginPath(); c.rect(0, 0, two, V); c.clip(); c.drawImage(shots.strip, 0, 0, W, V); say("You own your data.", 84, 288, 168, INK); c.restore(); }
     }],
-    [28.1, "the team", (t, s) => {
+    [28, "the team", (t, s) => {
       c.fillStyle = NIGHT; c.fillRect(0, 0, W, V);
-      const near = { x: 322, y: 148, z: 3.37 }, typed = Math.min(16, Math.floor(Math.max(0, s - 1.8) * 26));
+      const near = { x: 322, y: 135, z: 3.37 }, typed = Math.min(16, Math.floor(Math.max(0, s - 1.8) * 26));
       const key = s < 0.55 ? "team0" : s < 1.6 ? "team1" : "build" + typed;
       const open = ease(s / 0.45), top = V * (1 - open);
       c.save(); c.beginPath(); c.rect(0, top, W, V); c.clip(); c.translate(0, top); c.scale(1, Math.max(0.001, open)); take(key, near); c.restore();
       c.fillStyle = `rgba(12,13,18,${0.75 * (1 - open)})`; c.fillRect(0, top, W, V - top);
-      if (s > 0.5 && s < 1.8) { const e = ease((s - 0.6) / 0.6), b = boxes.team1.option; arrow(mix(1500, (b.x + b.width * 0.62 - near.x) * near.z, e), mix(820, (b.y + b.height / 2 - near.y) * near.z, e), clamp((s - 1.45) / 0.08) * clamp((1.7 - s) / 0.08)); }
+      if (s > 0.5 && s < 1.8) { const e = ease((s - 0.6) / 0.6), b = boxes.team1.option; arrow(mix(1500, (b.x + b.width * 0.82 - near.x) * near.z, e), mix(820, (b.y + b.height / 2 - near.y) * near.z, e), clamp((s - 1.45) / 0.08) * clamp((1.7 - s) / 0.08)); }
     }],
-    [31, "the build", (t, s) => {
+    [30.9, "the build", (t, s) => {
       pair();
-      take(s < 0.8 ? "gate0" : "gate1", { x: 97, y: 40, z: 2.85 }, LEFT);
-      if (s > 0.9) beside("early890", (s - 0.9) / 2.1);
+      take(s < 2.2 ? "gate1" : "gate2", TALK, LEFT);
+      if (s > 0.7) beside("early890", (s - 0.7) / 1.4);
     }],
-    [34.5, "refused", (t, s) => {
-      pair(); take("record", between({ x: 22, y: 36, z: 2.98 }, { x: 30, y: 102, z: 3.2 }, ease((s - 1.1) / 0.9)), LEFT); beside("early1140");
+    [34.3, "refused", (t, s) => {
+      pair(); take("record", { x: 31, y: boxes.record.finding.y - 38, z: 1000 / 208 }, LEFT); beside("early1140");
     }],
-    [41, "round 2", (t, s) => {
+    [38.8, "round 2", (t, s) => {
       pair();
-      const done = s > 2;
-      take(done ? "gate5" : "round2", done ? { x: 110, y: 178, z: 3.8 } : { x: 97, y: 40, z: 2.85 }, LEFT);
-      beside(s > 0.75 ? "right1140" : "early1140");
+      if (s < 2.2) take("gate4", TALK, LEFT); else take("gate5", { x: 92, y: 66, z: 2.76 }, LEFT);
+      beside(s > 0.9 ? "right1140" : "early1140");
     }],
-    [45.1, "hour by hour", (t, s) => {
-      c.fillStyle = "#0e0e0e"; c.fillRect(0, 0, W, V);
-      take(s < 3.1 ? "talk0" : "talk1", { x: 92, y: 52, z: 2.66 }, [0, 0, 760, V]);
+    [43, "hour by hour", (t, s) => {
+      pair();
+      take(s < 4.1 ? "talk0" : "talk1", { x: 110, y: boxes.talk0.from.y - 11, z: 3.9 }, [0, 0, 760, V]);
       const r = boxes.shown, z = 1154 / r.width, y = r.y - (V / z - r.height);
       take("shown", { x: r.x, y, z }, [766, 0, 1154, V]);
       const steps = [450, 480, 540, 600, 660, 720, 780, 840, 900, 960, 1020, 1080, 1100];
-      c.drawImage(shots["day" + steps[Math.min(12, Math.floor(Math.max(0, s - 0.35) / 0.21))]], 766, V - r.height * z, 1154, r.height * z);
+      c.drawImage(shots["day" + steps[Math.min(12, Math.floor(Math.max(0, s - 0.5) / 0.28))]], 766, V - r.height * z, 1154, r.height * z);
     }],
-    [50, "go now", (t, s) => {
+    [49.4, "go now", (t, s) => {
       const up = ease((s - 0.1) / 0.75);
       if (up < 1) {
-        CUTS[13][2](t, 4.9);
+        CUTS.find(([, shot]) => shot === "hour by hour")[2](t, 6.3);
         const top = V * (1 - up);
         c.fillStyle = `rgba(12,13,18,${0.8 * up})`; c.fillRect(0, 0, W, top);
         c.fillStyle = NIGHT; c.fillRect(0, top, W, H);
@@ -198,7 +211,7 @@
       }
       c.drawImage(shots.full1153, 0, 0); return true;
     }],
-    [54.7, "the mark", (t, s) => {
+    [54.5, "the mark", (t, s) => {
       c.fillStyle = NIGHT; c.fillRect(0, 0, W, H);
       const m = now(t), down = ease((s - 0.35) / 0.65), turn = ease((s - 0.75) / 0.6), top = V * down;
       const at = sunIn(day, Math.min(m, 1187), { w: W, h: H, from: 360, to: 1320, horizon: H * 0.72, tall: false });
@@ -217,6 +230,11 @@
       return true;
     }],
   ];
+  /** The picture the film stands behind before it plays. */
+  function poster() {
+    c.setTransform(1, 0, 0, 1, 0, 0); c.textAlign = "left"; picture(c, day, 1110, W, H);
+    say("Laptop closed.", 232, 290, 200, INK); say("Still working.", 232, 490, 200, INK);
+  }
   function draw(n) {
     const t = n / 30, cut = CUTS.findLast(([at]) => at <= t + 1e-6);
     c.setTransform(1, 0, 0, 1, 0, 0); c.imageSmoothingQuality = "high"; c.textAlign = "left";

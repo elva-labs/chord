@@ -23,15 +23,19 @@ function dayAt(now, place) {
   const altitude = (m) => altitudeAt(instant(m), place);
   /** What the place's clocks say at an instant, on the day's own count. */
   const told = (t) => Math.round((t - midnight) / MINUTE) + offsetAt(place.zone, t);
-  const noon = midnight + (720 - 4 * place.lon) * MINUTE;
-  const passes = (height, by) => {
+  let noon = midnight + (720 - 4 * place.lon) * MINUTE;
+  // Beside the date line the sun's noon and the clocks' date can be a day apart.
+  noon -= Math.floor(told(noon) / 1440) * 1440 * MINUTE;
+  /** The same count by the clocks of now alone, for where the page's picture starts and ends. */
+  const plain = (t) => Math.round((t - midnight) / MINUTE) + offsetAt(place.zone, now);
+  const passes = (height, by, count = told) => {
     for (let t = noon; Math.abs(t - noon) < 760 * MINUTE; t += by * MINUTE) {
       const a = altitudeAt(t, place) - height, b = altitudeAt(t + by * MINUTE, place) - height;
-      if (a * b <= 0) return told(t + (by * MINUTE * a) / (a - b || 1));
+      if (a * b <= 0) return count(t + (by * MINUTE * a) / (a - b || 1));
     }
     return null;
   };
-  return { altitude, rise: passes(SET, -1), set: passes(SET, 1), best: passes(BEST, 1), noon: told(noon), now: local.getUTCHours() * 60 + local.getUTCMinutes() };
+  return { altitude, rise: passes(SET, -1), set: passes(SET, 1), best: passes(BEST, 1), noon: told(noon), dawn: passes(SET, -1, plain), dusk: passes(SET, 1, plain), now: local.getUTCHours() * 60 + local.getUTCMinutes() };
 }
 const clock = (m) => String(Math.floor((((m % 1440) + 1440) % 1440) / 60)).padStart(2, "0") + ":" + String(Math.floor(((m % 60) + 60) % 60)).padStart(2, "0");
 /** What the page says at a minute of the day. */
@@ -70,12 +74,19 @@ function sunIn(day, m, { w, h, from, to, horizon, tall }) {
   const sunk = r * Math.min(1, Math.max(0, 1 - height / 5));
   return { x: ((m - from) / (to - from)) * w, y: horizon + sunk - Math.sign(height) * (Math.abs(height) / 50) ** 0.62 * (horizon - top), r };
 }
+/** The stretch of the day a page shows: sunrise to after sunset, or on a tall page the evening, moved back to hold an earlier minute and starting no earlier than the day once it is up. */
+function spanOf(day, m, tall) {
+  const ten = (v) => Math.round(v / 10) * 10;
+  if (!tall) return day.dusk === null || day.dawn === null ? { from: 360, to: 1320 } : { from: ten(day.dawn - 80), to: ten(day.dusk + 125) };
+  const from = Math.min(day.dusk === null ? 900 : Math.round((day.dusk - 295) / 15) * 15, Math.max(Math.round(m / 15) * 15 - 255, m > day.dawn ? Math.round(day.dawn / 15) * 15 + 15 : 0));
+  return { from, to: from + 360 };
+}
 /** The page's picture. Under the horizon the day lies darker, as on water. */
 function picture(c, day, m, w, h, { sun = true, columns = 1, from, to } = {}) {
   const tall = h > w * 0.9;
   from ??= tall ? 900 : 360;
   to ??= tall ? 1260 : 1320;
-  const step = tall ? 15 : 10, horizon = h * (tall ? 0.74 : 0.72);
+  const step = tall ? 15 : 10, horizon = Math.round(h * (tall ? 0.74 : 0.72));
   c.save(); c.beginPath(); c.rect(0, 0, w * columns, h); c.clip();
   strip(c, day, { w, h: horizon, from, to, step });
   strip(c, day, { y: horizon, w, h: h - horizon, from, to, step, k: 0.74 });
@@ -84,7 +95,7 @@ function picture(c, day, m, w, h, { sun = true, columns = 1, from, to } = {}) {
     c.fillStyle = PAPER;
     c.save(); c.beginPath(); c.rect(0, 0, w, horizon); c.clip(); c.beginPath(); c.arc(s.x, s.y, s.r, 0, 7); c.fill(); c.restore();
     c.globalAlpha = 0.5;
-    for (let i = 0; i < 5; i++) { const l = s.r * (1.5 - i * 0.26); c.fillRect(s.x - l / 2, horizon + h * (0.016 + i * 0.03), l, h * 0.0075); }
+    if (s.y - s.r < horizon) for (let i = 0; i < (tall ? 4 : 5); i++) { const l = s.r * (1.5 - i * 0.26); c.fillRect(s.x - l / 2, horizon + h * (0.016 + i * 0.03), l, h * 0.0075); }
   }
   c.restore();
   return { ...s, horizon };
