@@ -148,6 +148,7 @@ export interface FakePhone {
 
 /** What the page did through the fakes, read back by a spec. */
 export interface Heard {
+  draw?: import("../../src/phone").DrawTiming;
   /** What the account has of the one-time hints now. */
   hints?: AccountHints;
   bars: boolean[];
@@ -687,6 +688,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
       async tryNow() {
         heard.tried += 1;
       },
+      async conversationDrawn(timing) { heard.draw = timing; },
       async conversationFollow(device, followed) {
         requireOpen();
         admitted.add(JSON.stringify([device, followed]));

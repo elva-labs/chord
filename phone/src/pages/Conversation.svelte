@@ -804,6 +804,18 @@
   /** Something lies over the composer. */
   const covering = $derived(menu || media || !!page.sheet || !!page.picture || !!page.viewer || !!page.run || !!page.command);
 
+  // The second callback follows a paint opportunity for the mounted thread.
+  $effect(() => {
+    const opened = talk;
+    const route = current();
+    if (!opened || !thread || route.screen !== "session" || opened.token !== route.token || opened.machine !== route.machine) return;
+    const start = route.tappedAt;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => opened.drawn(start));
+    });
+    return () => cancelAnimationFrame(frame);
+  });
+
   const direct = directView();
   $effect.pre(() => {
     if (demo()) return;

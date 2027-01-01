@@ -612,7 +612,17 @@ time locally. `open-timeout` identifies the unanswered step.
 `accept` means the session was unavailable at the caller's deadline,
 `hello` the greeting, `list` the initial snapshot and `replay` the ping
 following replay. `open-renewal` records a request for a fresh connection.
-A peer close alone does not establish a timeout.
+A peer close alone does not establish a timeout. `stream-renewal` means
+[stalled delivery](../direct-connections.md#renewing-the-relay-connection)
+prompted a fresh connection for an established session.
+
+On the phone, `conversation-drawn` gives milliseconds from tapping the
+session row to the first frame after the thread mounts. Other ways of
+opening a session start the clock when the conversation is created.
+The remaining times share that start. They mark completion of the local
+cache read, the conversation follow, the run snapshot and the history
+read. A dash means that stage had yet to finish when the thread appeared.
+A cached conversation can appear before either remote read finishes.
 
 On a host, `session-ended peer-close` can include the last stage reached.
 `before-hello` means the host received no complete request. `before-reply`
@@ -623,7 +633,9 @@ locally records `local-finish` or `interrupted-finish` when the send queue
 could not drain.
 
 `direct-ready` records a link accepted for the session, `direct-joined`
-the switch to sending over it and `direct-ended` its end. These entries
+the switch to sending over it and `direct-ended` its end. Each end includes
+its reason even when it repeats, such as `direct-finish` for an orderly
+return to the relay or `direct-receipt` for stalled confirmation. These entries
 contain no addresses or device names. The conversation shows no indicator.
 
 To trace a [direct connection](../direct-connections.md), compare the times

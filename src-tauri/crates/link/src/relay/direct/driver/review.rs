@@ -146,7 +146,7 @@ fn a_flood_of_pings_does_not_pile_up_wakeups() {
         }
     }
     flood.join().unwrap();
-    mac.driver.cancel();
+    mac.driver.cancel(Direct::Lost);
     drain.join().unwrap();
 }
 
@@ -347,7 +347,7 @@ fn a_forced_end_cancels_the_detached_writers_last_frames() {
         match reason {
             0 => mac.driver.revoke(peer),
             1 => mac.driver.invalidate(),
-            _ => mac.driver.cancel(),
+            _ => mac.driver.cancel(Direct::Lost),
         }
         assert!(*stop.borrow());
         assert!(done.send(()).is_err());
@@ -600,7 +600,7 @@ fn granting_permission_replaces_the_spent_offer_once_after_the_listener_limit() 
     end.driver.select(id, now);
     end.step();
     let first = end.driver.endpoint.ask.as_ref().unwrap().id;
-    end.driver.failed(now);
+    end.driver.failed(now, Direct::Lost);
     end.driver.granted(now);
     end.driver.change(Change::Foreground, now);
     assert!(end.driver.request.unwrap() >= now + super::super::ASK_INTERVAL);
@@ -624,7 +624,9 @@ fn a_long_lived_link_resets_backoff_and_a_new_selection_leaves_in_order() {
         phone.step();
         phone.wait();
     }
-    phone.driver.failed(now + Duration::from_secs(300));
+    phone
+        .driver
+        .failed(now + Duration::from_secs(300), Direct::Lost);
     assert_eq!(phone.driver.retry, Some(now + Duration::from_secs(310)));
 }
 

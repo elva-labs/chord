@@ -99,6 +99,11 @@ enum Retry {
     Sent,
 }
 
+struct RelayWait {
+    since: Instant,
+    due: Instant,
+}
+
 /// The queue has a submitted prefix in session repair and a waiting tail.
 /// Replay walks the prefix in place. A requested copy takes priority over
 /// that walk. There is only one possible first missing number at a time.
@@ -115,6 +120,7 @@ pub struct Paths {
     failed: Option<Direct>,
     ping: u64,
     uncertain: Option<Instant>,
+    relay_wait: Option<RelayWait>,
     waiting_for_return: bool,
     renewing: bool,
     closing: Option<Instant>,
@@ -142,6 +148,7 @@ impl Paths {
             failed: None,
             ping: 0,
             uncertain: None,
+            relay_wait: None,
             waiting_for_return: false,
             renewing: false,
             closing: None,
@@ -229,6 +236,39 @@ impl Paths {
 
     pub fn take_failure(&mut self) -> bool {
         self.failed.take().is_some()
+    }
+
+    /// A missing tail is visible only once the peer checks its last number.
+    /// The check already follows a second without confirmation.
+    fn watch_relay(&mut self, now: Instant, progress: bool) {
+        if self.host() || self.linked() {
+            return;
+        }
+        let missing = self.session.next() <= self.session.repair.expected;
+        if progress {
+            self.relay_wait = None;
+        }
+        if missing || !self.confirmed() {
+            let tail = missing && !progress && !self.session.has_gap();
+            self.relay_wait.get_or_insert(RelayWait {
+                since: now,
+                due: now + if tail { STALL - CHECK_AFTER } else { STALL },
+            });
+        }
+    }
+
+    pub(crate) fn recovery_deadline(&self) -> Option<Instant> {
+        self.relay_wait
+            .as_ref()
+            .filter(|_| !self.linked() && self.closing.is_none() && self.stopped.is_none())
+            .map(|wait| wait.due)
+    }
+
+    pub(crate) fn take_stall(&mut self, drained: Instant) -> Option<Instant> {
+        if drained < self.recovery_deadline()? {
+            return None;
+        }
+        self.relay_wait.take().map(|wait| wait.since)
     }
 
     fn path(&self) -> Path {
@@ -429,6 +469,7 @@ impl Paths {
         {
             return Ok(false);
         }
+        self.relay_wait = None;
         self.had_link = true;
         self.link = Some(Link {
             phase: Phase::Joining,
@@ -632,6 +673,10 @@ impl Paths {
             }
             self.advance_cut();
         }
+        self.watch_relay(
+            now,
+            received.delivered() || self.session.repair.confirmed > before,
+        );
         if received.retry.take().is_some() {
             // A request confirms everything before the requested frame.
             let front = self.session.repair.retained.front().unwrap().0;
@@ -820,6 +865,9 @@ impl Paths {
         let Some((frame, next)) = self.take_frame(Path::Relay, now) else {
             return Ok(None);
         };
+        if matches!(next, Next::Data(_) | Next::Replay(..)) {
+            self.watch_relay(now, false);
+        }
         if !self.had_link && !matches!(next, Next::Retry(_)) {
             sent.sent(now, self.peer(), &frame);
         }

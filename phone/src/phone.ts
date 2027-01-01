@@ -485,7 +485,16 @@ export type MailAsk =
 /** A message sealed on this phone that the saved words do not hold. */
 export interface MailOrphan { machine: string; token: string; message: string; text: string; from: string; written: number; was?: string | null; answer?: MailAnswer | null; images?: import("./core").IntegratedImage[]; missingImages?: boolean }
 
+export interface DrawTiming {
+  drawn: number;
+  cache?: number;
+  follow?: number;
+  snapshot?: number;
+  history?: number;
+}
+
 export interface Phone {
+  conversationDrawn?(timing: DrawTiming): Promise<void>;
   /** Absent where messages are only sent directly. */
   mail?(ask: MailAsk): Promise<unknown>;
   notifications?(save?:import("./notifications.svelte").Choices):Promise<import("./notifications.svelte").Preferences|null>;
@@ -649,6 +658,7 @@ function scopedPhone(account: number | null): Phone {
   };
   return {
     ...tauriPhone,
+    conversationDrawn: (timing) => ask<void>("conversation_drawn", { timing }),
     presentedCache: (machine, token, id, preview, image) => ask("history_cache", { machine, token, history: null, picture: { id, full: true, presented: true, preview, image } }),
     pictureCache: (machine, token, id, full, image) => ask("history_cache", { machine, token, history: null, picture: { id, full, image } }),
     historyCache: (machine, token, history) => ask("history_cache", { machine, token, history: history ?? null }),

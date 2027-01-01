@@ -1544,3 +1544,70 @@ fn a_runner_waits_for_the_marker_before_expiring_an_answer() {
     let frame = relay(host, due);
     assert_eq!(deliver(&mut run.phone, Relay, &frame, due), [2]);
 }
+
+#[test]
+fn stalled_relay_after_finish_replays_the_same_request_once() {
+    let mut r = Run::new(1167);
+    let now = r.join();
+    r.phone.leave(now).unwrap();
+    let finish = r.phone.take_link(now).unwrap().unwrap();
+    r.phone.written(now).unwrap();
+    r.host.receive(Direct, finish, now).unwrap();
+    let finish = r.host.take_link(now).unwrap().unwrap();
+    r.host.written(now).unwrap();
+    r.phone.receive(Direct, finish, now).unwrap();
+
+    send(&mut r.phone, 7, now);
+    let lost = relay(&mut r.phone, now);
+    assert_eq!(r.phone.recovery_deadline(), Some(now + 2 * S));
+    assert_eq!(r.phone.take_stall(now + 1999 * MS), None);
+    assert_eq!(r.phone.take_stall(now + 2 * S), Some(now));
+    assert_eq!(r.phone.take_stall(now + 2 * S), None);
+    r.phone.renew(None);
+    let back = now + 2 * S;
+    let _check = relay(&mut r.phone, back);
+    let copy = relay(&mut r.phone, back);
+    assert_eq!(copy, lost);
+    assert_eq!(deliver(&mut r.host, Relay, &copy, back), [7]);
+    assert!(deliver(&mut r.host, Relay, &lost, back).is_empty());
+    let ack = relay(&mut r.host, back + ACK_DELAY);
+    deliver(&mut r.phone, Relay, &ack, back + ACK_DELAY);
+    assert_eq!(r.phone.recovery_deadline(), None);
+}
+
+#[test]
+fn a_missing_reply_exposed_by_checks_gets_one_deadline_until_delivery() {
+    let mut r = Run::new(1167);
+    let now = r.now;
+    send(&mut r.host, 1, now);
+    let reply = relay(&mut r.host, now);
+    assert_eq!(r.host.recovery_deadline(), None);
+    for n in 1..=2 {
+        let at = now + n * S;
+        let check = relay(&mut r.host, at);
+        deliver(&mut r.phone, Relay, &check, at);
+        assert_eq!(r.phone.recovery_deadline(), Some(now + 2 * S));
+    }
+    // A reply already waiting when the timer fires wins.
+    assert_eq!(deliver(&mut r.phone, Relay, &reply, now + 2 * S), [1]);
+    assert_eq!(r.phone.take_stall(now + 2 * S), None);
+}
+
+#[test]
+fn slow_forward_progress_and_confirmed_work_need_no_new_transport() {
+    let mut r = Run::new(1167);
+    let now = r.now;
+    let frames = [1, 2].map(|n| {
+        send(&mut r.phone, n, now);
+        relay(&mut r.phone, now)
+    });
+    for (n, frame) in (1..=2).zip(frames) {
+        let at = now + (n - 1) * 1500 * MS;
+        deliver(&mut r.host, Relay, &frame, at);
+        let ack = relay(&mut r.host, at + ACK_DELAY);
+        deliver(&mut r.phone, Relay, &ack, at + 1500 * MS);
+        assert_eq!(r.phone.take_stall(at + 1500 * MS), None);
+    }
+    assert!(r.phone.confirmed());
+    assert_eq!(r.phone.take_stall(now + 25 * S), None);
+}

@@ -184,7 +184,7 @@ impl Driver {
         if self.current.is_some() {
             self.note(reason);
         }
-        self.cancel();
+        self.cancel(reason);
     }
 
     fn new(
@@ -228,7 +228,7 @@ impl Driver {
         if self.live.is_some() {
             return;
         }
-        self.cancel();
+        self.cancel(Direct::Replaced);
         self.delay = super::ASK_INTERVAL;
         self.retry = self.next_ask();
         if let Some(id) = self.selected {
@@ -248,7 +248,7 @@ impl Driver {
         if let Some(live) = &mut self.live {
             live.leaving = true;
         } else {
-            self.cancel();
+            self.cancel(Direct::Unviewed);
         }
     }
 
@@ -315,7 +315,7 @@ impl Driver {
                     return;
                 }
             }
-            self.cancel();
+            self.cancel(Direct::Session);
         }
     }
 
@@ -339,7 +339,7 @@ impl Driver {
                 Poll::Ready(false) => {}
             }
         }
-        self.cancel();
+        self.cancel(Direct::Session);
     }
 
     pub fn deadline(&self) -> Option<Instant> {
@@ -384,13 +384,14 @@ impl Driver {
         {
             return;
         }
+        let reason = match change {
+            Change::Sleep => Direct::Sleep,
+            Change::Network => Direct::Network,
+            Change::Background => Direct::Background,
+            Change::Foreground => Direct::Replaced,
+        };
         if self.current.is_some() {
-            self.note(match change {
-                Change::Sleep => Direct::Sleep,
-                Change::Network => Direct::Network,
-                Change::Background => Direct::Background,
-                Change::Foreground => Direct::Replaced,
-            });
+            self.note(reason);
         }
         self.generation = generation;
         match change {
@@ -402,11 +403,11 @@ impl Driver {
         if matches!(change, Change::Background) {
             self.foreground = false;
             if self.live.is_none() {
-                self.cancel();
+                self.cancel(Direct::Background);
             }
             return;
         }
-        self.cancel();
+        self.cancel(reason);
         if matches!(change, Change::Network) {
             self.delay = super::ASK_INTERVAL;
             self.retry = None;
@@ -421,7 +422,7 @@ impl Driver {
         }
     }
 
-    pub fn cancel(&mut self) {
+    fn cancel(&mut self, reason: Direct) {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(test) = &self.endpoint.testing {
             test.linked.store(false, SeqCst);
@@ -435,7 +436,7 @@ impl Driver {
             .as_ref()
             .filter(|_| self.live.is_some())
         {
-            journal.record(crate::relay::journal::Event::DirectEnded);
+            journal.record(crate::relay::journal::Event::DirectEnded(reason));
         }
         self.current = None;
         self.offer = None;
@@ -468,7 +469,7 @@ impl Driver {
         }
     }
 
-    fn failed(&mut self, now: Instant) {
+    fn failed(&mut self, now: Instant, reason: Direct) {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(test) = &self.endpoint.testing {
             test.failures.fetch_add(1, SeqCst);
@@ -484,7 +485,7 @@ impl Driver {
             self.retry = Some(now + self.delay);
             self.delay = (self.delay * 2).min(Duration::from_secs(600));
         }
-        self.cancel();
+        self.cancel(reason);
     }
 
     fn begin(&mut self, paths: &Paths, now: Instant) {
@@ -521,7 +522,7 @@ impl Driver {
                 paths.send_record(&ask, now)?;
                 self.note(Direct::Ask);
             } else {
-                self.failed(now);
+                self.failed(now, Direct::Offline);
             }
         }
         let Some(record) = paths.take_record() else {
@@ -550,7 +551,7 @@ impl Driver {
                     self.offer = Some(listener.offer);
                     self.ready = Some(listener.ready);
                 } else {
-                    self.cancel();
+                    self.cancel(Direct::ListenFailed);
                 }
             }
             Record::Offer { .. } if self.current == Some(ends) && self.endpoint.ask.is_some() => {
@@ -562,7 +563,7 @@ impl Driver {
                 if self.endpoint.ask.is_none() {
                     self.asked_at = Some(now);
                     if self.ready.is_none() {
-                        self.failed(now);
+                        self.failed(now, Direct::DialFailed);
                     }
                 }
             }
@@ -605,7 +606,7 @@ impl Driver {
                 self.note(Direct::Authority);
             }
             if here {
-                self.cancel();
+                self.cancel(Direct::Authority);
                 paths.failed(now)?;
             }
             if revoked && self.selected == Some(paths.id()) {
@@ -615,7 +616,7 @@ impl Driver {
         }
         if here && self.until.is_some_and(|at| now >= at) {
             self.note(Direct::Timeout);
-            self.failed(now);
+            self.failed(now, Direct::Timeout);
         }
         self.record(paths, now)?;
         if self.current != Some(ends) {
@@ -638,7 +639,7 @@ impl Driver {
                 Poll::Pending => return Ok(None),
                 Poll::Ready(Err(_)) => {
                     self.note(Direct::ListenFailed);
-                    self.failed(now);
+                    self.failed(now, Direct::ListenFailed);
                     return Ok(None);
                 }
                 Poll::Ready(Ok(record)) => {
@@ -660,19 +661,20 @@ impl Driver {
                 .filter(|l| l.ends == ends && !*ready.stop.borrow());
             self.ready = None;
             let Some(link) = link else {
-                self.note(if self.client {
+                let reason = if self.client {
                     Direct::DialFailed
                 } else {
                     Direct::AcceptFailed
-                });
-                self.failed(now);
+                };
+                self.note(reason);
+                self.failed(now, reason);
                 return Ok(None);
             };
             if self.endpoint.lease.as_ref().and_then(Lease::left).is_none()
                 || !sent.join(outbox, paths, now)?
             {
                 self.note(Direct::Join);
-                self.failed(now);
+                self.failed(now, Direct::Join);
                 return Ok(None);
             }
             self.until = None;
@@ -711,18 +713,18 @@ impl Driver {
         if !paths.linked() {
             if let Some(reason) = paths.failure_reason() {
                 self.note(reason);
-                self.failed(now);
+                self.failed(now, reason);
             } else {
                 self.stop_for(Direct::Finish);
             }
             return Ok(None);
         }
         let reader = &mut live.link.reader;
-        let mut closed = false;
+        let mut closed = None;
         let received = match reader.incoming.poll_recv(cx) {
             Poll::Ready(Some(message)) if !*reader.stop.borrow() => {
                 if self.endpoint.lease.as_ref().and_then(Lease::left).is_none() {
-                    self.cancel();
+                    self.cancel(Direct::Authority);
                     paths.failed(now)?;
                     return Ok(None);
                 }
@@ -741,7 +743,7 @@ impl Driver {
                 Some(result)
             }
             Poll::Ready(_) => {
-                closed = true;
+                closed = Some(Direct::Closed);
                 None
             }
             Poll::Pending => None,
@@ -753,33 +755,32 @@ impl Driver {
         }
         if let Some(reason) = paths.failure_reason() {
             self.note(reason);
-            self.failed(now);
+            self.failed(now, reason);
             return Ok(received);
         }
         if live.write.is_some() {
             match live.written(cx) {
-                Poll::Pending if !closed => return Ok(received),
+                Poll::Pending if closed.is_none() => return Ok(received),
                 Poll::Ready(true) => {
                     if paths.written(now).is_err() {
                         return Ok(received);
                     }
                 }
                 _ => {
-                    self.endpoint.note(Direct::Write);
-                    closed = true;
+                    closed = Some(Direct::Write);
                 }
             }
         }
-        if closed {
-            self.note(Direct::Closed);
+        if let Some(reason) = closed {
+            self.note(reason);
             if paths.linked() {
                 if let Err(stop) = paths.failed(now) {
                     // Both runners consult stopped() after delivering the lines.
                     return received.map(Some).ok_or(stop);
                 }
-                self.failed(now);
+                self.failed(now, reason);
             } else {
-                self.cancel();
+                self.cancel(reason);
             }
             return Ok(received);
         }
@@ -791,7 +792,7 @@ impl Driver {
             paths.leave(now)?;
         }
         if !paths.linked() {
-            self.cancel();
+            self.cancel(Direct::Finish);
             return Ok(received);
         }
         let now = Instant::now();
@@ -817,7 +818,7 @@ impl Driver {
             if accepted != Some(true) {
                 self.note(Direct::Write);
                 paths.failed(now)?;
-                self.failed(now);
+                self.failed(now, Direct::Write);
             }
         }
         Ok(received)
