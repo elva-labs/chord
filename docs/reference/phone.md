@@ -1,17 +1,23 @@
 # Chord on the phone
 
+[Pair your phone](#install) to start sessions on a computer or server.
+You can send messages and images, answer questions, approve requests
+and stop a turn. The agent runs on the computer.
+
+- [Try the demo](#try-the-demo) before pairing.
+- [Find a session](#folding-projects) or [start one](#start-a-session).
+- [Check delivery](#outgoing-messages) or [open a file](#presented-files).
+- [Choose notifications](#phone-notifications) or [sign out](#signing-out-on-the-phone).
+
 ## Android preview
 
-The Android app is a preview, distributed as an APK on each
-[beta release](https://github.com/elva-labs/chord/releases). It needs an
-arm64 phone running Android 11 or later. Pairing needs a screen lock
-using a PIN, password or pattern. There is no Play Store or iOS download.
+Get the APK from a [beta release](https://github.com/elva-labs/chord/releases).
+Use an arm64 phone running Android 11 or later with a PIN, password or
+pattern. Pair it with a desktop that offers [Chord account](settings.md#chord-account)
+sign-in. There is no Play Store or iOS download.
 
-Pair the phone from the desktop's Add a phone code, using the camera or
-by typing the code. It starts, lists and follows sessions on connected machines
-and sends messages and images, answers questions and permissions, and
-stops a turn. A paired phone can also [run a command the agent
-offered](#commands-offered-by-the-agent). Agents run on those machines.
+Pairing lets the phone [run commands as you](#commands-offered-by-the-agent).
+Review [what the phone can access](#privacy) before sharing a device.
 
 ## Start a session
 
@@ -296,35 +302,16 @@ On iPhone the release app waits for WebKit to install a rule blocking
 HTTP and HTTPS. If compilation fails twice the viewer reports that
 it cannot show the page.
 
-On Android, Chord encrypts its device secrets in app-private storage with a
-key held by Android Keystore. That key cannot be moved to another phone. Cloud
-backup and phone-to-phone transfer of app data are disabled. The app asks
-for fingerprint, face or the phone's screen lock through Android. It does
-not receive biometric data or the phone's PIN.
-If the phone locks while Chord asks, Chord asks again. If it stays locked and
-says the phone is still locked, lock the phone, unlock it and try again.
+On Android, unlock Chord with a fingerprint, face or screen lock.
+Android keeps the biometric data and PIN private. If Chord still says the
+phone is locked, lock the phone, unlock it and try again.
 
-On iPhone, Chord keeps device secrets in the [iPhone keychain](https://developer.apple.com/documentation/security/ksecattraccessiblewhenunlockedthisdeviceonly).
-They are available only while the phone is unlocked. They do not sync with
-iCloud or move to another phone when a backup is restored. Chord excludes
-its data folder in Application Support from backup.
-
-Keychain items can survive deletion of the iPhone app. When the data
-folder has no installation marker, Chord clears its entire keychain
-service before reading any item. It creates the marker only after the
-wipe succeeds and the keychain accepts a write. A failure keeps Chord
-closed. An interrupted launch without a marker repeats the wipe.
-
-When a phone follows an account, local account data includes device identity,
-tokens and encrypted copies of synced records. Records are opened in memory.
-Drafts, untaken messages with their attachments, and answers the computer
-has not used yet are sealed in app-private storage excluded from backup.
-Read conversations, cached pictures and saved presentations have separate
-envelopes. Another holds the account’s display name, login and picture,
-computer and phone names, and notification choices. Each envelope is bound to the account and its
-purpose. All use the same independent random key in the phone's
-keychain. The app deletes that key before clearing the files on
-sign-out, device removal or removal of the screen lock.
+Local drafts, attachments, pending answers, saved conversations, pictures
+and presentations are encrypted and excluded from backup. They do not
+transfer to a new phone. Signing out, removing the device or removing its
+screen lock makes the saved copies inaccessible. On iPhone, a fresh
+installation clears any credentials left by an earlier installation
+before it opens.
 
 A message or an answer left in the account is also kept as the sealed and
 signed request that carries it, in a file of its own in the same storage. The file is
@@ -487,14 +474,14 @@ It waits up to five seconds each for publication, the accept, the greeting
 and the list or replay on the first attempt. Each failure doubles these
 limits up to twenty seconds. The relay handshake has its own ten-second
 limit for the accept. Repeated timeouts can trigger a
-[fresh relay connection](../remote.md#when-the-connection-goes-away).
+[fresh relay connection](remote.md#when-the-connection-goes-away).
 A working connection resets the stage limits. After a failure the phone
 retries an online computer after one second, then two, then four seconds
 between attempts. A successful replay from the
 same running computer updates the previous list in memory. The phone waits
 for a ping reply queued behind those events before using any run. Without
 a complete list or when replay is unavailable, the phone requests the
-[fields for the list](../remote.md#the-sessions-a-machine-holds).
+[fields for the list](remote.md#the-sessions-a-machine-holds).
 
 On return the phone retries a failed address lookup and checks the retained
 broker connection alongside refreshing the account and device list.
@@ -521,7 +508,7 @@ on return to the foreground, after the broker check and on renewal.
 After a foreground check or a failed direct connection only the reply
 to that ping settles the probe.
 Other probes accept newly delivered data on their own session. The
-[probe timers](../remote.md#when-the-connection-goes-away) allow for a
+[probe timers](remote.md#when-the-connection-goes-away) allow for a
 slow upload or output ahead of the reply.
 
 A metered flag change under one network handle checks the broker without
@@ -551,7 +538,7 @@ application session ping is added for background retention. Android may
 suspend the app earlier; three minutes is a retention limit, not a wake lock.
 
 Before scheduled renewal the phone
-[checks the relay address and requests a fresh ticket](../remote.md#when-the-connection-goes-away).
+[checks the relay address and requests a fresh ticket](remote.md#when-the-connection-goes-away).
 A ticket lasts 15 minutes and the phone renews before minute 13. When
 discovery fails, the phone keeps the connection and retries. It uses an
 access token only when the service supplies an address without a ticket.
@@ -575,7 +562,7 @@ socket reads when full and resumes when the consumer releases space. A
 queue overflow never deliberately discards part of a reply. Ending the
 connection releases a paused producer without waiting for the consumer.
 
-Devices that both advertise [frame repair](../remote.md#frame-repair)
+Devices that both advertise [frame repair](remote.md#frame-repair)
 can fill a gap or recover a missing last frame without starting over.
 With output outstanding a connected host can drop the reader after
 20 seconds of silence. A session that has used a direct connection has
@@ -587,7 +574,7 @@ delay that close until the gap times out. The phone then retries with
 replay or a new list. If the close is lost or forgotten, current phones
 also probe after 15 minutes of quiet. Older phones can remain stale until
 a disconnect or session expiry.
-The phone keeps [large uploads](../remote.md#when-the-connection-goes-away)
+The phone keeps [large uploads](remote.md#when-the-connection-goes-away)
 available across a broker takeover, including a change during an image send.
 Older devices rely on renewal to resend recent frames. A large record and
 later replies share one ordered stream, so later replies wait for that
@@ -875,6 +862,10 @@ the composer. Another session's and Chord's messages cannot be taken back.
 
 ## Folding projects
 
+Open **View** above the sessions list. Under **Group**, choose **By project,
+Needs you on top** to collect requests above the projects, or **By project**
+to keep them in place. Under **Order**, choose **Last used** or **Name**.
+
 Tap anywhere on a project heading to fold or open it. **Collapse all**
 and **Open all** in View apply to the projects in the current list,
 including those under Inactive. The phone remembers the folds across
@@ -956,7 +947,7 @@ of the prompt, any worktree and the account named by the computer.
 **Allow once** permits this start. **Don't allow** refuses it.
 Where offered, **Always allow in this project** shows which sessions,
 project and account it covers. It keeps the same
-[standing answer](../orchestrator.md#what-the-user-is-asked) as the computer.
+[standing answer](orchestrator.md#what-the-user-is-asked) as the computer.
 A review past its limit offers **Allow one more** and **Stop here**. A
 team's approval past its rounds has [a card of its own](#following-a-teams-run).
 
@@ -1030,7 +1021,7 @@ without this line, row or sheet, and the lead's question as an ordinary card.
 ### What the computer sends
 
 A computer that offers `phoneApprovals` in its greeting shares a summary of a
-[team's run](../teams.md#a-teams-run) with each listed session in it.
+[team's run](teams.md#a-teams-run) with each listed session in it.
 The computer counts approved, kept and waived approvals for the plan or
 the change. An approval that does not apply stays out of the count.
 The lead needs attention while any approval has used up its rounds
@@ -1127,10 +1118,10 @@ that keyboard, and go when the app is left.
 
 ## Answers during reconnection
 
-Where answers can be [left in the account](#answers-left-in-the-account), a
-permission or a question can be answered while the computer reconnects or is
-away. The rest of this section is for one that can't be, as where the
-service or the computer is too old for it, and for a secret answer.
+You can [leave answers in the account](#answers-left-in-the-account)
+while a computer is away. Secrets always need a live connection.
+The following limits apply to secrets and to devices or services
+that cannot hold answers.
 
 Permission and question buttons stay usable during the 12 seconds allowed
 for reconnection. A tap without a live connection sends and queues nothing.
@@ -1184,10 +1175,8 @@ account.
 
 ## Outgoing messages
 
-A message goes straight to the computer, and where it can it is
-[left in the account](#messages-left-in-the-account) at the same time.
-This section says what holds for both, and for a message that goes only
-straight to the computer.
+The phone sends messages directly to the computer. When supported, it
+also [leaves a copy in the account](#messages-left-in-the-account).
 
 During reconnection a queued message that is not left in the account says
 “Waiting to send”. After the grace period it says “Goes when … is back”.
@@ -2116,11 +2105,14 @@ Permission modes use the harness's names and descriptions. Changing one asks
 for confirmation on the phone. A reading-only hold stays on when the
 permission mode changes; its role or team is managed on the desktop.
 
-Commands and skills can be searched by name or description. Picking one
-inserts its slash command before the draft without sending. Send runs it.
-Compact asks the machine to summarise the conversation, after the current
-turn when one runs. The draft stays in the composer. Context shows the latest
-reported token counts; missing counts are labelled as not reported.
+Open **Composer controls** and choose **Commands and skills**. Search by
+name or description. Picking a command inserts it before the draft.
+Tap **Send** to run it.
+
+Choose **Compact**, then **Compact conversation** or **Compact after this
+turn** to ask the machine to summarise the conversation. You can also
+send `/compact` when compaction is available. Words after the command
+stay in the draft. **Context** shows the latest reported token counts.
 
 A session without a process shows its last known settings and disables
 changes until it starts again. Machines that do not advertise phone composer
@@ -2220,7 +2212,7 @@ expiry message. A tap does not answer a request or mark it read. The machine
 must still have the request open to accept an answer.
 
 While App lock is open and the conversation is in front and connected,
-the phone [reports it open](../remote.md#notification-reports). Once
+the phone [reports it open](remote.md#notification-reports). Once
 the page has caught up, it marks the finished turn or request it shows
 as seen. Seeing a question left at turn end counts as seeing that turn.
 Other phones clear the notice when they learn it was seen.
@@ -2345,7 +2337,7 @@ keeps its own [background alerts](sessions.md) and shows no second alert
 from the phone inbox.
 
 With a current
-[open report](../remote.md#notification-reports), the host waits up to five
+[open report](remote.md#notification-reports), the host waits up to five
 seconds for the person to see the request or turn. For a request, both
 the asking session and its starter's desktop dock count. Closing the
 last open conversation ends the delay. Nothing is sent for a wait that

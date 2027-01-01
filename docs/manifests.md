@@ -1,16 +1,12 @@
 # Adding a harness by manifest
 
-Besides its three built-in harnesses, Chord runs a harness described by a
-manifest: a TOML file that says in plain data what the harness is called,
-the program that runs it, the arguments its terminal takes, and which of a
-few shapes Chord already knows each of its other parts has. A manifest
-never holds code, and adding one needs no build of Chord.
+Add a harness without rebuilding Chord. A manifest is a TOML file
+that names the program, gives its arguments and selects the features
+Chord can use with it.
 
-This page is for someone writing a manifest. It says where the file goes,
-how Settings turns it on, every key the file may hold, and what a manifest
-cannot say. [Grok Build](grok.md) is given as a whole manifest, and is the
-worked example for everything here. [Harnesses](adapters.md) describes the
-contract every harness keeps, built in or not.
+Start with the [worked example](#a-worked-example), save the file and
+[turn on the harness](#turning-it-on). For a ready-to-use manifest,
+follow the [Grok Build guide](grok.md).
 
 ## Where the file goes
 
@@ -21,7 +17,7 @@ where it is missing.
 
 - The file is named after the harness's id with `.toml` after it, such as
   `grok.toml`. Files with any other extension are passed over.
-- It is UTF-8 text, a byte order mark allowed, and at most 64 KB.
+- It is UTF-8 text, a byte order mark allowed, and at most 64 KiB.
 - It is read strictly. A key Chord does not know, a value of the wrong
   kind, an empty string value, a placeholder a template does not take, or a
   shape Chord does not speak is an error that says what is wrong, and the
@@ -57,10 +53,12 @@ new = []
 A manifest names a program Chord runs with your rights, so every file is
 off until you turn it on. Settings lists the files under Added harnesses
 in the Setup tab, which reads the folder each time the tab opens and again
-on Check again. Only changes approved through Chord update its running registry.
+on Check again. This refreshes the list. Turning on a
+file approves the version you see. Edits made outside Chord do not change
+the running adapter until you restart Chord.
 
 A file that reads shows the product's name and program, what it can do in
-one line, and every thing its switch approves that runs or is written.
+one line, and each command or file write you approve by turning it on.
 Once Chord runs it, the row also says whether the program is on the PATH, and
 its version:
 
@@ -157,7 +155,7 @@ syncs. Only the files sync, never the switches:
   edited, is not sent, and is not written over by what arrives either:
   the other machines keep its last text that read until it reads again.
 - A file that arrives is written as `<id>.toml` in the folder, only for a
-  name that is an id, at most 64 KB, and only over the bytes that were
+  name that is an id, at most 64 KiB, and only over the bytes that were
   there when it arrived, so an edit made here meanwhile is kept. It is
   off, and its row says which machine it came from.
 - A change that arrives to a file that is on here turns it off as any
@@ -459,7 +457,7 @@ session's turns begin, end, fail and ask. Only one shape is spoken: the
 file is JSON whose `hooks` key maps an event's name to entries of
 commands, and each command reads the event as JSON on its standard input,
 with `session_id` and `hook_event_name` in it, as Claude Code's hooks are.
-[Hooks](hooks.md#what-is-installed) describes what is written.
+[Hooks](reference/hooks.md#what-is-installed) describes what is written.
 
 | Key | What it does |
 | --- | --- |

@@ -1,15 +1,33 @@
 # Testing
 
-Four tiers, cheapest first. `npm run verify` runs the first three.
+Check a change with `npm run verify` from the repository root. It runs
+the frontend type check and the first three tiers below. Run the
+driver tier separately on Linux or Windows. For Cargo commands
+without `--manifest-path`, use the Rust workspace (`cd src-tauri`).
 
 | Tier | Command | Covers |
 | --- | --- | --- |
 | Unit and component | `npm run test:unit` | The frontend's stores and components, in jsdom |
-| Rust | `npm run test:rust` | The core and link crates and the app: environment capture, PATH lookup, the agent seam, ptys, git against repositories built on the fly, the wire protocol, the daemon over stdio |
-| Browser | `npm run test:e2e` | The real frontend in a real browser against a fake core: layout, focus, theme, persistence, the dialogs |
-| Real app | `npm run test:driver` | The actual binary, driven over WebDriver, with fake harnesses on PATH |
+| Rust | `npm run test:rust` | Core, link and app behavior, including terminals, Git and the daemon |
+| Browser | `npm run test:e2e` | Layout, focus, appearance, persistence and dialogs against a fake core |
+| Real app | `npm run test:driver` | The built app over WebDriver with fake harnesses on PATH |
 
 `npm run test:coverage` reports on the frontend and fails below 80% lines.
+
+## Checking documentation
+
+From the repository root, check the wording of the docs and load the
+TOML examples in [Grok Build](grok.md) and [Adding a harness](manifests.md)
+with the same parser Chord uses.
+
+```sh
+node scripts/chord-words.mjs --check
+cargo test --manifest-path src-tauri/Cargo.toml -p chord-core --lib docs_
+```
+
+The Markdown viewer tests also read the README
+and app icon. Run them with
+`npm run test:e2e -- tests/e2e/markdown-html.spec.ts`.
 
 ## What each tier is for
 
@@ -340,7 +358,7 @@ PANE_MOTION=1 CHORD_DEV_PORT=14538 npx playwright test tests/e2e/pane-motion.web
 The browser tier starts the dev server on port 1420 and, outside CI, reuses
 a server that already answers there. With two checkouts on one machine, a
 run in one would drive the other's server. Setting `CHORD_DEV_PORT`
-moves the dev server, and its HMR port beside it, to another port, for
+selects a port from 1024 through 65534. HMR uses the next port. For
 example `CHORD_DEV_PORT=14420 npm run test:e2e`. When it is set the
 tests never reuse a server and fail if the port is taken. The Tauri dev
 flow stays on 1420; the variable is only for running the browser tests.
@@ -399,7 +417,7 @@ runner leaves.
 
 The driver tier opens its repository as `chord://test/…` with the daemon
 standing in for the machine at the far end of the relay. See
-[remote](remote.md#trying-it-without-a-second-machine). What runs on which
+[remote](reference/remote.md#trying-it-without-a-second-machine). What runs on which
 machines in CI is in [CI and releases](release.md).
 
 The daemon that outlives its connection is tested through `serve` with the
@@ -596,7 +614,7 @@ builds on macOS alone. It runs a file of steps through the main window's
 own page, the way a person's script would, and after each step records what
 the page answered beside the frames the system really holds for every web
 view in the window, whether or not the window's own page agrees they are
-there. See [browser](browser.md) for what a tab's placement follows.
+there. See [browser](reference/browser.md) for what a tab's placement follows.
 
 Two environment variables drive it. `CHORD_PROBE_STEPS` names a file of
 steps to run, one per line: `resize:<width>x<height>` resizes the window,

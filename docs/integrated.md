@@ -1,17 +1,13 @@
 # Sessions in Chord
 
-An in-Chord session is a harness run as a process the core talks to in
-messages, with no terminal. The window draws the conversation from what
-the harness says, and sends it what the user types. The harness's own binary
-does the work, so its login, settings, hooks, skills, plugins, MCP servers
-and instructions all apply as they do in its terminal interface, and the
-transcript it writes is the same one: a session started in Chord resumes
-in a terminal, and the other way round.
+Use Chord’s conversation view by choosing **In Chord** for a harness
+in **Settings** › **Sessions**. See [sessions](reference/sessions.md)
+for everyday controls. The harness supplies the login, tools and model.
 
-Claude Code, Codex and Antigravity CLI are the harnesses driven this way.
-The commands and events below are not particular to any of them: only the
-code that speaks a harness's own protocol is, and each harness's is kept
-apart from the rest and from the others'.
+Chord includes Claude Code, Codex and Antigravity CLI. An
+[added harness](manifests.md) can also offer conversations through ACP.
+Its manifest determines which operations are available. For example,
+[Grok Build](grok.md) supports conversations but cannot fork them.
 
 ## How Claude Code is started
 
@@ -39,7 +35,7 @@ instead of being refused. The session id is chosen by Chord, as for
 a terminal session. Chord's own tool server is attached to each
 session when it is installed, through a configuration file written for the
 session and removed when it ends, so it needs no entry in the account's
-configuration. With the tool server attached, its tools that run without asking, as [the hooks](hooks.md#the-agents-tools) list, are given as allow rules, `mcp__chord__notify` and the rest, as a terminal session's are. `--bare` is never used: it would skip the hooks, the
+configuration. With the tool server attached, its tools that run without asking, as [the hooks](reference/hooks.md#the-agents-tools) list, are given as allow rules, `mcp__chord__notify` and the rest, as a terminal session's are. `--bare` is never used: it would skip the hooks, the
 instructions and the MCP servers, and refuse the user's login.
 
 With [list tools](reference/settings.md#let-claude-code-list-its-steps) on,
@@ -179,12 +175,12 @@ be allowed from the window. A failed review, and a turn
 whose reviewer turned down too many requests, show as warnings of their
 own. The tool calls it answers include those of Chord's
 own tools that ask as the policy says (see
-[hooks](hooks.md#the-agents-tools)), so in auto review a session may start
+[hooks](reference/hooks.md#the-agents-tools)), so in auto review a session may start
 sessions in its own project, which begin in auto review too, act in
 Chord's browser in sites the user is signed into, send to and stop its own
 sessions, and type a command into a terminal, without asking the user. Nothing it decides reaches the user as a permission;
 a question the agent asks the user still does. Codex's reviewer also
-answers in a [team run](teams.md#what-a-run-holds). While a session reads only, approvals go
+answers in a [team run](reference/teams.md#what-a-run-holds). While a session reads only, approvals go
 to the user and the mode still shows as auto review. Chord warns once
 when the user's Codex configuration forces its own reviewer while the
 session reads only.
@@ -194,14 +190,14 @@ worktree's index, branches and objects in the repository's own git
 directory, which is outside the sandbox, so a `git add` or a `git commit`
 there asks for approval. In Auto the user answers. In Auto review Codex's
 reviewer answers unless the session reads only or a team run lacks a
-confirmed [command hook](teams.md#what-a-run-holds).
+confirmed [command hook](reference/teams.md#what-a-run-holds).
 
 Chord's tool server is attached to each thread through the
 thread's own configuration, under the name the hooks install it by, so it
 needs no entry in the account's configuration. The thread gives the same
 tools an approval of their own to run without asking as a terminal
 session's entry does, the server's own tools that read and those the
-window asks the user about every time, as [the hooks](hooks.md#the-agents-tools)
+window asks the user about every time, as [the hooks](reference/hooks.md#the-agents-tools)
 list, and none to the server as a whole. Every other tool of it, the
 plugins' tools among them, asks as the session's mode says: Codex's
 question comes as a permission in the conversation, as for any other MCP
@@ -216,7 +212,7 @@ Codex gives the servers it starts an environment of its own choosing, so
 the session's token and role go into the server's entry, for a fresh
 thread as for a resumed one: the token is Chord's, chosen before
 Codex makes the thread's id, so the server knows its session from the
-first call. See [who is calling](orchestrator.md#who-is-calling).
+first call. See [who is calling](reference/orchestrator.md#who-is-calling).
 
 The account is the home Codex reads from `CODEX_HOME`. An account that
 needs an OpenAI login and has none says so with the same error as for
@@ -305,7 +301,7 @@ writes three things there, each as text edited in place, so that every
 other key and entry stays byte for byte as it was:
 
 - the hook set named `chord` in `config/hooks.json`, and the entry named
-  `chord` in `config/mcp_config.json`, which [the hooks](hooks.md) describe;
+  `chord` in `config/mcp_config.json`, which [the hooks](reference/hooks.md) describe;
 - a folder in `trustedWorkspaces` in `antigravity-cli/settings.json`, only
   when the user trusts that folder from Chord.
 
@@ -350,7 +346,7 @@ protocol saying so, are held by [a check a maintainer runs after
 upgrading](testing.md#after-an-antigravity-cli-upgrade).
 
 Antigravity CLI uses the same `PreToolUse` hook for `run_command` in a
-conversation and a terminal. To start or join a [team run](teams.md#what-a-run-holds)
+conversation and a terminal. To start or join a [team run](reference/teams.md#what-a-run-holds)
 as a conversation, the account needs the current hook set and Chord's
 daemon. The same version and permission checks apply to both. Chord
 warns when the hook is missing and the mode can run commands unasked.
@@ -456,7 +452,7 @@ Code's terminal resumes a conversation, since its stream would start one as
 a new conversation. A new conversation another session started names the
 mode its starter gave it, the starter's own as far as its harness has it, so
 it begins in no more than the session that started it (see
-[orchestrator](orchestrator.md#what-the-user-is-asked)). A new session the
+[orchestrator](reference/orchestrator.md#what-the-user-is-asked)). A new session the
 user starts names the mode the user last chose for its harness, as
 [below](#what-a-new-session-starts-on) describes. None is ever bypassing
 permissions, nor any mode a session cannot be switched to; those are left
@@ -606,7 +602,7 @@ the mode allows. A command it runs is left to the mode, as are the tools
 that watch, read or stop a command running in the background, its tools
 that only read, a subagent, whose own calls are held to the same, and Chord's own tools that change no file of the project and reach nothing
 outside Chord, such as notes, note, sessions, read, wait and
-selection, and the tools of a [team's run](teams.md#the-runs-tools), `plan`,
+selection, and the tools of a [team's run](reference/teams.md#the-runs-tools), `plan`,
 `gate_add`, `keep`, `hand_over`, `verdict` and `gates`. A session that leads a team's run while agents
 are switched on also has start left to the mode, since the run starts only
 its team's agents, and send and stop where the session they name is a
@@ -626,7 +622,7 @@ widen the sandbox, and a server's tool other than Chord's own that
 change no file and reach nothing outside it, reach the user saying the
 session reads only. A Codex lead of a team's run is not asked before the
 start, send and stop its run leaves to it, on the conditions [what a run
-holds](teams.md#what-a-run-holds) gives. Reading only can be turned on and off while the session runs, and
+holds](reference/teams.md#what-a-run-holds) gives. Reading only can be turned on and off while the session runs, and
 the window hears which. Turned by hand, it stays so when the session goes
 on with no agent, and an agent picked then decides it again. In the lead of a team's run that holds it to
 reading only, Chord refuses to turn it off until the run ends.
@@ -647,7 +643,7 @@ about, which holds only in a mode that asks before one.
 
 In a Claude Code or Codex session in Chord, Chord's own tools that only
 change what the viewer shows, show, diff and present, and a plugin's tool
-that [says it only reads](plugins.md#tools) run without asking in every
+that [says it only reads](reference/plugins.md#tools) run without asking in every
 mode, whether the session reads only or not.
 Chord allows them itself in Claude Code, which would otherwise ask about
 every server's tool in its default mode, and a Codex conversation runs
@@ -907,7 +903,7 @@ refuses any such approval request it receives. In Auto review, Codex sends a not
 when its reviewer starts. Chord asks Codex to interrupt the turn for a
 held command, for network access while handing over is held, or for any
 review while the session reads only. Codex can act before the interrupt
-arrives. The [Git hook](teams.md#what-a-run-holds) checks pushes even
+arrives. The [Git hook](reference/teams.md#what-a-run-holds) checks pushes even
 when a script hides the command or Codex's hooks are disabled.
 
 Full access in a session allowed to edit uses Codex's unrestricted sandbox
@@ -1721,7 +1717,7 @@ on its row, as a terminal session's stop does. Each drops off as it
 finishes, and a later turn that ends says again what is left; a window that
 comes to the session late reads them from the snapshot. While it keeps
 any, or has a wake-up of its own set, a session another session started is
-not put away (see [when the work is over](orchestrator.md#when-the-work-is-over)).
+not put away (see [when the work is over](reference/orchestrator.md#when-the-work-is-over)).
 A row reopened the other way keeps none, since the run they ran in ended.
 
 Claude Code says which tasks run in the background as a whole list, in no
@@ -2836,7 +2832,7 @@ has to do itself:
   what the agent last said and did. A message the user sends a session
   that started others can carry Chord's note on them ahead of the
   user's words, which the window shows apart; see
-  [orchestrator](orchestrator.md#when-the-user-writes-to-it).
+  [orchestrator](reference/orchestrator.md#when-the-user-writes-to-it).
   Past sessions are listed from the transcripts, in-Chord ones among
   them.
 
