@@ -329,7 +329,19 @@ async function ranges(signal: AbortSignal, first: Part, prefix: Prefix,
   }
 }
 
-// Owned by one open page. Only complete copies enter the disk cache.
+/** What of a file is here, in the unit of the whole. The first figure is as
+    wide as the last, so nothing beside it moves while it counts. */
+export function amountWords(received: number, total: number) {
+  const mega = total >= 1_000_000;
+  const figure = (bytes: number) => mega ? (bytes / 1_000_000).toFixed(1) : String(Math.max(1, Math.round(bytes / 1000)));
+  const whole = figure(total);
+  // Rounded down, as the last of it is still on its way.
+  const part = received >= total ? whole
+    : mega ? (Math.floor(received / 100_000) / 10).toFixed(1) : String(Math.floor(received / 1000));
+  return `${part.padStart(whole.length, "\u2007")} of ${whole} ${mega ? "MB" : "KB"}`;
+}
+
+// Owned by one open file. Only complete copies enter the disk cache.
 export type PageRead = { prefix?: Prefix };
 export type ResourceRead = PageRead & {
   yieldToOthers: () => boolean;
@@ -370,7 +382,7 @@ export class Files {
   }
 
   async open(id: string, file: Presented, online: boolean, signal: AbortSignal,
-    show: (copy: Copy, placeholder?: boolean) => void, preview = false, path?: string, smallParts = false,
+    show: (copy: Copy, placeholder?: boolean) => void, preview: boolean | "reduced" = false, path?: string, smallParts = false,
     readState: PageRead | ResourceRead = {}, progress?: Progress) {
     const { phone, machine, token } = this;
     const key = JSON.stringify([id, file.index, path]);
@@ -390,7 +402,7 @@ export class Files {
     // computer supplies the digest. A late result never paints on its own.
     const cache: { copy?: Copy | null } = {};
     const lookup = !phone.presentedCache || (preview && still && online) ? null
-      : phone.presentedCache(machine, token, key, preview).catch(() => null).then(value => cache.copy = value);
+      : phone.presentedCache(machine, token, key, !!preview).catch(() => null).then(value => cache.copy = value);
     const saved = lookup && await within(signal, online ? 500 : READ_TIMEOUT, () => lookup).catch(() => null);
     signal.throwIfAborted();
     if (saved && (!pagePreview || fitsPreview(saved))) {
@@ -399,11 +411,11 @@ export class Files {
       if (preview) return;
     }
     if (!online || (preview && !page && !still && file.size > PREVIEW_LIMIT)) return;
-    if (still && !preview && !memory && !saved && file.size > (smallParts ? PART : LARGE)
+    if ((still || page) && !preview && !cached && !saved && file.size > (smallParts ? PART : LARGE)
         && !/\.svg$/i.test(file.name ?? "")) {
-      // The card may only have fetched the first two images.
+      // The card may only have fetched the first two files.
       try {
-        await this.open(id, file, online, signal, value => show(value, true), true);
+        await this.open(id, file, online, signal, value => show(value, true), "reduced");
       } catch (error) {
         signal.throwIfAborted();
         if (error instanceof Stalled) throw error;
@@ -412,7 +424,7 @@ export class Files {
     }
     let reduced = pagePreview;
     const resource = "yieldToOthers" in readState ? readState : undefined;
-    const state = resource ?? (page && !preview ? readState : undefined);
+    const state = resource ?? (!path && !preview ? readState : undefined);
     const read = () => serial(machine, async () => {
       let first: Part | undefined;
       let matching: Promise<Copy | null> | undefined;
@@ -432,8 +444,8 @@ export class Files {
           id, index: file.index, path, offset, ...(small ? { smallParts: true } : {}),
           ...(singlePart ? { preview: true } : {}), knownDigest: resume?.digest ?? (offset === 0 ? known?.digest : undefined),
         }), matching).catch(error => {
-          // Image-only hosts refuse page previews. Keep their small-page path.
-          if (reduced && file.size <= PREVIEW_LIMIT && error?.message === "This file is not available to the phone.") {
+          // Image-only hosts refuse page previews. A card reads a small page whole.
+          if (reduced && preview !== "reduced" && file.size <= PREVIEW_LIMIT && error?.message === "This file is not available to the phone.") {
             reduced = false;
             return null;
           }
@@ -516,7 +528,7 @@ export class Files {
     });
     const copy = await read().catch(error => {
       signal.throwIfAborted();
-      if (!page || !state?.prefix || state.prefix.offset >= state.prefix.total ||
+      if (path || !state?.prefix || state.prefix.offset >= state.prefix.total ||
           !(error instanceof Stalled || error?.message === "This transfer expired. Open the file again." ||
             (error?.message && !error.refused && !(error instanceof Error)))) throw error;
       return read();

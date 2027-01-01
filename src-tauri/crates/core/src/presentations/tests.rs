@@ -689,9 +689,6 @@ fn a_transfer_finishes_with_its_first_version_and_a_cache_hit_holds_no_slot() {
     let first = desk.read(&p).unwrap();
     desk.put("one.png", "later");
     p["offset"] = json!(PART);
-    p["knownDigest"] = first["digest"].clone();
-    assert_eq!(desk.read(&p).unwrap_err(), INVALID);
-    p["knownDigest"] = Value::Null;
     let last = desk.read(&p).unwrap();
     assert!(last.get("digest").is_none());
     assert_eq!(last["total"], data.len());
@@ -1036,7 +1033,8 @@ fn previews_fit_one_part_and_exclude_markdown_and_resources() {
     assert_eq!(response["total"], bytes.len());
     assert_eq!(response["digest"], digest(&bytes));
     let reduced = String::from_utf8(bytes).unwrap();
-    assert!(reduced.contains("poster=\"data:image/jpeg;base64,"));
+    assert!(reduced.contains("poster=\"data:image/svg+xml,"));
+    assert!(reduced.contains("width=%22700%22%20height=%22400%22"));
     assert!(
         !reduced.contains("data:audio")
             && !reduced.contains("data:video")
@@ -1126,6 +1124,24 @@ fn resource_resume_reopens_and_checks_the_digest_before_skipping_bytes() {
     assert_ne!(fresh["digest"], first["digest"]);
     fs::remove_file(desk.folder.join("one.png")).unwrap();
     assert!(desk.read(&p).is_err());
+}
+
+#[test]
+fn every_kind_of_file_resumes_where_it_stopped() {
+    let desk = Desk::new();
+    for (name, seed) in [("one.png", 1), ("notes.md", 2), ("flow.mmd", 3)] {
+        let data = vec![b'a' + seed; 2 * PART + 7];
+        desk.put(name, &data);
+        let mut p = desk.present(&[name], name);
+        let first = desk.read(&p).unwrap();
+        p["offset"] = json!(PART);
+        p["knownDigest"] = first["digest"].clone();
+        let resumed = desk.read(&p).unwrap();
+        assert_eq!(resumed["start"], PART, "{name}");
+        assert_eq!(resumed["data"], STANDARD.encode(&data[PART..2 * PART]));
+        desk.put(name, "new");
+        assert_eq!(desk.read(&p).unwrap()["start"], 0, "{name}");
+    }
 }
 
 #[test]

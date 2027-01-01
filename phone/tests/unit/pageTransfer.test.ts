@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import { contents, Files, type Presented } from "../../src/presentations";
+import { amountWords, contents, Files, type Presented } from "../../src/presentations";
 import { fakePhone } from "./fakePhone";
 
 const size = 96 * 1024;
@@ -28,6 +28,7 @@ it("counts received bytes across gaps and retries only a lost range", async () =
   const offsets: number[] = [];
   let lose!: (reason: unknown) => void;
   const { open, show, progress } = reader((offset, params) => {
+    if (params.preview) throw { refused: true, message: "This file is not available to the phone." };
     offsets.push(offset);
     if (offset === size) {
       if (params.knownDigest) expect(params.knownDigest).toBe(answer(0).digest);
@@ -152,4 +153,41 @@ it("decodes UTF-8 across part boundaries without changing the saved bytes", asyn
   const copy = show.mock.calls[0][0];
   expect(contents(copy)).toBe(text);
   expect(copy.data).toBe(bytes.toString("base64"));
+});
+
+it("counts in the unit of the whole without changing width or finishing early", () => {
+  expect(amountWords(0, 2_862_086)).toBe("0.0 of 2.9 MB");
+  expect(amountWords(1_899_999, 2_862_086)).toBe("1.8 of 2.9 MB");
+  expect(amountWords(2_862_086, 2_862_086)).toBe("2.9 of 2.9 MB");
+  expect(amountWords(9_500, 412_000)).toBe("\u2007\u20079 of 412 KB");
+  expect(amountWords(0, 20)).toBe("0 of 1 KB");
+});
+
+it("resumes an image from what came and reads a page's preview first when no card has", async () => {
+  const { phone } = fakePhone();
+  const asked: [number, boolean][] = [];
+  let lost = true;
+  phone.conversationCall = vi.fn(async (_m, _t, _method, p) => {
+    asked.push([p.offset as number, !!p.preview]);
+    if (p.preview) return { ...answer(0, Buffer.from("small")), large: undefined, mime: p.id === "page" ? "text/html" : "image/jpeg" };
+    if (p.offset === 2 * size && lost) throw { refused: true, message: "Gone" };
+    return { ...answer(p.offset as number), mime: p.id === "page" ? "text/html" : "image/png" };
+  }) as typeof phone.conversationCall;
+  const files = new Files(phone, "machine", "token");
+  const image: Presented = { ...page, name: "map.png", kind: "image" };
+  const read = {}, show = vi.fn();
+  const open = () => files.open("image", image, true, new AbortController().signal, show, false, undefined, false, read);
+  await expect(open()).rejects.toMatchObject({ message: "Gone" });
+  expect(show).toHaveBeenCalledWith(expect.objectContaining({ mime: "image/jpeg" }), true);
+  lost = false;
+  asked.length = 0;
+  await open();
+  expect(asked[0]).toEqual([2 * size, false]);
+  expect(show.mock.lastCall![0].data).toBe(original.toString("base64"));
+
+  asked.length = 0;
+  show.mockClear();
+  await files.open("page", page, true, new AbortController().signal, show);
+  expect(asked[0]).toEqual([0, true]);
+  expect(show.mock.calls[0]).toEqual([expect.objectContaining({ data: Buffer.from("small").toString("base64") }), true]);
 });

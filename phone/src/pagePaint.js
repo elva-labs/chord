@@ -263,6 +263,27 @@
         !blockedURI.startsWith(location.ancestorOrigins?.[0] + "/") && !/^(chordpage:|http:\/\/chordpage\.localhost|about:)/.test(blockedURI)) send({miss:true});
   });
   addEventListener("DOMContentLoaded", remeasure);
+  // Tells once what the page holds is on screen: fitted to the width, with
+  // its embedded typefaces and the embedded pictures in view. One that takes
+  // too long to read holds up nothing.
+  addEventListener("DOMContentLoaded", async () => {
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    const held = src => /^(data|blob):/i.test(src);
+    await frame();
+    const inView = [...document.querySelectorAll("img,video[poster]")].filter(el => {
+      const box = el.getBoundingClientRect();
+      return box.bottom > 0 && box.top < innerHeight && held(el.matches("img") ? el.src : el.poster);
+    }).map(el => {
+      if (el.matches("img")) return el.decode();
+      const poster = new Image();
+      poster.src = el.poster;
+      return poster.decode();
+    });
+    await Promise.race([Promise.allSettled([document.fonts.ready, ...inView]), new Promise(resolve => setTimeout(resolve, 2000))]);
+    await frame();
+    await frame();
+    send({drawn:true});
+  });
   addEventListener("load", remeasure);
   let restore;
   let reporting = false;

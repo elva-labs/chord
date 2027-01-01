@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { fromAction } from "svelte/attachments";
   import ZoomImage from "./ZoomImage.svelte";
   import MediaScreen from "./MediaScreen.svelte";
@@ -10,9 +11,11 @@
   import { dataUrl, relativeImage, type Files, type Presented } from "../presentations";
 
   import { beforeLock, Zoom, type Position } from "../place.svelte";
-  let { reached, point, step, text, diagram, files, id, file, online }: {
+  let { reached, drawn: up, point, step, text, diagram, files, id, file, online }: {
     /** How far the document has come: shown is with its pictures. */
     reached: (state: "opening" | "waiting" | "shown") => void;
+    /** Its text is on screen. */
+    drawn: () => void;
     point: Position;
     step?: (by: number) => void; text: string; diagram: boolean; files: Files; id: string; file: Presented; online: boolean;
   } = $props();
@@ -86,6 +89,8 @@
     article.querySelectorAll("img").forEach(img => { img.tabIndex = 0; img.setAttribute("role", "button"); });
     return drawFences(article, dark, diagram ? image => standalone = image : undefined, () => fenced = true);
   });
+
+  $effect(() => { untrack(up); });
 
   // A picture or a diagram in it can still end the page once the text shows.
   let read = $state(false);

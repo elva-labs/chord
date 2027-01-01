@@ -1,4 +1,4 @@
-import { withPagePrelude } from "$lib/pagePrelude";
+import { pageLead, withPagePrelude } from "$lib/pagePrelude";
 import paint from "./pagePaint.js?raw";
 import policy from "../src-tauri/src/page-policy.txt?raw";
 import type { Swipe } from "./presentations";
@@ -54,6 +54,36 @@ function inertPage(html: string, preview = false) {
   return container;
 }
 
+const embedded = (src: string | null) => src && /^data:image\//i.test(src.trim()) ? src : null;
+
+/** The page as the picture shown while it opens: laid out as the page is,
+    with its films as their posters and nothing of it running. Null where
+    it has nothing to show without its scripts. */
+export function pageStill(html: string) {
+  const root = inertPage(html, true);
+  const scripted = !!root.querySelector("script,canvas");
+  for (const node of root.querySelectorAll("script,title,meta,base,object,embed,source")) node.remove();
+  for (const node of root.querySelectorAll("[autofocus],[srcset]")) {
+    node.removeAttribute("autofocus");
+    node.removeAttribute("srcset");
+  }
+  for (const node of root.querySelectorAll("video,audio")) {
+    node.removeAttribute("src");
+    node.removeAttribute("autoplay");
+  }
+  for (const node of root.querySelectorAll("video")) node.removeAttribute("controls");
+  const inside = root.innerHTML;
+  const pictured = !!root.querySelector("svg") ||
+    [...root.querySelectorAll("img")].some(img => embedded(img.getAttribute("src"))) ||
+    [...root.querySelectorAll("video")].some(film => embedded(film.getAttribute("poster")));
+  for (const node of root.querySelectorAll("style,[hidden]")) node.remove();
+  if (!pictured && !root.textContent?.trim() && (scripted || !/background(-image)?\s*:/i.test(inside))) return null;
+  // Parsing into the element leaves out its own attributes, and a page can
+  // hang its theme on them.
+  const attributes = /<html\b((?:"[^"]*"|'[^']*'|[^'">])*)>/i.exec(html)?.[1] ?? "";
+  return `${pageLead(html)}<html${attributes}>${inside}`;
+}
+
 export function pageThumbnail(html: string) {
   const root = inertPage(html, true);
   const scripted = !!root.querySelector("script,canvas");
@@ -62,7 +92,6 @@ export function pageThumbnail(html: string) {
     node.removeAttribute("autofocus");
     node.removeAttribute("srcset");
   }
-  const embedded = (src: string | null) => src && /^data:image\//i.test(src.trim()) ? src : null;
   for (const img of root.querySelectorAll("img")) {
     if (!embedded(img.getAttribute("src"))) img.remove();
     else img.removeAttribute("loading");
@@ -84,16 +113,24 @@ export function staticPage(html: string) {
   return lockedPage(inertPage(html).innerHTML);
 }
 
+/** The still where pages open with their scripts off. */
+export function staticStill(still: string) {
+  return withPagePrelude(still, scriptless);
+}
+
+const allowing = (scripts: string) =>
+  `<meta http-equiv="Content-Security-Policy" content="${policy.trim().replace(/script-src [^;]+/, "script-src " + scripts)}">`;
+const scriptless = allowing("'none'") + '<meta http-equiv="x-dns-prefetch-control" content="off">';
+
 function lockedPage(html: string) {
-  const locked = policy.trim().replace(/script-src [^;]+/, "script-src 'none'");
-  return withPagePrelude("<!doctype html>" + html, `<meta http-equiv="Content-Security-Policy" content="${locked}"><meta http-equiv="x-dns-prefetch-control" content="off">`);
+  return withPagePrelude("<!doctype html>" + html, scriptless);
 }
 
 type Assets = { ask(url: string, sheet: string): void };
 
 /** No page message is a command. The only possible file reads go through
     the current presentation's resource budget. Layout stays in the page. */
-export function pageMessages(assets: Assets, swipe: Swipe, miss: () => void, link: () => void = () => {}, moved?: (place: { x: number; y: number; scale: number }) => void) {
+export function pageMessages(assets: Assets, swipe: Swipe, miss: () => void, link: () => void = () => {}, moved?: (place: { x: number; y: number; scale: number }) => void, drawn: () => void = () => {}) {
   let at = performance.now(), available = 240, requests = 0;
   return ({data}: MessageEvent) => {
     // A place is no request, so scrolling takes nothing from the allowance.
@@ -103,6 +140,7 @@ export function pageMessages(assets: Assets, swipe: Swipe, miss: () => void, lin
           Number.isFinite(scale) && scale >= 1 && scale <= 8) moved({ x: Math.round(x), y: Math.round(y), scale });
       return;
     }
+    if (data?.drawn === true) return drawn();
     const now = performance.now();
     available = Math.min(240, available + (now-at)*0.12);
     at = now;
@@ -120,7 +158,8 @@ export function pageMessages(assets: Assets, swipe: Swipe, miss: () => void, lin
   };
 }
 
-export function startPage(frame: HTMLIFrameElement, html: string, connect: (port: MessagePort) => void) {
+/** Of a `still` only Chord's own script runs, which lays it out. */
+export function startPage(frame: HTMLIFrameElement, html: string, connect: (port: MessagePort) => void, still = false) {
   const ready = (event: MessageEvent) => {
     if (!frame.contentWindow || event.source !== frame.contentWindow[0] ||
         event.origin !== "null" || event.data !== "chord-page" || event.ports.length !== 1) return;
@@ -133,7 +172,9 @@ export function startPage(frame: HTMLIFrameElement, html: string, connect: (port
     // A javascript: navigation runs in a frame's initial empty document,
     // where Android omits document-start scripts. Require Trusted Types
     // there too, but keep the shell free to assign srcdoc.
-    const source = withPagePrelude(html, `<meta http-equiv="Content-Security-Policy" content="require-trusted-types-for 'script'"><script>${paint}</script>`);
+    const nonce = still ? btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))) : "";
+    const source = withPagePrelude(html, still ? `${allowing(`'nonce-${nonce}'`)}<script nonce="${nonce}">${paint}</script>`
+      : `<meta http-equiv="Content-Security-Policy" content="require-trusted-types-for 'script'"><script>${paint}</script>`);
     frame.contentWindow?.postMessage({html: source, scripts: true},"*");
   };
   frame.sandbox.add("allow-scripts");
