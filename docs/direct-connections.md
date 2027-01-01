@@ -55,7 +55,10 @@ The devices use the session itself, and announce nothing on the network.
    answer, and no port is opened. Otherwise it listens and sends an **offer**:
    the ask id, a 16-byte link id, a 32-byte secret, the listener's public key,
    its address and port, and how many seconds the offer lasts.
-4. The phone checks the address, and dials once.
+4. The phone checks the address and dials once. On Android the same
+   background thread reads the network again before binding the socket
+   or requesting permission. A dial can wait for that read while the
+   relay continues serving the session.
 
 ### Which address
 

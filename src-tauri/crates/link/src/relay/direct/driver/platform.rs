@@ -154,7 +154,7 @@ struct Android {
     prompt: Arc<dyn Fn(Id) + Send + Sync>,
     asked: Option<Local>,
     reading: Option<oneshot::Receiver<Option<Local>>>,
-    worker: Option<std::thread::JoinHandle<()>>,
+    worker: Option<std::sync::mpsc::SyncSender<Box<dyn FnOnce() + Send>>>,
 }
 
 #[cfg(any(test, feature = "test-support", target_os = "android"))]
@@ -177,22 +177,37 @@ impl Network for Android {
         // The Android bridge may wait for the UI thread. Only one read may
         // outlive cancellation, and its answer belongs to this attempt alone.
         if self.reading.is_none() {
+            if self.worker.is_none() {
+                let (worker, queue) = std::sync::mpsc::sync_channel::<Box<dyn FnOnce() + Send>>(1);
+                if std::thread::Builder::new()
+                    .name("direct-network".into())
+                    .spawn(move || {
+                        for job in queue {
+                            job();
+                        }
+                    })
+                    .is_err()
+                {
+                    return Poll::Ready(None);
+                }
+                self.worker = Some(worker);
+            }
+            let (send, receive) = oneshot::channel();
+            let read = self.read.clone();
             if self
                 .worker
                 .as_ref()
-                .is_some_and(|worker| !worker.is_finished())
+                .unwrap()
+                .try_send(Box::new(move || {
+                    if !send.is_closed() {
+                        let _ = send.send(read());
+                    }
+                }))
+                .is_err()
             {
                 endpoint.note(Direct::Busy);
                 return Poll::Ready(None);
             }
-            let (send, receive) = oneshot::channel();
-            let read = self.read.clone();
-            self.worker = std::thread::Builder::new()
-                .name("direct-network".into())
-                .spawn(move || {
-                    let _ = send.send(read());
-                })
-                .ok();
             self.reading = Some(receive);
         }
         let answer = std::task::ready!(Pin::new(self.reading.as_mut().unwrap()).poll(cx));
@@ -226,11 +241,10 @@ impl Network for Android {
             endpoint.note(Direct::Stale);
             return None;
         }
-        let local = (self.read)()?;
-        if self.asked.as_ref()? != &local {
-            endpoint.note(Direct::Changed);
-            return None;
-        }
+        let local = self.asked.as_ref()?.clone();
+        let worker = self.worker.as_ref()?.clone();
+        let read = self.read.clone();
+        let journal = endpoint.journal.clone();
         if !local.allowed {
             if local
                 .interfaces(|interfaces| {
@@ -241,17 +255,40 @@ impl Network for Android {
                 endpoint.note(Direct::Invalid);
                 return None;
             }
-            endpoint.lease.as_ref()?.left()?;
+            let lease = endpoint.lease.clone()?;
+            lease.left()?;
+            let until = ask.until;
+            let prompt = self.prompt.clone();
             endpoint.ask = None;
-            (self.prompt)(ends.host);
+            worker
+                .try_send(Box::new(move || {
+                    if read().as_ref() != Some(&local) {
+                        if let Some(log) = journal {
+                            log.direct(Direct::Changed);
+                        }
+                    } else if tokio::time::Instant::now() < until && lease.left().is_some() {
+                        prompt(ends.host);
+                    }
+                }))
+                .ok()?;
             return None;
         }
-        let read = self.read.clone();
+        let until = ask.until;
         let asked = local.clone();
-        let journal = endpoint.journal.clone();
         local.interfaces(|interfaces| {
             endpoint.dial(ends, interfaces, local.index, offer, move |socket, _| {
-                if read()? != asked {
+                // Only the socket worker waits for the Android bridge.
+                let (send, answer) = std::sync::mpsc::channel();
+                worker
+                    .try_send(Box::new(move || {
+                        let _ = send.send(read());
+                    }))
+                    .ok()?;
+                if answer
+                    .recv_timeout(until.saturating_duration_since(tokio::time::Instant::now()))
+                    .ok()??
+                    != asked
+                {
                     if let Some(log) = &journal {
                         log.direct(Direct::Changed);
                     }
@@ -303,11 +340,16 @@ mod tests {
             host: id,
             session: id,
         };
+        let session_thread = std::thread::current().id();
         let mut phone = Android {
-            read: Arc::new(move || Some(local.clone())),
+            read: Arc::new(move || {
+                assert_ne!(session_thread, std::thread::current().id());
+                Some(local.clone())
+            }),
             prompt: {
                 let prompts = prompts.clone();
                 Arc::new(move |_| {
+                    assert_ne!(session_thread, std::thread::current().id());
                     prompts.fetch_add(1, Ordering::Relaxed);
                 })
             },
@@ -352,6 +394,14 @@ mod tests {
                 address: std::net::SocketAddrV4::new(Ipv4Addr::new(192, 168, 4, ip), 4000),
             };
             assert!(phone.dial(&mut endpoint, ends, offer).is_none());
+            let (done, finished) = std::sync::mpsc::channel();
+            phone
+                .worker
+                .as_ref()
+                .unwrap()
+                .send(Box::new(move || done.send(()).unwrap()))
+                .unwrap();
+            finished.recv_timeout(Duration::from_secs(30)).unwrap();
             assert_eq!(prompts.load(Ordering::Relaxed), expected);
         }
     }
