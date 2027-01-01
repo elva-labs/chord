@@ -115,6 +115,10 @@ export function fakePhone(stage: Stage | Error = { issuer: "https://chord.elva.l
       endScan?.({ ended: "cancelled" });
       endScan = null;
     }),
+    pairConfirm: vi.fn(async (_number: number, added: boolean) => {
+      pairingView = added ? { state: "paired", login: null } : { state: "unpaired", ended: null };
+      return pairingView;
+    }),
     pairCancel: vi.fn(async () => {
       pairingView = { state: "unpaired", ended: null };
       return pairingView;

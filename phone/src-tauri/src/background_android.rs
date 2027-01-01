@@ -70,6 +70,7 @@ pub extern "system" fn Java_com_elvalabs_chord_NotificationWorker_run<'local>(
             };
             let leaving = || {
                 account.store.folder().join("leaving").exists()
+                    || account.store.phone_confirmation().unwrap_or(true)
                     || account.store.phone_cancelling().unwrap_or(true)
                     || account.store.phone_unwiped().unwrap_or(true)
             };
@@ -226,6 +227,7 @@ impl<'a, 'env, 'local> Beside<'a, 'env, 'local> {
     fn leaving(&self) -> bool {
         let store = &self.account.store;
         crate::pairing::leaving(store.folder())
+            || store.phone_confirmation().unwrap_or(true)
             || store.phone_cancelling().unwrap_or(true)
             || store.phone_unwiped().unwrap_or(true)
     }

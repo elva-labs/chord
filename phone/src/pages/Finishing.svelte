@@ -1,43 +1,51 @@
 <script lang="ts">
   /**
-   * The phone was added on the desktop and keeps what it was handed; the
-   * account is being told the pairing is finished. It goes on to the
-   * sessions list by itself once that is done, after a wait that grows
-   * while the account cannot tell, and at once when the network returns.
+   * The phone waits for the account to finish the pairing. After a
+   * typed code it waits here for confirmation before opening sessions.
    * A pairing cancelled while the desktop's answer may be kept shows here
    * too, while the phone signs out and wipes what it kept.
    */
   import Icon from "$lib/components/conversation/Icon.svelte";
   import { phone } from "../phone";
-  import { pairing, cancelPairing } from "../pairing.svelte";
+  import { pairing, cancelPairing, confirmPairing } from "../pairing.svelte";
   import Page from "./Page.svelte";
   import "../pairing/pairing.css";
 
-  let { trouble, cancelling = false }: { trouble: boolean; cancelling?: boolean } = $props();
+  let { trouble, confirm = false, cancelling = false }: { trouble: boolean; confirm?: boolean; cancelling?: boolean } = $props();
 </script>
 
-<Page testid={cancelling ? "cancelling" : "finishing"}>
+<Page testid={confirm ? "confirm" : cancelling ? "cancelling" : "finishing"}>
   <div class="hero">
-    <span class="ic" aria-hidden="true"><Icon name="wait" size={24} /></span>
-    {#if cancelling}
+    <span class="ic" aria-hidden="true"><Icon name={confirm ? "check" : "wait"} size={24} /></span>
+    {#if confirm}
+      <h1>Does your computer say it was added?</h1>
+      <p>Choose Yes only if this phone is listed. Choose No to remove the account from this phone.</p>
+    {:else if cancelling}
       <h1>Cancelling the pairing</h1>
       <p>Chord is taking this phone out of your account again and deleting what it was handed.</p>
     {:else}
       <h1>Finishing the pairing</h1>
-      <p>This phone was added to your account. Chord is finishing the pairing, and opens your sessions once it has.</p>
+      <p>Keep Chord open on this phone.</p>
     {/if}
   </div>
-  <p class="pair-fine" data-testid="finishing-fine">
-    {trouble
-      ? "Chord cannot reach your account just now. It tries again by itself, and as soon as the network is back."
-      : cancelling
-        ? "Cancelling"
-        : "Finishing"}
-  </p>
-  {#if trouble && !cancelling}
+  {#if confirm}
     <span class="grow"></span>
-    {#if pairing.said}<p class="pair-said" role="status">{pairing.said}</p>{/if}
-    <button class="pair-btn quiet" data-testid="cancel" onclick={() => cancelPairing(phone())}>Cancel</button>
+    {#if pairing.said}<p class="pair-said" role="alert">{pairing.said}</p>{/if}
+    <button class="pair-btn" data-testid="confirm-yes" disabled={pairing.busy} onclick={() => confirmPairing(phone(), true)}>Yes</button>
+    <button class="pair-btn quiet" data-testid="confirm-no" disabled={pairing.busy} onclick={() => confirmPairing(phone(), false)}>No</button>
+  {:else}
+    <p class="pair-fine" data-testid="finishing-fine">
+      {trouble
+        ? "Chord cannot reach your account just now. It tries again by itself, and as soon as the network is back."
+        : cancelling
+          ? "Cancelling"
+          : "Finishing"}
+    </p>
+    {#if trouble && !cancelling}
+      <span class="grow"></span>
+      {#if pairing.said}<p class="pair-said" role="status">{pairing.said}</p>{/if}
+      <button class="pair-btn quiet" data-testid="cancel" onclick={() => cancelPairing(phone())}>Cancel</button>
+    {/if}
   {/if}
 </Page>
 

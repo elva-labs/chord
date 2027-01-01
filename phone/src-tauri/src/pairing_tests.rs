@@ -420,6 +420,15 @@ impl Phone {
         }
     }
 
+    fn confirm(&self, added: bool) {
+        self.until("computer confirmation", |view| *view == View::Confirm);
+        assert!(self.pairing.seen().account.is_none());
+        assert_eq!(self.follower.followed(), 0);
+        self.pairing
+            .confirm(self.pairing.seen().number, added)
+            .unwrap();
+    }
+
     fn paired(&self) -> View {
         self.until("the phone is paired", |view| {
             matches!(view, View::Paired { .. })
@@ -461,6 +470,7 @@ fn paired() -> (Desk, Phone) {
     desk.request(&mut pairing);
     let digits = phone.digits();
     desk.add(&mut pairing, &digits);
+    phone.confirm(true);
     phone.paired();
     // The page is told before the account is followed.
     until("following", || phone.follower.followed() == 1);
@@ -485,6 +495,7 @@ fn a_typed_code_pairs_once_the_desktop_adds_it() {
     assert_eq!(phone.follower.followed(), 0, "nor followed");
 
     desk.add(&mut pairing, &digits);
+    phone.confirm(true);
     assert_eq!(
         phone.paired(),
         View::Paired {
@@ -499,6 +510,22 @@ fn a_typed_code_pairs_once_the_desktop_adds_it() {
     assert!(phone.told().contains(&View::Paired {
         login: Some("octocat".into())
     }));
+}
+
+#[test]
+fn a_typed_pairing_waits_across_restart_and_no_removes_the_account() {
+    let (desk, phone) = added(|_, _, _| {});
+    phone.until("confirmation", |view| *view == View::Confirm);
+    assert_eq!(phone.follower.followed(), 0);
+    assert!(phone.store.phone_confirmation().unwrap());
+    assert!(phone.pairing.confirm(0, true).is_err());
+    let phone = phone.restarted(&desk);
+    phone.confirm(false);
+    assert_eq!(phone.unpaired(), None);
+    assert!(phone.keeps_nothing());
+    assert_eq!(phone.follower.followed(), 0);
+    assert!(!phone.store.phone_confirmation().unwrap());
+    assert_eq!(phone.restarted(&desk).unpaired(), None);
 }
 
 #[test]
@@ -956,6 +983,7 @@ fn the_network_lost_at_the_join_is_sent_again_by_the_polls() {
     desk.request(&mut pairing);
     let digits = phone.digits();
     desk.add(&mut pairing, &digits);
+    phone.confirm(true);
     phone.paired();
 }
 
@@ -992,6 +1020,7 @@ fn the_network_lost_while_waiting_shows_trouble_and_goes_on() {
     assert!(matches!(shown, View::Joined { digits: Some(kept), .. } if kept == digits));
     assert!(phone.keeps_nothing());
     desk.server.state().unreachable.remove(&poll);
+    phone.confirm(true);
     phone.paired();
 }
 
@@ -1009,6 +1038,7 @@ fn a_finish_whose_answer_was_lost_is_settled_by_a_ticket() {
     let finish = format!("phone-pairings/{}/finish", pairing.pairing());
     desk.server.state().lose.insert(finish);
     desk.add(&mut pairing, &digits);
+    phone.confirm(true);
     assert_eq!(
         phone.paired(),
         View::Paired {
@@ -1068,6 +1098,7 @@ fn finishing_waits_while_the_ticket_cannot_tell_and_goes_on_when_the_network_ret
         metered: true,
         identity: 0,
     });
+    phone.confirm(true);
     phone.paired();
 }
 
@@ -1103,6 +1134,7 @@ fn the_network_returning_during_a_try_is_not_missed() {
         identity: 0,
     });
     hold.release();
+    phone.confirm(true);
     phone.paired();
 }
 
@@ -1217,6 +1249,7 @@ fn an_app_ended_after_add_finishes_at_its_next_start() {
         metered: false,
         identity: 0,
     });
+    phone.confirm(true);
     phone.paired();
     assert_eq!(phone.follower.followed(), 1);
 }
@@ -1268,6 +1301,7 @@ fn a_kept_answer_whose_finish_cannot_reach_the_account_stays_on_finishing() {
         metered: false,
         identity: 0,
     });
+    phone.confirm(true);
     phone.paired();
     assert!(!left_finishing(&phone.told()), "{:?}", phone.told());
 }
@@ -1849,6 +1883,7 @@ fn conversation_operations_cannot_cross_an_account_generation() {
     desk.request(&mut pairing);
     let digits = phone.digits();
     desk.add(&mut pairing, &digits);
+    phone.confirm(true);
     phone.paired();
     let after = phone.pairing.seen().account.unwrap();
     assert_ne!(before, after);

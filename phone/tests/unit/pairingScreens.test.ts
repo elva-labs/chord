@@ -70,9 +70,9 @@ describe("Check the digits", () => {
     expect(screen.getByTestId("phone-name")).toHaveTextContent("Pixel 9");
   });
 
-  it("shows the digits and the desktop's name to compare", () => {
+  it("shows the digits and the desktop's name for entry", () => {
     render(CheckDigits, { digits: "482 117", desktop: "studio", name: "Pixel 9", trouble: false });
-    expect(screen.getByRole("heading")).toHaveTextContent("Check the digits on studio");
+    expect(screen.getByRole("heading")).toHaveTextContent("Type these digits on studio");
     expect(screen.getByTestId("digits")).toHaveTextContent("482 117");
     expect(screen.getByTestId("check-fine")).toHaveTextContent("Waiting for studio");
   });
@@ -85,7 +85,7 @@ describe("Check the digits", () => {
       trouble: false,
     });
     const isolated = [...container.querySelectorAll("bdi")].map((bdi) => bdi.textContent);
-    expect(isolated).toEqual(["studio", "studio", "studio", "studio"]);
+    expect(isolated).toEqual(["studio", "studio"]);
     const rest = container.cloneNode(true) as HTMLElement;
     rest.querySelectorAll("bdi").forEach((bdi) => bdi.remove());
     expect(rest.textContent).not.toContain("studio");

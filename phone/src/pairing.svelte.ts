@@ -44,7 +44,7 @@ function words(error: unknown, otherwise: string): string {
 
 /** The states whose screen is the root: what was pushed to get there goes
     as the pairing moves into one. */
-const rootStates: ReadonlySet<PairingView["state"]> = new Set(["joined", "finishing", "paired"]);
+const rootStates: ReadonlySet<PairingView["state"]> = new Set(["joined", "finishing", "confirm", "paired"]);
 
 // Every switch invalidates outstanding device and sample pairing answers.
 let generation = 0;
@@ -293,6 +293,21 @@ export async function enterCode(phone: Phone, code: string): Promise<void> {
     if (source === generation && !completed(error)) pairing.said = words(error, "The code did not go through. Try again.");
   } finally {
     pairing.entering = false;
+  }
+}
+
+export async function confirmPairing(phone: Phone, added: boolean): Promise<void> {
+  const view = pairing.view;
+  if (pairing.busy || view.state !== "confirm" || view.number === undefined) return;
+  const source = generation;
+  pairing.busy = true;
+  pairing.said = null;
+  try {
+    told(await phone.pairConfirm(view.number, added), source);
+  } catch (error) {
+    if (source === generation && !completed(error)) pairing.said = words(error, "Could not save your answer. Try again.");
+  } finally {
+    pairing.busy = false;
   }
 }
 

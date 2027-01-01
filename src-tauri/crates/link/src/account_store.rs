@@ -625,6 +625,22 @@ impl AccountStore {
         write_account(keychain, built, &account)
     }
 
+    /// A typed pairing needs confirmation before any account work, including
+    /// after a restart. The marker is written before a poll can keep keys.
+    pub fn set_phone_confirmation(&self, pending: bool) -> Result<(), Error> {
+        let held = self.lock()?;
+        if pending {
+            held.keychain.set("phone-confirmation", b"1")?;
+        } else {
+            held.keychain.delete("phone-confirmation")?;
+        }
+        Ok(())
+    }
+
+    pub fn phone_confirmation(&self) -> Result<bool, Error> {
+        Ok(self.lock()?.keychain.get("phone-confirmation")?.is_some())
+    }
+
     /// Whether a phone cancellation must finish before this store is used.
     pub fn phone_cancelling(&self) -> Result<bool, Error> {
         let held = self.lock()?;
@@ -667,6 +683,7 @@ impl AccountStore {
             read_index(chain)?;
         }
         self.wipe()?;
+        self.set_phone_confirmation(false)?;
         self.lock()?.keychain.delete("phone-unwiped")?;
         Ok(())
     }
