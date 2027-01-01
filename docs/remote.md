@@ -732,12 +732,18 @@ projects, sessions, look and themes it follows, 0 for one it does not hold,
 and no version for any other kind. A device that does not let itself be opened
 refuses every other session at once, saying so.
 
-When the account rotates its signing key, the machine follows the chain of
-rotation statements from the key it trusts to the new one, takes devices
-certified under the new key, and keeps the removals it verified under the keys
-before it. A new key reached any other way, as after the account was reset, is
-not followed: the machine closes its sessions, disconnects, and reads as
-signed out until it signs out and in again.
+Each machine saves the signing keys from its first verified device list
+after setup or upgrade. It can add a device it approves and keeps the keys
+of devices it confirms when making a new account key. A later listing alone
+cannot add a signer. To follow a new account key, the machine checks every
+step after the key it already trusts. Each step needs two signatures, one from the preceding
+account key and one from a device the machine already knew and has not seen
+removed. A certificate supplied with a new key cannot authorize that key.
+
+The machine keeps the removals it holds across a change of key. When it cannot
+verify a step, it closes its connections and waits for
+[setup](reference/settings.md#chord-account). A machine joining with the
+current key starts there and needs no proof for earlier steps.
 
 A device that asks for a version check, as every device answers for the
 account's sync, is answered that the machine holds no version of any record,
