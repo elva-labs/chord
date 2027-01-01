@@ -943,7 +943,7 @@ About is a small window of its own over the main window, with the mark, which dr
 
 The Chord account is optional and signed in with GitHub through the browser. It keeps the look (the theme, palette, fonts, background and custom styles) and the agents and preferences (agents, teams, workflows, settings, hooks, key chords, which plugins are on and the harness manifest files, each arriving off) the same on every machine signed in to it. A switch turns each of the two off for a machine. The [hints](#notifications) shown and their switch follow the account whatever those say. What syncs is encrypted on the machine before it is sent.
 
-The account shows only in a development build, a beta build and a build made with `VITE_CHORD_ACCOUNT=1`. In any other build there is no mark, no tab and no way to sign in, and the app does not follow the account. The welcome asks you to sign in once; see [the account's ask](#the-accounts-ask). A machine that went through the welcome before opens it again for the ask only in a build made with `VITE_CHORD_ACCOUNT=1`, as beta builds are.
+Released builds have the account, and so does a build of your own made with `VITE_CHORD_ACCOUNT=1`. The welcome asks you to sign in once; see [the account's ask](#the-accounts-ask). A machine that went through the welcome before opens it again for the ask.
 
 ### Signing in and approving machines
 

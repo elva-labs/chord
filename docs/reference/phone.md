@@ -11,10 +11,10 @@ and stop a turn. The agent runs on the computer.
 
 ## Android preview
 
-Get the APK from a [beta release](https://github.com/elva-labs/chord/releases).
+Get the APK from a [release](https://github.com/elva-labs/chord/releases).
 Use an arm64 phone running Android 11 or later with a PIN, password or
-pattern. Pair it with a desktop that offers [Chord account](settings.md#chord-account)
-sign-in. There is no Play Store or iOS download.
+pattern. Pair it with a desktop signed in to your
+[Chord account](settings.md#chord-account). There is no Play Store or iOS download.
 
 Pairing lets the phone [run commands as you](#commands-offered-by-the-agent).
 Review [what the phone can access](#privacy) before sharing a device.
@@ -116,7 +116,7 @@ A visit started with a screen lock continues after locking and unlocking.
 1. On the desktop, open Settings › Your machines and the steps under
    **A phone**, and scan the QR code there with the phone's camera. It
    downloads `Chord.Android.preview.<version>.arm64.apk` of the desktop's
-   version. Where it opens the releases page instead, choose the newest beta,
+   version. Where it opens the releases page instead, choose the newest release,
    expand **Assets** and download that file.
 2. Open the downloaded APK. Android may ask to allow this browser or file
    manager to install unknown apps. Allow it for this installation, then
@@ -133,7 +133,7 @@ The APK's `.sha256` asset gives its SHA-256 checksum.
 
 ## Update
 
-Download the APK from a newer beta and open it as above. Choose **Update**
+Download the APK from a newer release and open it as above. Choose **Update**
 to install over Chord and keep its data. Release APKs use the same signing
 key and increasing Android version codes. Android refuses an older code or
 a different signing key. Do not uninstall Chord to update it: uninstalling

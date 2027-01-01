@@ -56,8 +56,7 @@ and choose **Allow** to apply it.
 
 ## Chord account
 
-The stable release has no account sign-in. In a [build with account access](reference/settings.md#chord-account),
-sign in with GitHub to [sync preferences](reference/settings.md#reviewing-changes-from-other-machines).
+Sign in with GitHub to your [Chord account](reference/settings.md#chord-account) to [sync preferences](reference/settings.md#reviewing-changes-from-other-machines).
 
 Use [Your machines](reference/settings.md#your-machines) to rename a
 computer or [add a phone](reference/settings.md#adding-a-phone).
