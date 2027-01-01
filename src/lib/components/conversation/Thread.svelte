@@ -706,7 +706,10 @@
     holding = null;
     const foot = scroller.scrollHeight - scroller.clientHeight;
     if (down && Math.min(foot - top, Math.abs(footThen - top)) <= 32) {
-      follow();
+      // Layout can shift the view down while an upward gesture is
+      // pending. Only a reversal can end that gesture before it moves.
+      const awaitingUp = pending && pinned && footThen === Infinity;
+      if (!awaitingUp) follow();
       toEnd(scroller);
     } else if (top < foot && (!down || foldOpened)) {
       // Scrolling into an open fold also chooses a place to read.
