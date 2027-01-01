@@ -375,9 +375,11 @@ type PairingState =
   /** In no account; `ended` says why the last pairing ended. */
   | { state: "unpaired"; ended: PairingEnded | null }
   /** Joined: the six digits and the desktop's name once the desktop has
-      shown them, the name the phone joined with, and whether the account
+      replied, the name the phone joined with, and whether the account
       could not be reached at the last try. */
   | { state: "joined"; digits: string | null; desktop: string | null; phone: string; trouble: boolean }
+  /** A typed pairing waits for the person to check the computer. */
+  | { state: "confirm" }
   /** Added on the desktop; the account is being told. */
   | { state: "finishing"; trouble: boolean }
   /** Cancelled while the desktop's answer may be kept: the phone signs
@@ -552,6 +554,8 @@ export interface Phone {
   pairScan(): Promise<ScanEnd>;
   /** Puts the camera away; the scan then ends as cancelled. */
   pairScanCancel(): Promise<void>;
+  /** Answers the pending question about a typed pairing. */
+  pairConfirm(number: number, added: boolean): Promise<PairingView>;
   /** Ends the pairing under way. */
   pairCancel(): Promise<PairingView>;
   /** Tries again what the phone is stuck on. */
@@ -698,6 +702,7 @@ const tauriPhone: Phone = {
   pairCode: (code) => invoke<PairingView>("pair_code", { code }),
   pairScan: () => invoke<ScanEnd>("pair_scan"),
   pairScanCancel: () => invoke<void>("pair_scan_cancel"),
+  pairConfirm: (number, added) => invoke<PairingView>("pair_confirm", { number, added }),
   pairCancel: () => invoke<PairingView>("pair_cancel"),
   pairRetry: () => invoke<PairingView>("pair_retry"),
   pairReset: () => invoke<PairingView>("pair_reset"),
@@ -750,6 +755,7 @@ const detachedPhone: Phone = {
     return { ended: "no-camera" };
   },
   async pairScanCancel() {},
+  async pairConfirm() { return { state: "no-service" }; },
   async pairCancel() {
     return { state: "no-service" };
   },

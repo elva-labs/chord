@@ -4076,8 +4076,6 @@ export interface AccountPhone {
   name: string | null;
   platform: string | null;
   version: string | null;
-  /** The digits the phone shows too, `482 913`, while it asks. */
-  digits: string | null;
   asked: number | null;
   /** The phone's id in the account, once added. */
   device: string | null;
@@ -5551,7 +5549,7 @@ export interface Core {
   /** Adds the phone that asks, once the operating system's check of who is
       there passed; null when it did not. `password` as for
       `accountKeyShow`. */
-  accountPhoneAdd(pairing: string, password?: string): Promise<AccountOverview | null>;
+  accountPhoneAdd(pairing: string, digits: string, password?: string): Promise<AccountOverview | null>;
   /** Turns the phone that asks away. */
   accountPhoneNotMe(pairing: string): Promise<AccountOverview>;
   /** The machines a new account key would go to, and those it leaves out. */

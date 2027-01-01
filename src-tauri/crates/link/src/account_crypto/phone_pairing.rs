@@ -1,6 +1,6 @@
 //! Pairing a phone through a desktop that is in the account: the code and
 //! the QR code that carry it, the pairing id, the desktop's commitment, the
-//! phone's join, the desktop's reveal, the six digits both show, and the
+//! phone's join, the desktop's reveal, the six digits the phone shows, and the
 //! answer that hands the phone the account key. Each is bytes in and bytes
 //! out; the API carries the messages and the callers keep the order.
 //!
@@ -277,7 +277,7 @@ pub fn commitment(pairing: &Id, ids: &DesktopIds, e_d: &ExchangeKey, r: &[u8; 32
     .into()
 }
 
-/// The six digits both sides show.
+/// The six digits both sides derive.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Digits(u32);
 
@@ -311,7 +311,7 @@ impl Digits {
 
 impl fmt::Debug for Digits {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Digits({})", self.display())
+        f.write_str("Digits(..)")
     }
 }
 
