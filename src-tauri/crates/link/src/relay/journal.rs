@@ -175,7 +175,15 @@ pub enum Event {
     PeerGap,
     PeerReconnected,
     PeerGone,
+    PeerTakeover,
     PeerClosed,
+    PeerBeforeHello,
+    PeerBeforeReply,
+    PeerWatch,
+    PeerClient,
+    PeerAuxiliary,
+    LocalFinish,
+    InterruptedFinish,
     AuthorizationChanged,
     Stopped,
     BrokerSessionEnded,
@@ -186,6 +194,8 @@ pub enum Event {
     HandshakeFailed,
     Unreadable,
     AcceptExpired,
+    OpenTimeout(crate::relay_client::follow::Stage),
+    OpenRenewal,
     FollowOpen,
     FollowHello,
     FollowList,
@@ -255,7 +265,15 @@ impl Event {
             Self::LocalGap => "session-ended local-gap",
             Self::PeerGap => "session-ended peer-gap",
             Self::PeerReconnected => "peer-reconnected",
+            Self::PeerTakeover => "peer-takeover",
             Self::PeerGone => "peer-gone",
+            Self::PeerBeforeHello => "session-ended peer-close before-hello",
+            Self::PeerBeforeReply => "session-ended peer-close before-reply",
+            Self::PeerWatch => "session-ended peer-close watch",
+            Self::PeerClient => "session-ended peer-close client",
+            Self::PeerAuxiliary => "session-ended peer-close auxiliary",
+            Self::LocalFinish => "session-ended local-finish",
+            Self::InterruptedFinish => "session-ended interrupted-finish",
             Self::PeerClosed => "session-ended peer-close",
             Self::AuthorizationChanged => "session-ended authorization-changed",
             Self::Stopped => "stopped",
@@ -272,6 +290,16 @@ impl Event {
             Self::FollowRetry => "follow-retry",
             Self::FollowLive => "follow-live",
             Self::FollowReplay => "follow-replay",
+            Self::OpenTimeout(stage) => {
+                use crate::relay_client::follow::Stage;
+                match stage {
+                    Stage::Accept => "open-timeout accept",
+                    Stage::Hello => "open-timeout hello",
+                    Stage::List => "open-timeout list",
+                    Stage::Replay => "open-timeout replay",
+                }
+            }
+            Self::OpenRenewal => "open-renewal",
             Self::AcceptExpired => "session-ended accept-deadline",
         }
     }

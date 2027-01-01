@@ -53,6 +53,9 @@ pub trait Relay: Send + Sync {
     fn rows(&self) -> Vec<Row>;
     /// Opens a session to the machine `device`, ready for a hello.
     fn open(&self, device: &str, wait: Duration) -> Result<Carried, String>;
+    fn follow_attempt(&self) -> Option<chord_link::relay_client::follow::Attempt> {
+        None
+    }
     /// Reads the account again and asks who is there.
     fn look(&self);
     /// Connects to the relay again at once, as on another network, rather
@@ -502,6 +505,7 @@ impl Inner {
             if let Some(log) = &journal {
                 log.elapsed(Recorded::FollowHello, start.elapsed());
             }
+            let attempt = self.relay.follow_attempt();
             match &kept {
                 Some(machine) => machine
                     .reopen_within(carried, &self.label, stage)
@@ -515,6 +519,11 @@ impl Inner {
                     stage,
                 ),
             }
+            .inspect_err(|error| {
+                if let Some(attempt) = attempt {
+                    attempt.failed(error);
+                }
+            })
         });
         if let Some(log) = &journal {
             match &opened {

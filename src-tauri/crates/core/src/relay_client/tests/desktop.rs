@@ -428,3 +428,87 @@ impl Desktops {
         (connection, events)
     }
 }
+
+#[test]
+fn cellular_watch_replaces_a_subscription_that_loses_greetings() {
+    let world = desktops();
+    world.host();
+    world._broker.lose_data(world.there.id);
+    let observe = watch::observing(&world.opening, account());
+    until("a fresh subscription receives the list", || {
+        observe()[world.here.id.to_string()]["state"] == "online"
+    });
+    for (folder, reason) in [
+        ("here", "session-ended peer-close watch"),
+        ("there", "open-timeout hello"),
+        ("there", "open-renewal"),
+    ] {
+        let path = world
+            ._scratch
+            .path()
+            .join(folder)
+            .join("remote/relay-events.log");
+        until(reason, || {
+            std::fs::read_to_string(&path)
+                .is_ok_and(|log| log.lines().any(|line| line.ends_with(reason)))
+        });
+    }
+}
+
+#[test]
+fn cellular_watch_replaces_a_subscription_that_loses_accepts() {
+    let world = desktops();
+    world.host();
+    world._broker.deafen(world.there.id);
+    let observe = watch::observing(&world.opening, account());
+    until("a fresh subscription receives the accept", || {
+        observe()[world.here.id.to_string()]["state"] == "online"
+    });
+}
+
+#[test]
+fn cellular_renewal_cannot_send_a_ping_before_hello() {
+    let world = desktops();
+    world.host();
+    let connection = Connection::unopened(Box::new(|_, _| {}));
+    connection.reopen_carried(world.opening.open(world.here.id).unwrap());
+    world.opening.woke();
+    let path = world._scratch.path().join("there/remote/relay-events.log");
+    until("the client renews", || {
+        std::fs::read_to_string(&path).is_ok_and(|log| log.contains("renewed 1"))
+    });
+    connection
+        .hello(
+            json!({"watchHeld":true,"can":["frameRepair"],"protocol":[RANGE.oldest,RANGE.newest]}),
+            PATIENCE,
+        )
+        .unwrap();
+    assert!(!std::fs::read_to_string(path)
+        .unwrap()
+        .contains("probe-queued"));
+    connection.close();
+}
+
+#[test]
+fn cellular_takeover_will_does_not_evict_a_live_reader() {
+    let world = desktops();
+    world.host();
+    world.opening.tell(Event::TakeoverWaitForTest(2 * PATIENCE));
+    let (connection, _) = world.open();
+    let _ = world.opening.take_back();
+    // The broker publishes the old will before subscribing the new socket.
+    world.hosting.woke();
+    until("the replacement wakes pending retries", || {
+        world.opening.take_back().contains(&world.here.id)
+    });
+    let path = world._scratch.path().join("there/remote/relay-events.log");
+    until("the new announcement cancelled the will", || {
+        std::fs::read_to_string(&path)
+            .is_ok_and(|log| log.contains("peer-takeover") && !log.contains("peer-gone"))
+    });
+    assert!(world.opening.heard()[&world.here.id].online);
+    connection
+        .call_within("ping", Value::Null, PATIENCE)
+        .unwrap();
+    connection.close();
+}

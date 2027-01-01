@@ -157,7 +157,9 @@ impl Watch {
                         return Ok(false);
                     }
                     connection.reopen_carried(stream);
+                    let attempt = client.follow_attempt();
                     Self::greet(&connection, &feed, &client, device, wait)
+                        .inspect_err(|error| attempt.failed(error))
                 });
                 if let Err(error) = &opened {
                     match refused(error) {
@@ -563,7 +565,7 @@ impl Lists {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(super) fn observing(client: &RelayClient, owner: Id) -> impl Fn() -> Value + '_ {
     let (wake, _rx) = mpsc::sync_channel(1);
     let mut machines = Machines::new();

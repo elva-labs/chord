@@ -288,7 +288,7 @@ impl Hosts for Desktop {
                 if let Some(hosting) = &mut self.hosting {
                     hosting.link.detach(session);
                 }
-                Hosted::Ended(chord_link::relay::journal::Event::ended(end))
+                Hosted::Ended(end)
             }
             Out::ReadRemovals { from, head } => Hosted::ReadRemovals { from, head },
             Out::ReadDevices => Hosted::ReadDevices,

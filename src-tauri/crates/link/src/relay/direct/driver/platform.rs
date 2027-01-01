@@ -38,7 +38,7 @@ impl Setup {
         }
     }
 
-    #[cfg(any(feature = "test-support", target_os = "android"))]
+    #[cfg(any(test, feature = "test-support", target_os = "android"))]
     pub fn phone(
         read: impl Fn() -> Option<Local> + Send + Sync + 'static,
         prompt: impl Fn(Id) + Send + Sync + 'static,
@@ -52,6 +52,8 @@ impl Setup {
                     read: read.clone(),
                     prompt: prompt.clone(),
                     asked: None,
+                    reading: None,
+                    worker: None,
                 })
             }),
         }
@@ -151,6 +153,8 @@ struct Android {
     read: Arc<dyn Fn() -> Option<Local> + Send + Sync>,
     prompt: Arc<dyn Fn(Id) + Send + Sync>,
     asked: Option<Local>,
+    reading: Option<oneshot::Receiver<Option<Local>>>,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 #[cfg(any(test, feature = "test-support", target_os = "android"))]
@@ -159,16 +163,54 @@ impl Network for Android {
         peer == Some(Platform::Macos)
     }
 
-    fn ask(&mut self, endpoint: &mut Endpoint, ends: SessionEnds) -> Option<Record> {
-        let local = (self.read)()?;
-        let ask = local
+    fn cancel_ask(&mut self) {
+        self.reading = None;
+        self.asked = None;
+    }
+
+    fn poll_ask(
+        &mut self,
+        endpoint: &mut Endpoint,
+        ends: SessionEnds,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Record>> {
+        // The Android bridge may wait for the UI thread. Only one read may
+        // outlive cancellation, and its answer belongs to this attempt alone.
+        if self.reading.is_none() {
+            if self
+                .worker
+                .as_ref()
+                .is_some_and(|worker| !worker.is_finished())
+            {
+                endpoint.note(Direct::Busy);
+                return Poll::Ready(None);
+            }
+            let (send, receive) = oneshot::channel();
+            let read = self.read.clone();
+            self.worker = std::thread::Builder::new()
+                .name("direct-network".into())
+                .spawn(move || {
+                    let _ = send.send(read());
+                })
+                .ok();
+            self.reading = Some(receive);
+        }
+        let answer = std::task::ready!(Pin::new(self.reading.as_mut().unwrap()).poll(cx));
+        self.reading = None;
+        let Ok(Some(local)) = answer else {
+            return Poll::Ready(None);
+        };
+        let Some(ask) = local
             .interfaces(|interfaces| endpoint.ask(ends, interfaces, local.index))
             .or_else(|| {
                 endpoint.note(Direct::Address);
                 None
-            })?;
+            })
+        else {
+            return Poll::Ready(None);
+        };
         self.asked = Some(local);
-        Some(ask)
+        Poll::Ready(Some(ask))
     }
 
     fn dial(&self, endpoint: &mut Endpoint, ends: SessionEnds, offer: Record) -> Option<Ready> {
@@ -270,6 +312,8 @@ mod tests {
                 })
             },
             asked: None,
+            reading: None,
+            worker: None,
         };
         assert!(!phone.accepts(Some(Platform::Ios)));
         let mut endpoint = Endpoint::default();
@@ -282,7 +326,12 @@ mod tests {
                 remaining: Arc::new(|| Some(Duration::from_secs(30))),
             },
         });
-        let Record::Ask { ask_id, .. } = phone.ask(&mut endpoint, ends).unwrap() else {
+        let ask = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(poll_fn(|cx| phone.poll_ask(&mut endpoint, ends, cx)))
+            .unwrap();
+        let Record::Ask { ask_id, .. } = ask else {
             panic!()
         };
         for (ip, stale, expected) in [

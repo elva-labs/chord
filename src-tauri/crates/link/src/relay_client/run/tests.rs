@@ -428,3 +428,16 @@ mod life {
         assert_eq!(deadline(&sessions), Some(handoff + 10 * SECOND));
     }
 }
+
+#[test]
+fn opening_timeouts_share_a_renewal_and_late_failures_do_not_replace_it() {
+    use super::{Duration, Instant, Recovery};
+    let now = Instant::now();
+    let mut recovery = Recovery::default();
+    assert!(recovery.due(3, 3, now));
+    assert!(!recovery.due(3, 3, now));
+    assert!(!recovery.due(4, 4, now + Duration::from_secs(29)));
+    let later = now + Duration::from_secs(30);
+    assert!(!recovery.due(3, 4, later));
+    assert!(recovery.due(4, 4, later));
+}

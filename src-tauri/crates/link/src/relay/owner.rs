@@ -21,6 +21,21 @@ impl From<Session> for Owner {
 }
 
 impl Owner {
+    pub fn finish_event(&self) -> Option<super::journal::Event> {
+        use super::journal::Event;
+        let Self::Negotiated(paths) = self else {
+            return None;
+        };
+        let Stop::Finished { interrupted } = paths.stopped()? else {
+            return None;
+        };
+        Some(if interrupted {
+            Event::InterruptedFinish
+        } else {
+            Event::LocalFinish
+        })
+    }
+
     pub fn session(&self) -> &Session {
         match self {
             Self::Relay(session) => session,

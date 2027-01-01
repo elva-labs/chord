@@ -480,7 +480,9 @@ Each call needs an authorized live session throughout.
 
 The phone waits up to five seconds each for a relay session, the greeting
 and the list or replay on the first attempt. Each failure doubles these
-limits up to twenty seconds. A working connection resets them. It retries an online computer after one second,
+limits up to twenty seconds. The relay handshake has its own ten-second
+limit for the accept. A timeout requests a [fresh relay connection](../remote.md#when-the-connection-goes-away).
+A working connection resets the stage limits. It retries an online computer after one second,
 then two, then four seconds between attempts. A successful replay from the
 same running computer updates the previous list in memory. The phone waits
 for a ping reply queued behind those events before using any run. Without
@@ -575,10 +577,26 @@ categories. The number after `renewed` counts sessions held across the
 connection change, both hosted and outgoing, including sessions waiting
 for a greeting. It excludes record checks. The relay client records `peer-gone` when a disconnect notice
 marks a peer offline and `peer-reconnected` when it verifies a new connection
-number for a known peer. A `session-ended local-gap` means this receiver
+number for a known peer. `peer-takeover` means the replacement announcement
+arrived during the two-second wait after a disconnect notice on an open session.
+A `session-ended local-gap` means this receiver
 ran out of time or space for out-of-order frames. A `session-ended peer-gap`
 means the other end reported a gap. Either can happen when a frame is
 delayed. Neither establishes where a frame went missing.
+
+On the opening device, `open-timeout` identifies the unanswered step.
+`accept` means the session was unavailable at the caller's deadline,
+`hello` the greeting, `list` the initial snapshot and `replay` the ping
+following replay. `open-renewal` records a request for a fresh connection.
+A peer close alone does not establish a timeout.
+
+On a host, `session-ended peer-close` can include the last stage reached.
+`before-hello` means the host received no complete request. `before-reply`
+means it had a request but had yet to encode an answer. Otherwise `watch`,
+`client` or `auxiliary` identifies the kind of session. An encoded answer
+can still be waiting for delivery. A negotiated session that finishes
+locally records `local-finish` or `interrupted-finish` when the send queue
+could not drain.
 
 `direct-ready` records a link accepted for the session, `direct-joined`
 the switch to sending over it and `direct-ended` its end. These entries

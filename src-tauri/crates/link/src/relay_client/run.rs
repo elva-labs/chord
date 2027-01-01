@@ -113,6 +113,7 @@ pub enum Event<H: Hosts> {
     Heard(u64, Got),
     /// Open a session to the device, and answer with its stream.
     Open(Id, mpsc::Sender<Result<Carried, String>>),
+    OpenTimeout(u64, super::follow::Stage),
     /// A line the router wrote to a session.
     Line(Id, String),
     /// The router ended a session's stream.
@@ -154,6 +155,8 @@ pub enum Event<H: Hosts> {
     PaceForTest(usize, mpsc::Sender<()>),
     #[cfg(any(test, feature = "test-support"))]
     QuietForTest(Duration, mpsc::Sender<Duration>),
+    #[cfg(any(test, feature = "test-support"))]
+    TakeoverWaitForTest(Duration),
     #[cfg(any(test, feature = "test-support"))]
     SessionsForTest(mpsc::Sender<Vec<Id>>),
     #[cfg(any(test, feature = "test-support"))]
@@ -245,6 +248,7 @@ pub(super) fn start<H: Hosts>(
                 peers: Peers::default(),
                 up: None,
                 preparing: None,
+                recovery: Recovery::default(),
                 replaced: Vec::new(),
                 seq: 0,
                 number: 0,
@@ -252,6 +256,8 @@ pub(super) fn start<H: Hosts>(
                 authority: Authority::default(),
                 peers_read: Instant::now(),
                 connections: HashMap::new(),
+                departures: HashMap::new(),
+                takeover_wait: Duration::from_secs(2),
                 opening: HashMap::new(),
                 sessions: HashMap::new(),
                 direct: None,
@@ -602,6 +608,8 @@ enum Read {
     Head(Id, RemovalHead),
 }
 
+pub(super) const ACCEPT_EXPIRED: &str = "the machine did not answer through the relay: it is asleep, offline, or its Chord is not running";
+
 type OpenReply = mpsc::Sender<Result<Carried, String>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -610,6 +618,23 @@ enum Reason {
     Upload,
     Wake,
     Network,
+}
+
+/// All peers share one subscription. A stalled peer may prompt a renewal
+/// once per interval, and late timeouts cannot replace the new socket.
+#[derive(Default)]
+struct Recovery {
+    next: Option<Instant>,
+}
+
+impl Recovery {
+    fn due(&mut self, attempted: u64, current: u64, now: Instant) -> bool {
+        if attempted != current || self.next.is_some_and(|next| now < next) {
+            return false;
+        }
+        self.next = Some(now + Duration::from_secs(30));
+        true
+    }
 }
 
 pub struct Credentials {
@@ -649,6 +674,7 @@ struct Running<H: Hosts> {
     peers: Peers,
     up: Option<Up>,
     preparing: Option<Reason>,
+    recovery: Recovery,
     /// Connections a renewal replaced, by their number in the run, each
     /// kept until the broker ends it: what it heard before the new one
     /// took the client id over is still read, and dropping it would stop
@@ -662,6 +688,8 @@ struct Running<H: Hosts> {
     discovery: Option<Discovery>,
     /// The connection number of the last `here` taken from each device.
     connections: HashMap<Id, u64>,
+    departures: HashMap<Id, Instant>,
+    takeover_wait: Duration,
     opening: HashMap<Id, Pending>,
     sessions: HashMap<Id, Held>,
     direct: Option<Driver>,
@@ -891,6 +919,7 @@ impl<H: Hosts> Running<H> {
     fn activate(&mut self, opened: super::lookup::Opened) -> Up {
         let mut connection = opened.connection;
         self.seq += 1;
+        lock(&self.shared).connection = self.seq;
         let seq = self.seq;
         let heard = connection.take_heard();
         let events = self.events.clone();
@@ -1173,6 +1202,8 @@ impl<H: Hosts> Running<H> {
                     let _ = reply.send(self.sessions.len() + self.host.session_count());
                 }
                 #[cfg(any(test, feature = "test-support"))]
+                Ok(Event::TakeoverWaitForTest(wait)) => self.takeover_wait = wait,
+                #[cfg(any(test, feature = "test-support"))]
                 Ok(Event::QuietForTest(interval, reply)) => {
                     let _ = reply.send(std::mem::replace(&mut self.quiet_interval, interval));
                 }
@@ -1195,6 +1226,13 @@ impl<H: Hosts> Running<H> {
                     self.renew(Reason::Wake);
                 }
                 Ok(Event::Open(device, reply)) => self.open(device, reply, now),
+                Ok(Event::OpenTimeout(seq, stage)) => {
+                    self.journal.record(Recorded::OpenTimeout(stage));
+                    if self.preparing.is_none() && self.recovery.due(seq, self.seq, now) {
+                        self.journal.record(Recorded::OpenRenewal);
+                        self.renew(Reason::Wake);
+                    }
+                }
                 Ok(Event::Line(session, line)) => self.send(session, &line, now),
                 Ok(Event::Gone(session)) => {
                     if let Some(paths) = self
@@ -1405,6 +1443,9 @@ impl<H: Hosts> Running<H> {
         if let Some(due) = self.discovery.as_ref().and_then(Discovery::deadline) {
             deadline = deadline.min(due);
         }
+        if let Some(&due) = self.departures.values().min() {
+            deadline = deadline.min(due);
+        }
         for pending in self.opening.values() {
             deadline = deadline.min(pending.opening.deadline());
         }
@@ -1571,16 +1612,17 @@ impl<H: Hosts> Running<H> {
                 {
                     return;
                 }
-                let went = match lock(&self.shared).heard.get_mut(&from) {
-                    Some(heard) if heard.online => {
-                        heard.online = false;
-                        true
-                    }
-                    _ => false,
-                };
-                if went {
-                    self.journal.record(Recorded::PeerGone);
-                    (self.changed)();
+                // A takeover can deliver the old will just before the new
+                // announcement. Keep a live reader through that interval.
+                if self.connections.get(&from) == Some(&header.counter)
+                    && self.sessions.values().any(|held| held.peer == from)
+                {
+                    self.departures
+                        .entry(from)
+                        .or_insert(now + self.takeover_wait);
+                } else {
+                    self.departures.remove(&from);
+                    self.offline(from);
                 }
             }
             FrameKind::Accept => self.accepted(from, header.session, body, now),
@@ -1677,6 +1719,17 @@ impl<H: Hosts> Running<H> {
         }
     }
 
+    fn offline(&self, peer: Id) {
+        let went = lock(&self.shared)
+            .heard
+            .get_mut(&peer)
+            .is_some_and(|heard| std::mem::take(&mut heard.online));
+        if went {
+            self.journal.record(Recorded::PeerGone);
+            (self.changed)();
+        }
+    }
+
     /// Takes `from` as online with what its `here` says, which may probe the
     /// sessions held with it, as [`probes`] says.
     fn present(&mut self, from: Id, connection: u64, here: Here, to_all: bool, now: Instant) {
@@ -1690,7 +1743,12 @@ impl<H: Hosts> Running<H> {
             return;
         }
         let before = self.connections.insert(from, connection);
-        if before.is_some_and(|before| before != connection) {
+        let replaced = before.is_some_and(|before| before != connection);
+        let takeover = replaced && self.departures.remove(&from).is_some();
+        if replaced {
+            if takeover {
+                self.journal.record(Recorded::PeerTakeover);
+            }
             self.journal.record(Recorded::PeerReconnected);
             self.send_again(Some(from), now);
             self.probe(
@@ -1714,12 +1772,14 @@ impl<H: Hosts> Running<H> {
         let before = {
             let mut shared = lock(&self.shared);
             let before = shared.heard.insert(from, heard.clone());
-            if !before.as_ref().is_some_and(|was| was.online) && !shared.back.contains(&from) {
+            if (takeover || !before.as_ref().is_some_and(|was| was.online))
+                && !shared.back.contains(&from)
+            {
                 shared.back.push(from);
             }
             before
         };
-        if before.as_ref() != Some(&heard) {
+        if takeover || before.as_ref() != Some(&heard) {
             (self.changed)();
         }
     }
@@ -1751,6 +1811,10 @@ impl<H: Hosts> Running<H> {
             let Some(held) = self.sessions.get_mut(&id) else {
                 continue;
             };
+            // The first request classifies the session and negotiates repair.
+            if held.session.session().awaiting_local_greeting() {
+                continue;
+            }
             let foreground = matches!(
                 reason,
                 ProbeReason::Foreground | ProbeReason::ForegroundRenewal
@@ -2011,6 +2075,13 @@ impl<H: Hosts> Running<H> {
     /// What is due at `now`: batched records, gaps that did not fill,
     /// sessions at their day, and opens no answer came to.
     fn poll(&mut self, now: Instant, drained: Instant) {
+        let gone: Vec<_> = self
+            .departures
+            .extract_if(|_, due| *due <= drained)
+            .collect();
+        for (peer, _) in gone {
+            self.offline(peer);
+        }
         // Answers received during a blocking account read can still be waiting.
         let blocked = self.waiting_for_broker();
         let late: Vec<Id> = self
@@ -2023,9 +2094,7 @@ impl<H: Hosts> Running<H> {
             if let Some(pending) = self.opening.remove(&id) {
                 self.journal.record(Recorded::AcceptExpired);
                 eprintln!("chord-relay: session ended accept-deadline");
-                let _ = pending.reply.send(Err(
-                    "the machine did not answer through the relay: it is asleep, offline, or its Chord is not running".into(),
-                ));
+                let _ = pending.reply.send(Err(ACCEPT_EXPIRED.into()));
             }
         }
         let ids: Vec<Id> = self.sessions.keys().copied().collect();
@@ -2114,7 +2183,9 @@ impl<H: Hosts> Running<H> {
             return;
         };
         self.journal
-            .record(if why.starts_with("the machine no longer holds") {
+            .record(if let Some(finish) = held.session.finish_event() {
+                finish
+            } else if why.starts_with("the machine no longer holds") {
                 Recorded::ProbeExpired
             } else {
                 Recorded::ended(end)
@@ -2158,6 +2229,7 @@ impl<H: Hosts> Running<H> {
         let now = Instant::now();
         self.host.disconnected(now);
         self.host_poll(now);
+        self.departures.clear();
         self.journal.record(Recorded::Dropped);
         self.discovery = None;
         lock(&self.shared).discovering = false;

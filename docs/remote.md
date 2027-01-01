@@ -1126,11 +1126,25 @@ lists as there is tried and shown as any other. The moment the relay hears an as
 again, its connection is tried at once rather than after the wait between
 tries.
 
+The broker can announce the old connection's end just before the replacement
+announces itself. A device with an open session waits up to two seconds
+before marking the peer offline. A verified announcement with a higher
+connection number cancels the wait.
+
 A new connection can belong to the same daemon or to a new one that
 has no record of the session. The desktop probes each session with a
 `ping` when the peer announces a new connection, except when the peer
 reports an uninterrupted ticket or access token renewal. The opening
 device also probes its sessions on return to the foreground and after its own renewal.
+The first request on a new session always precedes any probe so the host
+can recognise the greeting.
+
+When the relay accept, a watch or phone greeting, the initial list or
+the ping after replay times out, the opening device requests a new relay
+connection. It keeps existing sessions through a same-broker renewal.
+Concurrent timeouts share one renewal. A timeout on a replaced connection
+cannot renew its successor. These attempts are at least 30 seconds apart
+across all peers.
 
 A ping waiting ten seconds in the queue ends the session. While a broker
 check blocks publishing, its own deadline applies. Each confirmed upload

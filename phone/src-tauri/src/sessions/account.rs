@@ -267,6 +267,10 @@ impl Relay for AccountRelay {
         self.relay.open_within(device, wait)
     }
 
+    fn follow_attempt(&self) -> Option<chord_link::relay_client::follow::Attempt> {
+        Some(self.relay.follow_attempt())
+    }
+
     fn journal(&self) -> Option<chord_link::relay::journal::Journal> {
         Some(self.journal.clone())
     }

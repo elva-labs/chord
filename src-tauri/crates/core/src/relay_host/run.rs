@@ -943,7 +943,7 @@ impl Running {
                     attached_changed = true;
                 }
                 Out::Detach { session, end } => {
-                    self.record(chord_link::relay::journal::Event::ended(end));
+                    self.record(end);
                     self.link.detach(session);
                     attached_changed = true;
                 }

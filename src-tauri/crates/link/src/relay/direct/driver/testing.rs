@@ -152,10 +152,15 @@ fn interfaces() -> [Interface<'static>; 1] {
 }
 
 impl Network for TestNetwork {
-    fn ask(&mut self, endpoint: &mut Endpoint, ends: SessionEnds) -> Option<Record> {
+    fn poll_ask(
+        &mut self,
+        endpoint: &mut Endpoint,
+        ends: SessionEnds,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Record>> {
         self.addresses.fetch_add(1, SeqCst);
         self.asks.fetch_add(1, SeqCst);
-        endpoint.ask(ends, &interfaces(), 1)
+        Poll::Ready(endpoint.ask(ends, &interfaces(), 1))
     }
     fn listen(&self, endpoint: &mut Endpoint, ends: SessionEnds, ask: Record) -> Option<Listening> {
         self.addresses.fetch_add(1, SeqCst);

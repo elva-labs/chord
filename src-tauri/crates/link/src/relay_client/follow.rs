@@ -46,3 +46,49 @@ pub fn catch_up(
     }
     Err("the held list changed while it was being read".into())
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Accept,
+    Hello,
+    List,
+    Replay,
+}
+
+/// A single greeting and its initial list or replay barrier.
+pub struct Attempt(Box<dyn FnOnce(Stage) + Send>);
+
+impl Attempt {
+    pub(super) fn new(report: impl FnOnce(Stage) + Send + 'static) -> Self {
+        Self(Box::new(report))
+    }
+
+    pub fn failed(self, error: &str) {
+        for (method, stage) in [
+            ("hello", Stage::Hello),
+            ("sessions_held", Stage::List),
+            ("ping", Stage::Replay),
+        ] {
+            if error == crate::connection::no_answer(method) {
+                (self.0)(stage);
+                return;
+            }
+        }
+    }
+}
+
+#[test]
+fn only_an_unanswered_opening_step_requests_recovery() {
+    for (error, expected) in [
+        ("no answer to hello in time", Some(Stage::Hello)),
+        ("no answer to sessions_held in time", Some(Stage::List)),
+        ("no answer to ping in time", Some(Stage::Replay)),
+        ("no answer to pty_write in time", None),
+        ("the connection closed", None),
+        ("unknown method", None),
+    ] {
+        let (send, received) = std::sync::mpsc::channel();
+        Attempt::new(move |stage| send.send(stage).unwrap()).failed(error);
+        assert_eq!(received.try_recv().ok(), expected);
+    }
+}

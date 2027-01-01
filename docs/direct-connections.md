@@ -47,8 +47,10 @@ The devices use the session itself, and announce nothing on the network.
 
 1. Both greetings list `directPath` and `frameRepair`. Only a desktop app on a
    Mac lists `directPath` as the opened side.
-2. When the person opens that Mac's content, the phone sends an **ask** with a
-   new 16-byte ask id and its address.
+2. When the person opens that Mac's content, the phone checks its network
+   on a separate thread while the session continues over the relay. On an
+   eligible network the phone sends an **ask** with a new 16-byte ask id
+   and its address. Cancelling an attempt discards any outstanding result.
 3. The Mac picks its own address as described below. If none fits it does not
    answer, and no port is opened. Otherwise it listens and sends an **offer**:
    the ask id, a 16-byte link id, a 32-byte secret, the listener's public key,

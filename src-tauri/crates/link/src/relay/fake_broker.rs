@@ -67,6 +67,7 @@ struct Client {
     filters: Vec<String>,
     will: Option<LastWill>,
     pkid: u16,
+    lose_data: bool,
     faults: HashMap<u64, bool>,
     delayed: Vec<Publish>,
     /// What reaches the connection is held here, and goes out on it once
@@ -309,6 +310,17 @@ impl Broker {
                 .out
                 .send(Out::Packet(Box::new(Packet::Publish(frame))));
         }
+    }
+
+    /// Accepts and closes still arrive, but no session data on this socket.
+    pub fn lose_data(&self, device: Id) {
+        self.state
+            .lock()
+            .unwrap()
+            .clients
+            .get_mut(&device.to_string())
+            .unwrap()
+            .lose_data = true;
     }
 
     /// Nothing more reaches `device`, as while it sleeps.
@@ -672,6 +684,7 @@ fn serve(
                             filters: Vec::new(),
                             will,
                             pkid: 0,
+                            lose_data: false,
                             faults: HashMap::new(),
                             delayed: Vec::new(),
                             held: None,
@@ -872,6 +885,9 @@ fn route(state: &mut State, account: Id, publish: &Publish) {
                 state.sealed_closes.insert((client.device, header.session));
             }
             if header.kind == FrameKind::Data {
+                if client.lose_data {
+                    continue;
+                }
                 if let Some(delay) = client.faults.remove(&header.counter) {
                     if delay {
                         client.delayed.push(delivery);

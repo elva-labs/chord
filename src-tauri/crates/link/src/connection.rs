@@ -621,7 +621,7 @@ impl Connection {
             Ok(answer) => answer,
             Err(_) => {
                 self.pending.lock().expect("pending lock").remove(&id);
-                Err(self.explain(&format!("{NO_ANSWER} to {method} in time")))
+                Err(self.explain(&no_answer(method)))
             }
         }
     }
@@ -859,6 +859,10 @@ impl Drop for Connection {
 const CLOSED_UNDER: &str = "the connection closed";
 const CLOSED_WRITING: &str = "the connection is closed";
 const NO_ANSWER: &str = "no answer";
+
+pub(crate) fn no_answer(method: &str) -> String {
+    format!("{NO_ANSWER} to {method} in time")
+}
 
 /// Whether a call failed with the other end's answer not known: what it
 /// asked may have been done there. Any other failure is a refusal, or a

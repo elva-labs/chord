@@ -17,7 +17,7 @@ use crate::account_crypto::wire::{
     NO_SESSION,
 };
 use crate::relay::direct::driver::{Change, Driver};
-use crate::relay::journal::Direct;
+use crate::relay::journal::{Direct, Event as Recorded};
 use crate::relay::order::HOLD_FRAMES;
 use crate::relay::owner::Owner;
 use crate::relay::pace::{Pacer, BEHIND_BYTES};
@@ -50,7 +50,7 @@ pub enum Out {
     /// The session ended: the hub's client for it leaves.
     Detach {
         session: Id,
-        end: End,
+        end: Recorded,
     },
     Silent(Id),
     /// A device said, in a `here` that verified, that it holds a head of
@@ -1083,11 +1083,25 @@ impl Host {
         {
             self.sent.purge(&mut self.outbox, session);
         }
+        let recorded = match held.session.finish_event() {
+            Some(finish) => finish,
+            _ if end == End::Closed(CloseReason::Done) => match held.purpose {
+                Purpose::Pending(_) => Recorded::PeerBeforeHello,
+                _ if held.session.session().last_number() == 0 => Recorded::PeerBeforeReply,
+                Purpose::Watch => Recorded::PeerWatch,
+                Purpose::Client => Recorded::PeerClient,
+                Purpose::Auxiliary(_) => Recorded::PeerAuxiliary,
+            },
+            _ => Recorded::ended(end),
+        };
         if let End::Close(reason) = end {
             let frame = held.session.into_session().close(reason);
             self.queue(Some(held.peer), frame);
         }
-        vec![Out::Detach { session, end }]
+        vec![Out::Detach {
+            session,
+            end: recorded,
+        }]
     }
 
     /// Publishes again, ahead of what waits, the frames lately published to

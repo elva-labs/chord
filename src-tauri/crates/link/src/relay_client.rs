@@ -132,6 +132,7 @@ pub struct Heard {
 /// heard, by device.
 #[derive(Default)]
 struct Shared {
+    connection: u64,
     background: bool,
     direct_epochs: [Option<Arc<std::sync::atomic::AtomicU64>>; 2],
     /// A quit fences every subsequent write of account files.
@@ -290,9 +291,8 @@ impl<H: Hosts> RelayClient<H> {
         result
     }
 
-    /// The devices heard here since the last call that were not online
-    /// before: asleep, gone, or never heard. A connection to one being
-    /// tried again can try it now.
+    /// Devices newly online or back after a disconnect notice, including
+    /// a takeover during the grace period. Pending connections can retry now.
     pub fn take_back(&self) -> Vec<Id> {
         std::mem::take(&mut lock(&self.shared).back)
     }
@@ -314,13 +314,31 @@ impl<H: Hosts> RelayClient<H> {
 
     /// A late accept closes its session when the caller has stopped waiting.
     pub fn open_within(&self, device: Id, within: Duration) -> Result<Carried, String> {
+        let connection = lock(&self.shared).connection;
         let (reply, answer) = mpsc::channel();
         self.events
             .send(Event::Open(device, reply))
             .map_err(|_| "the relay client has stopped".to_string())?;
-        answer
-            .recv_timeout(within)
-            .map_err(|_| "the machine did not answer through the relay".to_string())?
+        let result = match answer.recv_timeout(within) {
+            Ok(result) => result,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("the relay client has stopped".into())
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(run::ACCEPT_EXPIRED.into()),
+        };
+        if result.as_ref().is_err_and(|e| e == run::ACCEPT_EXPIRED) {
+            self.tell(Event::OpenTimeout(connection, follow::Stage::Accept));
+        }
+        result
+    }
+
+    /// Keep a late failure on an old socket from replacing its successor.
+    pub fn follow_attempt(&self) -> follow::Attempt {
+        let connection = lock(&self.shared).connection;
+        let events = self.events.clone();
+        follow::Attempt::new(move |stage| {
+            let _ = events.send(Event::OpenTimeout(connection, stage));
+        })
     }
 
     /// The machine id `device` names itself by, asked of its daemon in a
