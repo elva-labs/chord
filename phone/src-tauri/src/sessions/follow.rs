@@ -53,7 +53,7 @@ pub trait Relay: Send + Sync {
     fn rows(&self) -> Vec<Row>;
     /// Opens a session to the machine `device`, ready for a hello.
     fn open(&self, device: &str, wait: Duration) -> Result<Carried, String>;
-    fn follow_attempt(&self) -> Option<chord_link::relay_client::follow::Attempt> {
+    fn follow_attempt(&self, _device: &str) -> Option<chord_link::relay_client::follow::Attempt> {
         None
     }
     /// Reads the account again and asks who is there.
@@ -62,6 +62,9 @@ pub trait Relay: Send + Sync {
     /// than waiting for the old connection's keep-alive to fail.
     fn reconnect(&self);
     fn check(&self);
+    fn refresh_listing(&self) {
+        self.look();
+    }
     #[cfg(target_os = "android")]
     fn direct(&self, _event: chord_link::relay_client::Event<chord_link::relay_client::NoHost>) {}
     fn stop(&self);
@@ -249,7 +252,7 @@ impl Following {
         self.inner.send(Wake::TryNow);
         let inner = Arc::clone(&self.inner);
         self.inner.spawn(move || {
-            inner.relay.look();
+            inner.relay.refresh_listing();
             inner.read_records();
         });
     }
@@ -385,7 +388,14 @@ impl Inner {
     fn reset_waits(&self) {
         self.retry_epoch.fetch_add(1, Ordering::SeqCst);
         for slot in lock(&self.slots).values_mut() {
-            if let Slot::Waiting { until, tries, .. } = slot {
+            if let Slot::Waiting {
+                until,
+                tries,
+                stage,
+                ..
+            } = slot
+            {
+                *stage = super::machine::STAGE_WAIT;
                 *tries = 0;
                 *until = Instant::now();
             }
@@ -450,16 +460,7 @@ impl Inner {
             let (tries, stage, kept) = match slots.remove(&device) {
                 None => (0, super::machine::STAGE_WAIT, None),
                 Some(Slot::Open(machine)) if !machine.standing() => {
-                    slots.insert(
-                        device.clone(),
-                        Slot::Waiting {
-                            until: now + wait_after(0),
-                            tries: 1,
-                            stage: super::machine::STAGE_WAIT,
-                            kept: Some(machine),
-                        },
-                    );
-                    continue;
+                    (0, super::machine::STAGE_WAIT, Some(machine))
                 }
                 Some(Slot::Waiting {
                     until,
@@ -501,12 +502,12 @@ impl Inner {
         if let Some(log) = &journal {
             log.record(Recorded::FollowOpen);
         }
+        let attempt = self.relay.follow_attempt(&device);
         let opened = self.relay.open(&device, stage).and_then(|carried| {
             if let Some(log) = &journal {
                 log.elapsed(Recorded::FollowHello, start.elapsed());
             }
-            let attempt = self.relay.follow_attempt();
-            match &kept {
+            let result = match &kept {
                 Some(machine) => machine
                     .reopen_within(carried, &self.label, stage)
                     .map(|()| Arc::clone(machine)),
@@ -518,12 +519,15 @@ impl Inner {
                     journal.clone(),
                     stage,
                 ),
-            }
-            .inspect_err(|error| {
-                if let Some(attempt) = attempt {
-                    attempt.failed(error);
+            };
+            if let Some(attempt) = attempt {
+                match &result {
+                    Ok(machine) if !machine.outdated() => attempt.succeeded(),
+                    Err(error) => attempt.failed(error),
+                    _ => {}
                 }
-            })
+            }
+            result
         });
         if let Some(log) = &journal {
             match &opened {
@@ -1119,17 +1123,24 @@ pub(crate) mod tests {
         });
         {
             let mut slots = lock(&following.inner.slots);
-            let Some(Slot::Waiting { until, tries, .. }) = slots.get_mut("studio") else {
+            let Some(Slot::Waiting {
+                until,
+                tries,
+                stage,
+                ..
+            }) = slots.get_mut("studio")
+            else {
                 panic!("waiting")
             };
             *until = Instant::now() + LONGEST_WAIT;
             *tries = 6;
+            *stage = Duration::from_secs(20);
         }
         following.foreground();
         until("a fresh retry failed", || {
             matches!(
                 lock(&following.inner.slots).get("studio"),
-                Some(Slot::Waiting { tries: 1, .. })
+                Some(Slot::Waiting { tries: 1, stage, .. }) if *stage == Duration::from_secs(10)
             )
         });
         assert_eq!(*lock(&relay.checked), 1);

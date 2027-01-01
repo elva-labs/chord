@@ -154,6 +154,7 @@ struct State {
     /// The client ids whose next connection to take one over is subscribed
     /// only this long after it asks.
     late: HashMap<String, Duration>,
+    latency: HashMap<String, Duration>,
     rate: HashMap<String, u32>,
     paused: HashMap<String, (mpsc::Receiver<()>, mpsc::Sender<()>)>,
 }
@@ -254,6 +255,15 @@ impl Broker {
             .entry(device.to_string())
             .or_default()
             .clone()
+    }
+
+    /// Model one round trip per request from this device.
+    pub fn latency(&self, device: Id, rtt: Duration) {
+        self.state
+            .lock()
+            .unwrap()
+            .latency
+            .insert(device.to_string(), rtt);
     }
 
     /// Pace socket reads, including partial MQTT packets.
@@ -711,6 +721,12 @@ fn serve(
                     );
                 }
                 Packet::Subscribe(subscribe) => {
+                    let delay = me
+                        .as_ref()
+                        .and_then(|(id, _)| state.lock().unwrap().latency.get(id).copied());
+                    if let Some(delay) = delay {
+                        thread::sleep(delay);
+                    }
                     let Some((client_id, _)) = &me else { return };
                     let late = took_over
                         .then(|| state.lock().unwrap().late.remove(client_id))
@@ -755,6 +771,10 @@ fn serve(
                 }
                 Packet::Publish(publish) => {
                     let Some((client_id, _)) = &me else { return };
+                    let delay = state.lock().unwrap().latency.get(client_id).copied();
+                    if let Some(delay) = delay {
+                        thread::sleep(delay);
+                    }
                     let stats = state.lock().unwrap().limited.get(client_id).cloned();
                     if stats.is_some_and(|stats| !quota.admit(&publish, &stats, true)) {
                         continue;
@@ -765,7 +785,9 @@ fn serve(
                         qos: publish.qos,
                     });
                     let mut state = state.lock().unwrap();
-                    let client = &state.clients[client_id];
+                    let Some(client) = state.clients.get(client_id) else {
+                        return;
+                    };
                     let (account, device) = (client.account, client.device);
                     let mine = format!("{TOPIC_PREFIX}/{account}/");
                     let allowed = topic.starts_with(&mine)

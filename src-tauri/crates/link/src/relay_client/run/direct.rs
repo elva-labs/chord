@@ -148,7 +148,7 @@ impl<H: Hosts> Running<H> {
                     driver.change(Change::Background, now);
                 }
             }
-            Event::Check => self.drivers.background = false,
+            Event::Check | Event::Resume => self.drivers.background = false,
             _ => {}
         }
         if let Some(change) = event.link_change() {

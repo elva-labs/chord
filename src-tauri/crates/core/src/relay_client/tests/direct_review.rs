@@ -383,7 +383,7 @@ fn outlives(link: bool, event: impl Fn(&RelayClient)) {
     world.opening.tell(Event::ExpireCheckForTest);
     world.opening.tell(Event::Poll);
     let (reply, result) = std::sync::mpsc::channel();
-    world.opening.tell(Event::Open(world.here.id, reply));
+    world.opening.tell(Event::Open(world.here.id, reply, None));
     barrier(&world.opening);
     assert!(matches!(
         result.try_recv(),
@@ -682,7 +682,9 @@ fn round11_an_open_waits_for_the_read_with_direct_on() {
     world.opening.look();
     until("the read for the head", || world.account_gate.entered());
     let (answer, answered) = std::sync::mpsc::channel();
-    world.hosting.tell(Event::Open(world.there.id, answer));
+    world
+        .hosting
+        .tell(Event::Open(world.there.id, answer, None));
     barrier(&world.hosting);
     assert!(matches!(
         answered.try_recv(),

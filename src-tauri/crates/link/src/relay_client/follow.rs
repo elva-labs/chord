@@ -56,11 +56,15 @@ pub enum Stage {
 }
 
 /// A single greeting and its initial list or replay barrier.
-pub struct Attempt(Box<dyn FnOnce(Stage) + Send>);
+pub struct Attempt(Box<dyn FnOnce(Option<Stage>) + Send>);
 
 impl Attempt {
-    pub(super) fn new(report: impl FnOnce(Stage) + Send + 'static) -> Self {
+    pub(super) fn new(report: impl FnOnce(Option<Stage>) + Send + 'static) -> Self {
         Self(Box::new(report))
+    }
+
+    pub fn succeeded(self) {
+        (self.0)(None);
     }
 
     pub fn failed(self, error: &str) {
@@ -70,7 +74,7 @@ impl Attempt {
             ("ping", Stage::Replay),
         ] {
             if error == crate::connection::no_answer(method) {
-                (self.0)(stage);
+                (self.0)(Some(stage));
                 return;
             }
         }
@@ -89,6 +93,6 @@ fn only_an_unanswered_opening_step_requests_recovery() {
     ] {
         let (send, received) = std::sync::mpsc::channel();
         Attempt::new(move |stage| send.send(stage).unwrap()).failed(error);
-        assert_eq!(received.try_recv().ok(), expected);
+        assert_eq!(received.try_recv().ok().flatten(), expected);
     }
 }

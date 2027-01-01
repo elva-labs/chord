@@ -1250,7 +1250,7 @@ mod tests {
             let scratch = chord_link::scratch::Scratch::new("journal-repeats");
             let (sessions, _relays) = sessions(CLOSE_IN_BACKGROUND);
             sessions.record_in(scratch.path());
-            sessions.record(Recorded::Dropped);
+            sessions.record(Recorded::DropTransport);
             for _ in 0..1200 {
                 sessions.network(Network::Online {
                     identity: 906,
@@ -1259,7 +1259,7 @@ mod tests {
             }
             let log = std::fs::read_to_string(scratch.path().join("relay-events.log")).unwrap();
             assert!(
-                log.contains(" dropped\n"),
+                log.contains(" dropped transport\n"),
                 "the drop is gone; {} lines kept",
                 log.lines().count()
             );
@@ -1269,7 +1269,7 @@ mod tests {
             let scratch = chord_link::scratch::Scratch::new("clear-relay-record");
             let (sessions, _) = sessions(CLOSE_IN_BACKGROUND);
             sessions.record_in(scratch.path());
-            sessions.record(Recorded::Dropped);
+            sessions.record(Recorded::DropTransport);
             assert!(sessions.clear_record());
             sessions.record(Recorded::NetworkChanged);
             assert!(!scratch.path().join("relay-events.log").exists());

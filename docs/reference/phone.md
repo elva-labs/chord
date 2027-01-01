@@ -458,7 +458,9 @@ to reconnect. The phone keeps the last live rows and their colours during
 that time. A relay restart, a discovery reply and a failed attempt to open
 the computer all share that time. Returning to the foreground or unlocking
 the phone gives a computer a fresh 12 seconds when it was connected on
-leaving or within the past three minutes. A computer already shown as
+leaving or within the past three minutes. The same grace applies while
+opening an online computer, even before its first list arrives.
+A computer already shown as
 offline or asleep keeps its card and dimmed rows. A connection that
 returns shows live rows immediately. After three continuous seconds, the
 length of the first two retry pauses together, a new interruption gets
@@ -478,20 +480,33 @@ leaves an empty list or search result in place. Removal, refusal, an
 incompatible version and an explicit sleep report take effect immediately.
 Each call needs an authorized live session throughout.
 
-The phone waits up to five seconds each for a relay session, the greeting
+The phone reopens a lost session as soon as the computer is online.
+It waits up to five seconds each for publication, the accept, the greeting
 and the list or replay on the first attempt. Each failure doubles these
 limits up to twenty seconds. The relay handshake has its own ten-second
-limit for the accept. A timeout requests a [fresh relay connection](../remote.md#when-the-connection-goes-away).
-A working connection resets the stage limits. It retries an online computer after one second,
-then two, then four seconds between attempts. A successful replay from the
+limit for the accept. Repeated timeouts can trigger a
+[fresh relay connection](../remote.md#when-the-connection-goes-away).
+A working connection resets the stage limits. After a failure the phone
+retries an online computer after one second, then two, then four seconds
+between attempts. A successful replay from the
 same running computer updates the previous list in memory. The phone waits
 for a ping reply queued behind those events before using any run. Without
 a complete list or when replay is unavailable, the phone requests the
 [fields for the list](../remote.md#the-sessions-a-machine-holds).
 
+On return the phone resets pending retries and checks the retained broker
+connection alongside refreshing the account and device list. A check
+that expires starts a new connection immediately. The phone looks up
+the relay address while checking the account keys. It verifies the
+device list before connecting and asks who is online as soon as the
+relay is ready. A phone that closed its connections after three minutes
+away starts fresh without a check.
+A failed broker connection retries after half a second to one second,
+doubling up to a minute.
+
 A foreground check has a 30-second limit. Each socket write while a
 publish is pending restarts that limit until the check is issued. After
-the check is sent, only socket reads extend its three-second response
+the check is sent, only socket reads extend its one-second response
 window, within the remaining limit. The phone probes retained sessions
 on return to the foreground, after the broker check and on renewal.
 After a foreground check or a failed direct connection only the reply
@@ -575,16 +590,21 @@ Both apps keep `relay-events.log`, at most 32 KiB, containing Unix millisecond
 times and fixed connection, renewal, lifecycle, network and session-ending
 categories. The number after `renewed` counts sessions held across the
 connection change, both hosted and outgoing, including sessions waiting
-for a greeting. It excludes record checks. The relay client records `peer-gone` when a disconnect notice
-marks a peer offline and `peer-reconnected` when it verifies a new connection
-number for a known peer. `peer-takeover` means the replacement announcement
-arrived during the two-second wait after a disconnect notice on an open session.
+for a greeting. It excludes record checks. The relay client records
+`peer-gone` when a disconnect notice marks a peer offline, with the class
+`phone`, `computer` or `unknown`. It records `peer-reconnected` when it
+verifies a new connection number for a known peer. `peer-takeover` means the replacement announcement
+arrived during the two-second wait (`peer-hold`) after a disconnect notice
+while holding or opening a session. The word after `dropped` distinguishes a
+deadline, network or identity change, failed renewal, transport error,
+disconnect, refusal or takeover.
 A `session-ended local-gap` means this receiver
 ran out of time or space for out-of-order frames. A `session-ended peer-gap`
 means the other end reported a gap. Either can happen when a frame is
 delayed. Neither establishes where a frame went missing.
 
-On the opening device, `open-timeout` identifies the unanswered step.
+On the opening device, `open-not-published` means the request ran out of
+time locally. `open-timeout` identifies the unanswered step.
 `accept` means the session was unavailable at the caller's deadline,
 `hello` the greeting, `list` the initial snapshot and `replay` the ping
 following replay. `open-renewal` records a request for a fresh connection.

@@ -151,15 +151,20 @@ impl Watch {
                 if ended.try_iter().any(|s| s == Signal::Stop) {
                     break;
                 }
+                let attempt = client.follow_attempt(device);
                 let opened = client.open_within(device, wait).and_then(|stream| {
                     if ended.try_iter().any(|s| s == Signal::Stop) {
                         (stream.end)();
                         return Ok(false);
                     }
                     connection.reopen_carried(stream);
-                    let attempt = client.follow_attempt();
-                    Self::greet(&connection, &feed, &client, device, wait)
-                        .inspect_err(|error| attempt.failed(error))
+                    let result = Self::greet(&connection, &feed, &client, device, wait);
+                    match &result {
+                        Ok(true) => attempt.succeeded(),
+                        Err(error) => attempt.failed(error),
+                        _ => {}
+                    }
+                    result
                 });
                 if let Err(error) = &opened {
                     match refused(error) {

@@ -1127,7 +1127,7 @@ again, its connection is tried at once rather than after the wait between
 tries.
 
 The broker can announce the old connection's end just before the replacement
-announces itself. A device with an open session waits up to two seconds
+announces itself. A device opening or holding a session waits up to two seconds
 before marking the peer offline. A verified announcement with a higher
 connection number cancels the wait.
 
@@ -1139,12 +1139,18 @@ device also probes its sessions on return to the foreground and after its own re
 The first request on a new session always precedes any probe so the host
 can recognise the greeting.
 
-When the relay accept, a watch or phone greeting, the initial list or
-the ping after replay times out, the opening device requests a new relay
-connection. It keeps existing sessions through a same-broker renewal.
-Concurrent timeouts share one renewal. A timeout on a replaced connection
-cannot renew its successor. These attempts are at least 30 seconds apart
-across all peers.
+The wait for an accept starts when the client publishes the open. A slow
+read of the device list can delay publication. A request that times out
+in that queue gives no evidence about the connection.
+
+After two consecutive timeouts opening the same peer on the same connection,
+the client can renew the relay connection. The accept, a watch or phone
+greeting, the initial list and the ping after replay all count. Delivery
+of fresh session data from another peer on that connection during the
+attempt rules out renewal. All peers share a delay between renewals for
+these timeouts. It starts at 30 seconds and doubles to ten minutes.
+A successful open clears that peer's failures and resets the delay.
+A timeout on a replaced connection cannot renew its successor.
 
 A ping waiting ten seconds in the queue ends the session. While a broker
 check blocks publishing, its own deadline applies. Each confirmed upload

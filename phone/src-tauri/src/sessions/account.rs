@@ -267,8 +267,8 @@ impl Relay for AccountRelay {
         self.relay.open_within(device, wait)
     }
 
-    fn follow_attempt(&self) -> Option<chord_link::relay_client::follow::Attempt> {
-        Some(self.relay.follow_attempt())
+    fn follow_attempt(&self, device: &str) -> Option<chord_link::relay_client::follow::Attempt> {
+        Some(self.relay.follow_attempt(device.parse().ok()?))
     }
 
     fn journal(&self) -> Option<chord_link::relay::journal::Journal> {
@@ -286,7 +286,11 @@ impl Relay for AccountRelay {
     }
 
     fn check(&self) {
-        self.relay.check();
+        self.relay.tell(chord_link::relay_client::Event::Resume);
+    }
+
+    fn refresh_listing(&self) {
+        self.listing.look();
     }
 
     fn reconnect(&self) {

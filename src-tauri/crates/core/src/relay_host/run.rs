@@ -269,7 +269,7 @@ impl Running {
                     match self.serve() {
                         Ended::Stop => return,
                         Ended::Dropped(ending) => {
-                            self.record(chord_link::relay::journal::Event::Dropped);
+                            self.record(chord_link::relay::journal::Event::dropped(&ending));
                             self.runner
                                 .status
                                 .set("connecting", Some(&format!("{ending:?}")));
@@ -615,8 +615,8 @@ impl Running {
             }
             // The host asks for no check of its own.
             Event::Heard(_, Heard::Checked | Heard::CheckSent) => {}
-            Event::Heard(seq, Heard::Ended(_)) => {
-                self.record(chord_link::relay::journal::Event::Dropped);
+            Event::Heard(seq, Heard::Ended(ending)) => {
+                self.record(chord_link::relay::journal::Event::dropped(&ending));
                 self.replaced.retain(|(of, _)| *of != seq);
             }
             Event::Poll | Event::RelayRead(_) => {}

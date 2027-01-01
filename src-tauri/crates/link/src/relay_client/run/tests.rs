@@ -430,14 +430,39 @@ mod life {
 }
 
 #[test]
-fn opening_timeouts_share_a_renewal_and_late_failures_do_not_replace_it() {
-    use super::{Duration, Instant, Recovery};
-    let now = Instant::now();
+fn renewal_needs_two_same_peer_timeouts_and_backs_off_until_success() {
+    use super::{Duration, Id, Instant, Recovery};
+    let mut now = Instant::now();
     let mut recovery = Recovery::default();
-    assert!(recovery.due(3, 3, now));
-    assert!(!recovery.due(3, 3, now));
-    assert!(!recovery.due(4, 4, now + Duration::from_secs(29)));
-    let later = now + Duration::from_secs(30);
-    assert!(!recovery.due(3, 4, later));
-    assert!(recovery.due(4, 4, later));
+    let a = Id::from([1; 16]);
+    let b = Id::from([2; 16]);
+    assert!(!recovery.due(a, now, now));
+    assert!(!recovery.due(b, now, now));
+    assert!(recovery.due(a, now, now));
+    for seconds in [30, 60, 120, 240, 480, 600, 600] {
+        recovery.connected();
+        now += Duration::from_secs(seconds - 1);
+        assert!(!recovery.due(a, now, now));
+        assert!(!recovery.due(a, now, now));
+        now += Duration::from_secs(1);
+        assert!(recovery.due(a, now, now));
+    }
+    recovery.success(a);
+    assert!(!recovery.due(a, now, now));
+    assert!(recovery.due(a, now, now));
+    assert_eq!(recovery.next, Some(now + Duration::from_secs(30)));
+}
+
+#[test]
+fn a_phone_allows_one_second_of_silence_after_the_check_leaves() {
+    use super::{Check, Duration, Instant};
+    let now = Instant::now();
+    let mut check = Check::new(now);
+    check.quick = true;
+    check.sent = Some(now);
+    assert_eq!(check.deadline(now), now + Duration::from_secs(1));
+    assert_eq!(
+        check.deadline(now + Duration::from_millis(900)),
+        now + Duration::from_millis(1900)
+    );
 }

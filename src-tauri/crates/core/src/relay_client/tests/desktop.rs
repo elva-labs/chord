@@ -72,6 +72,7 @@ struct FakeAccount {
     turns: std::sync::atomic::AtomicUsize,
     ticket: Mutex<Result<Option<String>, Unready>>,
     relay_gate: AccountReadGate,
+    keys_gate: AccountReadGate,
     account_gate: Arc<AccountReadGate>,
     access: Mutex<std::sync::Weak<chord_link::account_store::Access>>,
     address: Address,
@@ -98,6 +99,7 @@ impl HostAccount for FakeAccount {
         &self,
         from: &SigningPublicKey,
     ) -> Result<Option<Vec<SigningPublicKey>>, Unready> {
+        self.keys_gate.pass();
         Ok((*from == self.aspk).then(Vec::new))
     }
 
@@ -199,6 +201,7 @@ fn fake(
         turns: Default::default(),
         ticket: Mutex::new(Ok(None)),
         relay_gate: AccountReadGate::default(),
+        keys_gate: AccountReadGate::default(),
         account_gate: Arc::new(AccountReadGate::default()),
         access: Mutex::default(),
         device: of.id,
@@ -511,4 +514,206 @@ fn cellular_takeover_will_does_not_evict_a_live_reader() {
         .call_within("ping", Value::Null, PATIENCE)
         .unwrap();
     connection.close();
+}
+
+#[test]
+fn dead_socket_resume() {
+    for ms in [100, 300] {
+        let w = desktops();
+        w.host();
+        let (old, _) = w.open();
+        let pause = w._broker.pause_upload(w.there.id);
+        pause.wait();
+        w._broker.latency(w.there.id, Duration::from_millis(ms));
+        let gate = &w.opening_account.account_gate;
+        let hold = gate.hold();
+        let keys = w.opening_account.keys_gate.hold();
+        let relay_read = w.opening_account.relay_gate.hold();
+        let start = Instant::now();
+        w.opening.tell(Event::Resume);
+        until("list read in parallel with broker check", || gate.entered());
+        until("dead reader ends", || !old.is_alive());
+        drop(hold);
+        until("keys and relay address in flight together", || {
+            w.opening_account.keys_gate.entered() && w.opening_account.relay_gate.entered()
+        });
+        drop((keys, relay_read));
+        until("relay up", || w.opening.standing() == Standing::Connected);
+        let relay = start.elapsed();
+        until("host rediscovered", || w.opening.heard()[&w.here.id].online);
+        let discovered = start.elapsed();
+        let stream = w.opening.open(w.here.id).unwrap();
+        let accepted = start.elapsed();
+        old.reopen_carried(stream);
+        old.hello(
+            json!({"phoneList":true,"protocol":[RANGE.oldest,RANGE.newest],"can":["frameRepair"]}),
+            PATIENCE,
+        )
+        .unwrap();
+        old.call_within("sessions_held", json!({"phoneList":true}), PATIENCE)
+            .unwrap();
+        eprintln!(
+            "resume {ms}ms relay {relay:?} discovery {discovered:?} accept {accepted:?} list {:?}",
+            start.elapsed()
+        );
+        let log = std::fs::read_to_string(w._scratch.path().join("there/remote/relay-events.log"))
+            .unwrap();
+        let mut lines = log.lines();
+        for word in [
+            "check-queued",
+            "check-sent",
+            "check-expired",
+            "dropped deadline",
+            "connected",
+        ] {
+            assert!(lines.any(|line| line.ends_with(word)), "{word}: {log}");
+        }
+        drop(pause);
+        old.close();
+    }
+}
+
+/// The third computer is listed but never subscribes. Advance the accept
+/// deadline only after the broker has received the opening frame.
+fn unanswered_open(w: &Desktops, peer: Id, during: impl FnOnce()) {
+    let topic = crate::account_crypto::wire::Topic::Device {
+        account: account(),
+        to: peer,
+        from: w.there.id,
+    }
+    .to_string();
+    let client = &w.opening;
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| client.open_within(peer, PATIENCE).is_err());
+        until("open published", || {
+            w._broker.next_published().topic == topic
+        });
+        during();
+        let (done, answer) = std::sync::mpsc::channel();
+        client.tell(Event::DrainForTest(Duration::from_secs(10), done));
+        answer.recv_timeout(PATIENCE).unwrap();
+        assert!(waiting.join().unwrap());
+    });
+    client.pace_for_test(80);
+}
+
+#[test]
+fn one_timeout_leaves_the_socket_alone() {
+    let stuck = machine(0x77, &ask(1));
+    let w = desktops_beside(Some(&stuck));
+    w.host();
+    let will = w._broker.will(w.there.id);
+    unanswered_open(&w, stuck.id, || {});
+    let log =
+        std::fs::read_to_string(w._scratch.path().join("there/remote/relay-events.log")).unwrap();
+    assert!(log.contains("open-timeout accept") && !log.contains("open-renewal"));
+    assert_eq!(will, w._broker.will(w.there.id));
+}
+
+#[test]
+fn a_stuck_computer_beside_a_working_one_keeps_the_subscription() {
+    let stuck = machine(0x77, &ask(1));
+    let w = desktops_beside(Some(&stuck));
+    w.host();
+    let (live, _) = w.open();
+    let will = w._broker.will(w.there.id);
+    let host_will = w._broker.will(w.here.id);
+    for _ in 0..4 {
+        let hosted = w.hosting.follow_attempt(stuck.id);
+        unanswered_open(&w, stuck.id, || {
+            live.call_within("ping", Value::Null, PATIENCE).unwrap();
+        });
+        hosted.failed("no answer to hello in time");
+        w.hosting.pace_for_test(80);
+    }
+    for (folder, stage) in [("there", "accept"), ("here", "hello")] {
+        let log = std::fs::read_to_string(
+            w._scratch
+                .path()
+                .join(folder)
+                .join("remote/relay-events.log"),
+        )
+        .unwrap();
+        assert_eq!(log.matches(&format!("open-timeout {stage}")).count(), 4);
+        assert!(!log.contains("open-renewal"));
+    }
+    assert_eq!(will, w._broker.will(w.there.id));
+    assert_eq!(host_will, w._broker.will(w.here.id));
+    live.close();
+}
+
+#[test]
+fn a_device_read_cannot_use_the_accept_budget() {
+    let w = desktops();
+    w.host();
+    let gate = &w.opening_account.account_gate;
+    let hold = gate.hold();
+    w.opening.look();
+    until("the list read starts", || gate.entered());
+    let error = w
+        .opening
+        .open_within(w.here.id, Duration::ZERO)
+        .err()
+        .unwrap();
+    drop(hold);
+    assert!(error.contains("not published"), "{error}");
+    w.opening.open(w.here.id).unwrap();
+    let log =
+        std::fs::read_to_string(w._scratch.path().join("there/remote/relay-events.log")).unwrap();
+    assert!(log.contains("open-not-published") && !log.contains("open-timeout"));
+}
+
+#[test]
+fn an_unanswered_will_during_an_open_expires_after_two_seconds() {
+    let w = desktops();
+    w.host();
+    w._broker.deafen(w.here.id);
+    let (reply, _answer) = std::sync::mpsc::channel();
+    w.opening.tell(Event::Open(w.here.id, reply, None));
+    w.opening.pace_for_test(80);
+    let topic = crate::account_crypto::wire::Topic::All {
+        account: account(),
+        from: w.here.id,
+    };
+    w._broker
+        .deliver(account(), &topic.to_string(), w._broker.will(w.here.id));
+    let path = w._scratch.path().join("there/remote/relay-events.log");
+    until("will held during open", || {
+        std::fs::read_to_string(&path).is_ok_and(|log| log.contains("peer-hold"))
+    });
+    assert!(w.opening.heard()[&w.here.id].online);
+    let (done, answer) = std::sync::mpsc::channel();
+    w.opening
+        .tell(Event::DrainForTest(Duration::from_secs(2), done));
+    answer.recv_timeout(PATIENCE).unwrap();
+    assert!(!w.opening.heard()[&w.here.id].online);
+}
+
+#[test]
+fn beta_51_reader_reopens_after_repeated_renewals() {
+    let w = desktops();
+    w.host();
+    // Beta 51 marks the computer offline on every current will. Its
+    // follower closes the reader and opens again upon rediscovery.
+    w.opening.tell(Event::TakeoverWaitForTest(Duration::ZERO));
+    let (mut reader, _) = w.open();
+    let path = w._scratch.path().join("there/remote/relay-events.log");
+    for n in 1..=3 {
+        let _ = w.opening.take_back();
+        w.hosting.woke();
+        until("the old reader sees the will and rediscovery", || {
+            w.opening.take_back().contains(&w.here.id)
+        });
+        assert_eq!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .matches("peer-gone computer")
+                .count(),
+            n
+        );
+        reader.close();
+        reader = w.open().0;
+        reader.call_within("ping", Value::Null, PATIENCE).unwrap();
+    }
+    reader.close();
 }

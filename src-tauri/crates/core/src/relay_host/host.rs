@@ -373,6 +373,17 @@ impl Host {
     /// A frame heard on `topic`, at `now` and the wall clock's `unix`
     /// seconds.
     pub fn heard(&mut self, topic: &Topic, frame: &[u8], now: Instant, unix: u64) -> Vec<Out> {
+        self.heard_reporting(topic, frame, now, unix, &mut None)
+    }
+
+    pub(crate) fn heard_reporting(
+        &mut self,
+        topic: &Topic,
+        frame: &[u8],
+        now: Instant,
+        unix: u64,
+        delivered: &mut Option<Id>,
+    ) -> Vec<Out> {
         let Ok((header, body)) = FrameHeader::parse(frame) else {
             return Vec::new();
         };
@@ -394,7 +405,7 @@ impl Host {
             (Topic::Device { from, to, .. }, FrameKind::Data | FrameKind::Close)
                 if *to == self.me.device =>
             {
-                out.extend(self.session_frame(*from, &header, body, now));
+                out.extend(self.session_frame(*from, &header, body, now, delivered));
             }
             _ => {}
         }
@@ -905,6 +916,7 @@ impl Host {
         header: &FrameHeader,
         body: &[u8],
         now: Instant,
+        delivered: &mut Option<Id>,
     ) -> Vec<Out> {
         if self.checks.holds(&header.session) {
             let answered = self.checks.heard(from, header, body, now);
@@ -931,6 +943,9 @@ impl Host {
             Ok(received) => received,
             Err(stop) => return self.stopped(header.session, stop, now),
         };
+        if received.opened && received.fresh {
+            *delivered = Some(from);
+        }
         self.deliver(from, header.session, received, now)
     }
 
