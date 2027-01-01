@@ -309,7 +309,7 @@ pub struct AccountRecords {
 }
 
 /// Called when the phone finds itself out of its account.
-pub type Gone = Arc<dyn Fn() + Send + Sync>;
+pub type Gone = crate::pairing::Gone;
 
 impl Records for AccountRecords {
     fn refresh(&self) -> bool {
@@ -328,7 +328,14 @@ impl Records for AccountRecords {
             }
             Err(error) => {
                 if out_of_the_account(&error) {
-                    (self.gone)();
+                    (self.gone)(crate::pairing::Interruption::Removed);
+                } else if matches!(
+                    error,
+                    chord_link::account_records::Error::Keys(
+                        chord_link::account_phone::keys::Error::SetupNeeded
+                    )
+                ) {
+                    (self.gone)(crate::pairing::Interruption::KeyChanged);
                 }
                 false
             }

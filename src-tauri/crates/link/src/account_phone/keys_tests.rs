@@ -67,7 +67,7 @@ fn a_key_no_chain_leads_to_is_not_taken_and_nothing_is_deleted() {
     let before = phone.store.load().unwrap().unwrap();
     rotate(&desk, &[]);
     desk.server.state().keys.as_mut().unwrap().rotations[0].created += 1;
-    assert_eq!(take_up(&client), Err(Error::OtherKeys));
+    assert_eq!(take_up(&client), Err(Error::SetupNeeded));
     let after = phone.store.load().unwrap().unwrap();
     assert_eq!(after.trusted(), before.trusted());
     assert_eq!(

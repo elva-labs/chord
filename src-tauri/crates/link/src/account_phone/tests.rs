@@ -254,6 +254,36 @@ pub(crate) fn rotate(desk: &Desk, take_out: &[Id]) {
 }
 
 #[test]
+fn a_paused_phone_can_cancel_or_complete_a_replacement_without_losing_its_account() {
+    use crate::account_phone::keys::take_up;
+    let (desk, phone, client, original) = paired_phone();
+    take_up(&client).unwrap();
+    rotate(&desk, &[]);
+    desk.server.state().keys.as_mut().unwrap().rotations[0].device_proof = None;
+    assert!(take_up(&client).is_err());
+    for accepted in [false, true] {
+        let mut pairing = desk.open();
+        let (mut joining, digits) = to_digits(&desk, &phone, &mut pairing);
+        pairing.add(&desk.world.client, &digits).unwrap();
+        let next = paired(phone.poll(&mut joining).unwrap()).device;
+        assert_eq!(
+            phone.store.finish_phone_replacement(accepted).unwrap(),
+            !accepted
+        );
+        let held = phone.store.load().unwrap().unwrap();
+        assert_eq!(held.needs_setup(), !accepted);
+        assert_eq!(
+            held.device(),
+            Some(if accepted { &next } else { &original })
+        );
+        if accepted {
+            assert!(held.retired()[0].epoch_keys.is_some());
+            take_up(&client).unwrap();
+        }
+    }
+}
+
+#[test]
 fn a_phone_pairs_by_scanning() {
     let desk = Desk::new();
     let phone = Phone::new(&desk);

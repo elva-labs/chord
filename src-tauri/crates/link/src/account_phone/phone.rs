@@ -138,8 +138,8 @@ impl std::error::Error for LookUpError {}
 
 /// Reads the offer of the code entered, once, before anything is sent,
 /// and makes the join from it. A phone that `store` shows as a device of
-/// an account, holding its device keys, is told so before the code is
-/// looked up; a removed phone, which dropped them, pairs again. A scanned code's
+/// an account can replace its pairing only while paused for setup.
+/// A removed phone, which dropped its keys, pairs again. A scanned code's
 /// commitment must be the offer's. `me` is what the phone says of itself.
 pub fn look_up(
     api: &Api,
@@ -152,7 +152,11 @@ pub fn look_up(
         entered: Some(entered),
     };
     match store.load() {
-        Ok(Some(held)) if held.device_keys().is_some() && held.phone_finish().is_none() => {
+        Ok(Some(held))
+            if !held.needs_setup()
+                && held.device_keys().is_some()
+                && held.phone_finish().is_none() =>
+        {
             return Err(unread(Error::AlreadyPaired, entered))
         }
         Ok(_) => {}
@@ -308,24 +312,37 @@ fn keep(
     joiner: &PhoneJoiner,
     answered: &Answered,
 ) -> Result<(), Error> {
+    let end = ChainEnd {
+        epoch: answered.epoch,
+        aspk: answered.secrets.aspk(),
+    };
     if let Some(held) = store.load()? {
-        if held.device_keys().is_some() && held.phone_finish().is_none() {
-            return Err(Error::AlreadyPaired);
+        if held.needs_setup() {
+            if held.id() != account {
+                return Err(Error::AlreadyPaired);
+            }
+        } else {
+            if held.device_keys().is_some() && held.phone_finish().is_none() {
+                return Err(Error::AlreadyPaired);
+            }
+            abandon(store)?;
         }
-        // What an earlier pairing that never finished left, which may be
-        // for keys the account has since reset, gives way to this one.
-        store.wipe()?;
     }
     store.enter(account)?;
     let device = answered.certificate.device_id;
-    store.update(account, |record| {
+    store.update_waiting(account, |record| {
+        if record.needs_setup() {
+            if end.epoch <= record.highest_seen() || record.older_key(&end) {
+                return Err(Error::Changed);
+            }
+            record.replace_phone();
+        } else if record.device_keys().is_some() {
+            return Err(Error::AlreadyPaired);
+        }
         record.set_key(AccountKey::from_bytes(
             &mut answered.account_key.as_bytes().to_owned(),
         ));
-        record.trust(ChainEnd {
-            epoch: answered.epoch,
-            aspk: answered.secrets.aspk(),
-        })?;
+        record.trust(end)?;
         record.set_device(device, joiner.device_keys().clone());
         record.set_profile(Profile {
             login: Some(answered.profile.login.clone()).filter(|login| !login.is_empty()),
@@ -337,8 +354,15 @@ fn keep(
             poll_secret: zeroize::Zeroizing::new(*joiner.secret().poll_secret.as_bytes()),
             certificate: answered.certificate.clone(),
         });
-        Ok(())
+        Ok(crate::account_store::Change::Save(()))
     })?;
+    Ok(())
+}
+
+fn abandon(store: &AccountStore) -> Result<(), Error> {
+    if !store.finish_phone_replacement(false)? {
+        store.wipe()?;
+    }
     Ok(())
 }
 
@@ -377,7 +401,7 @@ fn finish_kept(
         }
         Err(account_api::Error::NotFound) => Err(Error::FinishUnsettled),
         Err(account_api::Error::QuotaExceeded) => {
-            store.wipe()?;
+            abandon(store)?;
             Err(Error::DeviceLimit)
         }
         Err(account_api::Error::PairingClosed) => {
@@ -388,7 +412,7 @@ fn finish_kept(
                 Err(account_api::Error::NotFound) => return Err(Error::FinishUnsettled),
                 Err(error) => return Err(error.into()),
             };
-            store.wipe()?;
+            abandon(store)?;
             Err(ended)
         }
         Err(error) => Err(error.into()),
@@ -407,7 +431,7 @@ pub fn resume(api: &Api, store: &AccountStore) -> Result<Option<Paired>, Error> 
     // Without its device keys the phone could not use the device a finish
     // would create: it starts again with a new code.
     if record.device_keys().is_none() {
-        store.wipe()?;
+        abandon(store)?;
         return Err(Error::Refused);
     }
     let profile = record.profile().cloned().unwrap_or_default();
@@ -462,7 +486,7 @@ pub fn settle(store: &AccountStore, is_device: bool) -> Result<(), Error> {
             Ok(())
         })?;
     } else if record.phone_finish().is_some() {
-        store.wipe()?;
+        abandon(store)?;
     }
     Ok(())
 }

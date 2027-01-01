@@ -301,6 +301,7 @@ impl Reader {
                     self.delete()?;
                     Err(gone.into())
                 }
+                Ok(record) if record.needs_setup() => Err(keys::Error::SetupNeeded.into()),
                 _ => Err(error),
             },
         }
@@ -424,6 +425,7 @@ impl Reader {
         let record = keys::held(&self.client)?;
         let account = *record.id();
         let mut latest = match record.epoch_keys() {
+            _ if record.needs_setup() => self.take_up(refreshed)?,
             Some(keys) => keys.latest().epoch(),
             None => self.take_up(refreshed)?,
         };

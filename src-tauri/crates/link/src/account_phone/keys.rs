@@ -27,6 +27,7 @@ pub enum Error {
     /// The account holds keys that nothing this phone trusts leads to, or
     /// none: it was reset, or the server is lying. The phone keeps its own.
     OtherKeys,
+    SetupNeeded,
     /// The keys could not be read now. Nothing changed, and asking again may
     /// succeed.
     Keys(account_keys::Error),
@@ -37,6 +38,7 @@ impl fmt::Display for Error {
         match self {
             Error::NotPaired => f.write_str("this phone is in no account"),
             Error::Removed => f.write_str("this phone was removed from the account"),
+            Error::SetupNeeded => f.write_str("Your account got a new key. Add this phone again."),
             Error::OtherKeys => {
                 f.write_str("the account holds other keys than the ones this phone was given")
             }
@@ -94,6 +96,7 @@ pub fn take_up(client: &Client) -> Result<(), Error> {
             }
             Ok(())
         }
+        Ok(Keys::NotHeld(_)) if held(client)?.needs_setup() => Err(Error::SetupNeeded),
         Ok(Keys::None | Keys::Gone | Keys::NotHeld(_)) => Err(removed_or(Error::OtherKeys)),
         Err(error) => {
             if error == account_keys::Error::Api(account_api::Error::DeviceRemoved) {

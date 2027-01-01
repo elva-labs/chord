@@ -109,6 +109,7 @@ mod tag {
     pub const KNOWN: u8 = 24;
     pub const SETUP_EPOCH: u8 = 25;
     pub const PREVIOUS: u8 = 26;
+    pub const PAUSED_PHONE: u8 = 27;
 }
 
 /// An account signing public key: the Ed25519 key and then the ML-DSA-65
@@ -480,6 +481,9 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
         let value = serde_json::to_vec(&account.signed_removals).expect("statements serialize");
         fields.push((tag::SIGNED_REMOVALS, Zeroizing::new(value)));
     }
+    if let Some(paused) = &account.paused_phone {
+        fields.push((tag::PAUSED_PHONE, secret(paused)));
+    }
     if !account.previous.is_empty() {
         fields.push((tag::PREVIOUS, secret(account.previous.as_flattened())));
     }
@@ -501,7 +505,6 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
 }
 
 /// Reads an account's record. A version 1 record reads as an empty one.
-#[cfg(test)]
 pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unreadable> {
     decode_account_with(expected, bytes, &mut DeviceKeys::from_secrets)
 }
@@ -681,6 +684,7 @@ pub(super) fn decode_account_with(
                 account.signed_removals =
                     serde_json::from_slice(value).map_err(|_| Unreadable::Corrupt)?;
             }
+            tag::PAUSED_PHONE => account.paused_phone = Some(secret(value)),
             tag::PREVIOUS => {
                 account.previous = value.chunks(32).map(array).collect::<Result<_, _>>()?;
             }

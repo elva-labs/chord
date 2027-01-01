@@ -82,13 +82,21 @@ pub trait Follower: Send + Sync {
     /// Stops following, and returns once nothing writes what the phone
     /// keeps of the account any more.
     fn stop(&self) -> bool;
+    fn pause(&self) -> bool {
+        self.stop()
+    }
     fn clear_record(&self) -> bool {
         true
     }
 }
 
-/// Called when the phone finds itself removed from its account.
-pub type Gone = Arc<dyn Fn() + Send + Sync>;
+/// A pause keeps the account and all pending work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interruption {
+    Removed,
+    KeyChanged,
+}
+pub type Gone = Arc<dyn Fn(Interruption) + Send + Sync>;
 
 /// Called with each change of the pairing.
 pub type Told = Arc<dyn Fn(&Seen) + Send + Sync>;
@@ -138,6 +146,7 @@ impl Timing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Ended {
+    KeyChanged,
     /// The phone was removed from the account, or left out of a new key.
     Removed,
     /// Signed out here; a desktop must remove the unreachable registration.
@@ -246,7 +255,7 @@ struct State {
     /// is kept and the finish not told.
     may_keep: bool,
     /// The person cancelled while `may_keep`: the worker signs the phone
-    /// out and wipes what it kept, and nothing but that moves the view.
+    /// out or restores a paused account before moving the view.
     cancelled: bool,
     account: Option<Arc<Account>>,
     /// The phone's name, which it joins and follows with.
@@ -717,6 +726,11 @@ impl Pairing {
                 "That is not a pairing code. Scan the code your desktop shows.",
             ));
         }
+        if matches!(account.store.load(), Ok(Some(record)) if record.needs_setup())
+            && !self.shared.follower.pause()
+        {
+            return Err(Failure::new("This phone is still pausing sync. Try again."));
+        }
         let mut joining = phone::look_up(&account.api, &account.store, entered, &me)
             .map_err(|refused| entering(&refused.error))?;
         match joining.join(&account.api) {
@@ -871,6 +885,7 @@ impl Shared {
                 let left = lock(&self.state).left.take();
                 self.wipe_then(run, account, left);
             }
+            Ok(Some(record)) if record.needs_setup() => self.ended(run, Ended::KeyChanged),
             Ok(Some(record)) if record.phone_finish().is_some() => {
                 lock(&self.state).may_keep = true;
                 self.set_view(Some(run), View::Finishing { trouble: false });
@@ -1022,7 +1037,8 @@ impl Shared {
                     eprintln!("chord-phone: the pairing ended: {error}");
                     // Nothing is kept before the answer, so whatever a keep
                     // that failed part of the way left goes.
-                    if !matches!(account.store.load(), Ok(None)) && !wipe(&account.store) {
+                    if !matches!(account.store.load(), Ok(None)) && !discard_attempt(&account.store)
+                    {
                         return self.finish(run, account, Finish::Resume, Some(error), wakes);
                     }
                     self.set_view(
@@ -1071,6 +1087,22 @@ impl Shared {
     /// and is told Unpaired only once nothing is kept. A wipe that fails
     /// retains the cancellation intent and waits for Try again.
     fn undo(self: &Arc<Self>, run: u64, account: &Arc<Account>) {
+        match account.store.finish_phone_replacement(false) {
+            Ok(false) => {}
+            Ok(true) if account.store.phone_cancelled().is_ok() => {
+                lock(&self.state).cancelled = false;
+                return self.ended(run, Ended::KeyChanged);
+            }
+            _ => {
+                self.set_view(
+                    Some(run),
+                    View::Stuck {
+                        trouble: Trouble::Unreadable,
+                    },
+                );
+                return;
+            }
+        }
         let ended = if matches!(account.store.load(), Ok(None)) {
             lock(&self.state).left.take()
         } else {
@@ -1171,7 +1203,7 @@ impl Shared {
                     continue;
                 }
                 Outcome::End(ended) => {
-                    if wipe(&account.store) {
+                    if discard_attempt(&account.store) {
                         return self.ended(run, ended);
                     }
                     ending = Some(ended);
@@ -1222,32 +1254,60 @@ impl Shared {
             return;
         }
         let record = account.store.load().ok().flatten();
-        let name = {
-            let state = lock(&self.state);
+        // Keep cancellation and acceptance mutually exclusive. Until the
+        // paired view wins, cancellation can restore the paused account.
+        let (name, seen) = {
+            let mut state = lock(&self.state);
             if state.run != run {
                 return;
             }
-            if !state.cancelled {
-                if let Some(record) = record {
-                    self.follower.prepare(run, record.id());
-                }
+            if state.cancelled {
+                drop(state);
+                return self.undo(run, account);
             }
-            state.name.clone()
+            if account.store.finish_phone_replacement(true).is_err() {
+                drop(state);
+                self.set_view(
+                    Some(run),
+                    View::Stuck {
+                        trouble: Trouble::Unreadable,
+                    },
+                );
+                return;
+            }
+            if let Some(record) = record {
+                self.follower.prepare(run, record.id());
+            }
+            state.may_keep = false;
+            (state.name.clone(), state.show(View::Paired { login }))
         };
-        if !self.set_view(Some(run), View::Paired { login }) {
-            if self.cancelled() {
-                self.undo(run, account);
-            }
-            return;
-        }
+        (self.told)(&seen);
         let shared = Arc::downgrade(self);
         let kept = account.clone();
         // Leaving waits for following to stop, so it is not done on a
         // thread of following's.
-        let gone: Gone = Arc::new(move || {
+        let gone: Gone = Arc::new(move |why| {
             if let Some(shared) = Weak::upgrade(&shared) {
                 let kept = kept.clone();
-                std::thread::spawn(move || shared.removed(run, &kept));
+                std::thread::spawn(move || match why {
+                    Interruption::Removed => shared.removed(run, &kept),
+                    Interruption::KeyChanged => {
+                        if !matches!(kept.store.load(), Ok(Some(record)) if record.needs_setup()) {
+                            return;
+                        }
+                        let paused = {
+                            let mut state = lock(&shared.state);
+                            if state.run != run || !matches!(state.view, View::Paired { .. }) {
+                                return;
+                            }
+                            // Retire callbacks from this account before stopping its writers.
+                            state.run += 1;
+                            state.run
+                        };
+                        shared.follower.pause();
+                        shared.ended(paused, Ended::KeyChanged);
+                    }
+                });
             }
         });
         self.follower.follow(account.client.clone(), name, gone);
@@ -1379,6 +1439,14 @@ pub fn wipe(store: &AccountStore) -> bool {
         gone = false;
     }
     gone && matches!(store.load(), Ok(None))
+}
+
+fn discard_attempt(store: &AccountStore) -> bool {
+    match store.finish_phone_replacement(false) {
+        Ok(true) => true,
+        Ok(false) => wipe(store),
+        Err(_) => false,
+    }
 }
 
 /// Where a settled finish left the phone: paired with what the store

@@ -129,7 +129,7 @@ impl fmt::Debug for PendingRotation {
     }
 }
 
-/// Keys set aside during an account reset.
+/// Keys set aside during an account reset or replacement phone pairing.
 /// Their signing keys cannot name a later epoch during setup.
 pub struct RetiredKeys {
     /// `None` for a machine that trusted the account's ASPK without
@@ -166,6 +166,8 @@ pub struct Account {
     pub(super) trusted: Option<ChainEnd>,
     pub(super) highest_seen: u32,
     pub(crate) setup_epoch: Option<u32>,
+    // A replacement phone pairing may be declined even after finish.
+    pub(super) paused_phone: Option<Zeroizing<Vec<u8>>>,
     pub(super) previous: Vec<[u8; 32]>,
     pub(crate) known: BTreeMap<Id, SigningPublicKey>,
     pub(super) removed: RemovedDevices,
@@ -208,6 +210,7 @@ impl Account {
             trusted: None,
             highest_seen: 0,
             setup_epoch: None,
+            paused_phone: None,
             previous: Vec::new(),
             known: BTreeMap::new(),
             removed: RemovedDevices::default(),
@@ -392,6 +395,12 @@ impl Account {
 
     pub fn set_ticket_time(&mut self, time: Option<u64>) {
         self.ticket_time = time;
+    }
+
+    pub(crate) fn replace_phone(&mut self) {
+        self.paused_phone = Some(super::record::encode_account(self));
+        self.drop_session();
+        self.retire_keys();
     }
 
     pub fn set_device(&mut self, device: Id, keys: DeviceKeys) {
