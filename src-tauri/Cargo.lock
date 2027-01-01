@@ -724,7 +724,7 @@ dependencies = [
 [[package]]
 name = "chord-account-wire"
 version = "0.15.0"
-source = "git+https://github.com/elva-labs/chord-account?rev=d44787b104be67a43f52f848bfe9018e7c201850#d44787b104be67a43f52f848bfe9018e7c201850"
+source = "git+https://github.com/elva-labs/chord-account?tag=wire-v0.15.0#1f6ee6b63011e646718021037e939f68e7a6985a"
 dependencies = [
  "base64 0.23.1",
  "serde",
