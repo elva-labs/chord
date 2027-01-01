@@ -67,3 +67,10 @@ directory to keep a copy of each GIF and a contact sheet there.
 The recorder starts its own desktop and phone servers on ports 15840 and
 15850. Set `CHORD_DEV_PORT` to move them together. The phone uses the port
 ten above the desktop's.
+
+The recorder sets the clock and repeats the same actions. The GIFs can
+still differ between runs. The dashboard shows an available local port
+that can change each time. Fonts, browser animation timing and FFmpeg
+versions can also affect the output. The phone recording uses the
+permission card from the current checkout. To match the release GIF,
+use a build that names the project on that card.
