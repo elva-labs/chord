@@ -58,14 +58,10 @@ Unbound <kbd>Cmd</kbd> shortcuts pass through rather than being swallowed.
 
 ## The shortcuts are the user's
 
-Settings, from the native menu or <kbd>Cmd</kbd><kbd>,</kbd>, holds the whole
-table: pick a preset, or click a shortcut and press a new one. The keys are one
-tab of it; the appearance and the look, the fonts and the colours, live
-updates and plugins are the others, in [settings](settings.md). The one rule
-that does not move is the modifier: every shortcut carries <kbd>Cmd</kbd>
-(<kbd>Ctrl</kbd> elsewhere), because the keys without it belong to whatever
-terminal has focus, and <kbd>Ctrl+C</kbd> and <kbd>Ctrl+R</kbd> are refused
-outright since on Windows and Linux they are the agent's. A shortcut another
+In **Settings** › [Keys](reference/settings.md#keys), choose a preset
+or click a shortcut and press a new one. Single-step shortcuts need Cmd
+on macOS and Ctrl on Windows and Linux. Chord reserves Ctrl+C and Ctrl+R
+for the terminal. A shortcut another
 action holds is refused with the name of that action. The first step of a
 shortcut of two steps may hold <kbd>Ctrl</kbd> in place of <kbd>Cmd</kbd> on
 macOS, because it never begins in a terminal, as the next section says.
@@ -200,18 +196,18 @@ file tree. Picking an action does what its shortcut does. The first entry
 goes to the next session that needs you, as <kbd>Cmd</kbd><kbd>.</kbd> does (see
 [sessions](reference/sessions.md#active-and-inactive)). It shows how many are waiting, and with none it
 cannot be picked.
+For a conversation at rest, look for [Go back to an earlier message](reference/sessions.md#going-back-to-a-message)
+or [Fork this conversation](reference/sessions.md#forking-a-conversation).
+The harness determines which commands appear.
+
 For the session on screen, [Move this session to…](reference/sessions.md#moving-a-session-to-another-machine)
 asks which machine. A session on another machine offers
 [Move here](reference/sessions.md#moving-a-session-here) when available.
 
-After the app's come the commands that the
-[plugins](plugins.md#palette-commands) running where the project on screen is
-put there for it,
-each with the plugin's name beside it and found by that name as well as its
-label. None are listed while no project is on screen, and none can take a
-label the app's own commands use. Picking one puts the palette away and tells
-the plugin, which opens its page, an address or a new session's card; when
-the plugin is not running or does not answer, the status bar says so.
+[Plugin commands](plugins.md#palette-commands) follow Chord’s own
+commands for the current project. Search by plugin name or command label.
+A plugin can open its view, an address or a card for starting a session.
+The status bar reports a plugin that is unavailable or fails to answer.
 
 From the second letter typed, the commands also find [settings by
 name](reference/settings.md#finding-a-setting), up to eight, under the heading
@@ -542,7 +538,7 @@ reached.
 | <kbd>↑</kbd> again, the caret at the start | While the composer holds only what <kbd>↑</kbd> took back, unchanged, takes the one before, ahead of it; each comes back in the order sent, and <kbd>Enter</kbd> sends them as one. Once the words or the caret move, <kbd>↑</kbd> moves the caret |
 | <kbd>/</kbd> first in the composer | Opens the harness's commands and skills, for a harness that lists them |
 | <kbd>↑</kbd> <kbd>↓</kbd> in the slash menu | Mark a command or skill |
-| <kbd>Tab</kbd> or <kbd>Enter</kbd> in the slash menu | Puts the marked one in the composer, a space after it |
+| <kbd>Tab</kbd> or <kbd>Enter</kbd> in the slash menu | Choose the marked entry. In Codex, `/review` opens the [target picker](reference/sessions.md#reviewing-code-with-codex) |
 | <kbd>Esc</kbd> in the slash menu | Closes the menu, keeping what is written; it stops nothing |
 | <kbd>@</kbd> at the start or after a space | Opens the project's files, where it has a git repository |
 | <kbd>↑</kbd> <kbd>↓</kbd>, <kbd>Tab</kbd> or <kbd>Enter</kbd>, <kbd>Esc</kbd> in the files menu | As in the slash menu: the file goes in as its path, a space after it |

@@ -243,32 +243,24 @@ over the parts before it until it goes.
 
 ## What gives way, in order
 
-The agent pane is a character grid, and below a certain width a TUI stops
-being usable. It is the last pane to lose room and the only one that can
-never be closed.
+In agent mode, the agent needs 360 pixels. Chord hides the changes pane
+first, then folds the sessions pane. These thresholds use content width
+in pixels with the default pane sizes and **Compact window** off.
 
-| Content width         | Layout                                                    |
-| --------------------- | --------------------------------------------------------- |
-| 876 and up (936 on Windows and Linux) | All three panes                   |
-| 608 to 876 (936)      | Changes goes, sessions stays open beside the agent        |
-| Under 608             | Sessions folds too, agent beside the fold                 |
+| Visible panes | macOS | Windows and Linux |
+| --- | ---: | ---: |
+| Sessions, agent and changes | 876 or more | 936 or more |
+| Sessions and agent | 608 to 875 | 608 to 935 |
+| Folded sessions and agent | Below 608 | Below 608 |
 
-The sessions pane keeps 240 pixels, or the narrower width it was dragged
-to, until the window cannot hold it beside the agent. The changes pane
-gives way first: it narrows to its least width and then goes. The changes
-pane needs 60 pixels more on Windows and Linux. With the sessions pane
-folded by its toggle, the changes pane needs 686 on Windows and Linux's
-fold and 722 on macOS's modern look, where the folded column holds the
-window's buttons and is wider, as [folded, not gone](#folded-not-gone)
-says. The window's minimum width is the narrow fold's 686 plus the frame's
-widest padding, 706, which stays under half of a 1440-wide display so macOS
-split-screen still accepts the window. A unit test keeps the window
-configuration and the layout's numbers in step.
+The sessions pane opens at 300 pixels and keeps 240 as the window
+narrows. Dragging it below 240 lowers both thresholds by the difference.
 
-Within a shape, the changes pane gives width up before the sessions pane,
-which narrows only down to 240. The sessions pane opens 300 pixels wide,
-room for a session's name beside its time, and keeps whatever width it is
-dragged to.
+With [sessions folded](#the-folded-sessions-pane) by hand, the changes pane
+needs 746 pixels of content on Windows and Linux. Its header reserves
+60 pixels for window controls. On macOS it needs 722 pixels in Modern
+and 710 in Terminal because the folded column holds the window buttons.
+The window itself has a minimum width of 706 pixels including the frame.
 
 While editing the editor comes before the agent. When the window cannot give
 the editor 640 pixels with everything open, the sessions pane folds, forced
@@ -279,7 +271,7 @@ minimums before they go. At 1440 wide the sessions pane is folded while
 editing; everything is open from a window 1624 wide in the modern look and
 1636 in the terminal look, and 60 more on Windows and Linux.
 
-## Folded, not gone
+## The folded sessions pane
 
 The sessions pane is never gone, only open or folded. Folded on Windows and
 Linux, its column is 50 pixels wide. On macOS it is wide enough to hold the
@@ -400,33 +392,24 @@ Compact mode is a state of its own. The fold the toggle chose and the
 pane's width are left as they were, and stand again when it is turned off,
 which lays the window out again in one step.
 
-## Forced is not chosen
+## Remembered pane sizes
 
-A pane can be folded or missing for two reasons, and they are kept apart:
+Chord saves the sizes you drag panes to and which panes you hide.
+When the window becomes too narrow to fit them, Chord temporarily
+shrinks or hides panes. Widening the window restores your choices,
+even after a restart.
 
-- **chosen**: you pressed the toggle. Persisted.
-- **forced**: the window cannot hold it. Transient, never persisted.
+## Reviewing in a narrow window
 
-Without the distinction, one stint in split-screen would permanently forget
-that you like the sessions pane open. Widths and heights are kept the same
-way: every pane, the viewer, the tree column, the terminal panel and its list
-have the size you dragged them to and the size the window leaves them. A
-narrow window draws them smaller, and widens them again to the size chosen
-once it grows, which a squeeze never replaces; only the sizes chosen are
-saved, so a restart in a small window does not shrink them for good. The
-same holds for the tree column and the agent while editing: hidden by the
-window, they come back when it grows; the agent hidden with its toggle stays
-hidden until asked for.
+While reviewing, the viewer replaces the agent below 986 pixels of
+content on Windows and Linux. On macOS the threshold is 1022 pixels in
+Modern and 1010 in Terminal. With **Compact window** on, the threshold
+on every platform is 936 in Modern and 928 in Terminal.
 
-## Hiding is free, resizing is not
-
-Below 986px of content, the viewer takes the agent's place while it is
-visible. On macOS the folded column is wider, so the threshold is 1022 in
-the modern look and 1010 in the terminal look. Hiding the changes pane
-brings the agent back. The viewer hands the keyboard back to the
+Hide the changes pane to bring the agent back. Focus returns to the
 [file name in the answer](sessions.md#files-an-answer-names) that opened
-it, when still in view, or to the agent pane. Showing the changes pane
-again brings back the tree and viewer.
+the viewer when it is still visible, or to the agent pane. Showing the
+changes pane again restores the tree and viewer.
 
 The agent pane keeps its width while hidden, so no pty resize is sent and the
 terminal comes back as it was, with nothing redrawn or rewrapped. The agent

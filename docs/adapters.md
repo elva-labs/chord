@@ -521,13 +521,9 @@ The conformance checks run every registered harness through the contract:
   session's activity, and the text the turn ended with is told whole,
   which is what the judge reads and what a goal line is sent after.
 
-In the core, one test fails when a harness's id is written out as a string
-in code compiled outside tests and outside that harness's modules. A second
-fails when the count of paths into a harness's modules from each file
-outside them differs from the count recorded for that file, so a removal
-lowers the recorded count; a new harness's registration raises the one for
-the file that holds the registry's list. A third fails when a source file is
-not reached through the module tree, so no file escapes the other two.
+Core tests check that harness identifiers stay inside each harness,
+that the rest of the core reaches it through the registry and that the
+checks cover every module.
 
 In the window, a test fails when one of the built-in harnesses' ids is
 written out in the window's scripts or markup. Its list of allowed places is
