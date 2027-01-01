@@ -996,7 +996,7 @@ fn the_latest_presentation_remains_available_throughout_its_turn() {
 }
 
 #[test]
-fn preview_is_a_single_small_still_and_never_a_document_or_resource() {
+fn previews_fit_one_part_and_exclude_markdown_and_resources() {
     let desk = Desk::new();
     let mut png = std::io::Cursor::new(Vec::new());
     image::RgbImage::new(700, 400)
@@ -1015,6 +1015,36 @@ fn preview_is_a_single_small_still_and_never_a_document_or_resource() {
     assert!(desk.read(&p).is_err());
     p["path"] = json!("map.png");
     assert!(desk.read(&p).is_err());
+
+    let picture = image::RgbImage::from_fn(700, 400, |x, y| {
+        image::Rgb([x as u8, y as u8, (x * y) as u8])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let page = format!(
+        r#"<style>@font-face{{src:url(data:font/woff2;base64,{0})}}</style><video src="data:video/mp4;base64,{0}" poster="data:image/png;base64,{1}"></video><audio src="data:audio/wav;base64,{0}"></audio><p>End</p>"#,
+        "A".repeat(400_000),
+        STANDARD.encode(png.into_inner())
+    );
+    desk.put("film.html", &page);
+    let mut p = desk.present(&["film.html"], "film");
+    p["preview"] = json!(true);
+    let response = desk.read(&p).unwrap();
+    assert_eq!(response["mime"], "text/html");
+    let bytes = STANDARD.decode(response["data"].as_str().unwrap()).unwrap();
+    assert!(bytes.len() <= PART);
+    assert_eq!(response["total"], bytes.len());
+    assert_eq!(response["digest"], digest(&bytes));
+    let reduced = String::from_utf8(bytes).unwrap();
+    assert!(reduced.contains("poster=\"data:image/jpeg;base64,"));
+    assert!(
+        !reduced.contains("data:audio")
+            && !reduced.contains("data:video")
+            && !reduced.contains("data:font")
+    );
+    assert!(reduced.ends_with("<p>End</p>"));
+    p["preview"] = json!(false);
+    assert_eq!(desk.read(&p).unwrap()["total"], page.len());
 }
 
 fn take_journal(file: &File, mut blocked: impl FnMut()) {
