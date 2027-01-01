@@ -337,7 +337,7 @@ test("gate", async ({ browser, baseURL }) => {
   };
   for (const [n, time] of [[0, at(12, 50)], [1, at(12, 56)], [2, at(14, 52)]] as const) {
     await step(f, run, n, time);
-    if (n) await keep("gate" + n);
+    if (n > 1) await keep("gate" + n);
   }
   await step(f, run, 3, at(15, 20));
   await toggle.click();
@@ -364,30 +364,74 @@ test("gate", async ({ browser, baseURL }) => {
   await keep("gate5");
   await p.close();
 });
-test("shown", async ({ browser, baseURL }) => {
-  const p = await narrow(browser, baseURL, 1260, 577);
-  const f = await desk(p, at(18, 20), { files: ["index.html", "light.js"] });
+/** Ready for a wide shot: the sessions folded, the last of the conversation in view. */
+async function wide(f: Take) {
   await tidy(f, true);
+  await f.page.keyboard.press("ControlOrMeta+b");
+  await f.page.clock.runFor(600);
+}
+/** Takes the pane as it opens beside the conversation, a step of its own movement at a time, and then as it stands. */
+async function opening(f: Take, key: string, ask: () => Promise<void>) {
+  const p = f.page, still = async (name: string) => {
+    await p.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+    await snap(p, name);
+  };
+  await p.mouse.move(0, 0);
+  await p.clock.pauseAt(await p.evaluate(() => Date.now() + 1000));
+  await still(key + 0);
+  await ask();
+  const moving = () => p.locator("[data-moving]").count(), width = () => p.evaluate(() => document.querySelector("[data-testid=conversation]")!.getBoundingClientRect().width);
+  const from = await width();
+  let n = 0;
+  for (let i = 0; i < 400 && n < 30; i++) {
+    await p.clock.runFor(n ? 17 : 8);
+    if (!n && Math.abs((await width()) - from) < 1) continue;
+    await still(key + ++n);
+    if (!(await moving())) break;
+  }
+  if (n < 6 || (await moving())) throw Error("The pane did not open step by step: " + n);
+  await p.clock.runFor(1500);
+  await p.waitForTimeout(300);
+  await still(key + "open");
+  return { steps: n, still };
+}
+const keep = (key: string, what: unknown) => writeFileSync(join(dir, key + ".json"), JSON.stringify(what));
+const boxOf = (p: Page, id: string) => p.evaluate((id) => { const r = [...document.querySelectorAll(`[data-testid="${id}"]`)].map((e) => e.getBoundingClientRect()).find((r) => r.width)!; return { x: r.x, y: r.y, width: r.width, height: r.height }; }, id);
+/** What the developer has made: two new files. */
+const made = { files: ["index.html", "light.js"], status: [["index.html", 84], ["light.js", 131]].map(([path, add]) => ({ path, status: "A", add, del: 0, binary: false })) };
+test("media", async ({ browser, baseURL }) => {
+  const p = await narrow(browser, baseURL, 1120, 606);
+  const f = await desk(p, at(12, 56), made);
+  await wide(f);
+  const run = await led(f, false);
+  for (const n of [0, 1]) await step(f, run, n, at(12, 56));
+  const file = THERE + "/index.html";
+  // The page before it has drawn anything; the cut lays its columns over it.
+  await p.evaluate((file) => ((window as any).__pages = { [file]: "<style>html{background:#0c0d12}body{margin:0;height:100vh}</style>" }), file);
+  const { steps } = await opening(f, "media", () => request(f, "present", { files: [file], caption: TITLE }, "integrated-session-" + run.own.slice(4), THERE));
+  const page = await boxOf(p, "media-page");
+  keep("media", { steps, page });
+  await pages(browser, "open", page.width, page.height, [890], { early: true, live: true });
+  await p.close();
+});
+test("shown", async ({ browser, baseURL }) => {
+  const p = await narrow(browser, baseURL, 1260, 656);
+  const f = await desk(p, at(18, 20), made);
+  await wide(f);
   const run = await led(f, false);
   for (const n of [0, 1, 2, 3, 4, 5]) await step(f, run, n, at(16, 4));
-  await request(f, "browser", { tool: "browser_open", arguments: { url: "http://attic.local:4080/" } }, "integrated-session-" + run.own.slice(4), THERE);
-  await p.waitForFunction(() => (window as any).__browser?.showing);
-  await p.locator("[data-moving]").waitFor({ state: "detached" });
+  await say(f, "Opening the page.", run.own);
+  const { steps, still } = await opening(f, "shown", () => request(f, "browser", { tool: "browser_open", arguments: { url: "http://attic.local:4080/" } }, "integrated-session-" + run.own.slice(4), THERE));
+  const page = await p.evaluate(() => (window as any).__browser.rect);
+  await say(f, "Stepping through the day.", run.own);
   await p.clock.runFor(1500);
-  const rect = await p.evaluate(() => (window as any).__browser.rect);
-  writeFileSync(join(dir, "shown.json"), JSON.stringify(rect));
-  await snap(p, "shown");
-  await pages(browser, "day", rect.width, rect.height, [450, 480, 540, 600, 660, 720, 780, 840, 900, 960, 1020, 1080, 1100]);
-  await p.keyboard.press("ControlOrMeta+\\");
-  for (const [key, words] of [["talk0", "Stepping through the day."], ["talk1", "Right, hour by hour."]]) {
-    await p.setViewportSize({ width: 1260, height: 577 });
-    await say(f, words, run.own);
-    if (key === "talk1") await f.agent(`f.endTurn("${run.own}")`);
-    await p.setViewportSize({ width: 380, height: 860 });
-    await p.clock.runFor(1500);
-    await snap(p, key);
-    await mark(key, { from: p.getByText("Round 2.").last(), last: p.getByText(words).last() });
-  }
+  await still("shownstep");
+  await say(f, "Right, hour by hour.", run.own);
+  await f.agent(`f.endTurn("${run.own}")`);
+  await p.clock.runFor(1500);
+  await still("shownright");
+  keep("shown", { steps, page });
+  await pages(browser, "day", page.width, page.height, [450, 480, 540, 600, 660, 720, 780, 840, 900, 960, 1020, 1080, 1100]);
   await p.close();
 });
 /** The page itself at minutes of the film's day. `early` is the version the reviewer refused, which takes January's clocks for the whole year. */
@@ -410,7 +454,6 @@ async function pages(browser: any, key: string, width: number, height: number, m
   await tab.close();
 }
 test("pages", async ({ browser }) => {
-  await pages(browser, "early", 457, 502, [890], { early: true, live: true });
   await pages(browser, "early", 457, 502, [1140], { early: true });
   await pages(browser, "right", 457, 502, [1140]);
   await pages(browser, "full", 1920, 1080, [1153], { live: true });
