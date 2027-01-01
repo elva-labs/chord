@@ -2109,16 +2109,27 @@ fn secret_exchange(
         session: session.map(str::to_string),
         wait,
     };
-    let mut line = serde_json::to_vec(&call).map_err(|e| e.to_string())?;
+    secret_over(&conn, &call, patience, cancelled)
+}
+
+/// Writes `call` on the channel and waits for its answer. The core refuses
+/// a process in no session without reading its call, and may have closed
+/// its end by the time the call is written: the answer is read all the same.
+fn secret_over(
+    conn: &crate::secret_channel::Conn,
+    call: &crate::secret_channel::Call,
+    patience: Duration,
+    cancelled: &AtomicBool,
+) -> Result<Option<Answer>, String> {
+    let mut conn = conn;
+    let mut line = serde_json::to_vec(call).map_err(|e| e.to_string())?;
     line.push(b'\n');
-    (&conn)
-        .write_all(&line)
-        .map_err(|e| format!("could not reach Chord's secrets: {e}"))?;
+    let unwritten = conn.write_all(&line).err();
     let until = Instant::now() + patience;
     let mut text = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
-        match crate::secret_channel::hear(&conn, &mut chunk, POLL) {
+        match crate::secret_channel::hear(conn, &mut chunk, POLL) {
             crate::secret_channel::Heard::Bytes(n) => {
                 text.extend_from_slice(&chunk[..n]);
                 if let Some(end) = text.iter().position(|b| *b == b'\n') {
@@ -2128,12 +2139,15 @@ fn secret_exchange(
                 }
             }
             crate::secret_channel::Heard::Closed => {
-                return Err("Chord ended the secret call without an answer.".to_string())
+                return Err(match unwritten {
+                    Some(e) => format!("could not reach Chord's secrets: {e}"),
+                    None => "Chord ended the secret call without an answer.".to_string(),
+                })
             }
             crate::secret_channel::Heard::Nothing => {}
         }
         if Instant::now() >= until || cancelled.load(Ordering::SeqCst) {
-            let _ = (&conn).write_all(crate::secret_channel::CANCEL);
+            let _ = conn.write_all(crate::secret_channel::CANCEL);
             #[cfg(unix)]
             let _ = conn.shutdown(std::net::Shutdown::Both);
             return Ok(None);
@@ -4413,6 +4427,39 @@ mod tests {
             assert_eq!(said(&answer), crate::secrets::NO_SESSION);
             assert!(!show::requests_path(&home).exists());
         });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_call_refused_before_it_is_written_says_why() {
+        let call = crate::secret_channel::Call {
+            tool: "secret_run".into(),
+            arguments: json!({ "command": "true" }),
+            cwd: "/p".into(),
+            session: None,
+            wait: None,
+        };
+        let over = |said: &[u8]| {
+            let (conn, mut core) = std::os::unix::net::UnixStream::pair().unwrap();
+            core.write_all(said).unwrap();
+            drop(core);
+            secret_over(
+                &conn,
+                &call,
+                Duration::from_secs(10),
+                &AtomicBool::new(false),
+            )
+        };
+        let mut refusal =
+            serde_json::to_vec(&json!({ "error": crate::secrets::NO_SESSION })).unwrap();
+        refusal.push(b'\n');
+        let answer = over(&refusal).unwrap().unwrap();
+        assert_eq!(answer.error.as_deref(), Some(crate::secrets::NO_SESSION));
+        let unanswered = over(b"").err().unwrap();
+        assert!(
+            unanswered.starts_with("could not reach Chord's secrets"),
+            "{unanswered}"
+        );
     }
 
     #[test]
