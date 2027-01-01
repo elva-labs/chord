@@ -17,7 +17,7 @@ const ASK = "Make a record sleeve from our Git history. Two ideas first.";
 const BUILD = "Build the record.";
 const TITLE = "Record sleeve";
 const QUESTION = "Which one should I build?";
-const FINDING = "December is missing. Only the first 64 KB of the log was read.";
+const FINDING = "December is missing. Only part of the log was read.";
 const HOST = "chord://attic";
 const THERE = HOST + "/home/ada/chord";
 const team = structuredClone(STARTERS.find((t) => t.name === "Ship with checks")!);
@@ -107,6 +107,8 @@ test("ask", async ({ browser, baseURL }) => {
 });
 
 test("window", async ({ page: p }) => {
+  // Taller than the picture by the bar along the foot, which stays out of it.
+  await p.setViewportSize({ width: 900, height: 540 });
   const f = await desk(p, at(13, 11));
   const own = await sent(f, ASK);
   await tidy(f);
@@ -154,25 +156,38 @@ function inlined(file: string) {
   const part = (name: string, as?: BufferEncoding) => readFileSync(join("scripts/record/b-side", name), as ?? "utf8");
   return part(file).replace(/<script src="(.*?)"><\/script>/g, (_, name) => "<script>\n" + part(name) + "</script>").replace(/url\((.*?\.woff2)\)/g, (_, name) => `url(data:font/woff2;base64,${part(name, "base64")})`);
 }
+/** The two ideas in one moving picture, one under the other, as the viewer shows it and as the card's small copy of its first frame. */
+async function ideas(browser: any) {
+  const shots: Buffer[] = [];
+  for (const deviceScaleFactor of [5, 1.6]) {
+    const tab = await browser.newPage({ viewport: { width: 390, height: 406 }, deviceScaleFactor });
+    await tab.setContent(inlined("ideas.html"));
+    await tab.waitForTimeout(700);
+    shots.push(await tab.screenshot(shots.length ? { type: "jpeg", quality: 58 } : {}));
+    await tab.close();
+  }
+  if (shots[1].length > 24 * 1024) throw Error("The card's copy is too large: " + shots[1].length);
+  return { full: shots[0], small: shots[1] };
+}
 test("phone", async ({ browser }) => {
-  const html = inlined("ideas.html");
+  const drawn = await ideas(browser);
   const m = await browser.newPage({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 5, isMobile: true, hasTouch: true, timezoneId: "Europe/Stockholm" });
   const now = at(13, 26);
   await m.clock.install({ time: now });
   const caption = "Two ideas for the sleeve";
-  const media = { id: "two", caption, at: now, files: [{ index: 0, name: "ideas.html", kind: "page", size: html.length }] };
+  const media = { id: "two", caption, at: now, files: [{ index: 0, name: "ideas.gif", kind: "image", size: drawn.small.length }] };
   const events = [
     said("m1", ASK),
     { type: "turnStarted", messages: ["m1"] },
     { type: "text", block: "a", text: "Here are two ideas.", parent: null, done: true },
     { type: "toolStarted", call: "tool", parent: null, name: "mcp__chord__present", kind: "mcp" },
-    { type: "toolInput", call: "tool", parent: null, delta: null, truncated: false, input: { files: ["ideas.html"], caption } },
+    { type: "toolInput", call: "tool", parent: null, delta: null, truncated: false, input: { files: ["ideas.gif"], caption } },
     { type: "toolFinished", call: "tool", parent: null, changes: [], output: "", error: false, truncated: false },
   ];
   const conversation = {
     snapshot: { ...relaySnapshot(), model: "sonnet" },
     media: [media],
-    presented: { "two/0": { mime: "text/html", digest: "two", data: Buffer.from(html).toString("base64"), changed: false } },
+    presented: { "two/0": { mime: "image/jpeg", digest: "two", data: drawn.small.toString("base64"), changed: false } },
     history: { presentations: [media], items: events.map((event, n) => ({ at: now - 5000 + n * 1000, event })), cut: false },
   };
   await installFakePhone(m, {
@@ -205,13 +220,14 @@ test("phone", async ({ browser }) => {
   await snap(m, "list");
   await mark("list", { row: id("session-row") });
   await id("session-row").tap();
-  await id("presentation-card").getByTestId("page-preview").waitFor();
+  await id("presentation-card").locator("img").waitFor();
   await m.clock.runFor(1500);
-  await m.waitForTimeout(800);
   await snap(m, "card");
-  await mark("card", { card: id("presentation-card"), page: id("page-preview") });
+  await mark("card", { card: id("presentation-card") });
+  conversation.presented["two/0"] = { mime: "image/png", digest: "two-full", data: drawn.full.toString("base64"), changed: false };
+  await setConversation(m, "ll", conversation as never);
   await id("presentation-card").tap();
-  const image = m.locator("iframe:visible").last();
+  const image = m.locator("img:visible").last();
   await image.waitFor();
   await m.clock.runFor(1000);
   await m.waitForTimeout(800);
@@ -255,7 +271,7 @@ async function led(f: Take, shots: boolean) {
   const own = await sent(f, BUILD);
   return { own, token: (await tokens(p)).at(-1)!, members: [] } as Run;
 }
-const STEPS = ["Here is the plan.", "**Plan approved.** Cutting the record.", "Built. The reviewers play it now.", "Changes asked for. " + FINDING, "**Round 2.** Fixed and tested.", "**Approved.** Handed over."];
+const STEPS = ["Here is the plan.", "**Plan approved.** Cutting the record.", "Built. The reviewers play it now.", "Changes asked for. " + FINDING.split(". ")[0] + ".", "**Round 2.** Fixed and tested.", "**Approved.** Handed over."];
 type Run = { own: string; token: string; members: { agent: string; token: string; id: string }[] };
 /** Starts a member of the team for the lead. */
 async function member(f: Take, run: Run, agent: string, brief: string) {
@@ -307,19 +323,19 @@ async function narrow(browser: any, baseURL: string | undefined, width: number, 
   return browser.newPage({ baseURL, viewport: { width, height }, deviceScaleFactor: 4, timezoneId: "Europe/Stockholm", locale: "en-GB" }) as Promise<Page>;
 }
 test("gate", async ({ browser, baseURL }) => {
-  const p = await narrow(browser, baseURL, 900, 560);
+  const p = await narrow(browser, baseURL, 900, 612);
   const f = await desk(p, at(14, 12));
   await tidy(f);
   const run = await led(f, false);
   const toggle = f.id("gate-line-toggle").filter({ visible: true });
   // The conversation is as tall as the crop over the message box.
   const keep = async (key: string) => {
-    await p.setViewportSize({ width: 458, height: 560 });
+    await p.setViewportSize({ width: 450, height: 612 });
     await p.mouse.move(0, 0);
     await p.clock.runFor(600);
     await snap(p, key);
     await mark(key, { line: f.id("gate-line") });
-    await p.setViewportSize({ width: 900, height: 560 });
+    await p.setViewportSize({ width: 900, height: 612 });
   };
   for (const [n, time] of [[0, at(14, 12)], [1, at(14, 20)], [2, at(14, 52)]] as const) {
     await step(f, run, n, time);
@@ -340,7 +356,7 @@ test("gate", async ({ browser, baseURL }) => {
   await p.keyboard.press("Escape");
   await p.clock.runFor(600);
   await p.evaluate(() => (document.activeElement as HTMLElement)?.blur());
-  await p.setViewportSize({ width: 900, height: 560 });
+  await p.setViewportSize({ width: 900, height: 612 });
   await toggle.click();
   await step(f, run, 4, at(15, 40));
   await keep("gate4");
@@ -386,7 +402,7 @@ const boxOf = (p: Page, id: string) => p.evaluate((id) => { const r = [...docume
 /** What the developer has made: three new files. */
 const made = { files: ["index.html", "record.js", "days.js"], status: [["index.html", 96], ["record.js", 188], ["days.js", 3]].map(([path, add]) => ({ path, status: "A", add, del: 0, binary: false })) };
 test("media", async ({ browser, baseURL }) => {
-  const p = await narrow(browser, baseURL, 1120, 596);
+  const p = await narrow(browser, baseURL, 1120, 612);
   const f = await desk(p, at(14, 20), made);
   await wide(f);
   const run = await led(f, false);
@@ -399,7 +415,7 @@ test("media", async ({ browser, baseURL }) => {
   await p.close();
 });
 test("shown", async ({ browser, baseURL }) => {
-  const p = await narrow(browser, baseURL, 1120, 596);
+  const p = await narrow(browser, baseURL, 1120, 612);
   const f = await desk(p, at(15, 55), made);
   await wide(f);
   const run = await led(f, false);

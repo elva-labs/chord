@@ -67,7 +67,7 @@
     const d = devicePixelRatio, w = innerWidth, h = innerHeight;
     if (canvas.width !== Math.round(w * d) || canvas.height !== Math.round(h * d)) { canvas.width = w * d; canvas.height = h * d; }
     c.setTransform(d, 0, 0, d, 0, 0);
-    sleeve(c, w, h, { turn, before: cutting ? turn : before, cut, tip: clamp(tip.x, 0.28, 1.12), lift: on || cutting ? 0 : 1, chips, under: on ? under() : null, rings: rings.map((r) => ({ at: 0.24 + ((now - r.from) / 1100) * 0.95, by: 1 - (now - r.from) / 1100 })) });
+    sleeve(c, w, h, { low: true, turn, before: cutting ? turn : before, cut, tip: clamp(tip.x, 0.28, 1.12), lift: on || cutting ? 0 : 1, chips, under: on ? under() : null, rings: rings.map((r) => ({ at: 0.24 + ((now - r.from) / 1100) * 0.95, by: 1 - (now - r.from) / 1100 })) });
     canvas.setAttribute("aria-valuenow", Math.min(119, day)); canvas.setAttribute("aria-valuetext", dateOf(Math.min(119, day)) + ", " + (DAYS[Math.min(119, day)]) + " commits");
     requestAnimationFrame(frame);
   }

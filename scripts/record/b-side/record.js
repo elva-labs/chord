@@ -22,18 +22,21 @@ const colourOf = (i) => (i >= 89 ? PAPER : PINK);
 /** Draws the commits `from` to `to` of a day, its rows outwards, on a record of radius one that stands at its start. */
 function marks(c, i, n, from = 0, to = n, { pop = 0 } = {}) {
   const rows = rowsOf(n), day = -i * STEP, wide = STEP * 0.93;
-  c.strokeStyle = colourOf(i); c.lineWidth = PITCH * 0.8; c.lineCap = "butt";
-  c.beginPath();
+  // The ink lies under the marks too, a little thinner, so the lines between them never turn it grey.
+  c.strokeStyle = colourOf(i); c.lineCap = "butt";
+  const under = new Path2D(), cut = new Path2D();
   for (let j = Math.floor((from * rows) / n); j < rows; j++) {
     const a = Math.floor((j * n) / rows), b = Math.floor(((j + 1) * n) / rows), k = b - a;
     if (a >= to) break;
-    const r = INNER + (j + 0.5) * PITCH + (b >= to - rows * 0.03 ? pop : 0), mid = needle(r) + day, gap = k > 1 ? Math.min(0.0024 / r, (wide / k) * 0.24) : 0;
+    const r = INNER + (j + 0.5) * PITCH + (b >= to - rows * 0.03 ? pop : 0), mid = needle(r) + day, gap = k > 1 ? Math.min(0.0022 / r, (wide / k) * 0.2) : 0;
+    under.moveTo(r * Math.cos(mid - wide / 2), r * Math.sin(mid - wide / 2)); under.arc(0, 0, r, mid - wide / 2, mid - wide / 2 + wide * clamp((to - a) / k));
     for (let m = 0; m < k; m++) if (a + m >= from && a + m < to) {
       const s = mid - wide / 2 + (wide * m) / k + gap / 2;
-      c.moveTo(r * Math.cos(s), r * Math.sin(s)); c.arc(0, 0, r, s, s + wide / k - gap);
+      cut.moveTo(r * Math.cos(s), r * Math.sin(s)); cut.arc(0, 0, r, s, s + wide / k - gap);
     }
   }
-  c.stroke();
+  c.save(); c.globalAlpha *= 0.8; c.lineWidth = PITCH; c.stroke(under); c.restore();
+  c.lineWidth = PITCH * 0.88; c.stroke(cut);
 }
 
 /** Keeps finished days as a picture, so that only the day under the needle is drawn again. */
@@ -73,9 +76,9 @@ let layer;
  * Draws the record with its middle at x, y.
  * turn: how far it has gone round, in degrees; before: the same a frame ago, for the blur of a moving thing.
  * cut: how many days are on it, a part of a day included. tip: how far out the needle stands; lift: 0 on the record, 1 off it.
- * rings: waves through the grooves, each {at, by}. label: "mark" for Chord's cut circle, or "plain".
+ * seat: how far the label is turned on the record. rings: waves through the grooves, each {at, by}. label: "mark" for Chord's cut circle, or "plain".
  */
-function record(c, x, y, R, { days = DAYS, name = "days", turn = 0, before = turn, cut = days.length, tip = null, lift = 0, rings = [], label = "mark", light = -128, wake = 1, arm = true, chips = [], plate: own = null, shutter = 0.5 } = {}) {
+function record(c, x, y, R, { days = DAYS, name = "days", turn = 0, before = turn, cut = days.length, tip = null, lift = 0, rings = [], label = "mark", light = -128, wake = 1, arm = true, seat = 0, chips = [], plate: own = null, shutter = 0.5 } = {}) {
   const d = c.getTransform().a, size = R * d;
   c.save(); c.translate(x, y); c.scale(R, R);
   c.fillStyle = VINYL; c.beginPath(); c.arc(0, 0, 1, 0, TAU); c.fill();
@@ -122,14 +125,14 @@ function record(c, x, y, R, { days = DAYS, name = "days", turn = 0, before = tur
     if (part > 0 && days[whole]) marks(l, whole, days[whole], 0, Math.ceil(part * days[whole]), { pop: 0.01 * (1 - part) });
     if (!own) ticks(l);
   }
-  // The same light, on the marks.
+  // The same light, fainter on the marks: their ink stays full.
   l.globalAlpha = 1; l.globalCompositeOperation = "source-atop"; l.setTransform(T);
-  l.fillStyle = `rgba(21,12,25,${mix(0.62, 0.05, wake)})`; l.beginPath(); l.arc(0, 0, 1.01, 0, TAU); l.fill();
-  l.fillStyle = sheen(0.55 * glow, 0.11); l.beginPath(); l.arc(0, 0, 1.01, 0, TAU); l.fill();
+  l.fillStyle = `rgba(21,12,25,${mix(0.62, 0, wake)})`; l.beginPath(); l.arc(0, 0, 1.01, 0, TAU); l.fill();
+  l.fillStyle = sheen(0.2 * glow, 0.11); l.beginPath(); l.arc(0, 0, 1.01, 0, TAU); l.fill();
   for (const { at, by } of rings) { l.strokeStyle = `rgba(255,250,244,${clamp(by * 0.9)})`; l.lineWidth = 0.05; l.beginPath(); l.arc(0, 0, Math.max(0.001, at), 0, TAU); l.stroke(); }
   c.save(); c.setTransform(1, 0, 0, 1, 0, 0); c.drawImage(layer, 0, 0); c.restore();
 
-  c.save(); c.rotate(turn * RAD);
+  c.save(); c.rotate((turn + seat) * RAD);
   c.fillStyle = label === "mark" ? VINYL : PINK; c.beginPath(); c.arc(0, 0, 0.222, 0, TAU); c.fill();
   if (label === "mark") {
     c.save(); c.scale(0.222 / 480, 0.222 / 480); c.translate(-512, -512);
@@ -205,9 +208,9 @@ function words(c, text, x, y, size, { font = "Archivo", weight = 600, colour = P
 function layout(w, h) {
   const wide = w > h * 1.25;
   if (wide) { const R = Math.min(h * 0.445, w * 0.25); return { wide, R, x: w - R * 1.2 - w * 0.022, y: h / 2, left: w * 0.046, size: w * 0.128 }; }
-  const R = Math.min(w * 0.44, h * 0.37); return { wide, R, x: w / 2, y: h * 0.04 + R * 1.06, left: w * 0.06, size: w * 0.165 };
+  const R = Math.min(w * 0.44, h * 0.37); return { wide, R, x: w / 2, y: Math.max(h * 0.04 + R * 1.06, h * 0.43), left: w * 0.06, size: w * 0.165 };
 }
-/** The page: the sleeve, and the record on it. */
+/** The page: the sleeve, and the record on it. In a narrow window the day stands at the top, or with `low` over the name. */
 function sleeve(c, w, h, s) {
   const { wide, R, x, y, left, size } = layout(w, h), total = (s.days ?? DAYS).reduce((a, b) => a + b), end = (s.days ?? DAYS).length - 1;
   c.fillStyle = PINK; c.fillRect(0, 0, w, h);
@@ -221,5 +224,5 @@ function sleeve(c, w, h, s) {
     words(c, "Chord", left - size * 0.05, base, size, { weight: 800, tight: -0.05 });
     lines.forEach((line, i) => words(c, line, w - left, base - small * 0.6 * 1.45 * (1 - i), small * 0.6, { ...mono, align: "right" }));
   }
-  if (s.under != null && s.under < SLOTS) words(c, dateOf(Math.floor(s.under)), wide ? left : w * 0.06, wide ? h * 0.9 : h * 0.07, small * (wide ? 1 : 0.72), mono);
+  if (s.under != null && s.under < SLOTS) words(c, dateOf(Math.floor(s.under)), wide ? left : w * 0.06, wide ? h * 0.9 : s.low ? h * 0.965 - size * 0.95 : h * 0.07, small * (wide ? 1 : 0.72), mono);
 }

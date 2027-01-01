@@ -1,5 +1,5 @@
 // node scripts/record/b-side-sound.mjs [--rough]
-// Gives the film in RECORDINGS its sound. Every sound is made here. What the needle plays is made from the same days as the record it stands on.
+// Gives the film in RECORDINGS its sound, and packs it as a page. Every sound is made here. What the needle plays is made from the same days as the record it stands on.
 // CHORD_TAKES holds the takes, FFMPEG names the program to use, on a Mac. EVENTS names a file for the times.
 import { chromium } from "@playwright/test";
 import { readFileSync, writeFileSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -136,7 +136,7 @@ function score({ cues, full, cuts, lands }) {
   const hush = (t) => (t < bare ? 1 : t < again ? 1 - rise((t - bare) / 0.22) : 1);
 
   // The layers. Each begins with the step that earned it, thins when the laptop closes and comes back after.
-  const lid = at("lid"), needs = shot("needs you"), yes = at("yes"), sentAt = at("sent"), whole = at("whole"), team = shot("the team"), build = shot("the build"), end = lands - 0.42;
+  const lid = at("lid"), needs = shot("needs you"), yes = at("yes"), sentAt = at("sent"), whole = at("whole"), chosen = cues.filter((c) => c.kind === "tap" && c.at > shot("the answer"))[0].at, team = shot("the team"), build = shot("the build"), end = lands - 0.42;
   const layer = (tone, from, gain, pan, more = 1) => {
     const x = held(tone, end - from + 0.5, (s) => {
       const t = s + from, thin = t < lid ? 1 : t < needs ? 1 - 0.85 * rise((t - lid) / 0.5) : 0.15 + 0.85 * rise((t - needs) / 2.5), grown = mixTo(1, more, rise((t - again) / 2.6));
@@ -144,7 +144,7 @@ function score({ cues, full, cuts, lands }) {
     });
     put(bed, x, from, gain, pan); put(sent, x, from, gain * 0.3, pan * 0.6); mark("layer", String(tone), from);
   };
-  layer(62, shot("the window") + 0.1, 0.03, -0.25, 1.7); layer(57, yes, 0.034, 0.3, 1.8); layer(64, needs + 0.2, 0.026, 0.1, 1.8); layer(69, whole, 0.03, -0.35, 1.9); layer(50, team, 0.05, 0, 1.9); layer(74, build + 1, 0.017, 0.35, 2.2);
+  layer(62, shot("the window") + 0.1, 0.03, -0.25, 1.7); layer(57, yes, 0.034, 0.3, 1.8); layer(64, needs + 0.2, 0.026, 0.1, 1.8); layer(69, chosen, 0.034, -0.35, 1.9); layer(50, team, 0.066, 0, 1.6); layer(74, build + 1, 0.017, 0.35, 2.2);
   // Slow pulses from the notes already heard, never in step with each other.
   for (const [tone, from, every, gain, pan] of [[69, yes + 2.9, 2.9, 0.035, 0.3], [62, whole + 1.7, 2.3, 0.045, -0.3], [76, build + 1.1, 1.9, 0.022, 0.45]]) for (let t = from; t < end - 0.5; t += every * (1 + spread(0.06))) if ((t < lid || t > needs) && (t < bare - 0.6 || t > again + 1.2)) note(tone, t, gain * (t > again ? 1.7 : 1), { pan, send: 0.6, ring: 3 });
 
@@ -154,14 +154,14 @@ function score({ cues, full, cuts, lands }) {
   // Sent: a note that goes to grains while it is sealed, and is itself again once it is open.
   const one = felt("D4", { ring: 9 }), shut = at("sealed"), open = at("open");
   const part = Float64Array.from(one, (v, i) => v * (1 - rise((i / RATE - (shut - sentAt)) / 0.5)));
-  add(part, sentAt, 0.2, { send: 0.33 }); mark("note", "sent", sentAt);
+  add(part, sentAt, 0.15, { send: 0.33 }); mark("note", "sent", sentAt);
   for (let t = shut + 0.05; t < whole - 0.03; t += 0.018 + random() * 0.03) {
     const back = Math.max(0, (t - open) / (whole - open)), ratio = random() < back ? 1 : [1, 1, 1.5, 2, 2, 3, 4][Math.floor(random() * 7)];
     const size = Math.round((0.035 + random() * 0.05 + back * 0.05) * RATE), from = (0.2 + random() * 1.2) * RATE, x = new Float64Array(size);
     for (let i = 0; i < size; i++) { const p = from + i * ratio, j = Math.floor(p); x[i] = (one[j] + (one[j + 1] - one[j]) * (p - j)) * Math.sin((Math.PI * i) / size) ** 2; }
-    add(x, t, (0.15 / ratio ** 0.35) * (0.5 + random() * 0.5) * rise((t - shut) / 0.4), { pan: spread(0.85) * (1 - back), send: 0.4 });
+    add(x, t, (0.115 / ratio ** 0.35) * (0.5 + random() * 0.5) * rise((t - shut) / 0.4), { pan: spread(0.85) * (1 - back), send: 0.4 });
   }
-  note(62, whole, 0.2, { ring: 5 }); note(74, whole, 0.05, { ring: 4, pan: 0.2 });
+  note(62, whole, 0.15, { ring: 5 }); note(74, whole, 0.05, { ring: 4, pan: 0.2 });
 
   // At rest: the whole chord, and nothing after it but its own ringing.
   for (const [tone, gain, pan] of [[38, 0.09, 0], [50, 0.2, -0.1], [57, 0.2, 0.15], [62, 0.22, -0.25], [66, 0.22, 0.2], [69, 0.17, -0.1], [74, 0.1, 0.25], [76, 0.1, -0.3]]) add(felt(tone, { ring: 9, soft: 0.85 }), lands + (tone === 50 ? 0 : 0.003 + random() * 0.012), gain * 1.25, { pan, send: 0.42 });
@@ -260,6 +260,13 @@ try {
   wav(sound, mix, gain * 10 ** ((LOUD - loudness(sound).lufs) / 20));
   // The system's own encoder: ffmpeg's leaves small ticks in long quiet notes.
   ff("-i", film, "-i", sound, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac_at", "-b:a", rough ? "128k" : "192k", "-movflags", "+faststart", done);
+  if (!rough) {
+    // The film as one page to send, with the last frame on it until it is played.
+    const small = join(work, "page.mp4"), still = join(work, "poster.jpg"), data = (file) => readFileSync(file).toString("base64");
+    ff("-i", join(output, "page-silent.mp4"), "-i", sound, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac_at", "-b:a", "56k", "-movflags", "+faststart", small);
+    ff("-i", join(output, "poster.png"), "-vf", "scale=800:-1:flags=lanczos", "-q:v", "7", still);
+    writeFileSync(join(output, "film.html"), `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Chord, the B side</title><style>html{height:100%}body{margin:0;min-height:100%;display:grid;place-items:center;background:#2b1830}video{width:100%;max-height:100vh;display:block}</style><video controls playsinline poster="data:image/jpeg;base64,${data(still)}" src="data:video/mp4;base64,${data(small)}"></video></html>`);
+  }
   await chart(stage, done, heard.cuts.map(({ at, shot }) => ({ at, name: shot })), events);
   if (process.env.EVENTS) writeFileSync(process.env.EVENTS, JSON.stringify(events, null, 1));
   console.log(done, loudness(done), events.length, "sounds, the chord at", heard.lands);

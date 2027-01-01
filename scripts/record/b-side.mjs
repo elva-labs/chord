@@ -1,10 +1,11 @@
 // node scripts/record/b-side.mjs [--rough] [--page] [--frames 1.5,20 folder]
-// Cuts the film from the takes in CHORD_TAKES into RECORDINGS. FFMPEG names the program to use.
+// Cuts the film from the takes in CHORD_TAKES into RECORDINGS, with its poster and a smaller copy for the page. FFMPEG names the program to use.
 import { chromium } from "@playwright/test";
 import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 const output = process.env.RECORDINGS, dir = process.env.CHORD_TAKES;
 if (!output || !dir) throw Error("Set RECORDINGS to the output folder and CHORD_TAKES to the takes");
@@ -53,8 +54,18 @@ try {
       if (!w) writeFileSync(join(output, rough ? "rough-cuts.json" : "cuts.json"), JSON.stringify({ seconds: 60, cuts: await stage.evaluate(() => CUTS.map(([at, shot]) => ({ at, shot }))) }, null, 2) + "\n");
       await stage.close();
     }));
-    const video = join(output, rough ? "rough-silent.mp4" : "chord-b-side-silent.mp4");
-    ff("-framerate", "30", "-i", join(frames, "%d.jpg"), "-an", ...(rough ? ["-vf", "scale=1280:720:flags=lanczos:out_range=tv"] : ["-vf", "scale=in_range=pc:in_color_matrix=bt601:flags=accurate_rnd+full_chroma_int,format=gbrp,scale=out_range=tv:out_color_matrix=bt709:flags=accurate_rnd+full_chroma_int,format=yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]), "-c:v", "libx264", "-threads", "4", "-preset", rough ? "fast" : "slow", "-crf", rough ? "20" : "15", "-pix_fmt", "yuv420p", "-color_range", "tv", "-movflags", "+faststart", video);
+    const video = join(output, rough ? "rough-silent.mp4" : "chord-b-side-silent.mp4"), input = ["-framerate", "30", "-i", join(frames, "%d.jpg"), "-an"];
+    if (rough) ff(...input, "-vf", "scale=1280:720:flags=lanczos:out_range=tv", "-c:v", "libx264", "-threads", "4", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p", "-color_range", "tv", "-movflags", "+faststart", video);
+    else {
+      // A turning record costs many bits, so both sizes are given theirs in two passes: one under 10 MB, one to go inside the page.
+      const encode = async (file, rate, size) => {
+        const log = join(frames, size + ""), how = [...input, "-vf", `scale=${size}:flags=lanczos+accurate_rnd+full_chroma_int:in_range=pc:in_color_matrix=bt601,format=gbrp,scale=out_range=tv:out_color_matrix=bt709:flags=accurate_rnd+full_chroma_int,format=yuv420p`, "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-c:v", "libx264", "-threads", "4", "-preset", "slower", "-b:v", rate, "-passlogfile", log];
+        for (const end of [["-pass", "1", "-f", "null", "-"], ["-pass", "2", "-movflags", "+faststart", file]]) await promisify(execFile)(process.env.FFMPEG || "ffmpeg", ["-loglevel", "error", "-y", ...how, ...end]);
+      };
+      await Promise.all([encode(video, "1120k", "1920:1080"), encode(join(output, "page-silent.mp4"), "215k", "1280:720")]);
+      const stage = await open();
+      writeFileSync(join(output, "poster.png"), Buffer.from(await stage.evaluate(() => { draw(1799); return canvas.toDataURL("image/png").split(",")[1]; }), "base64"));
+    }
     console.log(video, seen.size, "different frames");
     rmSync(frames, { recursive: true });
   }
