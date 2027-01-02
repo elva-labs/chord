@@ -1,0 +1,244 @@
+<!doctype html>
+<meta charset="utf-8" />
+<canvas width="1920" height="1080"></canvas>
+<script src="b-side/history.js"></script>
+<script src="b-side/record.js"></script>
+<script src="b-side/sketch.js"></script>
+<script src="b-side/piece.js"></script>
+<script>
+  // The cut of "The B side": every frame is drawn from the takes of the app and the page's own code.
+  const canvas = document.querySelector("canvas"), c = canvas.getContext("2d");
+  const shots = {}, boxes = {}, W = 1920, H = 1080, FPS = 30, INK = "#15161b";
+  const between = (a, b, t) => ({ x: mix(a.x * a.z, b.x * b.z, t) / mix(a.z, b.z, t), y: mix(a.y * a.z, b.y * b.z, t) / mix(a.z, b.z, t), z: mix(a.z, b.z, t) });
+  const fill = (colour, x = 0, y = 0, w = W, h = H) => { c.fillStyle = colour; c.fillRect(x, y, w, h); };
+  /** Draws a take so that its css point x, y lies in the corner of the pane, z picture points to a css one. */
+  function take(key, { x = 0, y = 0, z }, pane = [0, 0, W, H]) {
+    const i = shots[key], [l, t, w, h] = pane;
+    if (!i) throw Error("No take " + key);
+    c.save(); c.beginPath(); c.rect(l, t, w, h); c.clip();
+    c.drawImage(i, l - x * z, t - y * z, (i.width / i.density) * z, (i.height / i.density) * z); c.restore();
+  }
+  /** Draws in a part of the picture as if it were a page of its own, w by h of its own points. */
+  function inside(x, y, w, h, z, draw, round = 0) {
+    c.save(); c.beginPath(); c.roundRect(x, y, w * z, h * z, round); c.clip(); c.translate(x, y); c.scale(z, z); draw(w, h); c.restore();
+  }
+  function touch(x, y, t) {
+    if (t < 0 || t > 0.5) return;
+    const r = mix(84, 58, out(t / 0.14));
+    c.save(); c.globalAlpha = clamp(t / 0.06) * clamp((0.5 - t) / 0.16);
+    c.beginPath(); c.arc(x, y, r, 0, 7); c.fillStyle = "#ffa0b266"; c.fill(); c.lineWidth = 6; c.strokeStyle = PLUM; c.stroke(); c.restore();
+  }
+  function arrow(x, y, press = 0) {
+    c.save(); c.translate(x, y); c.scale(1.6 - press * 0.14, 1.6 - press * 0.14);
+    const p = new Path2D("M0 0V43L10 34L17 51L25 47.6L18 31H32Z");
+    c.lineJoin = "round"; c.lineWidth = 6; c.strokeStyle = "#fff"; c.stroke(p); c.fillStyle = "#111"; c.fill(p); c.restore();
+  }
+  /** The phone with a take on its screen, laid so that the screen's css point x, y is in the corner of the pane. `live` draws over the screen. */
+  function phone(key, { x, y, z }, time, { pane = [0, 0, W, H], live, t = 0, back = {} } = {}) {
+    const [l, top, w, h] = pane;
+    c.save(); c.beginPath(); c.rect(l, top, w, h); c.clip(); fill(PINK, l, top, w, h);
+    // It lies on the record, which goes on turning.
+    record(c, l + w / 2, H / 2, Math.min(900, w * 0.62), { days: null, ...turning(t), label: "plain", arm: false, ...back });
+    c.translate(l - x * z, top - y * z); c.scale(z, z);
+    const box = (a, b, w, h, r, colour) => { c.beginPath(); c.roundRect(a, b, w, h, r); c.fillStyle = colour; c.fill(); };
+    box(389, 190, 19, 48, 3, INK); box(389, 262, 19, 92, 3, INK); box(-17, -17, 424, 814, 61, PAPER); box(-13, -13, 416, 806, 57, INK);
+    c.beginPath(); c.roundRect(0, 0, 390, 780, 44); c.clip(); c.drawImage(shots[key], 0, 0, 390, 780);
+    c.save(); live?.(); c.restore();
+    box(188, 11, 14, 14, 7, INK); box(135, 768, 120, 4, 2, "#55575f");
+    words(c, time, 30, 25, 15, { colour: "#24252a", tight: 0 }); c.restore();
+  }
+  const PHONE = { x: -(W / 1.27 - 390) / 2, y: -(H / 1.27 - 780) / 2, z: 1.27 };
+  const close = (y, z) => ({ x: -(W / z - 390) / 2, y, z });
+
+  /** The music, and the record that plays it. Once round is a bar, in every shot that shows a record. */
+  const SCORE = written(FILM), LANDS = SCORE.land, GAP = SCORE.gap.at, FIX = GAP + FILM.bar, OMEGA = 360 / FILM.bar, REACH = 2.6, STOPS = FIX - 0.65, RUN = 1.3;
+  // It takes most of a second to come up to speed, and runs down by itself after the last note.
+  const spin = (t) => t < 0.9 ? turned(FILM, 0.9) - OMEGA * (0.45 - (t * t) / 1.8) : t < LANDS ? turned(FILM, t) : turned(FILM, LANDS) + OMEGA * (Math.min(t - LANDS, REACH) - Math.min(t - LANDS, REACH) ** 2 / (2 * REACH));
+  const turning = (t) => ({ turn: spin(t), before: spin(t - 1 / FPS) });
+  /** Turned so on the record that the mark stands upright when it has come to rest. */
+  const SEAT = -(spin(LANDS + REACH) % 360);
+  /** How far out the needle stands at a time of the film. On the bare part it goes on inwards with nothing to play, until the reviewer stops the record. */
+  const halt = (t) => { const s = clamp((t - STOPS + RUN) / RUN) * RUN; return Math.min(t, STOPS - RUN) + s - (s * s) / (2 * RUN); };
+  const tipAt = (t) => t >= GAP && t < FIX ? edge(DECEMBER) - 0.052 * (halt(t) - GAP) : t >= LANDS ? edge(MINUTES.length) : edge(dayOf(FILM, t));
+  /** What the needle has cut, as a distance for each angle behind it: the groove closes a little way after the needle. */
+  const closing = (t, from) => (d) => tipAt(Math.max(from, t - (d / OMEGA) * 0.24));
+  const TUNE = SCORE.notes.filter((n) => n.inst === "tune");
+  /** The record of the history at a time of the film. */
+  const BUILD = 1012 / FPS;
+  function standing(t, how) {
+    const base = { ...turning(t), seat: SEAT, tip: clamp(tipAt(t) + (how === "cuts" ? 0.0035 * Math.sin(t * 61) * clamp(busy(MINUTES[Math.floor(dayAt(tipAt(t)))], (((spin(t) % 360) + 360) % 360) * 4, 40) / 6) : 0), NEAR, 1), chips: lit(TUNE, tipAt, t, OMEGA), under: dayAt(tipAt(t)) };
+    if (how === "part") {
+      // The reviewer stops it, and it runs down with the needle on the bare part.
+      const at = (t) => spin(halt(t));
+      return { ...base, turn: at(t), before: at(t - 1 / FPS), days: PART, chips: t < GAP + 1.4 ? base.chips : [] };
+    }
+    if (how === "cuts") { const from = t < GAP ? BUILD - 0.6 : FIX; return { ...base, days: t < GAP ? PART : MINUTES, cut: closing(t, from), chips: [...base.chips, ...cuttings(MINUTES, tipAt, spin, t)] }; }
+    return base;
+  }
+  /** One window in two: it parts at css x `at`, and the seam ends at `seam`. */
+  function apart(key, e, whole, at, seam, left, right) {
+    const x = Math.round(mix((at - whole.x) * whole.z, seam, e)), eye = between({ ...whole, x: at }, right, e), pane = [x, 0, W - x, H];
+    if (!e) take(key, whole); else { take(key, between(whole, left, e), [0, 0, x, H]); take(key, eye, pane); }
+    return { ...eye, pane };
+  }
+  function within({ x, y, z, pane }, box, draw, round = 0) {
+    c.save(); c.beginPath(); c.rect(...pane); c.clip(); inside(pane[0] + (box.x - x) * z, (box.y - y) * z, box.width, box.height, z, draw, round); c.restore();
+  }
+  const opened = (key, steps, s) => { const n = Math.floor(s * FPS + 1e-6) + 1; return n <= steps ? key + n : key + "open"; };
+  const sheet = (key, view, shut) => {
+    const top = H * shut;
+    c.save(); c.translate(0, top); c.scale(1, Math.max(0.001, 1 - shut)); take(key, view); c.restore();
+    c.fillStyle = `rgba(21,12,25,${0.7 * shut})`; c.fillRect(0, top, W, H - top);
+  };
+  /** The reviewer at work, and what comes of it. The line that says who reads rises in the picture, and halfway the record of the finding stands in its place, its heading on the same word and going on up. */
+  function reviewed(t, from) {
+    const { sheet, who } = boxes.record, line = boxes.gate2.who, z = 2.72, e = ease((t - from) / 1.25);
+    const middle = (b) => b.y + b.height / 2, y = mix(1021, 109 + (middle(who) - sheet.y) * z, e);
+    if (y > 640) take("gate2", { x: 104, y: middle(line) - y / 3.05, z: 3.05 }, LEFT);
+    else take("record", { x: mix(0, sheet.x + (sheet.width - LEFT[2] / z) / 2, ease((640 - y) / 420)), y: middle(who) - y / z, z }, LEFT);
+  }
+  const LEFT = [0, 0, 1000, H], HALF = { x: 1000, w: 920 }, TALK = 3.25;
+  const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  /** The rings of the sketched record as characters, from the label out to r. They lie over the record and turn slower than it. */
+  function sealed(x, y, R, turn, r, t) {
+    c.save(); c.translate(x, y); c.scale(R / 1000, R / 1000); c.rotate(turn * RAD);
+    c.fillStyle = VINYL; c.beginPath(); c.arc(0, 0, r * 1000, 0, TAU); c.arc(0, 0, 235, TAU, 0, true); c.fill();
+    c.font = "500 62px Plex"; c.textAlign = "center"; c.textBaseline = "middle"; c.fillStyle = PINK;
+    for (let k = 0; k < 10; k++) {
+      const q = 300 + k * 70, n = Math.floor((TAU * q) / 52);
+      if (q > r * 1000 - 20) break;
+      for (let i = 0; i < n; i++) { const id = k * 131 + i; c.save(); c.rotate((i / n) * TAU); c.translate(0, -q); c.globalAlpha = 0.55 + 0.45 * grain(id + 9); c.fillText(LETTERS[Math.floor(grain(id * 3.7 + Math.floor(t * 6 + grain(id) * 6) * 11.3) * 64)], 0, 0); c.restore(); }
+    }
+    c.restore();
+  }
+  const big = (lines, x, y, size, more) => lines.forEach((line, i) => words(c, line, x, y + i * size * 0.98, size, { weight: 800, tight: -0.045, ...more }));
+
+  /** A moment of the film as a bar and a beat of its music, counted from 0. */
+  const beat = (bar, b = 0) => Math.round((FILM.lead + (bar + b / 4) * FILM.bar) * FPS) / FPS;
+  const typing = (s) => Math.min(59, 13 + Math.floor(Math.max(0, s - 0.3) * 16)), digits = (t) => clamp(Math.floor(((t - beat(2, 1.75)) / FILM.bar) * 16 + 1e-6) + 1, 0, 6);
+  const ring = (t, from, by, out = 0.8) => (t > from && t < from + 1 ? [{ at: 0.3 + (t - from) * out, by: by * (1 - t + from) }] : []);
+  // The taps, on the beat.
+  const TAPS = { add: beat(2, 3.25), row: beat(4, 3), card: beat(5, 1), choose: beat(6, 3.5), send: beat(7, 1.5), team: beat(9, 1.5) };
+  /** Each shot: when it starts, and what it draws at t seconds of the film and s of its own. All begin on the music's own beats. */
+  const CUTS = [
+    [0, "bare", (t, s) => {
+      fill(PINK);
+      record(c, 790, 560, 650, { days: null, ...turning(t), label: "plain", tip: s < 0.3 ? 1.12 : mix(mix(1.12, 0.955, ease((s - 0.3) / 0.6)), 0.93, clamp((s - 1.2) / 1.2)), lift: 1 - ease((s - 0.85) / 0.35) });
+    }],
+    [beat(0), "the request", (t, s) => {
+      // The record goes on turning behind the message box.
+      fill(PINK); c.save(); c.beginPath(); c.rect(0, 0, W, 496); c.clip(); record(c, 960, 530, 452, { days: null, ...turning(t), label: "plain", arm: false }); c.restore();
+      fill("#ebebeb", 0, 496, W, H - 496); take("ask" + typing(s), { x: 263 - 960 / 5.3, y: 265.5, z: 5.3 }, [0, 496, W, H - 496]);
+    }],
+    [beat(1, 1.5), "the window", (t, s) => {
+      take("window" + (s < 0.6 ? 0 : s < 1.1 ? 1 : s < 1.7 ? 2 : 3), between({ x: 0, y: 0, z: W / 900 }, { x: 318, y: 42, z: 3.3 }, ease((s - 0.4) / 1.1)));
+    }],
+    [beat(2, 1), "pairing", (t, s) => {
+      const from = { x: 247.5, y: 313, z: 3.6 }, add = boxes.pair.add;
+      fill("#fff"); take("pair" + digits(t), from, [0, 0, 1130, H]);
+      phone("digits", { x: -(790 / 1.86 - 390) / 2, y: -34, z: 1.86 }, "13:14", { pane: [1130, 0, 790, H], t });
+      const e = ease((t - TAPS.add + 0.6) / 0.5); if (e) arrow(mix(1010, (add.x + add.width * 0.55 - from.x) * from.z, e), mix(960, (add.y + add.height / 2 - from.y) * from.z, e), clamp((t - TAPS.add) / 0.08));
+    }],
+    [beat(3, 0.5), "the lid", (t, s) => {
+      fill(PLUM);
+      // The sketch is being drawn while the laptop is closed.
+      const at = (t) => mix(0.72, 0.4, clamp((t - beat(3, 0.5)) / 2.9));
+      record(c, 1480, 590, 560, { ink: loose, ...turning(t), label: "plain", tip: at(t), cut: (d) => at(t - (d / OMEGA) * 0.6) });
+      words(c, "attic", 96, 372, 54, { font: "Plex", weight: 500, tight: 0, colour: PINK });
+      big(["Laptop", "closed.", "Still", "working."], 88, 510, 156, { colour: PAPER });
+      if (s < 0.42) sheet("window3", { x: 0, y: 0, z: W / 900 }, ease(s / 0.42));
+    }],
+    [beat(4), "needs you", (t, s) => {
+      const near = close(128, 3.3), v = between(PHONE, near, ease((s - 1.05) / 0.6));
+      phone("list", v, "13:26", { t }); touch((230 - v.x) * v.z, (243 - v.y) * v.z, t - TAPS.row);
+    }],
+    [beat(5), "the card", (t, s) => {
+      const v = close(334, 3.55);
+      phone("card", v, "13:26", { t }); touch((210 - v.x) * v.z, (480 - v.y) * v.z, t - TAPS.card);
+    }],
+    [beat(5, 1.75), "two ideas", (t, s) => {
+      const page = boxes.viewer.page, r = { x: page.x, y: page.y + (page.height - 406) / 2, width: 390, height: 406 }, half = r.height / 2, z = H / half, a = close(r.y, z), b = close(r.y + half, z), down = beat(6) - beat(5, 1.75);
+      const v = s < down ? between(PHONE, a, ease((s - 0.7) / 0.5)) : between(a, b, ease((s - down) / 0.45)), { turn, before } = turning(t);
+      phone("viewer", v, "13:26", { t, live: () => { c.translate(r.x, r.y); ideas(c, r.width, r.height, t, turn, before); } });
+    }],
+    [beat(6, 2), "the answer", (t, s) => {
+      const v = between(PHONE, close(456, 3.3), ease((s - 0.25) / 0.5)), { b, send } = boxes.question, woken = TAPS.choose + 0.1;
+      // The chosen idea wakes: its rings are drawn into the record under the phone.
+      const at = (t) => mix(0.99, 0.24, ease((t - woken) / 1.3));
+      phone(t < TAPS.choose + 0.12 ? "question" : "chosen", v, "13:27", { t, back: { ...(t > woken ? { ink: loose, cut: (d) => at(t - d / 1800) } : {}), rings: [...ring(t, TAPS.choose, 1), ...ring(t, TAPS.send, 1)] } });
+      touch((b.x + 130 - v.x) * v.z, (b.y + b.height / 2 - v.y) * v.z, t - TAPS.choose); touch((send.x + send.width / 2 - v.x) * v.z, (send.y + send.height / 2 - v.y) * v.z, t - TAPS.send);
+    }],
+    [beat(7, 2.5), "sealed", (t, s) => {
+      fill(PINK);
+      const R = 620, x = 1470, y = 560, whole = beat(8, 1.5) - beat(7, 2.5), shut = 0.24 + 0.78 * ease((s - 0.45) / 0.55) * (1 - ease((s - whole + 0.55) / 0.55));
+      // Sent from the phone, the answer is a ring through the grooves.
+      record(c, x, y, R, { ink: loose, ...turning(t), label: "plain", arm: false, rings: s < 0.9 ? [{ at: 0.2 + s * 1.1, by: 1 - s / 0.95 }] : s > whole && s < whole + 0.9 ? [{ at: 1.1 - (s - whole) * 1.1, by: 0.8 * (1 - (s - whole) / 0.9) }] : [] });
+      if (shut > 0.26) sealed(x, y, R, spin(t) / 5, shut, s);
+      if (s > 0.5) big(s < whole - 0.4 ? ["End-to-end", "encrypted."] : ["You own", "your data."], 84, 530, 122);
+    }],
+    [beat(9), "the team", (t, s) => {
+      fill(PLUM);
+      const near = { x: 328, y: 165.5, z: 3.53 }, typed = clamp(Math.floor((t - TAPS.team - 0.35) * 18), 0, 17), open = ease(s / 0.42), b = boxes.team1.option;
+      sheet(s < 0.5 ? "team0" : t < TAPS.team + 0.12 ? "team1" : "build" + typed, near, 1 - open);
+      if (s > 0.45 && t < TAPS.team + 0.12) { const e = ease((s - 0.5) / 0.5); arrow(mix(1560, (b.x + b.width * 0.82 - near.x) * near.z, e), mix(940, (b.y + b.height / 2 - near.y) * near.z, e), clamp((t - TAPS.team) / 0.08)); }
+    }],
+    [beat(10), "the build", (t, s) => {
+      const { page, steps } = boxes.media, push = ease((s - 1.9) / 0.7), z = HALF.w / page.width;
+      const near = { x: page.x + page.width * 0.3, y: page.y + page.height * 0.06, z: z * 1.55 };
+      const eye = apart(s < 0.35 ? "media0" : opened("media", steps, s - 0.35), push, { x: 93, y: 0, z: W / 1025 }, page.x - 17, HALF.x, { x: 104, y: 149.5, z: TALK }, near);
+      if (s > 0.35 + steps / FPS) within(eye, page, (w, h) => sleeve(c, w, h, { ...standing(t, "cuts"), under: null }), 8 * eye.z * (1 - push));
+    }],
+    [beat(11, 1.5), "refused", (t, s) => {
+      fill("#fff"); reviewed(t, beat(11, 1.5) + 0.95);
+      inside(HALF.x, 0, HALF.w / 2.2, H / 2.2, 2.2, (w, h) => sleeve(c, w, h, standing(t, "part")));
+    }],
+    [beat(13), "round 2", (t, s) => {
+      fill("#fff");
+      // Both end under the line of steps, over the message box.
+      if (s < 1.7) take("gate4", { x: 104, y: 131, z: 3.05 }, LEFT); else take("gate5", { x: 104, y: 143, z: 3.05 }, [0, 0, 1000, 1045]);
+      const e = ease(s / 0.8);
+      c.save(); c.beginPath(); c.rect(HALF.x, 0, HALF.w, H); c.clip(); fill(PINK);
+      record(c, HALF.x + mix(440, 350, e), mix(560, 480, e), mix(440, 760, e), standing(t, "cuts")); c.restore();
+    }],
+    [beat(14), "it opens", (t, s) => {
+      const { page, steps } = boxes.shown, push = ease((s - 1.95) / 0.6), z = HALF.w / page.width;
+      const eye = apart(s < 0.25 ? "shown0" : s < 1.1 ? opened("shown", steps, s - 0.25) : "shownplay", push, { x: 93, y: 0, z: W / 1025 }, page.x, HALF.x, { x: 104, y: 153, z: TALK }, { x: page.x + page.width * 0.3, y: page.y + page.height * 0.06, z: z * 1.55 });
+      if (s > 0.25 + steps / FPS) within(eye, page, (w, h) => sleeve(c, w, h, { ...standing(t), under: null }));
+    }],
+    [beat(15), "it plays", (t, s) => {
+      fill(PINK);
+      const now = standing(t);
+      record(c, 560, 300, mix(1180, 1120, s / 3.13), now);
+      words(c, dateOf(Math.floor(now.under)), W - 64, H - 56, 96, { weight: 800, tight: -0.03, align: "right" });
+    }],
+    [beat(16), "the record", (t, s) => {
+      fill(PINK);
+      const still = t - LANDS, e = ease((still + 1) / 0.95), R = mix(505, 450, e), now = standing(t);
+      // The last note plays, the needle lifts, and the record runs down by itself.
+      record(c, mix(960, 1376, e), 540, R, { ...now, tip: still > 0.25 ? mix(now.tip, 1.12, ease((still - 0.35) / 1)) : now.tip, lift: ease((still - 0.15) / 0.25), rings: still > 0 && still < 1.1 ? [{ at: 0.24 + still * 0.9, by: 0.9 * (1 - still / 1.1) }] : [] });
+      if (still >= 0) {
+        words(c, "Chord", 70, 474, 268, { weight: 800, tight: -0.05 });
+        words(c, "Claude Code, Codex and Antigravity CLI.", 82, 604, 42, { tight: -0.015 }); words(c, "On your machines, and your phone.", 82, 660, 42, { tight: -0.015 });
+        words(c, "github.com/elva-labs/chord", 84, 776, 40, { font: "Plex", weight: 500, tight: 0 });
+      }
+    }],
+  ];
+  const startOf = (name) => CUTS.find(([, n]) => n === name)[0];
+  function draw(n) {
+    const t = n / FPS, cut = CUTS.findLast(([at]) => at <= t + 1e-6);
+    c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, W, H); c.globalAlpha = 1; c.imageSmoothingQuality = "high"; c.textAlign = "left"; c.textBaseline = "alphabetic";
+    cut[2](t, t - cut[0]);
+  }
+  /** The small things that are heard over the music, with the time of the frame each is seen on. */
+  function cues() {
+    const list = [], at = (t, kind, more = {}) => list.push({ at: Math.ceil(t * FPS - 1e-6) / FPS, kind, ...more }), begins = startOf;
+    at(1.2, "drop");
+    for (let i = 14; i <= 59; i++) at(begins("the request") + 0.3 + (i - 13) / 16, "key", { space: "Make a record sleeve from our Git history. Two ideas first."[i - 1] === " " });
+    at(begins("the window"), "enter"); for (let i = 0; i < 6; i++) at(beat(2, 1.75) + (i * FILM.bar) / 16, "tick", { i }); at(TAPS.add, "yes");
+    at(begins("the lid") + 0.36, "lid"); at(begins("needs you"), "asks"); for (const k of ["row", "card", "choose", "send"]) at(TAPS[k], "tap");
+    at(begins("sealed") + 0.45, "sealed"); at(beat(8, 1.5), "whole");
+    at(begins("the team") + 0.05, "lid opens"); at(TAPS.team, "tap"); for (let i = 1; i <= 17; i++) at(TAPS.team + 0.35 + i / 18, "key", { space: "Build the record."[i - 1] === " " }); at(begins("the build"), "enter");
+    at(begins("the build") + 0.36, "pane"); at(begins("it opens") + 0.26, "pane");
+    return { cues: list.sort((a, b) => a.at - b.at), cuts: CUTS.map(([at, shot]) => ({ at, shot })), lands: LANDS };
+  }
+</script>

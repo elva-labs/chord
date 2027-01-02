@@ -77,6 +77,8 @@ the images or `npm run record -- -g a-team-with-gates` for one. The recorder
 replaces the matching images in the docs. Set `RECORDINGS` to an existing
 directory to keep a copy of each GIF and a contact sheet there.
 
+The one-minute films are `b-side` and `last-light`. Record a film's takes with `CHORD_FILM=b-side.ts CHORD_TAKES=/path/to/takes npm run record`, then cut it with `CHORD_TAKES=/path/to/takes RECORDINGS=/path/to/output node scripts/record/b-side.mjs`. `b-side-sound.mjs` then adds the sound, and `b-side.mjs --page` packs the record as a page that plays its own music. Both need a Mac.
+
 The recorder starts its own desktop and phone servers on ports 15840 and
 15850. Set `CHORD_DEV_PORT` to move them together. The phone uses the port
 ten above the desktop's.
