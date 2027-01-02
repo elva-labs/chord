@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { relayDone, relaySnapshot } from "../conversations";
-import { STUDIO, machine, session } from "../lists";
+import { NOW, STUDIO, machine, session } from "../lists";
 import { installFakePhone, setConversation, tellEvent } from "./fake";
 import type { IntegratedHistory } from "../../src/core";
 
@@ -9,7 +9,7 @@ const history = (): IntegratedHistory => ({ ...relayDone(), items: [...relayDone
 for (const mode of ["live", "parts", "copy"] as const) {
   test(`compaction divider from ${mode} uses the conversation card`, async ({ page }) => {
     const away = mode === "copy";
-    await page.clock.install();
+    await page.clock.install({ time: NOW });
     await installFakePhone(page, {
       sessions: { inAccount: true, relay: { state: "connected" }, machines: [machine(STUDIO, "Studio", away ? { state: "offline", follows: "away" } : {})], sessions: [session("relay", "Compacted conversation", away ? { held: false, live: false } : {})] },
       conversations: { relay: { history: mode === "live" ? relayDone() : history(), snapshot: relaySnapshot(false), partItems: mode === "parts" ? 8 : undefined } },

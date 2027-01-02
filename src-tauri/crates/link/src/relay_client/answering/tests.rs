@@ -211,6 +211,7 @@ impl Account {
 
     fn peers(&self) -> Peers {
         let list = DeviceList {
+            rotation_device_proof: None,
             devices: [&self.phone, &self.desktop, &self.removed]
                 .iter()
                 .map(|m| m.device.clone())

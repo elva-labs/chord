@@ -243,8 +243,9 @@ for (const look of shots ? ["modern", "terminal"] : ["modern"]) for (const appea
     await page.goto("/");
     await page.getByTestId("session-row").first().click();
     await page.getByTestId("presentation-card").click();
-    const image = page.getByTestId("presentation-viewer").locator("img");
+    const image = page.getByTestId("presentation-viewer").locator("[data-zoom] img");
     await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(360);
+    await expect(page.getByTestId("presented-opening")).toHaveCount(0);
     const cdp = await page.context().newCDPSession(page);
     for (const [type, gap] of [["touchStart", 40], ["touchMove", 85], ["touchEnd", 0]] as const) {
       await cdp.send("Input.dispatchTouchEvent", { type, touchPoints: gap ? [{ x: 180-gap, y: 450 }, { x: 180+gap, y: 450 }] : [] });

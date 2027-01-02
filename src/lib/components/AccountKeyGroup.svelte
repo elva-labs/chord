@@ -183,8 +183,7 @@
       {#if flow?.stage === "ask"}
         <div class="s-inset" {@attach fromAction(revealAsk)} data-testid="new-key-ask">
           <p>
-            <b>Make a new account key?</b> The key you saved stops working at once. Your machines stay signed in and
-            nothing needs doing on them. A machine you removed can still read what it had already downloaded.
+            <b>Make a new account key?</b> The key you saved stops working at once. A machine you removed can still read what it had already downloaded.
           </p>
           <div class="s-line end">
             <button class="s-btn" onclick={cancelNewKey} data-testid="new-key-cancel">Cancel</button>
@@ -213,6 +212,15 @@
       <h3 class="s-title">The new key goes to</h3>
       <span class="s-hint">A machine you take out is removed</span>
     </div>
+    {#if goesTo.length > 1}
+      <p class="s-after changed" data-testid="new-key-setup-warning">
+        {#if goesTo[0].deviceProof}
+          A computer that can't verify the new key will ask to be set up again. A phone that can't verify it must be added again.
+        {:else}
+          Your other computers must be set up again, and phones added again.
+        {/if}
+      </p>
+    {/if}
     {#if flow.changed}
       <p class="s-after changed" data-testid="new-key-changed">
         <span class="ic warn"><AccountGlyph name="info" size={14} /></span><span

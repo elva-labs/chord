@@ -114,12 +114,81 @@ pub struct Machines {
     pub version: u64,
 }
 
+pub(crate) fn signers(
+    snapshot: &account_store::Account,
+    list: &account_crypto::wire::DeviceList,
+) -> Option<std::collections::BTreeMap<Id, account_crypto::wire::SigningPublicKey>> {
+    let end = snapshot.trusted()?;
+    let this = snapshot.device()?;
+    let keys = snapshot.device_keys()?;
+    let account = snapshot.id();
+    let valid = |d: &account_crypto::wire::Device| {
+        !snapshot.removed().contains(&d.id)
+            && account_crypto::device::verify_certificate(&end.aspk, account, &d.id, &d.certificate)
+                .is_ok()
+    };
+    if snapshot.needs_setup()
+        || !list
+            .devices
+            .iter()
+            .any(|d| d.id == *this && d.certificate.dsk == keys.dsk_public() && valid(d))
+    {
+        return None;
+    }
+    let mut known = snapshot.known.clone();
+    if known.is_empty() || snapshot.refresh_signers {
+        known.clear();
+        for d in list.devices.iter().filter(|d| valid(d)) {
+            known
+                .entry(d.id)
+                .or_insert_with(|| d.certificate.dsk.clone());
+        }
+    } else {
+        known.retain(|id, _| list.devices.iter().any(|d| d.id == *id));
+    }
+    known.insert(*this, keys.dsk_public());
+    Some(known)
+}
+
+/// Bootstrap once from the verified roster, including our own certificate.
+/// A later list signed by a compromised account key cannot introduce a
+/// rotation signer. A device missing from the list loses its authority.
+pub(crate) fn remember(
+    client: &Client,
+    snapshot: &account_store::Account,
+    list: &account_crypto::wire::DeviceList,
+) -> Result<(), account_store::Error> {
+    use account_store::Change;
+    let Some(known) = signers(snapshot, list) else {
+        return Ok(());
+    };
+    let account = snapshot.id();
+    if known == snapshot.known && !snapshot.refresh_signers {
+        return Ok(());
+    }
+    client.store().update_waiting(account, |record| {
+        if record.needs_setup()
+            || record.trusted() != snapshot.trusted()
+            || record.device() != snapshot.device()
+            || record.refresh_signers != snapshot.refresh_signers
+            || record.known != snapshot.known
+        {
+            return Ok::<_, account_store::Error>(Change::Leave(()));
+        }
+        record.refresh_signers = false;
+        record.known = known;
+        Ok(Change::Save(()))
+    })?;
+    Ok(())
+}
+
 /// Lists labels under the keys this machine holds. These are display
 /// names; certificates must be verified before trusting any device key.
 pub fn list(client: &Client) -> Result<Machines, Error> {
     let (record, api, this) = client.account_snapshot()?;
     let keys = record.epoch_keys().ok_or(Error::KeysNotHeld)?;
     let list = api.devices()?;
+    remember(client, &record, &list)?;
     Ok(Machines {
         version: list.version,
         devices: list
@@ -147,8 +216,9 @@ pub fn list(client: &Client) -> Result<Machines, Error> {
 /// machine collects no messages, so the marks it has go with it.
 pub fn announce_version(client: &Client) -> Result<bool, Error> {
     let _writing = writing_mark();
-    let (_, api, this) = client.account_snapshot()?;
+    let (record, api, this) = client.account_snapshot()?;
     let list = api.devices()?;
+    remember(client, &record, &list)?;
     let Some(held) = list.devices.iter().find(|device| device.id == this) else {
         return Ok(false);
     };
@@ -431,6 +501,9 @@ pub fn register_again(
         remove(old)?;
         session.with_record(|record, _| match record.pending_device.take() {
             Some(pending) if pending.device == this => {
+                if !record.known.is_empty() {
+                    record.known.insert(this, pending.keys.dsk_public());
+                }
                 record.set_device(this, pending.keys);
                 record.superseded.clear();
                 Ok(())

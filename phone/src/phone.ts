@@ -346,6 +346,10 @@ export function words(error: unknown): string {
 }
 /** Why a pairing ended, or why the phone left its account. */
 export type PairingEnded =
+  | "key-changed"
+  | "cancel-offline"
+  | "reset-required"
+  | "account-restarted"
   | "signed-out"
   | "sign-out-offline"
   | "removed"
@@ -373,7 +377,7 @@ type PairingState =
   /** This build talks to no account service. */
   | { state: "no-service" }
   /** In no account; `ended` says why the last pairing ended. */
-  | { state: "unpaired"; ended: PairingEnded | null }
+  | { state: "unpaired"; ended: PairingEnded | null; paused?: boolean }
   /** Joined: the six digits and the desktop's name once the desktop has
       replied, the name the phone joined with, and whether the account
       could not be reached at the last try. */
@@ -481,7 +485,16 @@ export type MailAsk =
 /** A message sealed on this phone that the saved words do not hold. */
 export interface MailOrphan { machine: string; token: string; message: string; text: string; from: string; written: number; was?: string | null; answer?: MailAnswer | null; images?: import("./core").IntegratedImage[]; missingImages?: boolean }
 
+export interface DrawTiming {
+  drawn: number;
+  cache?: number;
+  follow?: number;
+  snapshot?: number;
+  history?: number;
+}
+
 export interface Phone {
+  conversationDrawn?(timing: DrawTiming): Promise<void>;
   /** Absent where messages are only sent directly. */
   mail?(ask: MailAsk): Promise<unknown>;
   notifications?(save?:import("./notifications.svelte").Choices):Promise<import("./notifications.svelte").Preferences|null>;
@@ -645,6 +658,7 @@ function scopedPhone(account: number | null): Phone {
   };
   return {
     ...tauriPhone,
+    conversationDrawn: (timing) => ask<void>("conversation_drawn", { timing }),
     presentedCache: (machine, token, id, preview, image) => ask("history_cache", { machine, token, history: null, picture: { id, full: true, presented: true, preview, image } }),
     pictureCache: (machine, token, id, full, image) => ask("history_cache", { machine, token, history: null, picture: { id, full, image } }),
     historyCache: (machine, token, history) => ask("history_cache", { machine, token, history: history ?? null }),

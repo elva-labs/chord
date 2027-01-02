@@ -69,7 +69,7 @@ use crate::account_crypto::keyring::{self, EpochKeys};
 use crate::account_crypto::rotation::{self, ChainEnd, LeftOut, RemovedDevices, RotationPlan};
 use crate::account_crypto::wire::{AccountKeys, Bytes, Id, RotateKeys, UpdateDevice};
 use crate::account_devices;
-use crate::account_join;
+
 use crate::account_signin::Client;
 use crate::account_store::{self as store, AccountStore, Change, PendingRotation};
 
@@ -79,6 +79,7 @@ pub struct Plan {
     account: Id,
     plan: RotationPlan,
     pub machines: Vec<PlanMachine>,
+    pub device_proof: bool,
 }
 
 impl Plan {
@@ -124,10 +125,12 @@ pub fn plan(client: &Client) -> Result<Plan, Error> {
     let account = *record.id();
     let trusted = record.trusted().ok_or_else(not_held)?;
     let keys = record.epoch_keys().ok_or_else(not_held)?;
-    if record.key().is_none() || record.device() != Some(&this) {
+    if record.needs_setup() || record.key().is_none() || record.device() != Some(&this) {
         return Err(not_held());
     }
     let list = api.devices()?;
+    let device_proof = list.rotation_device_proof.unwrap_or_default();
+    account_devices::remember(client, &record, &list)?;
     let removed = held_removals::removed(&api, client.store(), &account, &list)?;
     if removed.devices.contains(&this) {
         return Err(Error::Removed);
@@ -162,6 +165,7 @@ pub fn plan(client: &Client) -> Result<Plan, Error> {
         account,
         plan,
         machines,
+        device_proof,
     })
 }
 
@@ -212,7 +216,8 @@ pub fn make(client: &Client, plan: &Plan, take_out: &[Id], now: u64) -> Result<(
             }
         }
     };
-    if record.pending_rotation().is_some()
+    if record.needs_setup()
+        || record.pending_rotation().is_some()
         || record.pending_keys().is_some()
         || record.device() != Some(&this)
     {
@@ -240,14 +245,21 @@ pub fn make(client: &Client, plan: &Plan, take_out: &[Id], now: u64) -> Result<(
         &this,
         now,
     )?;
-    drop(record);
     let rotation::Rotation {
         key,
         keys,
-        request,
+        mut request,
         left_out,
         ..
     } = made;
+    if plan.device_proof {
+        rotation::approve(
+            &mut request.statement,
+            this,
+            record.device_keys().ok_or_else(not_held)?,
+        );
+    }
+    drop(record);
     let body = serde_json::to_vec(&request)
         .map_err(|_| api::Error::Invalid("a request that does not serialize"))?;
     let pending = PendingRotation {
@@ -257,7 +269,10 @@ pub fn make(client: &Client, plan: &Plan, take_out: &[Id], now: u64) -> Result<(
         request: body,
     };
     let (kept, _) = client.store().update_waiting(&account, |record| {
-        if record.trusted() != Some(&trusted) || record.pending_rotation().is_some() {
+        if record.needs_setup()
+            || record.trusted() != Some(&trusted)
+            || record.pending_rotation().is_some()
+        {
             return Ok::<_, Error>(Change::Leave(false));
         }
         record.set_pending_rotation(pending);
@@ -357,6 +372,15 @@ pub(super) fn settle(
             let mut removed = RemovedDevices::default();
             for device in &pending.left_out {
                 removed.insert(*device);
+            }
+            // The request kept locally names the machines the person
+            // confirmed, including when the response was lost.
+            if let Ok(request) = serde_json::from_slice::<RotateKeys>(&pending.request) {
+                record.known = request
+                    .certificates
+                    .into_iter()
+                    .map(|cert| (cert.device_id, cert.dsk))
+                    .collect();
             }
             record.set_key(pending.key);
             record.set_chain(ChainEnd { epoch: to, aspk }, epochs)?;
@@ -583,7 +607,7 @@ fn relabel_here(api: &Api, store: &AccountStore, account: &Id) {
 pub(super) enum TakenUp {
     /// They are kept.
     Held,
-    /// They are not newer keys a chain leads to.
+    /// This machine needs explicit setup or the keys are not newer.
     NotSuch,
     /// The record moved on while they were opened, and nothing was kept;
     /// the keys are to be read again.
@@ -610,41 +634,99 @@ pub(super) fn take_up(
     if record.key().is_none()
         || record.pending_keys().is_some()
         || record.pending_rotation().is_some()
+        || keys.keyring.latest <= trusted.epoch
     {
         return Ok(TakenUp::NotSuch);
     }
-    let Ok(end) = account_join::trusted_end(&record, account, keys) else {
-        return Ok(TakenUp::NotSuch);
+    let pause = || {
+        let (answer, _) = store.update_waiting(account, |current| {
+            if current.trusted() != Some(trusted) || current.pending_rotation().is_some() {
+                return Ok::<_, Error>(Change::Leave(TakenUp::Moved));
+            }
+            current.setup_epoch = Some(keys.keyring.latest);
+            Ok(Change::Save(TakenUp::NotSuch))
+        })?;
+        Ok(answer)
     };
-    if end.epoch <= trusted.epoch {
-        return Ok(TakenUp::NotSuch);
+    let mut after = keys.clone();
+    after
+        .rotations
+        .retain(|statement| statement.to_epoch > trusted.epoch);
+    let removed = held_removals::seen(store, &record);
+    let Ok(end) = rotation::verify_chain(
+        &trusted.aspk,
+        account,
+        trusted.epoch,
+        &after,
+        &record.known,
+        &removed,
+    ) else {
+        return pause();
+    };
+    if record.older_key(&end) {
+        return pause();
     }
-    let before = trusted.clone();
-    let device = *device;
     let sealed = api.sealed_account_key()?;
+    if sealed.epoch > end.epoch {
+        return Ok(TakenUp::Moved);
+    }
     let (key, secrets) =
-        match rotation::open_sealed_key(device_keys, account, &device, &end, &sealed) {
+        match rotation::open_sealed_key(device_keys, account, device, &end, &sealed) {
             Ok(opened) => opened,
             Err(crate::account_crypto::Error::Removed) => {
                 return Err(api::Error::DeviceRemoved.into())
             }
-            Err(error) => return Err(error.into()),
+            Err(_) => return pause(),
         };
-    let epochs = keyring::open(&secrets.kek, account, &keys.keyring, record.highest_seen())?;
-    drop(record);
+    let Ok(epochs) = keyring::open(&secrets.kek, account, &keys.keyring, record.highest_seen())
+    else {
+        return pause();
+    };
+    if !record.keeps_epochs(&epochs) {
+        return pause();
+    }
+    // Only certificates under the verified successor can add signers.
+    let roster = api.devices().ok();
+    let snapshot = &record;
     let new_keys = epochs.clone();
     let (taken, _) = store.update_waiting(account, |record| {
-        if record.trusted() != Some(&before) {
+        if record.known != snapshot.known
+            || record.trusted() != Some(trusted)
+            || record.device() != Some(device)
+        {
             return Ok::<_, Error>(Change::Leave(false));
         }
+        let removed = held_removals::seen(store, record);
+        if after.rotations.iter().any(|statement| {
+            statement
+                .device_proof
+                .as_ref()
+                .is_none_or(|proof| removed.contains(&proof.device_id))
+        }) {
+            return Ok(Change::Leave(false));
+        }
         record.set_key(key);
+        for step in after.rotations.iter().filter(|s| s.to_epoch < end.epoch) {
+            record.remember_previous(&step.aspk);
+        }
         record.set_chain(end, epochs)?;
+        // Keep surviving signers until a list under the successor is available.
+        record.refresh_signers = true;
+        record.known.retain(|id, _| !removed.contains(id));
+        if let Some(mut known) = roster
+            .as_ref()
+            .and_then(|list| account_devices::signers(record, list))
+        {
+            known.retain(|id, _| !removed.contains(id));
+            record.known = known;
+            record.refresh_signers = false;
+        }
         Ok(Change::Save(true))
     })?;
     if !taken {
         return Ok(TakenUp::Moved);
     }
-    relabel(api, account, &device, &new_keys);
+    relabel(api, account, device, &new_keys);
     Ok(TakenUp::Held)
 }
 

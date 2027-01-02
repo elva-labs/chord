@@ -400,11 +400,23 @@ fn child(port: u16, host: bool, direct: bool) {
                     && !net.linked.load(SeqCst)
             }),
             "foreground" => {
-                client.check();
                 let journal = home.join("remote/relay-events.log");
-                until("the broker answered the foreground check", || {
+                let count = |event: &str| {
                     std::fs::read_to_string(&journal)
-                        .is_ok_and(|log| log.contains("check-answered"))
+                        .unwrap_or_default()
+                        .lines()
+                        .filter(|line| line.split(' ').nth(1) == Some(event))
+                        .count()
+                };
+                // "alive" moves the clock past the wait for a stalled
+                // stream. A connection renewed during the check answers in
+                // its place, so the check starts on the one that stays.
+                until("the stalled stream was renewed", || {
+                    count("renewed") >= count("stream-renewal")
+                });
+                client.check();
+                until("the broker answered the foreground check", || {
+                    count("check-answered") > 0
                 });
             }
             "alive" | "expire" => {

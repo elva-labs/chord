@@ -14,7 +14,7 @@ pub struct SignedRemovals {
     /// The last statement the account took. The ones before it are before
     /// it in the log.
     #[serde(default)]
-    taken: Option<RemovalStatement>,
+    taken: Option<Box<RemovalStatement>>,
     /// Those signed and not known to be taken, each continuing the one
     /// before it.
     #[serde(default)]
@@ -33,7 +33,7 @@ impl SignedRemovals {
 
     /// The last statement of `device` the account took.
     pub fn taken(&self, device: &Id) -> Option<&RemovalStatement> {
-        self.taken.as_ref().filter(|signed| signed.by == *device)
+        self.taken.as_deref().filter(|signed| signed.by == *device)
     }
 
     /// The statements of `device` not known to be taken.
@@ -56,7 +56,7 @@ impl SignedRemovals {
             self.sent.drain(..statements.len());
         }
         if let Some(last) = statements.last() {
-            self.taken = Some(last.clone());
+            self.taken = Some(Box::new(last.clone()));
         }
     }
 

@@ -27,6 +27,7 @@ pub enum Error {
     /// The account holds keys that nothing this phone trusts leads to, or
     /// none: it was reset, or the server is lying. The phone keeps its own.
     OtherKeys,
+    SetupNeeded,
     /// The keys could not be read now. Nothing changed, and asking again may
     /// succeed.
     Keys(account_keys::Error),
@@ -37,6 +38,7 @@ impl fmt::Display for Error {
         match self {
             Error::NotPaired => f.write_str("this phone is in no account"),
             Error::Removed => f.write_str("this phone was removed from the account"),
+            Error::SetupNeeded => f.write_str("Your account got a new key. Add this phone again."),
             Error::OtherKeys => {
                 f.write_str("the account holds other keys than the ones this phone was given")
             }
@@ -85,13 +87,41 @@ pub fn take_up(client: &Client) -> Result<(), Error> {
         .account_snapshot()
         .map_err(|error| removed_or(error.into()))?;
     match account_keys::ask(&api, client.store(), &account) {
-        Ok(Keys::Held | Keys::Made) => Ok(()),
+        Ok(Keys::Held | Keys::Made) => {
+            let record = held(client)?;
+            if record.known.is_empty() || record.refresh_signers {
+                if let Ok(list) = api.devices() {
+                    crate::account_devices::remember(client, &record, &list)?;
+                }
+            }
+            Ok(())
+        }
+        Ok(Keys::NotHeld(_)) if held(client)?.needs_setup() => Err(Error::SetupNeeded),
         Ok(Keys::None | Keys::Gone | Keys::NotHeld(_)) => Err(removed_or(Error::OtherKeys)),
         Err(error) => {
             if error == account_keys::Error::Api(account_api::Error::DeviceRemoved) {
                 client.left_out(&account, &device)?;
             }
             Err(removed_or(Error::Keys(error)))
+        }
+    }
+}
+
+/// Only confirmation queues the previous registration. A failed removal
+/// stays queued for the next refresh without holding up record sync.
+pub(crate) fn remove_replaced(client: &Client) {
+    let Ok(record) = held(client) else {
+        return;
+    };
+    if record.needs_setup() {
+        return;
+    }
+    for old in &record.superseded {
+        if crate::account_devices::remove(client, old).is_ok() {
+            let _ = client.store().update(record.id(), |current| {
+                current.superseded.retain(|id| id != old);
+                Ok(())
+            });
         }
     }
 }

@@ -2,6 +2,7 @@
   import { untrack, type Snippet } from "svelte";
   import { dataUrl, pageExcerpt, title, type Files, type Presentation } from "../presentations";
   import type { Place } from "../place.svelte";
+  import { rowFade } from "$lib/motion";
   import MediaScreen from "./MediaScreen.svelte";
   import PresentedFile from "./PresentedFile.svelte";
 
@@ -35,6 +36,15 @@
   let page: HTMLDivElement;
   let start: PointerEvent | null = null;
   let offset = $state(0);
+  // A page takes a few frames to lay out its picture. One that takes longer
+  // is not waited for.
+  let held = $state(true);
+  $effect(() => {
+    if (!row?.files[index]) held = false;
+    const late = setTimeout(() => held = false, 150);
+    return () => clearTimeout(late);
+  });
+  let line = $state.raw<{ share: number; quiet: boolean } | null>(null);
   const adjacent = $derived(offset ? row?.files[index - Math.sign(offset)] : undefined);
   const still = $derived(row && adjacent ? files.previewOf(row.id, adjacent.index) : null);
   function settle(from: number) {
@@ -51,6 +61,8 @@
     if (!e.isPrimary || target.closest('button, pre, table, a, [data-scale]:not([data-scale="1"])') ||
         target.closest("dialog") !== page.closest("dialog")) return settle(offset);
     start = e;
+    // The picture a file opens on can go while a finger is on it.
+    if (target.closest("[data-opening]")) (e.currentTarget as Element).setPointerCapture(e.pointerId);
   }
   // A page reports screen distances from its opaque frame. Everything
   // else reports pointer distances here in the stationary stage.
@@ -71,7 +83,7 @@
 </script>
 
 <svelte:window onkeydown={key} />
-<MediaScreen title={row ? title(row, index) : "Presented files"} {subtitle} {close}
+<MediaScreen title={row ? title(row, index) : "Presented files"} {subtitle} {close} {held}
   filename={row?.files[index]?.name}
   count={total > 1 && index >= 0 ? `${index + 1} of ${total}` : undefined}>
   <div class="stage" role="group" aria-label="Presented files" onpointerdown={down} onpointerup={e => pointer(e, true)} onpointermove={e => pointer(e, false)} onpointercancel={() => settle(offset)}>
@@ -93,10 +105,15 @@
         <p role="alert">This file is no longer available.</p>
       {:else}
         {#key index}
-          <PresentedFile {gone} reached={state => visit.reached(state)} point={visit.point} {swipe} {reason} {row} file={row.files[index]} {files} {online} {place} {step} />
+          <PresentedFile begun={() => held = false} arriving={value => line = value} {gone} reached={state => visit.reached(state)} point={visit.point} {swipe} {reason} {row} file={row.files[index]} {files} {online} {place} {step} />
         {/key}
       {/if}
     </div>
+    {#key index}
+      {#if line}
+        <div class={["line", { quiet: line.quiet }]} out:rowFade aria-hidden="true" data-testid="presented-line"><i style:transform={`scaleX(${line.share})`}></i></div>
+      {/if}
+    {/key}
     {#if row && total > 1}
       <nav aria-label="Choose file">
         {#each row.files as file, i}
@@ -118,6 +135,12 @@
   .adjacent img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
   .page { display: flex; flex-direction: column; min-height: 0; flex: 1; }
   .stage { overflow: hidden; touch-action: pan-y; flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; background: var(--surface); }
+  /* Along the lower edge of the title bar, which it stays at while the files
+     are swiped. */
+  .line { position: absolute; z-index: 1; inset: 0 0 auto; height: 2px; background: var(--deep); pointer-events: none; }
+  .line i { display: block; height: 100%; background: var(--accent); transform-origin: left; transition: transform .2s ease-out, background-color .25s; }
+  .line.quiet i { background: var(--quiet-ink); }
+  @media (prefers-reduced-motion: reduce) { .line i { transition: none; } }
   nav { position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); display: flex; max-width: 100%; overflow-x: auto; }
   button { flex: none; width: 24px; height: 44px; padding: 0; background: transparent; border: 0; display: grid; place-items: center; }
   button::before { content: ""; width: 7px; height: 7px; background: color-mix(in srgb, var(--ink) 25%, var(--surface)); box-shadow: 0 0 0 1px var(--surface); border-radius: 50%; }

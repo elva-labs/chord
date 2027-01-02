@@ -475,7 +475,7 @@ fn a_chain_and_its_keys_are_taken_together_or_not_at_all() {
 fn a_record_whose_epochs_disagree_is_refused() {
     for (trusted, keys, seen) in [(2, 3, 3), (3, 2, 3), (2, 2, 3)] {
         let mut account = Account::empty(id(1));
-        account.trusted = Some(chain(trusted, 0x33));
+        account.trusted = Some(Box::new(chain(trusted, 0x33)));
         account.epoch_keys = Some(epoch_keys(keys));
         account.highest_seen = seen;
         let decoded = record::decode_account(&id(1), &state(&account));

@@ -84,6 +84,7 @@ fn a_rotation_statement_signs_to_the_api_vector_byte_for_byte() {
     let new = account_signing_key(&vectors["new_ask"]);
     assert_eq!(new.public(), public(&vectors["new_ask"]));
     let mut made = RotationStatement {
+        device_proof: None,
         account_id: pinned.account_id,
         from_epoch: pinned.from_epoch,
         to_epoch: pinned.to_epoch,

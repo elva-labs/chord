@@ -465,3 +465,21 @@ fn a_conversation_opened_during_an_authority_refresh_still_asks() {
     }
     connection.close();
 }
+
+#[test]
+fn an_unresponsive_relay_after_leaving_a_conversation_keeps_the_session() {
+    let pair = Pair::new();
+    let (connection, events) = pair.world.open();
+    pair.linked();
+    pair.round(&connection, &events, 1);
+    pair.world.opening.tell(Event::Viewing(None));
+    pair.empty();
+    let opening = connection.opening();
+    // The broker still accepts publications and answers its own checks.
+    // Only a new subscription can carry the reply to this phone.
+    pair.world._broker.lose_data(pair.world.there.id);
+    pair.round(&connection, &events, 2);
+    assert_eq!(connection.opening(), opening);
+    assert_eq!(pair.phone.failures.load(SeqCst), 0);
+    connection.close();
+}

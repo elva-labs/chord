@@ -689,9 +689,6 @@ fn a_transfer_finishes_with_its_first_version_and_a_cache_hit_holds_no_slot() {
     let first = desk.read(&p).unwrap();
     desk.put("one.png", "later");
     p["offset"] = json!(PART);
-    p["knownDigest"] = first["digest"].clone();
-    assert_eq!(desk.read(&p).unwrap_err(), INVALID);
-    p["knownDigest"] = Value::Null;
     let last = desk.read(&p).unwrap();
     assert!(last.get("digest").is_none());
     assert_eq!(last["total"], data.len());
@@ -1036,7 +1033,8 @@ fn previews_fit_one_part_and_exclude_markdown_and_resources() {
     assert_eq!(response["total"], bytes.len());
     assert_eq!(response["digest"], digest(&bytes));
     let reduced = String::from_utf8(bytes).unwrap();
-    assert!(reduced.contains("poster=\"data:image/jpeg;base64,"));
+    assert!(reduced.contains("poster=\"data:image/svg+xml,"));
+    assert!(reduced.contains("width=%22700%22%20height=%22400%22"));
     assert!(
         !reduced.contains("data:audio")
             && !reduced.contains("data:video")
@@ -1126,4 +1124,107 @@ fn resource_resume_reopens_and_checks_the_digest_before_skipping_bytes() {
     assert_ne!(fresh["digest"], first["digest"]);
     fs::remove_file(desk.folder.join("one.png")).unwrap();
     assert!(desk.read(&p).is_err());
+}
+
+#[test]
+fn every_kind_of_file_resumes_where_it_stopped() {
+    let desk = Desk::new();
+    for (name, seed) in [("one.png", 1), ("notes.md", 2), ("flow.mmd", 3)] {
+        let data = vec![b'a' + seed; 2 * PART + 7];
+        desk.put(name, &data);
+        let mut p = desk.present(&[name], name);
+        let first = desk.read(&p).unwrap();
+        p["offset"] = json!(PART);
+        p["knownDigest"] = first["digest"].clone();
+        let resumed = desk.read(&p).unwrap();
+        assert_eq!(resumed["start"], PART, "{name}");
+        assert_eq!(resumed["data"], STANDARD.encode(&data[PART..2 * PART]));
+        desk.put(name, "new");
+        assert_eq!(desk.read(&p).unwrap()["start"], 0, "{name}");
+    }
+}
+
+#[test]
+fn snapshot_ranges_are_bound_to_one_open_and_resume_checks_current_bytes() {
+    let desk = Desk::new();
+    let data = vec![42; 3 * LARGE_PART + 7];
+    desk.put("page.html", &data);
+    let mut p = desk.present(&["page.html"], "version");
+    p["large"] = json!(true);
+    let first = desk.read(&p).unwrap();
+    let mut range = p.clone();
+    range["snapshot"] = first["snapshot"].clone();
+    range["offset"] = json!(3 * LARGE_PART);
+    assert_eq!(
+        desk.ask("phone_presented_file", range.clone(), "other")
+            .unwrap_err(),
+        EXPIRED
+    );
+    assert_eq!(desk.read(&range).unwrap()["data"], STANDARD.encode([42; 7]));
+    range["offset"] = json!(LARGE_PART);
+    assert_eq!(desk.read(&range).unwrap()["data"], first["data"]);
+    p["knownDigest"] = first["digest"].clone();
+    p["offset"] = json!(LARGE_PART);
+    let resumed = desk.read(&p).unwrap();
+    assert_eq!(resumed["start"], LARGE_PART);
+    assert_eq!(desk.read(&range).unwrap_err(), EXPIRED);
+    range["snapshot"] = resumed["snapshot"].clone();
+    desk.put("page.html", "edited");
+    assert_eq!(desk.read(&range).unwrap()["total"], data.len());
+    let fresh = desk.read(&p).unwrap();
+    assert_eq!(fresh["start"], 0);
+    assert_eq!(fresh["data"], STANDARD.encode("edited"));
+    desk.put("page.html", &data);
+    range["snapshot"] = desk.read(&p).unwrap()["snapshot"].clone();
+    fs::remove_file(desk.folder.join("page.html")).unwrap();
+    assert!(desk.read(&range).is_err());
+}
+
+#[test]
+fn utf8_parts_are_opt_in_and_keep_byte_offsets_across_split_characters() {
+    let desk = Desk::new();
+    let mut bytes = vec![b'a'; LARGE_PART - 1];
+    bytes.extend_from_slice("🦀".as_bytes());
+    bytes.resize(3 * LARGE_PART, b'b');
+    desk.put("page.html", &bytes);
+    let mut p = desk.present(&["page.html"], "range");
+    p["large"] = json!(true);
+    p["utf8"] = json!(true);
+    let first = desk.read(&p).unwrap();
+    assert_eq!(first["data"], STANDARD.encode(&bytes[..LARGE_PART]));
+    p["snapshot"] = first["snapshot"].clone();
+    p["offset"] = json!(LARGE_PART);
+    let second = desk.read(&p).unwrap();
+    assert_eq!(
+        second["data"],
+        STANDARD.encode(&bytes[LARGE_PART..2 * LARGE_PART])
+    );
+
+    p["offset"] = json!(2 * LARGE_PART);
+    let last = desk.read(&p).unwrap();
+    assert_eq!(last["utf8"], "b".repeat(LARGE_PART));
+    assert!(last.get("data").is_none());
+    assert!(last.to_string().len() < crate::account_crypto::wire::MAX_FRAME_BYTES - 1024);
+    p.as_object_mut().unwrap().remove("utf8");
+    let old = desk.read(&p).unwrap();
+    assert_eq!(old["data"], STANDARD.encode(&bytes[2 * LARGE_PART..]));
+    assert!(old.get("utf8").is_none());
+}
+
+#[test]
+fn text_ranges_keep_json_escapes_bounded_and_binary_files_base64_encoded() {
+    let desk = Desk::new();
+    desk.put("page.html", "船\n".repeat(300));
+    desk.put("image.png", "plain");
+    let mut p = desk.present(&["page.html", "image.png"], "files");
+    p["large"] = json!(true);
+    p["utf8"] = json!(true);
+    assert_eq!(
+        desk.read(&p).unwrap()["data"],
+        STANDARD.encode("船\n".repeat(300))
+    );
+    desk.put("page.html", "船".repeat(300));
+    assert_eq!(desk.read(&p).unwrap()["utf8"], "船".repeat(300));
+    p["index"] = json!(1);
+    assert_eq!(desk.read(&p).unwrap()["data"], STANDARD.encode("plain"));
 }

@@ -1368,6 +1368,9 @@ impl Engine {
             .store
             .account(&self.account)?
             .ok_or(Error::KeysNotHeld)?;
+        if let Some(epoch) = record.setup_epoch() {
+            return Err(Error::NewKeys(epoch));
+        }
         let account_key = record.key().ok_or(Error::KeysNotHeld)?.clone();
         let device = *record.device().ok_or(Error::KeysNotHeld)?;
         let keys = record.epoch_keys().ok_or(Error::KeysNotHeld)?.clone();

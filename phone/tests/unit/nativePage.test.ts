@@ -103,3 +103,17 @@ it("keeps embedded pictures and removes active content from thumbnails", async (
   expect(pageThumbnail(`<video poster="${src}"></video>`)).toEqual({poster:src});
   expect(pageThumbnail('<title>Title</title><canvas></canvas><script>draw()</script>')).toBeNull();
 });
+
+it("keeps a page's layout in its still, with films as posters and nothing running", async () => {
+  const {pageStill} = await import("../../src/nativePage");
+  const src = "data:image/png;base64,abcd";
+  const still = pageStill(`<!DOCTYPE html><html class="dark" data-x="a>b"><head><title>T</title><style>video{width:100%}</style></head>
+    <body class="film"><video controls autoplay poster="${src}" src="data:video/mp4;base64,AA"><source src="b.mp4"></video><script>play()</script></body></html>`)!;
+  expect(still).toMatch(/^<!DOCTYPE html><html class="dark" data-x="a>b">/);
+  expect(still).toContain("video{width:100%}");
+  expect(still).toContain('<body class="film">');
+  expect(still).toContain(`poster="${src}"`);
+  expect(still).not.toMatch(/<script|<source|controls|autoplay|data:video/);
+  expect(pageStill("<canvas></canvas><script>draw()</script>")).toBeNull();
+  expect(pageStill("<p>Words</p>")).toContain("Words");
+});

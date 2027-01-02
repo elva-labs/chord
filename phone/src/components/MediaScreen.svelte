@@ -6,8 +6,10 @@
   import { endDemo } from "../pairing.svelte";
   import { covered } from "../route.svelte";
 
-  let { title, subtitle, close, list = false, children, count, filename }: {
+  let { title, subtitle, close, list = false, children, count, filename, held = false }: {
     title: string; subtitle: string; close: () => void; list?: boolean; children: Snippet; count?: string; filename?: string | null;
+    /** The screen under it stays in view until what it opens on is drawn. */
+    held?: boolean;
   } = $props();
   const fileId = $props.id();
   let expanded = $state(false);
@@ -27,7 +29,7 @@
   });
 </script>
 
-<dialog bind:this={dialog} aria-label={title} aria-describedby={filename && filename !== title ? fileId : undefined}
+<dialog bind:this={dialog} class={{ held }} aria-label={title} aria-describedby={filename && filename !== title ? fileId : undefined}
   data-testid={list ? "media" : "presentation-viewer"}
   oncancel={event => { event.preventDefault(); close(); }}>
   {#if demo()}<Strip leave={endDemo} />{/if}
@@ -49,6 +51,7 @@
 
 <style>
   dialog[open] { display: flex; flex-direction: column; position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; padding: var(--inset-top) var(--inset-right) max(var(--inset-keyboard), var(--inset-bottom)) var(--inset-left); overflow: hidden; background: var(--deep); color: var(--ink); font: inherit; }
+  .held, .held::backdrop { opacity: 0; }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   header { flex: none; display: flex; align-items: center; gap: 6px; min-height: 60px; padding: 4px 14px 4px 2px; }
   button { flex: none; width: 48px; height: 48px; display: grid; place-items: center; background: transparent; color: inherit; border: none; }

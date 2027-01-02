@@ -339,6 +339,19 @@ A sender on a working link repeats only an unconfirmed copy it sent through
 the relay on request. Renewal leaves a working link alone.
 Frames arriving late from the old connection are still accepted.
 
+On a session that negotiated direct paths, the phone also checks for a
+stalled relay while the link is down. Two seconds without progress on an
+unconfirmed frame can start a renewal. A check revealing a missing last
+frame usually follows a second of waiting at the sender, so the phone
+allows another second for repair. A receipt that advances or a newly
+delivered frame restarts the wait while work remains. A confirmed request
+alone has no timer while the computer prepares its answer.
+
+The old subscription can still deliver during renewal. The phone shares
+the retry limit with stalled session openings and skips renewal when
+another computer has delivered data over the relay during the wait.
+The ordinary silence and gap limits still apply.
+
 The phone pauses all publishing while it waits for the broker to answer a
 check. That holds back only the relay, never the link or a deadline.
 

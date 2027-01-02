@@ -226,6 +226,7 @@ pub(crate) fn rotate_with(
     let from = keys.latest().epoch();
     let to = new_keys.latest().epoch();
     let mut statement = RotationStatement {
+        device_proof: None,
         account_id: *account,
         from_epoch: from,
         to_epoch: to,
@@ -371,6 +372,14 @@ pub(crate) fn seal_key_to(
     seal_key(&mut rng::os(), key, account, device, dxk, to)
 }
 
+/// Bind the rotating device to the same statement the old account key signs.
+pub(crate) fn approve(statement: &mut RotationStatement, device_id: Id, keys: &DeviceKeys) {
+    statement.device_proof = Some(super::wire::RotationDeviceProof {
+        device_id,
+        signature: keys.sign(&statement.device_signing_bytes(&device_id)),
+    });
+}
+
 /// Where a verified chain of rotation statements ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChainEnd {
@@ -381,13 +390,16 @@ pub struct ChainEnd {
 /// Verifies the statements that lead from the ASPK this machine trusts,
 /// at the epoch it holds, to the keys the server returned. Each statement
 /// must be for this account, start at the epoch the one before ended at,
-/// go up by one, and be signed by the ASPK the one before established. The
+/// go up by one, and be signed by the previous account key and a device
+/// known before this read that this machine has not seen removed. The
 /// chain must end at the server's ASPK and its keyring's newest epoch.
 pub fn verify_chain(
     trusted: &SigningPublicKey,
     account: &Id,
     held_epoch: u32,
     keys: &AccountKeys,
+    known: &std::collections::BTreeMap<Id, SigningPublicKey>,
+    removed: &RemovedDevices,
 ) -> Result<ChainEnd, Error> {
     if keys.keyring.latest < held_epoch {
         return Err(Error::Rollback {
@@ -410,6 +422,16 @@ pub fn verify_chain(
             return Err(Error::Chain("a statement skips an epoch"));
         }
         verify_hybrid(&end.aspk, &statement.signing_bytes(), &statement.signature)?;
+        let proof = statement.device_proof.as_ref().ok_or(Error::Signature)?;
+        let key = known
+            .get(&proof.device_id)
+            .filter(|_| !removed.contains(&proof.device_id))
+            .ok_or(Error::Signature)?;
+        verify_hybrid(
+            key,
+            &statement.device_signing_bytes(&proof.device_id),
+            &proof.signature,
+        )?;
         end = ChainEnd {
             epoch: statement.to_epoch,
             aspk: statement.aspk.clone(),

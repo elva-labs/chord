@@ -294,6 +294,7 @@ impl Reader {
     pub fn refresh(&self) -> Result<Refreshed, Error> {
         let _turn = lock(&self.turn);
         let mut refreshed = Refreshed::default();
+        keys::remove_replaced(&self.client);
         match self.follow(&mut refreshed) {
             Ok(()) => Ok(refreshed),
             Err(error) => match keys::held(&self.client) {
@@ -301,6 +302,7 @@ impl Reader {
                     self.delete()?;
                     Err(gone.into())
                 }
+                Ok(record) if record.needs_setup() => Err(keys::Error::SetupNeeded.into()),
                 _ => Err(error),
             },
         }
@@ -424,6 +426,7 @@ impl Reader {
         let record = keys::held(&self.client)?;
         let account = *record.id();
         let mut latest = match record.epoch_keys() {
+            _ if record.needs_setup() => self.take_up(refreshed)?,
             Some(keys) => keys.latest().epoch(),
             None => self.take_up(refreshed)?,
         };

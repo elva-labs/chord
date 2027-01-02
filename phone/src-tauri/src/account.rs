@@ -20,6 +20,7 @@ pub fn open(folder: &Path, keychain: Arc<dyn Keychain>, http: Arc<dyn Http>) -> 
         api,
         store,
         client,
+        media: Default::default(),
         calls: CALLS.get_or_init(Default::default).clone(),
     })
 }

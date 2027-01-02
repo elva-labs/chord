@@ -67,6 +67,10 @@ pub enum Error {
     Changed,
     /// The phone already holds a device of an account.
     AlreadyPaired,
+    /// The pairing cannot replace what the paused phone holds.
+    KeyRefused,
+    OtherAccount,
+    AccountRestarted,
     /// Typed text that is not a code.
     BadCode,
     /// The code is unknown or has expired.
@@ -119,6 +123,9 @@ impl fmt::Display for Error {
             Error::Changed => {
                 f.write_str("this computer's account or key changed during the pairing")
             }
+            Error::KeyRefused | Error::OtherAccount | Error::AccountRestarted => f.write_str(
+                "This phone can't be added with what it still keeps. Reset it, then add it again.",
+            ),
             Error::AlreadyPaired => f.write_str("this phone is already in an account"),
             Error::BadCode => f.write_str("a code is 8 letters and digits"),
             Error::UnknownCode => f.write_str("the code is unknown or has expired"),

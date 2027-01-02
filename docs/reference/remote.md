@@ -57,7 +57,10 @@ last had in that account, or the machine's host name the first time, and
 keeps a machine id of its own in `~/.chord/remote/machine`, which is never
 sent to the account.
 
-Run `chord-remote status` to check the sign-in. A locked keychain
+Run `chord-remote status` to check the sign-in. When the server cannot
+verify a new account key, `chord-remote sign-in` resumes setup for the
+same account. Approve the code on another computer or use `--key` with
+the newest account key. A locked keychain
 can prevent the daemon from using an existing sign-in. A server without
 a writable keychain at sign-in uses private files under the user’s home.
 Protect that account when granting shell access.
@@ -730,12 +733,23 @@ projects, sessions, look and themes it follows, 0 for one it does not hold,
 and no version for any other kind. A device that does not let itself be opened
 refuses every other session at once, saying so.
 
-When the account rotates its signing key, the machine follows the chain of
-rotation statements from the key it trusts to the new one, takes devices
-certified under the new key, and keeps the removals it verified under the keys
-before it. A new key reached any other way, as after the account was reset, is
-not followed: the machine closes its sessions, disconnects, and reads as
-signed out until it signs out and in again.
+Each machine saves the signing keys from its first verified device list
+after setup or upgrade. It trusts that list as it stands. A new sign-in
+adds only this machine. Making or verifying a new account key refreshes
+the list from certificates signed with that key. Until the list can be read,
+the machine keeps its previous signers and excludes known removals.
+A change hidden by the
+service goes unnoticed until the machine sees it. To follow a new account key, the machine checks every
+step after the key it already trusts. Each step needs two signatures, one from the preceding
+account key and one from a device the machine already knew and has not seen
+removed. A certificate supplied with a new key cannot authorize that key.
+
+The machine keeps the removals it holds across a change of key. When it cannot
+verify a step, it closes its connections and waits for
+[setup](settings.md#chord-account). Sync resumes automatically when a later
+read verifies the change or matches the trusted key, epoch and saved key history.
+A machine joining with the
+current key starts there and needs no proof for earlier steps.
 
 A device that asks for a version check, as every device answers for the
 account's sync, is answered that the machine holds no version of any record,

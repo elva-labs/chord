@@ -760,6 +760,31 @@ fn the_sync_state_starts_over_when_the_accounts_keys_changed() {
 }
 
 #[test]
+fn an_unverified_rotation_stops_sync_until_setup_with_the_current_key() {
+    let world = World::new(true);
+    world.running();
+    let key = AccountKey::generate();
+    let secrets = key.derive(&id(1));
+    let next = world.keys.next();
+    world.server.state().keys = Some(AccountKeys {
+        aspk: secrets.aspk(),
+        keyring: keyring::seal(&secrets.kek, &id(1), &next),
+        rotations: Vec::new(),
+    });
+    world.here.inner().fetch_keys(2);
+    assert_eq!(world.here.overview().keys, KeysHere::Changed);
+    assert!(world.here.inner().runner().is_none());
+    assert!(world.store.load().unwrap().unwrap().needs_setup());
+    assert_eq!(world.state().setup, Setup::Done);
+    world.here.inner().resume().unwrap();
+    assert_eq!(world.here.overview().keys, KeysHere::Changed);
+    world.here.join_with_key(&key.to_text()).unwrap();
+    assert_eq!(world.here.overview().keys, KeysHere::Held);
+    assert!(world.here.inner().runner().is_some());
+    assert_eq!(world.state().setup, Setup::Done);
+}
+
+#[test]
 fn new_keys_are_asked_for_and_wake_the_runner_once_held() {
     let world = World::new(true);
     world.here.inner().watch();

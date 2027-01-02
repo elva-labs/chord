@@ -57,7 +57,9 @@ impl Access {
             return;
         }
         if let Some(record) = record.filter(|record| {
-            record.device() == Some(&self.device) && record.device_keys().is_some()
+            !record.needs_setup()
+                && record.device() == Some(&self.device)
+                && record.device_keys().is_some()
         }) {
             let before = state.removed.len();
             state.removed.extend(record.removed().iter().copied());

@@ -1,35 +1,74 @@
 <script lang="ts">
-  import { Stalled, contents, dataUrl, description, kind, title, type Swipe, type Copy, type Files, type Presentation, type Presented } from "../presentations";
+  import { Stalled, contents, dataUrl, description, kind, title, type PageRead, type Swipe, type Copy, type Files, type Presentation, type Presented } from "../presentations";
   import ZoomImage from "./ZoomImage.svelte";
   import Page from "./PresentedPage.svelte";
   import Document from "./PresentedDocument.svelte";
+  import Opening from "./PresentedOpening.svelte";
+  import { rowFade } from "$lib/motion";
 
   import { untrack, type Snippet } from "svelte";
   import type { Position } from "../place.svelte";
-  let { gone, reached, point, swipe, reason, row, file, files, online, place, step }: {
+  let { gone, reached, begun, arriving, point, swipe, reason, row, file, files, online, place, step }: {
     /** The way on where the file cannot come back. */
     gone?: Snippet;
     reached: (state: "opening" | "waiting" | "shown") => void;
+    /** There is something to look at. */
+    begun: () => void;
+    /** How much of the file is here while it is on its way, as a share, and
+        whether more is coming now. */
+    arriving: (line: { share: number; quiet: boolean } | null) => void;
     point: Position;
     swipe: Swipe; reason?: string; row: Presentation; file: Presented; files: Files; online: boolean; place: string; step: (by: number) => void;
   } = $props();
   let copy = $state.raw<Copy | null>(null);
-  let placeholder = $state(false);
+  /** What the card shows of it. It is never the file. */
+  let picture = $state.raw<Copy | undefined>(untrack(() =>
+    file.kind === "image" || file.kind === "page" ? files.previewOf(row.id, file.index) : undefined));
+  /** The file itself is on screen. */
+  let drawn = $state(false);
+  let received = $state(0);
+  let total = $state(0);
+  /** The furthest the line has come. */
+  let share = $state(0);
+  /** The file comes in more than one part, so there is a way to show. */
+  let parts = $state(false);
+  let slow = $state(false);
+  let said = $state("");
   let smallParts = $state(false);
   let stalled = false;
   let checked = $state(false);
   let failed = $state(false);
   let attempt = $state(0);
+  const read: PageRead = {};
+  $effect(() => {
+    if (file.kind !== "unsupported") return files.onResume(() => {
+      if (read.prefix) attempt++;
+    });
+  });
   const many = $derived(row.files.length > 1);
   const what = $derived(many ? description(row).replace(/^\d+ /, "") : kind(file).toLowerCase());
 
-  const drawn = $derived(!!copy && (online || !placeholder));
-  const waits = $derived(file.kind === "unsupported" || (!drawn && (failed || checked)));
-  const shown = () => { if (!placeholder) reached("shown"); };
+  const waits = $derived(file.kind === "unsupported" || (!copy && (failed || checked)));
+  const stands = $derived(copy ? "opening" : !online ? "lost" : failed ? "failed" : "opening");
+  const shown = () => reached("shown");
   // Before the reads below begin.
   $effect(() => {
     const state = waits ? "waiting" : "opening";
     untrack(() => reached(state));
+  });
+  $effect(() => { if (drawn || file.kind === "unsupported") begun(); });
+  $effect(() => arriving(!drawn && parts && stands !== "failed" ? { share, quiet: stands === "lost" } : null));
+
+  const name = $derived(file.name ?? title(row));
+  $effect(() => {
+    if (file.kind === "unsupported") return;
+    // One that opens at once is heard as the viewer itself.
+    const say = setTimeout(() => { if (!drawn) said = `Opening ${name}`; }, 300);
+    const amount = setTimeout(() => slow = true, 1000);
+    return () => { clearTimeout(say); clearTimeout(amount); };
+  });
+  $effect(() => {
+    if (drawn && untrack(() => said)) said = `${name} is open`;
   });
 
   $effect(() => {
@@ -40,75 +79,65 @@
     // Until that check completes, its images can still open from disk.
     checked = false;
     failed = false;
-    let decoding: Promise<void> | undefined;
-    let version = 0;
-    void files.open(row.id, file, online, controller.signal, (value, temporary) => {
-      const current = ++version;
-      if (!temporary && placeholder) {
-        const image = new Image();
-        image.src = dataUrl(value);
-        decoding = image.decode().then(() => {
-          if (controller.signal.aborted || current !== version) return;
-          placeholder = false;
-          copy = value;
-        }).catch(() => {
-          if (controller.signal.aborted || current !== version) return;
-          copy = null;
-          failed = true;
-        });
-      } else {
-        placeholder = !!temporary;
-        copy = value;
-      }
-    }, false, undefined, smallParts)
-      .then(async () => {
-        await decoding;
-        if (!controller.signal.aborted) checked = true;
-      })
+    void files.open(row.id, file, online, controller.signal, (value, preview) => {
+      if (preview) picture = value;
+      else copy = value;
+    }, false, undefined, smallParts, read, (here, all) => {
+      received = here;
+      total = all;
+      share = Math.max(share, here / all);
+      if (here < all) parts = true;
+    })
+      .then(() => { if (!controller.signal.aborted) checked = true; })
       .catch(async error => {
-        await decoding;
-        if (controller.signal.aborted) return;
         stalled = error instanceof Stalled;
-        if (placeholder) copy = null;
-        failed = true;
+        // A dropped connection fails its reads a moment before it is known
+        // to be gone.
+        if (!stalled) await new Promise(resolve => setTimeout(resolve, 400));
+        if (!controller.signal.aborted) failed = true;
       });
     return () => controller.abort();
   });
+  const waiting = $derived(reason && !reason.includes(" is asleep.") ? { head: reason }
+    : { head: `${place} is asleep`, words: `The ${what} ${many ? "are" : "is"} on ${place}, and ${many ? "open" : "opens"} here when it wakes.` });
+  const noun = $derived({ page: "page", image: "image", document: "document", diagram: "diagram", unsupported: "file" }[file.kind]);
 </script>
 
 {#if file.kind === "unsupported"}
   <div class="notice">Open on the computer</div>
-{:else if copy && drawn}
-  {#if copy.changed}<small role="status">This file has changed since it was presented.</small>{/if}
-  {#if failed}<small role="status">Couldn’t check the saved copy.</small>{/if}
-  {#if file.kind === "image"}
-    <div data-zoom>
-      <ZoomImage {point} src={dataUrl(copy)} alt={file.name ?? title(row)} {step} shown={placeholder ? undefined : shown} failed={() => { copy = null; failed = true; }} />
-      {#if placeholder}<small class="loading" role="status">Loading…</small>{/if}
-    </div>
-  {:else if file.kind === "page"}
-    <Page {shown} {point} html={contents(copy)} {files} id={row.id} {file} online={online && checked} {swipe} />
-  {:else}
-    <Document reached={state => { if (!placeholder) reached(state); }} {point} text={contents(copy)} {step} diagram={file.kind === "diagram"} {files} id={row.id} {file} online={online && checked} />
-  {/if}
-{:else if !online}
-  <div class="notice" role="status">
-    {#if reason && !reason.includes(" is asleep.")}<strong>{reason}</strong>{:else}
-    <strong>{place} is asleep</strong>
-    <small>The {what} {many ? "are" : "is"} on {place}, and {many ? "open" : "opens"} here when it wakes.</small>{/if}
-    {@render gone?.()}
-  </div>
-{:else if failed}
-  <div class="notice" role="alert">Couldn’t open this file.<button onclick={() => { if (stalled) smallParts = true; attempt++; }}>Try again</button></div>
 {:else}
-  <div class="notice" role="status">Loading…</div>
+  <span class="sr-only" aria-live="polite" data-testid="presented-said">{said}</span>
+  {#if copy?.changed}<small role="status">This file has changed since it was presented.</small>{/if}
+  {#if copy && failed}<small role="status">Couldn’t check the saved copy.</small>{/if}
+  <div class="file">
+    {#if copy}
+      {#if file.kind === "image"}
+        <div data-zoom>
+          <ZoomImage {point} src={dataUrl(copy)} alt={file.name ?? title(row)} {step} shown={() => { drawn = true; shown(); }} failed={() => { copy = null; drawn = false; failed = true; }} />
+        </div>
+      {:else if file.kind === "page"}
+        <Page {shown} drawn={() => drawn = true} {point} html={contents(copy)} {files} id={row.id} {file} online={online && checked} {swipe} />
+      {:else}
+        <Document drawn={() => drawn = true} {reached} {point} text={contents(copy)} {step} diagram={file.kind === "diagram"} {files} id={row.id} {file} online={online && checked} />
+      {/if}
+    {/if}
+    {#if !drawn}
+      <div class="over" data-opening out:rowFade>
+        <Opening {file} {picture} {point} {stands} {slow} {place} what={noun} {many} {waiting} {gone} {begun}
+          amount={copy ? null : { received, total: total || file.size }}
+          again={() => { if (stalled) smallParts = true; attempt++; }} />
+      </div>
+    {/if}
+  </div>
 {/if}
 
 <style>
-  .loading { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); border-radius: var(--radius); pointer-events: none; }
-  [data-zoom] { position: relative; flex: 1; min-height: 0; background: var(--surface-2); }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .file { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .over { position: absolute; inset: 0; }
+  /* The file has the taps while its picture fades. */
+  .over:global([inert]) { pointer-events: none; }
+  [data-zoom] { position: relative; flex: 1; min-height: 0; background: var(--surface); }
   .notice { min-height: 0; overflow-y: auto; flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: safe center; padding: 0 30px 40px; text-align: center; gap: 6px; touch-action: pan-y; overflow-wrap: anywhere; }
   small { padding: 6px 12px; color: var(--quiet-ink); background: var(--surface-2); font-size: 13px; overflow-wrap: anywhere; }
-  .notice small { background: transparent; padding: 0; font-size: 14px; }
-  button { color: var(--accent); background: transparent; border: 0; min-height: 48px; font: inherit; }
 </style>

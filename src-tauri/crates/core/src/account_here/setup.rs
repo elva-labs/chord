@@ -159,6 +159,7 @@ pub enum KeyRefused {
     Checksum,
     /// An account key, not this account's.
     WrongKey,
+    OlderKey,
     /// The account's keys are not the ones this machine trusts.
     Reset,
     /// This machine is setting up the account's keys.
@@ -194,6 +195,7 @@ pub struct PlanMachineView {
     pub added: u64,
     pub current: bool,
     pub left_out: Option<LeftOutWhy>,
+    pub device_proof: bool,
 }
 
 /// What making a new key did.
@@ -214,6 +216,7 @@ fn machine_views(plan: &new_key::Plan) -> Vec<PlanMachineView> {
             label: machine.label.as_ref().map(|label| label.to_string()),
             added: machine.added,
             current: machine.current,
+            device_proof: plan.device_proof,
             left_out: machine.left_out.map(|why| match why {
                 LeftOut::Certificate => LeftOutWhy::Certificate,
                 LeftOut::Removed if machine.unverified => LeftOutWhy::RemovedUnverified,
@@ -304,6 +307,7 @@ impl AccountHere {
             }
             Err(account_join::Error::Malformed(KeyTextError::Checksum)) => KeyRefused::Checksum,
             Err(account_join::Error::Malformed(_)) => KeyRefused::Shape,
+            Err(account_join::Error::OlderKey) => KeyRefused::OlderKey,
             Err(account_join::Error::WrongKey) => KeyRefused::WrongKey,
             Err(account_join::Error::Reset) => KeyRefused::Reset,
             Err(account_join::Error::KeysPending) => KeyRefused::Pending,
@@ -501,7 +505,7 @@ impl Inner {
 
     /// The machine joined: what it holds is read again and it syncs. The
     /// caller holds the life lock.
-    fn joined(&self) -> Result<(), String> {
+    pub(super) fn joined(&self) -> Result<(), String> {
         {
             let mut slot = self.slot();
             slot.not_held = None;

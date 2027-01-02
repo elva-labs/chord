@@ -206,6 +206,18 @@ test.describe("the first machine", () => {
 });
 
 test.describe("a machine joining", () => {
+  test("explains an unverified key in the existing setup dialog", async ({ page }) => {
+    await open(page);
+    await signIn(page, { keys: "changed", sync: { state: "off" } });
+    const dialog = page.getByTestId("account-set-up");
+    await expect(dialog.getByTestId("account-key-changed")).toBeVisible();
+    await expect(dialog.getByTestId("set-up-code")).toBeVisible();
+    await centred(page, dialog);
+    await dialog.getByTestId("set-up-use-key").click();
+    await expect(dialog.getByText("Enter the newest account key, shown on the computer that made it.")).toBeVisible();
+    await expect(dialog).toHaveAttribute("data-page", "enterKey");
+  });
+
   test("shows a code started as the page opens, and Try again after a mismatch or the code running out", async ({
     page,
   }) => {
@@ -884,6 +896,18 @@ test.describe("the account key on the Chord account page", () => {
     expect(await page.evaluate(() => (window as unknown as { __clipboard: string | null }).__clipboard)).toBeNull();
   });
 
+  test("warns before a signed rotation about computers that cannot verify it", async ({ page }) => {
+    await onPage(page);
+    await setKey(page, { plan: PLAN.map((machine) => ({ ...machine, deviceProof: true })) });
+    await page.getByTestId("new-key-make").click();
+    await page.getByTestId("new-key-go").click();
+    await expect(page.getByTestId("new-key-setup-warning")).toContainText("can't verify the new key");
+    await expect(page.getByTestId("new-key-setup-warning")).toContainText("phone");
+    await page.getByTestId("new-key-take-out").first().click();
+    await page.getByTestId("new-key-take-out").first().click();
+    await expect(page.getByTestId("new-key-setup-warning")).toHaveCount(0);
+  });
+
   test("makes a new key: the ask, the machines it goes to, a list changed meanwhile, the key made", async ({ page }) => {
     await onPage(page);
     const group = page.getByTestId("account-key");
@@ -894,6 +918,7 @@ test.describe("the account key on the Chord account page", () => {
 
     const plan = page.getByTestId("new-key-plan");
     await expect(plan).toBeVisible();
+    await expect(plan.getByTestId("new-key-setup-warning")).toHaveText("Your other computers must be set up again, and phones added again.");
     const going = page.getByTestId("new-key-machine");
     await expect(going).toHaveCount(3);
     // This machine first, and no way to take it out.

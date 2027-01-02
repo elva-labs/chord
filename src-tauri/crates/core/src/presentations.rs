@@ -508,10 +508,13 @@ pub(crate) struct Request {
     offset: usize,
     #[serde(rename = "knownDigest")]
     known_digest: Option<String>,
+    snapshot: Option<String>,
     #[serde(default)]
     preview: bool,
     #[serde(default)]
     large: bool,
+    #[serde(default)]
+    utf8: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -812,6 +815,26 @@ impl Presented {
     }
 }
 
+// A 96 KiB range fits a 120 KiB frame before base64 encoding. Leave
+// room for metadata and JSON escapes. A range can split a UTF-8 character.
+fn put_part(answer: &mut Value, bytes: &[u8], utf8: bool) {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    if utf8 {
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            let escapes = bytes
+                .iter()
+                .filter(|&&b| b < 32 || matches!(b, b'"' | b'\\'))
+                .count();
+            // Each escape adds at most five bytes. Allow 20% expansion.
+            if escapes * 5 <= bytes.len() / 5 {
+                answer["utf8"] = Value::String(text.to_owned());
+                return;
+            }
+        }
+    }
+    answer["data"] = Value::String(STANDARD.encode(bytes));
+}
+
 impl Transfers {
     pub(crate) fn read(&self, core: &Core, request: Request) -> Result<Value, String> {
         let Request {
@@ -821,17 +844,20 @@ impl Transfers {
             path,
             mut offset,
             known_digest,
+            snapshot,
             preview,
             large,
+            utf8,
         } = request;
         let part = if large { LARGE_PART } else { PART };
         let store = authorized(core, &token)?;
         if (preview && (large || offset != 0 || path.is_some() || known_digest.is_some()))
+            || snapshot
+                .as_ref()
+                .is_some_and(|key| offset == 0 || known_digest.is_some() || key.len() != 36)
             || !offset.is_multiple_of(part)
             || offset as u64 >= show::MEDIA_CAP
-            || known_digest
-                .as_ref()
-                .is_some_and(|d| (offset != 0 && path.is_none()) || d.len() > 64)
+            || known_digest.as_ref().is_some_and(|d| d.len() > 64)
         {
             return Err(INVALID.into());
         }
@@ -843,10 +869,9 @@ impl Transfers {
             index,
             path,
         };
-        // A resource resume opens a fresh snapshot and charges the same
+        // A resume opens a fresh snapshot and charges the same
         // allowance as a new read, even when the previous slot is gone.
         let opening = if known_digest.is_some() { 0 } else { offset };
-        let (reservation, previous) = self.begin(&source, opening)?;
         // Journal writes use atomic replacement. No lock spans a media read.
         let mut calls = load(&store)?;
         let call = calls
@@ -854,6 +879,11 @@ impl Transfers {
             .find(|c| c.id == source.id)
             .ok_or(INVALID)?;
         let file = call.files.get_mut(index).ok_or(INVALID)?;
+        let reservation = if snapshot.is_none() {
+            Some(self.begin(&source, opening)?)
+        } else {
+            None
+        };
         let mut before = file.resources.clone();
         let Checked {
             mime,
@@ -861,7 +891,41 @@ impl Transfers {
             modified,
             save_budget,
         } = file.checked(call.at, source.path.as_deref(), opening == 0)?;
+        let utf8 = large && utf8 && mime == "text/html";
         let mut answer = json!({"mime":mime,"start":offset});
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        if let Some(key) = snapshot {
+            let id = uuid::Uuid::parse_str(&key).map_err(|_| INVALID)?;
+            // Copy only the requested range. A replacement can release the
+            // whole snapshot as soon as the lock is dropped.
+            let (bytes, total, changed) = {
+                let mut active = self.0.lock().unwrap();
+                active.expire();
+                let transfer = active
+                    .slots
+                    .iter_mut()
+                    .find(|slot| slot.key == id)
+                    .and_then(|slot| slot.parked.as_mut())
+                    .filter(|t| t.source == source && offset < t.data.len())
+                    .ok_or(EXPIRED)?;
+                transfer.used = Instant::now();
+                let total = transfer.data.len();
+                (
+                    transfer.data[offset..(offset + part).min(total)].to_vec(),
+                    total,
+                    transfer.changed,
+                )
+            };
+            answer["snapshot"] = json!(key);
+            answer["total"] = json!(total);
+            answer["changed"] = json!(changed);
+            if large {
+                answer["large"] = json!(true);
+            }
+            put_part(&mut answer, &bytes, utf8);
+            return Ok(answer);
+        }
+        let (reservation, previous) = reservation.ok_or(EXPIRED)?;
         let mut transfer = if let Some(data) = data {
             let content = digest(&data);
             let changed = match (&source.path, &file.digest) {
@@ -871,7 +935,6 @@ impl Transfers {
             };
             if preview {
                 let (mime, bytes) = preview::make(mime, data)?;
-                use base64::{engine::general_purpose::STANDARD, Engine};
                 return Ok(
                     json!({"mime":mime,"start":0,"total":bytes.len(),"changed":changed,
                     "digest":digest(&bytes),"data":STANDARD.encode(bytes)}),
@@ -938,10 +1001,12 @@ impl Transfers {
         if large {
             answer["large"] = json!(true);
         }
-        use base64::{engine::general_purpose::STANDARD, Engine};
-        answer["data"] = json!(STANDARD.encode(&transfer.data[offset..end]));
+        put_part(&mut answer, &transfer.data[offset..end], utf8);
         answer["changed"] = json!(transfer.changed);
         answer["total"] = json!(total);
+        if opening == 0 && (offset > 0 || end < total) {
+            answer["snapshot"] = json!(reservation.key.to_string());
+        }
         if end < total {
             transfer.next = end;
             transfer.used = Instant::now();

@@ -612,7 +612,17 @@ time locally. `open-timeout` identifies the unanswered step.
 `accept` means the session was unavailable at the caller's deadline,
 `hello` the greeting, `list` the initial snapshot and `replay` the ping
 following replay. `open-renewal` records a request for a fresh connection.
-A peer close alone does not establish a timeout.
+A peer close alone does not establish a timeout. `stream-renewal` means
+[stalled delivery](../direct-connections.md#renewing-the-relay-connection)
+prompted a fresh connection for an established session.
+
+On the phone, `conversation-drawn` gives milliseconds from tapping the
+session row to the first frame after the thread mounts. Other ways of
+opening a session start the clock when the conversation is created.
+The remaining times share that start. They mark completion of the local
+cache read, the conversation follow, the run snapshot and the history
+read. A dash means that stage had yet to finish when the thread appeared.
+A cached conversation can appear before either remote read finishes.
 
 On a host, `session-ended peer-close` can include the last stage reached.
 `before-hello` means the host received no complete request. `before-reply`
@@ -623,7 +633,9 @@ locally records `local-finish` or `interrupted-finish` when the send queue
 could not drain.
 
 `direct-ready` records a link accepted for the session, `direct-joined`
-the switch to sending over it and `direct-ended` its end. These entries
+the switch to sending over it and `direct-ended` its end. Each end includes
+its reason even when it repeats, such as `direct-finish` for an orderly
+return to the relay or `direct-receipt` for stalled confirmation. These entries
 contain no addresses or device names. The conversation shows no indicator.
 
 To trace a [direct connection](../direct-connections.md), compare the times
@@ -1706,17 +1718,32 @@ clears the remembered place.
 
 The phone keeps up to 64 previews in memory per open conversation,
 totalling at most 6 MiB of base64 data. Opening a file pauses background
-previews until the viewer closes. The viewer shows **Loading…** over the
-preview until the full image is ready to display. When neither a preview
-nor a saved copy is available, the viewer asks for a preview first,
-except for SVGs and images that fit in one part. Offline, a preview
-alone leaves the computer’s connection status visible.
+previews until the viewer closes. When neither a preview nor a saved
+copy of an image or a page is available, the viewer asks for a preview
+first, except for SVGs and files that fit in one part.
+
+An image or a page opens on its preview. The preview lies where the file
+will be, and the file takes its place once it is drawn. A page’s preview
+has the layout of the page, with a film as its poster. None of the
+page’s scripts run in it and it takes no taps. A file without a preview
+opens on its name.
+
+A line under the title bar shows how much of the file has arrived. After
+a second the amount appears too, such as “1.9 of 2.9 MB”. A file saved
+on the phone opens without either. When the connection drops, the
+preview dims and the viewer says which computer it is waiting for and
+how much is here. The rest follows when the computer is back. Screen
+readers hear when a file that takes a moment begins to open and when it
+is open.
 
 Online, the phone waits up to half a second for a saved copy before
 reading from the computer. A saved copy that arrives later can still
 finish the read when its digest matches. A stalled check leaves a saved
-copy on screen. Without a saved copy, a part taking more than 15 seconds
-brings up **Try again**. Retrying after a stall uses 24 KiB parts.
+copy on screen. Each part has a 15 second deadline. While a file is
+open, the phone keeps its received parts in memory. It retries an
+interrupted read once and resumes on reconnect or return to the app.
+A changed file starts again at the first byte. Without a saved copy,
+a failed read offers **Try again**, which uses 24 KiB parts after a stall.
 Changing files stops the wait immediately.
 
 A card takes the place of the step the computer identifies. When the
@@ -1902,7 +1929,8 @@ An HTML preview uses the same request and returns one part of
 `text/html` up to 24 KiB. For larger pages the computer drops large
 embedded media and fonts, tries to shrink up to four large embedded
 pictures within the same decoder limits and keeps the beginning of the
-page. The digest and byte count describe the preview. Opening the page
+page. A shrunk picture keeps the dimensions of the original, so the
+page’s layout stays the same. The digest and byte count describe the preview. Opening the page
 requests the full file. When an older computer refuses page previews,
 the phone can still read a page up to 1 MiB for the card.
 
@@ -1933,13 +1961,24 @@ send that copy's digest as `knownDigest` at offset zero. A match returns
 `unchanged: true` without `data` and ends the read. Both `changed` and
 `unchanged` can be true when the phone already has the edited version.
 
-Otherwise each part carries base64 `data`. Ask for the next byte after
-the decoded data on the same connection. All parts come from the version
-read at offset zero, even when the file is edited between parts.
+By default each part carries base64 `data`. All parts come from the
+version read when the file was opened, even when it is edited between
+parts. When the opening reply includes a `snapshot`, a phone can echo
+it to read aligned offsets in any order on the same connection. The
+snapshot belongs to that device, conversation, presentation, file and
+resource path. Replacing the file invalidates its snapshot. Without a
+snapshot on either side, ask for the next byte after the decoded data
+on the same connection.
 
-To resume a resource, send its `path`, the next nonzero `offset` and
-the first reply’s digest as `knownDigest`. The computer opens the
-resource again with the same checks and size allowance. It returns
+The phone starts with two requests in flight after the opening reply.
+It grows to four while replies stay quick and cuts back to two when they
+slow down. It counts bytes received across gaps and checks the SHA-256
+of the assembled file before displaying or saving it.
+
+To resume a file or resource, send the first missing nonzero
+`offset` and the opening digest as `knownDigest`. Include `path` only
+for a resource. The computer opens the file again with the same checks
+and size allowance. It returns
 the current digest and data starting at that offset when the digest
 matches and the offset is inside the file. Otherwise it starts at zero.
 Older computers refuse a digest at a nonzero offset. The phone then
@@ -1950,9 +1989,18 @@ Parts hold up to 24 KiB before encoding. A computer advertising
 full file or resource. Each data reply then includes `large: true` and
 holds up to 96 KiB before encoding. Previews keep the smaller limit.
 
+When the computer advertises `phonePresentedUtf8`, the phone also asks
+for `utf8: true` on large reads of a presented file. For HTML, a reply
+can carry the original text in `utf8` in place of `data`. This lets a
+96 KiB part fit in one frame on both the relay and a direct connection.
+A part that cuts through a character, contains invalid UTF-8 or needs
+too many JSON escapes uses base64. Offsets, progress and the digest
+always refer to the original bytes.
+
 The computer sends up to 16 ordinary lines before taking the next
 waiting picture or presented file reply. A connection can have two
-requests in progress and one unfinished file. Starting at offset zero
+active presentation reads, two queued snapshot requests and one
+buffered file. Starting at offset zero
 or resuming with a digest replaces that connection's unfinished file.
 The computer reserves up to four slots per device, dropping the least
 recently used unfinished file
@@ -1962,8 +2010,8 @@ releases its buffered bytes.
 The desktop limits apply to keep memory and disk reads bounded. Each file
 can hold up to 8 MiB. Each Markdown document or HTML page can load up
 to 64 additional files totalling 16 MiB. The allowance follows the
-presentation across connections and starts over on each read of the
-document or page at offset zero, including a cache hit. Preview
+presentation across connections and starts over on each opening of the
+document or page, including a page resume or cache hit. Preview
 requests leave the allowance alone.
 The computer counts each resource name once at its current size,
 including on a cache check. Removing a resource frees its space and slot.

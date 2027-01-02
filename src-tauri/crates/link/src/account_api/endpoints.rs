@@ -63,12 +63,38 @@ impl ApiClient<'_> {
     }
 }
 
+/// Malformed optional proofs cannot authorize an advance. Leave the keyring
+/// available for explicit setup and for a machine already at this epoch.
+fn read_keys(body: &[u8]) -> Result<AccountKeys, Error> {
+    use serde::Deserialize;
+    serde_json::from_slice(body)
+        .or_else(|_| {
+            let mut keys: serde_json::Value = serde_json::from_slice(body)?;
+            if let Some(history) = keys.get_mut("rotations").and_then(|v| v.as_array_mut()) {
+                for step in history.iter_mut().filter_map(|v| v.as_object_mut()) {
+                    if step.get("device_proof").is_some_and(|proof| {
+                        crate::account_crypto::wire::RotationDeviceProof::deserialize(proof)
+                            .is_err()
+                    }) {
+                        step.remove("device_proof");
+                    }
+                }
+            }
+            serde_json::from_value(keys)
+        })
+        .map_err(|_| Error::Invalid("an answer that is not the endpoint's type"))
+}
+
 /// The keys.
 impl ApiClient<'_> {
     /// `GET /v1/account/keys`, with the rotation statements for every epoch
     /// above `after_epoch`, or all of them.
     pub fn account_keys(&self, after_epoch: Option<u32>) -> Result<AccountKeys, Error> {
-        self.call(Call::get("account/keys".into()).query("after_epoch", after_epoch))
+        let call = Call::get("account/keys".into())
+            .query("after_epoch", after_epoch)
+            .listing();
+        let response = self.exchange(&call)?;
+        read_keys(&response.body)
     }
 
     /// `PUT /v1/account/keys`, made by the first machine. Another machine

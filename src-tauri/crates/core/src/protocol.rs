@@ -64,6 +64,8 @@ pub const RELEASES: &[(&str, u32)] = &[
     ("1.0.0-beta.49", 1),
     ("1.0.0-beta.50", 1),
     ("1.0.0-beta.51", 1),
+    ("1.0.0-beta.52", 1),
+    ("1.0.0-beta.54", 1),
 ];
 
 /// The last release from before protocol numbers, which knows no `hello`.
@@ -103,6 +105,7 @@ fn hello(core: &Core, params: Value) -> Result<Value, String> {
         chord_link::protocol::PHONE_PRESENTATIONS,
         chord_link::protocol::PRESENTATION_EVENTS,
         chord_link::protocol::PHONE_PRESENTED_LARGE_PARTS,
+        chord_link::protocol::PHONE_PRESENTED_UTF8,
         chord_link::protocol::NOTIFICATIONS,
         chord_link::protocol::NOTIFICATION_REFRESH,
     ];

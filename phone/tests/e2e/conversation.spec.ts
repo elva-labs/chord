@@ -1779,3 +1779,20 @@ test("the first photo reaches the message when the WebView delivers only input",
   await page.getByTestId("send").click();
   expect((await sent(page))[0].params.images).toHaveLength(1);
 });
+
+test("the first draw waits for visible conversation content", async ({ page }) => {
+  await installFakePhone(page, { sessions: list(), conversations: {
+    [RELAY]: { snapshot: relaySnapshot(), history: relayHistory(), holdSnapshot: true },
+  } });
+  await page.goto("/");
+  await page.getByTestId("session-row").click();
+  await expect(page.getByTestId("conversation-reading")).toBeVisible();
+  await expect.poll(async () => (await heard(page)).calls.some(call => call.method === "integrated_snapshot")).toBe(true);
+  expect((await heard(page)).draw).toBeUndefined();
+  await endStarts(page);
+  await expect(page.getByText("Doing the host side now")).toBeVisible();
+  await expect.poll(async () => (await heard(page)).draw).toEqual({
+    drawn: expect.any(Number), cache: expect.any(Number), follow: expect.any(Number),
+    history: expect.any(Number), snapshot: expect.any(Number),
+  });
+});

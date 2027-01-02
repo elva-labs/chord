@@ -69,7 +69,7 @@
   const names = $derived(new Map((list?.machines ?? []).map((machine) => [machine.device, machineName(machine)])));
 
   function open(session: ListedSession) {
-    push({ screen: "session", machine: session.machine, token: session.token });
+    push({ screen: "session", tappedAt: performance.now(), machine: session.machine, token: session.token });
   }
 
   function tryNow() {

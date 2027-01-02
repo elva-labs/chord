@@ -123,6 +123,7 @@ pub struct Machine {
     presentation_events: AtomicBool,
     subscription: AtomicU64,
     large_parts: AtomicBool,
+    utf8_parts: AtomicBool,
     composer: AtomicBool,
     composer_harnesses: Mutex<Value>,
 }
@@ -222,6 +223,7 @@ impl Machine {
             presentation_events: AtomicBool::new(false),
             subscription: AtomicU64::default(),
             large_parts: AtomicBool::new(false),
+            utf8_parts: AtomicBool::new(false),
             composer: AtomicBool::new(false),
             composer_harnesses: Mutex::new(Value::Null),
         });
@@ -461,6 +463,10 @@ impl Machine {
                 can(answer, chord_link::protocol::PHONE_PRESENTATIONS),
                 Ordering::SeqCst,
             );
+            self.utf8_parts.store(
+                can(answer, chord_link::protocol::PHONE_PRESENTED_UTF8),
+                Ordering::SeqCst,
+            );
             self.large_parts.store(
                 can(answer, chord_link::protocol::PHONE_PRESENTED_LARGE_PARTS),
                 Ordering::SeqCst,
@@ -638,10 +644,36 @@ impl Machine {
         {
             params["large"] = json!(true);
         }
-        self.connection
+        let utf8 = method == "phone_presented_file"
+            && params["large"] == true
+            && params["path"].is_null()
+            && self.utf8_parts.load(Ordering::SeqCst);
+        if utf8 {
+            params["utf8"] = json!(true);
+        }
+        let mut answer = self
+            .connection
             .call_on_answer(opening, method, params)
             .map_err(Failure::of_call)?
-            .map_err(Failure::refusal)
+            .map_err(Failure::refusal)?;
+        // The WebView and cache have one byte representation, even when
+        // adjacent parts use different encodings on the wire.
+        if utf8 {
+            if let Some(text) = answer.as_object_mut().and_then(|a| a.remove("utf8")) {
+                use base64::{engine::general_purpose::STANDARD, Engine};
+                let text = text
+                    .as_str()
+                    .filter(|text| {
+                        text.len() <= 96 * 1024
+                            && answer["mime"] == "text/html"
+                            && answer["large"] == true
+                            && answer.get("data").is_none()
+                    })
+                    .ok_or_else(|| Failure::new("Invalid file part."))?;
+                answer["data"] = Value::String(STANDARD.encode(text.as_bytes()));
+            }
+        }
+        Ok(answer)
     }
 
     pub fn close(&self) {
@@ -1238,6 +1270,65 @@ pub(crate) mod tests {
                     params.last().unwrap().get("large"),
                     (supported && !preview && !small).then_some(&Value::Bool(true))
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_capable_host_can_send_text_parts_and_the_page_receives_bytes() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        for supported in [false, true] {
+            let (carried, far) = FarEnd::start(Box::new(move |method, far| {
+                if method == "hello" {
+                    let mut answer = hello_ok()?;
+                    answer["can"] = json!([
+                        chord_link::protocol::PHONE_PRESENTATIONS,
+                        chord_link::protocol::PHONE_PRESENTED_LARGE_PARTS
+                    ]);
+                    if supported {
+                        answer["can"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(chord_link::protocol::PHONE_PRESENTED_UTF8));
+                    }
+                    return Ok(answer);
+                }
+                if method == "phone_presented_file" {
+                    let params = lock(&far.params);
+                    let request = params.last().unwrap();
+                    if request["utf8"] == true {
+                        let text = if request["offset"] == 0 {
+                            "船".to_owned()
+                        } else {
+                            "x".repeat(98305)
+                        };
+                        return Ok(json!({"mime":"text/html","large":true,"utf8":text}));
+                    }
+                    return Ok(json!({"data":STANDARD.encode("船")}));
+                }
+                Ok(json!({"rows":[]}))
+            }));
+            let machine = Machine::open(carried, "Phone", quiet(), unheard()).unwrap();
+            let read = |params| {
+                machine.call_for_phone(machine.connection.opening(), "phone_presented_file", params)
+            };
+            let answer = read(json!({"offset":0})).unwrap();
+            assert_eq!(
+                lock(&far.params).last().unwrap().get("utf8"),
+                supported.then_some(&Value::Bool(true))
+            );
+            assert_eq!(answer["data"], STANDARD.encode("船"));
+            assert!(answer.get("utf8").is_none());
+            if supported {
+                assert!(read(json!({"offset":98304})).is_err());
+            }
+            for params in [
+                json!({"preview":true}),
+                json!({"smallParts":true}),
+                json!({"path":"x.png"}),
+            ] {
+                read(params).unwrap();
+                assert!(lock(&far.params).last().unwrap().get("utf8").is_none());
             }
         }
     }

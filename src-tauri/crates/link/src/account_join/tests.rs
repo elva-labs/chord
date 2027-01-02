@@ -761,6 +761,8 @@ fn a_whole_pairing_between_two_machines_joins_and_the_approver_verifies_it() {
         Ok(Outcome::Joined)
     );
     assert!(holder.record().approvals().get(joining.pairing()).is_none());
+    // An account certificate is not proof of the joiner's signing key.
+    assert!(!holder.record().known.contains_key(&id(5)));
     assert_eq!(
         outcome(&holder.client, joining.pairing()),
         Err(Error::NotApproved)

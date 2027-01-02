@@ -297,6 +297,39 @@ async fn sessions_try_now(app: tauri::AppHandle, phone: State<'_, Phone>) -> Res
     .await
 }
 
+#[derive(serde::Deserialize)]
+struct DrawTiming {
+    drawn: u32,
+    cache: Option<u32>,
+    follow: Option<u32>,
+    snapshot: Option<u32>,
+    history: Option<u32>,
+}
+
+#[tauri::command]
+async fn conversation_drawn(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+    account: u64,
+    timing: DrawTiming,
+) -> Result<(), Failure> {
+    guarded_blocking(&phone, "conversation_drawn", move || {
+        app.state::<Pairing>().in_account(account, || {
+            app.state::<sessions::Sessions>().record(
+                chord_link::relay::journal::Event::ConversationDrawn {
+                    drawn: timing.drawn,
+                    cache: timing.cache,
+                    follow: timing.follow,
+                    snapshot: timing.snapshot,
+                    history: timing.history,
+                },
+            );
+            Ok(())
+        })
+    })
+    .await
+}
+
 /// The history last read, sealed under the outgoing words' independent key.
 #[tauri::command]
 async fn history_cache(
@@ -484,6 +517,22 @@ async fn conversation_call(
         .await;
     }
     guarded_blocking(&phone, "conversation_call", move || {
+        if method == "phone_presented_file" {
+            return app.state::<Pairing>().media_operation(account, || {
+                let sessions = app.state::<sessions::Sessions>();
+                let open = sessions.machine(&machine);
+                conversation::call(
+                    sessions.watch(),
+                    open.as_deref(),
+                    conversation::Of {
+                        device: &machine,
+                        token: &token,
+                    },
+                    &method,
+                    &params,
+                )
+            });
+        }
         app.state::<Pairing>()
             .conversation_operation(account, |account| {
                 if matches!(
@@ -1086,13 +1135,17 @@ impl pairing::Follower for ListFollower {
             .follow(client, &folder, label, emit, gone, changed);
     }
 
-    fn stop(&self) -> bool {
+    fn pause(&self) -> bool {
         #[cfg(target_os = "ios")]
         ios::notices::changed(&self.0, None);
         let stopped = self.0.state::<sessions::Sessions>().stop();
-        let cleared = self.0.state::<Phone>().gate.clear_outgoing().is_ok();
         sessions_emitter(self.0.clone())(&sessions::List::signed_out());
-        stopped && cleared
+        stopped
+    }
+
+    fn stop(&self) -> bool {
+        let stopped = self.pause();
+        self.0.state::<Phone>().gate.clear_outgoing().is_ok() && stopped
     }
 }
 
@@ -1220,6 +1273,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         stage,
         sessions,
         sessions_try_now,
+        conversation_drawn,
         outgoing,
         mail,
         history_cache,
@@ -1254,6 +1308,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         stage,
         sessions,
         sessions_try_now,
+        conversation_drawn,
         outgoing,
         mail,
         history_cache,

@@ -111,6 +111,7 @@ fn keyring() -> Keyring {
 
 fn statement() -> RotationStatement {
     RotationStatement {
+        device_proof: None,
         account_id: id(1),
         from_epoch: 1,
         to_epoch: 2,
@@ -269,6 +270,52 @@ fn the_account_s_calls_send_their_requests() {
 }
 
 #[test]
+fn account_keys_reads_a_signed_rotation_history_larger_than_one_mib() {
+    let mut keys = account_keys();
+    keys.keyring.latest = 101;
+    keys.rotations = (1..keys.keyring.latest)
+        .map(|from_epoch| RotationStatement {
+            from_epoch,
+            to_epoch: from_epoch + 1,
+            device_proof: Some(crate::account_crypto::wire::RotationDeviceProof {
+                device_id: id(2),
+                signature: signature(10),
+            }),
+            ..statement()
+        })
+        .collect();
+    let body = serde_json::to_string(&keys).unwrap();
+    assert!(body.len() as u64 > ANSWER_LIMIT);
+    let (address, server) = serve_once(format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    ));
+    let api = Api::new(&address, Ureq::new(), Tokens::default()).unwrap();
+    let read = api.asking_once().account_keys(None);
+    server.join().unwrap();
+    assert_eq!(read.unwrap(), keys);
+}
+
+#[test]
+fn one_malformed_device_proof_does_not_hide_the_keyring_or_other_proofs() {
+    let s = setup();
+    let mut keys = account_keys();
+    let mut next = statement();
+    next.from_epoch = 2;
+    next.to_epoch = 3;
+    next.device_proof = Some(crate::account_crypto::wire::RotationDeviceProof {
+        device_id: id(2),
+        signature: signature(10),
+    });
+    keys.rotations.push(next);
+    keys.keyring.latest = 3;
+    let mut damaged = serde_json::to_value(&keys).unwrap();
+    damaged["rotations"][0]["device_proof"] = json!({"signature": "bad"});
+    s.fake.answer(200, &damaged);
+    assert_eq!(s.api.account_keys(None).unwrap(), keys);
+}
+
+#[test]
 fn the_key_calls_send_their_requests() {
     let s = setup();
     s.fake
@@ -325,6 +372,7 @@ fn the_key_calls_send_their_requests() {
 fn the_device_calls_send_their_requests() {
     let s = setup();
     let list = DeviceList {
+        rotation_device_proof: None,
         devices: vec![device()],
         version: 3,
         removals: Default::default(),
@@ -1281,7 +1329,8 @@ fn a_transfer_over_the_largest_object_is_not_sent() {
 
 /// What a one-request server on the loopback read, and answers with
 /// `answer`.
-fn serve_once(answer: &'static str) -> (String, thread::JoinHandle<(String, Vec<u8>)>) {
+fn serve_once(answer: impl Into<String>) -> (String, thread::JoinHandle<(String, Vec<u8>)>) {
+    let answer = answer.into();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let handle = thread::spawn(move || {

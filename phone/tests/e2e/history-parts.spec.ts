@@ -18,6 +18,7 @@ function history(): ReadHistory {
 }
 for (const scheme of ["light", "dark"] as const) {
   test(`offline last read uses the existing conversation card, ${scheme}`, async ({ page }) => {
+    await page.clock.install({ time: NOW });
     await page.emulateMedia({ colorScheme: scheme });
     const whole = history(); const cached: ReadHistory = { items: whole.items.slice(-16), cut: true, part: { ids: whole.items.slice(-16).map((_,i) => `item-${304+i}`), before: true, after: false, missing: false, shortened: false } };
     await installFakePhone(page, { sessions: list(true), histories: { [`${STUDIO}/parts`]: cached }, conversations: { parts: { history: whole, snapshot: null, partItems: 16 } } });
