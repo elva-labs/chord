@@ -475,3 +475,27 @@ test("a stale start and an empty catch-up cannot admit older media", async () =>
   expect(talk.timed.map(row => row.id)).toEqual(["old", "recent"]);
   expect(logged.mock.calls).toEqual([["cache", "unknown"], ["catchup", "unknown"], ["earlier", "start"]]);
 });
+
+test("an unreadable reset probe keeps the new turn pageable without older cards", async () => {
+  const { fake, talk } = setup();
+  fake.answerCall("integrated_history", () => part(1));
+  await talk.open();
+  const replacement = part(2, false);
+  replacement.part!.missing = true;
+  replacement.presentations = [{ id: "old", at: 11, caption: null, files: [] }];
+  let offline = true;
+  fake.answerCall("integrated_history", ({ part: request }) => {
+    if (!(request as { before?: string }).before) return replacement;
+    if (offline) throw new Error("Offline");
+    return { ...part(1), presentations: replacement.presentations };
+  });
+  await talk.retry();
+  expect(questions(talk)).toEqual(["Question 2"]);
+  expect(talk.conversation.earlierMoreWhy).toBeTruthy();
+  expect(talk.hasEarlier).toBe(true);
+  expect(talk.timed).toHaveLength(0);
+  offline = false;
+  await talk.earlier();
+  expect(questions(talk)).toEqual(["Question 1", "Question 2"]);
+  expect(talk.timed).toHaveLength(1);
+});

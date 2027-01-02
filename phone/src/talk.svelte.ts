@@ -1,5 +1,5 @@
 import { cards, unpaired, Files, type Presentation } from "./presentations";
-import { cutAtGap, forThread, joinHistory, historyStart, restoreHistory, type HistoryRead, type ReadHistory } from "./historyParts";
+import { cutAtGap, forThread, joinHistory, historyStart, restoreHistory, resetPrefix, uncertainStart, type HistoryRead, type ReadHistory } from "./historyParts";
 import { accountPhone, connected } from "./phone";
 import { following } from "./sessions.svelte";
 /**
@@ -875,6 +875,42 @@ export class Talk {
     return this.#reading;
   }
 
+  /** A changed tool result can invalidate the last cursor during a lock.
+      Recover the visible interval before publishing a replacement. */
+  async #joinRead(kept: ReadHistory | null, read: ReadHistory, reset = false): Promise<ReadHistory> {
+    let tail = joinHistory(reset ? null : kept, read, "after");
+    if (!(reset || read.part?.missing) || !kept?.part || kept.part.head !== tail.part?.head ||
+        !tail.part || tail.part.unlinked) return tail;
+
+    // Limit automatic paging to the amount previously held. A longer gap
+    // remains reachable through the ordinary earlier cursor.
+    let budget = kept.items.length;
+    while (tail.part?.ids.length) {
+      const prefix = resetPrefix(kept, tail);
+      if (prefix) {
+        const joined = joinHistory(prefix, { ...tail, part: { ...tail.part, missing: false } }, "after");
+        return { ...joined, part: { ...joined.part!, missing: true } };
+      }
+      const before = tail.part.ids[0];
+      if (before === kept.part.ids[0]) {
+        if (historyStart(kept).before && historyStart(tail).state === "start") return uncertainStart(tail);
+        break;
+      }
+      if (budget <= 0 || tail.items[0].at <= kept.items[0].at) break;
+      // Even a purported start needs checking when it would erase earlier
+      // replies already seen in the same conversation.
+      const page = await this.#call<ReadHistory | null>("integrated_history", { part: { before } }).catch(() => null);
+      if (this.#closed || this.#again) return tail;
+      if (!page?.part || page.part.missing || page.part.ids[0] === before || (!page.items.length && page.part.before)) {
+        return uncertainStart(tail);
+      }
+      tail = joinHistory(tail, page, "before");
+      budget -= page.items.length;
+      if (!page.items.length || !tail.part?.before) break;
+    }
+    return tail;
+  }
+
   async #readOnce() {
     const provisionalBefore = new Set(this.#provisional);
     this.#held = [];
@@ -920,7 +956,8 @@ export class Talk {
       }
       readSince = read?.items ?? [];
       completeSince = read?.part !== undefined && !read.part.missing && !read.part.shortened;
-      let combined = read === null ? null : joinHistory(keptHistory ? this.#history ?? keptHistory : null, read, "after");
+      let combined = read === null ? null : await this.#joinRead(this.#history, read, this.#reset);
+      if (this.#closed || this.#again) return combined;
       while (combined?.part?.after) {
         const next = await this.#call<ReadHistory | null>("integrated_history", { part: { after: (combined.part.cursor ?? combined.part.ids.at(-1)) } });
         if (this.#closed || this.#again) return combined;
@@ -928,7 +965,8 @@ export class Talk {
         if (next.part?.after && (next.part.cursor ?? next.part.ids.at(-1)) === (combined.part.cursor ?? combined.part.ids.at(-1))) throw new Error("History did not advance.");
         readSince = [...readSince, ...next.items];
         completeSince &&= next.part !== undefined && !next.part.missing && !next.part.shortened;
-        combined = joinHistory(combined, next, "after");
+        combined = await this.#joinRead(combined, next);
+        if (this.#closed || this.#again) return combined;
       }
       return combined;
     };
@@ -1014,6 +1052,7 @@ export class Talk {
     if (this.#presentationEvents) void this.#subscribe();
     if (earlier.read !== null && !stays) {
       this.#live = live;
+      if (reset && historyStart(earlier.read).state === "unknown") fresh.earlierMoreWhy = "Earlier messages are unavailable.";
       this.#accept(earlier.read, beforeGap !== earlier.read ? "gap" : reset || this.#reset ? "reset" : keptHistory ? "catchup" : "tail");
       this.#reset = false;
     } else this.#earlierState();

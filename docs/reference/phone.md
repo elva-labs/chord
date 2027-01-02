@@ -863,7 +863,12 @@ After a switch the phone keeps what it read, catches up to the end of
 that conversation and reads forward into the next. With an older phone
 or computer the history covers only the current conversation.
 
-History cursors also identify the prefix already read. A changed prefix returns a missing cursor; newly appended subagent events can arrive as additions to that prefix. The phone joins additions by item identity and rebuilds the joined history so that a call and its result belong together across pages. Transcript reuse includes the subagents’ file metadata.
+History cursors also identify the prefix already read. A change in a running turn can invalidate the last cursor. When a
+replacement page starts at a cursor already held in the same conversation,
+the phone keeps the verified messages preceding it. Otherwise it asks
+for earlier pages up to the amount previously held when the replacement
+begins later. Newly appended subagent events can arrive as additions to
+the saved prefix. The phone joins additions by item identity and rebuilds the joined history so that a call and its result belong together across pages. Transcript reuse includes the subagents’ file metadata.
 
 Parts prefer complete turns and target at most 60 KiB compressed with
 Zstandard level 3, with a second bound of 512 KiB before compression.

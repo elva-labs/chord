@@ -57,6 +57,8 @@ function windowStart(history: ReadHistory, state: StartState): ReadHistory {
 
 function answerStart(read: ReadHistory): StartState {
   if (read.part?.before === true) return "more";
+  if (read.part?.ids.length && (read.part.start !== undefined ||
+      (read.part.first !== undefined && read.part.first !== read.part.ids[0]))) return "more";
   if (read.part && read.part.before !== false) return "unknown";
   if (read.cut === true) return "cut";
   return read.cut === false ? "start" : "unknown";
@@ -88,8 +90,26 @@ export function historyStart(history: ReadHistory | null, live: IntegratedHistor
   };
 }
 
-/** Joins only answers from the same cursor chain. A missing cursor replaces it,
-    and so does what follows an empty read, which says nothing of what stands before. */
+/** An unavailable reset probe does not confirm the start of the tail. */
+export function uncertainStart(tail: ReadHistory): ReadHistory {
+  return windowStart(tail, "unknown");
+}
+
+/** A changed last item invalidates its cursor. A full cursor at the start
+    of the replacement still proves every item preceding it in that scope.
+    Keep only this verified prefix, never the superseded end of the run. */
+export function resetPrefix(kept: ReadHistory, tail: ReadHistory): ReadHistory | null {
+  const part = kept.part;
+  const first = tail.part?.ids[0];
+  if (!part || !first || part.head !== tail.part?.head) return null;
+  const at = part.ids.indexOf(first);
+  if (at <= 0) return null;
+  return { ...kept, items: kept.items.slice(0, at), part: { ...part,
+    cursor: undefined, ids: part.ids.slice(0, at), keys: part.keys?.slice(0, at),
+    edges: part.edges?.slice(0, at) } };
+}
+
+/** A delta extends a verified prefix. A replacement stands on its own. */
 export function joinHistory(kept: ReadHistory | null, read: ReadHistory, direction: "before" | "after"): ReadHistory {
   if (!kept?.part || !read.part || read.part.missing || (direction === "after" && kept.part.ids.length === 0)) return windowStart(read, answerStart(read));
   const descriptions = {

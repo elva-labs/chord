@@ -84,8 +84,9 @@ async function exercise(seed: number) {
   };
   const host = computer(random);
   const { items, cards } = host;
-  const actions = ["gap", "scroll", "reconnect", "lock", "restore", "compact", "append", "link", "reset", "unreadable", "scroll"];
+  const actions = ["plugin", "gap", "scroll", "reconnect", "lock", "restore", "compact", "append", "link", "reset", "unreadable", "scroll"];
   let reset = false, unreadable = false;
+  let restart: number | undefined;
   function connection(token: string, saved?: ReadHistory, expectedFirst?: number) {
     const fake = fakePhone();
     let first = expectedFirst ?? (saved ? Number(saved.part!.ids[0]) : -1);
@@ -100,24 +101,28 @@ async function exercise(seed: number) {
       const missing = reset && !!(before || after);
       reset = false;
       const forward = after !== undefined && !missing;
+      const replacement = missing ? restart : undefined;
+      restart = undefined;
       const width = 5 + random(15);
       let end = before && !missing ? Number(before) : items.length;
-      let start = forward ? Number(after) + 1 : Math.max(0, end - width);
+      let start = forward ? Number(after) + 1 : replacement ?? Math.max(0, end - width);
       if (forward) {
         end = Math.min(end, start + width);
         while (end > start && items[end - 1].scope !== items[start].scope) end--;
       } else {
         while (start < end && items[start].scope !== items[end - 1].scope) start++;
-        first = start;
+        // A reset on the same transcript must preserve the already seen prefix.
+        first = first < 0 ? start : Math.min(first, start);
       }
       const chain = [...new Set(items.map(i => i.scope!))].reverse();
       const scope = items[start]?.scope ?? items.at(-1)!.scope;
       const origin = items.findIndex(i => i.scope === scope);
       const slice = items.slice(start, end);
-      return { items: slice, presentations: cards.slice(), cut: start > 0,
+      const more = start > 0 && !(replacement !== undefined && seed % 2);
+      return { items: slice, presentations: cards.slice(), cut: more,
         part: { head: chain[0], chain, ids: slice.map((_, n) => String(start + n)),
-          ...(origin ? { start: String(origin) } : { first: "0" }),
-          before: start > 0, after: end < items.length, missing, shortened: false } };
+          ...(replacement !== undefined && !more ? {} : origin ? { start: String(origin) } : { first: "0" }),
+          before: more, after: end < items.length, missing, shortened: false } };
     });
     const talk = new Talk(fake.phone, "m", token);
     return { fake, talk, check: () => check(talk, host, first), saved: () => structuredClone(saved!) };
@@ -159,6 +164,33 @@ async function exercise(seed: number) {
           break;
         }
         case "link": host.link(); await talk.retry(); break;
+        case "plugin": {
+          // A reply with a card, then a lock and a new turn in the same record.
+          host.message();
+          host.add({ type: "turnEnded", outcome: "done", error: null, totalCostUsd: null, durationMs: null, usage: null });
+          await talk.retry();
+          active.check();
+          fake.tell({ state: "locked", ask: false });
+          const turn = items.length;
+          host.message(true);
+          const prompt = items[turn].event;
+          if (prompt.type !== "message") throw new Error("Missing turn opener");
+          prompt.sender = seed % 2 ? { kind: "plugin", name: "github" } : { kind: "chord" };
+          // Either the opener was already visible or the whole turn was missed.
+          if (seed % 2 === 0) {
+            fake.tell({ state: "open", ask: false });
+            await talk.retry();
+            active.check();
+            fake.tell({ state: "locked", ask: false });
+            host.message();
+          }
+          reset = true;
+          restart = turn;
+          fake.tellItem({ again: "missed" }, true);
+          fake.tell({ state: "open", ask: false });
+          await talk.retry();
+          break;
+        }
         case "lock":
           fake.tell({ state: "locked", ask: false });
           host.message();

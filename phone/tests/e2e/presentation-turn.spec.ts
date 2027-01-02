@@ -395,3 +395,35 @@ test("scrolling into a tall first reply reads earlier messages above its cards",
   await thread.evaluate(el => { el.scrollTop = 350; });
   await expect(page.getByTestId("user-message")).toContainText("Question 0:");
 });
+
+test("unlocking into a plugin turn keeps the preceding reply and card when the last cursor changes", async ({ page }) => {
+  const whole = pagedConversation();
+  const opener = whole.items[44].event;
+  if (opener.type !== "message") throw new Error("Missing opener");
+  opener.sender = { kind: "plugin", name: "github" };
+  whole.presentations = [1, 10].map(i => ({
+    id: String(i), at: NOW + i * 100 + 2, caption: "Chart " + i,
+    files: [{ index: 0, name: "chart.md", size: 2, kind: "document" as const }],
+  }));
+  const items = whole.items.slice(40, 46);
+  items.push({ at: NOW + 1102, event: { type: "text", block: "a11", text: "Still working", parent: null, done: false } });
+  await installFakePhone(page, { sessions: sessions(), conversations: { guide: { snapshot: null, history: {
+    ...whole, items, cut: true, part: { ids: items.map((_, i) => i === 6 ? "unfinished" : "item-" + (40 + i)),
+      before: true, after: false, missing: false, shortened: false },
+  } } } });
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  const recent = page.getByTestId("presentation-card").filter({ hasText: "Chart 10" });
+  await expect(page.getByText("Still working")).toBeVisible();
+  await expect(recent).toBeVisible();
+  await tellGate(page, { state: "locked", ask: false });
+  await setConversation(page, "guide", { snapshot: null, history: whole, partItems: 4 });
+  await tellAgain(page);
+  await tellGate(page, { state: "open", ask: false });
+  await expect(page.getByText("Answer 11:", { exact: false })).toBeVisible();
+  await expect(page.getByText("Still working")).toHaveCount(0);
+  await expect(page.getByText("Answer 10:", { exact: false })).toBeVisible();
+  await expect(recent).toBeVisible();
+  await expect(page.getByTestId("presentation-card")).toHaveCount(1);
+  await expect(page.getByTestId("show-earlier-messages")).toBeEnabled();
+});
