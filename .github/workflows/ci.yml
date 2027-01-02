@@ -380,6 +380,8 @@ jobs:
       - if: needs.gate.outputs.warm != 'true'
         run: cargo fmt --all --check
         working-directory: src-tauri
+      - if: runner.os == 'macOS'
+        run: swift scripts/browser-wheel.swift
       - run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: src-tauri
       - if: github.event_name != 'pull_request' || runner.os == 'Linux'

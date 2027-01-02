@@ -55,7 +55,9 @@ struct Place {
 /// The embedded browser's state: its tabs, and where the active one sits.
 pub struct Browser {
     tabs: Mutex<Tabs>,
-    shown: Mutex<std::collections::HashMap<String, (TabId, String)>>,
+    shown: Mutex<std::collections::HashMap<String, TabId>>,
+    #[cfg(target_os = "macos")]
+    parked: Mutex<std::collections::HashMap<TabId, Rectangle>>,
     place: Mutex<Place>,
     /// Held by everything that builds, shows, hides, moves or closes a
     /// tab's view, and by a screenshot for as long as it has a view out of
@@ -68,6 +70,8 @@ impl Default for Browser {
         Self {
             tabs: Mutex::new(Tabs::default()),
             shown: Mutex::default(),
+            #[cfg(target_os = "macos")]
+            parked: Mutex::default(),
             place: Mutex::new(Place::default()),
             views: tauri::async_runtime::Mutex::new(()),
         }
@@ -494,6 +498,8 @@ fn place_and_show(window: &Window, browser: &Browser, id: TabId) -> Result<(), S
     let (Some(rect), Some(webview)) = (rect, window.get_webview(&id.label())) else {
         return Ok(());
     };
+    #[cfg(target_os = "macos")]
+    browser.parked.lock().unwrap().remove(&id);
     set_rect(&webview, rect)?;
     webview.show().map_err(|e| e.to_string())
 }
@@ -570,11 +576,7 @@ pub async fn browser_close_owner(
     // what comes back.
     let mut failure = None;
     for id in closed {
-        browser
-            .shown
-            .lock()
-            .unwrap()
-            .retain(|_, (tab, _)| *tab != id);
+        browser.shown.lock().unwrap().retain(|_, tab| *tab != id);
         if let Some(webview) = window.get_webview(&id.label()) {
             if let Err(error) = webview.close() {
                 failure.get_or_insert(error.to_string());
@@ -611,11 +613,7 @@ pub async fn browser_close(
     let active = {
         let mut tabs = browser.tabs.lock().unwrap();
         tabs.close(id);
-        browser
-            .shown
-            .lock()
-            .unwrap()
-            .retain(|_, (tab, _)| *tab != id);
+        browser.shown.lock().unwrap().retain(|_, tab| *tab != id);
         tabs.active()
     };
     if let Some(active) = active {
@@ -832,7 +830,6 @@ pub async fn browser_present(
     owner: Owner,
     token: String,
     cwd: String,
-    remotes: State<'_, Arc<crate::Remotes>>,
 ) -> Result<(), String> {
     let id = TabId::new(id);
     let views = browser.views.lock().await;
@@ -878,24 +875,22 @@ pub async fn browser_present(
         result?
     };
     #[cfg(target_os = "macos")]
-    let picture = capture::take(
-        views,
-        capture::Tab(view),
-        browser.place_size(),
-        capture::WAITS,
-    )
-    .await?;
+    let picture = {
+        let picture = stream::card(&view).await?;
+        drop(views);
+        picture
+    };
     let _guard = browser.views.lock().await;
     current()?;
     let source = {
         let mut shown = browser.shown.lock().unwrap();
         let existing = shown
             .iter()
-            .find(|(_, (tab, _))| *tab == id)
+            .find(|(_, tab)| **tab == id)
             .map(|(key, _)| key.clone());
         existing.unwrap_or_else(|| {
             let key = uuid::Uuid::new_v4().to_string();
-            shown.insert(key.clone(), (id, tab.url));
+            shown.insert(key.clone(), id);
             key
         })
     };
@@ -907,7 +902,7 @@ pub async fn browser_present(
     };
     if let crate::Route::Remote { host, .. } = crate::route(&cwd) {
         use base64::{engine::general_purpose::STANDARD, Engine};
-        let remotes = Arc::clone(&remotes);
+        let remotes = Arc::clone(window.state::<Arc<crate::Remotes>>().inner());
         let params = serde_json::json!({"token":token,"title":title,"address":address,"source":source,"picture":STANDARD.encode(picture)});
         return crate::blocking(move || {
             remotes
