@@ -23,3 +23,29 @@ for (const [layout, markup] of [
     expect(before.safe && after.safe && before.geometry === after.geometry).toBe(layout==="ordinary");
   });
 }
+
+test("a changing layout gets two tall attempts per route", async ({page})=>{
+  await page.setContent('<main style="height:6000px"></main>');
+  const read = async (extended:boolean) => JSON.parse(String(await page.evaluate(
+    `(async (extended)=>{ ${probe} })(${extended})`)));
+  for(let i=0;i<2;i++){
+    expect((await read(false)).safe).toBe(true);
+    await page.evaluate(()=>document.querySelector("main")!.style.height=document.body.scrollHeight+50+"px");
+    expect((await read(true)).safe).toBe(false);
+  }
+  expect((await read(false)).safe).toBe(false);
+  await page.evaluate(()=>location.hash="another");
+  expect((await read(false)).safe).toBe(true);
+});
+
+test("large documents bound the work per picture",async ({page})=>{
+  await page.setContent("<div>line</div>".repeat(40000));
+  const count=await page.evaluate(`(async()=>{
+    let visits=0;
+    const style=window.getComputedStyle;
+    window.getComputedStyle=node=>{visits++;return style(node)};
+    await (async()=>{${probe}})();
+    return visits;
+  })()`);
+  expect(count).toBeLessThan(3000);
+});

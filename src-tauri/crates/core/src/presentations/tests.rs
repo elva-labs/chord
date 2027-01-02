@@ -1271,7 +1271,7 @@ fn remote_card_is_written_by_the_session_core() {
     assert_eq!(row["about"], "a page");
     assert_eq!(row["row"]["browser"], "localhost");
     desk.core
-        .browser_source(|_, _| Err(crate::browser_stream::End::Closed));
+        .browser_source(|_, _, _| Err(crate::browser_stream::End::Closed));
     let answer = caller::connected(7, || {
         desk.ask(
             "phone_browser",
@@ -1341,7 +1341,7 @@ fn browser_requires_a_paired_reader_and_a_page_in_that_conversation() {
         "Live browser viewing is unavailable on this computer."
     );
     desk.core
-        .browser_source(|_, _| Err(crate::browser_stream::End::Closed));
+        .browser_source(|_, _, _| Err(crate::browser_stream::End::Closed));
     let start = Instant::now();
     loop {
         let reply = ask(params.clone()).unwrap();
@@ -1375,7 +1375,7 @@ fn browser_pulls_share_one_view_until_the_connection_leaves() {
             let _ = self.0.send(());
         }
     }
-    desk.core.browser_source(move |source, _| {
+    desk.core.browser_source(move |source, _, _| {
         assert_eq!(source, "source");
         let life = Signal(end.clone());
         let mut top: i32 = 0;

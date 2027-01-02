@@ -4,7 +4,13 @@ const limit = Math.max(0, root.scrollHeight - innerHeight);
 const areas = [];
 let safe = limit > 0;
 let geometry = root.scrollHeight;
-for (const node of document.querySelectorAll("*")) {
+const walker = document.createTreeWalker(document, NodeFilter.SHOW_ELEMENT);
+let visited = 0;
+for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+  if (++visited > 2048) {
+    safe = false;
+    break;
+  }
   if (node === root || !node.getClientRects().length) continue;
   const rect = node.getBoundingClientRect();
   if (!rect.width || !rect.height) continue;
@@ -22,5 +28,19 @@ for (const node of document.querySelectorAll("*")) {
         down:node.scrollTop+node.clientHeight<node.scrollHeight-1});
   }
 }
-return JSON.stringify({top, safe, geometry, areas, address:location.host,
+// This state lives in WebKit’s isolated client world. A new document
+// gets a new global, and a same-document navigation changes the route.
+if (globalThis.chordCrop?.route !== location.href)
+  globalThis.chordCrop = {route: location.href, failures: 0};
+const crop = globalThis.chordCrop;
+if (typeof extended !== "undefined" && extended) {
+  if (!safe || geometry !== crop.baseline) {
+    crop.failures++;
+    safe = false;
+  }
+} else if (typeof probing === "undefined" || probing) {
+  crop.baseline = geometry;
+}
+safe = safe && crop.failures < 2;
+return JSON.stringify({top, safe, areas, geometry, address:location.host,
   title:document.title.slice(0,200), room:limit-top>=innerHeight, bottom:top>=limit-1});

@@ -1,4 +1,5 @@
 //! A stream borrows the session tab. Only a hidden view changes size.
+use super::quality::Detail;
 use super::*;
 use chord_core::browser::capture::Frame;
 use chord_core::browser_stream::{Capture, End, Picture, Viewport, Wheel};
@@ -10,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 
 pub fn install(app: AppHandle, core: &chord_core::Core) {
-    core.browser_source(move |source, size| open(&app, source, size));
+    core.browser_source(move |source, device, size| open(&app, source, device, size));
 }
 
 struct Watch {
@@ -62,7 +63,7 @@ impl Watch {
         wheel: Wheel,
         size: Viewport,
         tall: bool,
-        sharp: bool,
+        detail: Detail,
     ) -> Result<Picture, End> {
         let id = self.id;
         let key = self.key;
@@ -113,7 +114,7 @@ impl Watch {
                     expand,
                     paused,
                     leader: plan.leader,
-                    sharp,
+                    detail,
                 };
                 unsafe {
                     snapshot(view, options, send);
@@ -153,18 +154,36 @@ impl Watch {
 impl Drop for Watch {
     fn drop(&mut self) {
         let _guard = tauri::async_runtime::block_on(self.browser.views.lock());
-        let mut entries = self.browser.parked.lock().unwrap();
-        let frame = entries.get_mut(&self.id).and_then(|p| p.leave(self.key));
-        entries.retain(|_, p| !p.empty());
-        drop(entries);
-        if let Some(frame) = frame {
-            restore(&self.tab, frame);
+        let id = self.id;
+        let key = self.key;
+        let idle = self
+            .browser
+            .parked
+            .lock()
+            .unwrap()
+            .get_mut(&id)
+            .is_some_and(|p| p.leave(key));
+        if idle {
+            let browser = self.browser.clone();
+            let tab = self.tab.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(12)).await;
+                let _guard = browser.views.lock().await;
+                let mut entries = browser.parked.lock().unwrap();
+                if entries.get(&id).is_some_and(|p| p.expired(key)) {
+                    let frame = entries.remove(&id).and_then(|mut p| p.show());
+                    drop(entries);
+                    if let Some(frame) = frame {
+                        restore(&tab, frame);
+                    }
+                }
+            });
         }
         self.watching(false);
     }
 }
 
-fn open(app: &AppHandle, source: &str, size: Viewport) -> Result<Capture, End> {
+fn open(app: &AppHandle, source: &str, device: &str, size: Viewport) -> Result<Capture, End> {
     let browser = app
         .try_state::<Arc<Browser>>()
         .ok_or(End::Closed)?
@@ -185,7 +204,7 @@ fn open(app: &AppHandle, source: &str, size: Viewport) -> Result<Capture, End> {
         .unwrap()
         .entry(id)
         .or_default()
-        .join(key, size);
+        .join(key, size, device);
     let watch = Watch {
         browser,
         tab,
@@ -195,35 +214,31 @@ fn open(app: &AppHandle, source: &str, size: Viewport) -> Result<Capture, End> {
     watch.watching(true);
     let mut tall = false;
     let mut last_input = Instant::now();
-    let mut baseline = None;
-    let mut rejected = None;
+    let mut ceiling = Detail::Sharp;
     Ok(Box::new(move |wheel| {
         if wheel.dy != 0 {
             last_input = Instant::now();
+            ceiling = Detail::Sharp;
         }
-        let sharp = last_input.elapsed() >= Duration::from_millis(650);
-        let mut picture = watch.picture(wheel, size, tall, sharp)?;
-        let geometry = picture.details["geometry"].clone();
-        if tall && baseline.as_ref() != Some(&geometry) {
-            picture.tall = false;
-            rejected = baseline.take();
-        }
-        if !tall && rejected.as_ref() == Some(&geometry) {
-            picture.tall = false;
-        }
+        let mut capture = |input: Wheel, tall: bool| {
+            let take = |input, detail| watch.picture(input, size, tall, detail);
+            if size.direct {
+                take(input, Detail::Sharp)
+            } else if last_input.elapsed() < Duration::from_millis(650) {
+                take(input, Detail::Soft)
+            } else {
+                ceiling.capture(input, take)
+            }
+        };
+        let mut picture = capture(wheel, tall)?;
         if picture.tall != tall {
-            if picture.tall {
-                baseline = Some(geometry);
-            }
             tall = picture.tall;
-            picture = watch.picture(Wheel::default(), size, tall, sharp)?;
-            if tall && (!picture.tall || baseline.as_ref() != Some(&picture.details["geometry"])) {
-                rejected = baseline.take();
+            picture = capture(Wheel::default(), tall)?;
+            if tall && !picture.tall {
                 tall = false;
-                picture = watch.picture(Wheel::default(), size, false, sharp)?;
+                picture = capture(Wheel::default(), false)?;
             }
         }
-        picture.details.as_object_mut().unwrap().remove("geometry");
         picture.tall = tall;
         Ok(picture)
     }))
@@ -273,7 +288,7 @@ struct Options {
     expand: bool,
     paused: bool,
     leader: bool,
-    sharp: bool,
+    detail: Detail,
 }
 unsafe fn snapshot(
     view: &WKWebView,
@@ -286,11 +301,10 @@ unsafe fn snapshot(
         expand,
         paused,
         leader,
-        sharp,
+        detail,
     } = options;
     let mtm = objc2::MainThreadMarker::new().unwrap();
-    let world =
-        WKContentWorld::worldWithName(&NSString::from_str(crate::browser_page::APP_WORLD), mtm);
+    let world = WKContentWorld::defaultClientWorld(mtm);
     let width = view.bounds().size.width;
     let retained = view.retain();
     let layout = block2::RcBlock::new(
@@ -313,7 +327,7 @@ unsafe fn snapshot(
                         let _ = answer.try_send((
                             tiff.to_vec(),
                             Picture {
-                                details:serde_json::json!({"paused":paused,"leader":leader,"title":layout["title"],"areas":layout["areas"],"geometry":layout["geometry"]}),
+                                details:serde_json::json!({"paused":paused,"leader":leader,"title":layout["title"],"areas":layout["areas"]}),
                                 jpeg: Vec::new(),
                                 top: layout["top"].as_i64().unwrap_or_default() as i32,
                                 address: layout["address"]
@@ -333,15 +347,11 @@ unsafe fn snapshot(
             );
             let config = WKSnapshotConfiguration::new(mtm);
             config.setAfterScreenUpdates(false);
-            config.setSnapshotWidth(Some(&NSNumber::new_f64(if size.direct || sharp {
-                width.min(1100.)
-            } else {
-                f64::from(size.width) * 0.6
-            })));
+            config.setSnapshotWidth(Some(&NSNumber::new_f64(detail.width(width, size.width))));
             retained.takeSnapshotWithConfiguration_completionHandler(Some(&config), &block);
         },
     );
-    let mut script = String::new();
+    let mut script = format!("const extended={}, probing={};", expand && tall, expand);
     if !paused {
         script.push_str("await new Promise(r=>{requestAnimationFrame(()=>requestAnimationFrame(r));setTimeout(r,500)});");
     }

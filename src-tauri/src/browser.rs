@@ -28,6 +28,8 @@ pub mod capture;
 #[cfg(target_os = "macos")]
 mod native_view;
 #[cfg(target_os = "macos")]
+mod quality;
+#[cfg(target_os = "macos")]
 pub mod stream;
 
 /// How long a load-failure check waits for a host to answer before it

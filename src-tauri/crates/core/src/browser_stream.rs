@@ -61,7 +61,7 @@ pub struct Wheel {
     pub y: u16,
 }
 pub type Capture = Box<dyn FnMut(Wheel) -> Result<Picture, End> + Send>;
-type Open = dyn Fn(&str, Viewport) -> Result<Capture, End> + Send + Sync;
+type Open = dyn Fn(&str, &str, Viewport) -> Result<Capture, End> + Send + Sync;
 
 #[derive(Default, Clone)]
 pub(crate) struct Streams {
@@ -74,7 +74,7 @@ pub(crate) struct Streams {
 impl Core {
     pub fn browser_source(
         &self,
-        open: impl Fn(&str, Viewport) -> Result<Capture, End> + Send + Sync + 'static,
+        open: impl Fn(&str, &str, Viewport) -> Result<Capture, End> + Send + Sync + 'static,
     ) {
         let _ = self.streams.open.set(Arc::new(open));
     }
@@ -159,11 +159,11 @@ impl Slot {
         state.latest = None;
         self.wake.notify_all();
     }
-    fn run(&self, open: &Open, source: &str, viewport: Viewport) -> Result<(), End> {
+    fn run(&self, open: &Open, source: &str, device: &str, viewport: Viewport) -> Result<(), End> {
         if self.state.lock().unwrap().done.is_some() {
             return Err(End::Closed);
         }
-        let mut capture = open(source, viewport)?;
+        let mut capture = open(source, device, viewport)?;
         let mut last = None;
         let mut idle = 0u32;
         loop {
@@ -291,6 +291,7 @@ impl Streams {
     pub(crate) fn pull(&self, core: &Core, p: Pull) -> Result<Value, String> {
         let client = caller::connection().ok_or("No connection.")?;
         let source = crate::presentations::browser(core, &p.token, &p.id)?;
+        let device = caller::device().ok_or("Missing phone identity.")?;
         if source.starts_with("remote:") {
             return Ok(json!({"state":"elsewhere"}));
         }
@@ -342,8 +343,9 @@ impl Streams {
                 },
             );
             let worker = slot.clone();
+
             std::thread::spawn(move || {
-                if let Err(end) = worker.run(&*open, &source, viewport) {
+                if let Err(end) = worker.run(&*open, &source, &device, viewport) {
                     let mut state = worker.state.lock().unwrap();
                     state.latest = None;
                     state.done = Some(end);
