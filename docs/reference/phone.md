@@ -1899,8 +1899,10 @@ On a Mac, **Streaming from** names the computer drawing the page.
 The phone shows the agent’s tab, including unsaved changes, and follows
 it as it navigates. A tab visible on the Mac fits the width of the phone.
 A hidden tab takes the phone’s width. A session running on another
-computer gets the saved picture only. Swipe vertically to scroll.
-The phone sends no clicks or typing. Closing the viewer, locking the
+computer gets the saved picture only. The heading shows the host and
+page title. Swipe vertically to scroll, or pinch to zoom and drag to pan.
+The first phone watching controls the scroll. Other phones can watch
+until the first one leaves. The phone sends no clicks or typing. Closing the viewer, locking the
 phone or losing the connection ends the stream.
 
 A direct connection can show frequent changes. On the relay the Mac
@@ -1910,8 +1912,9 @@ phone waits for the computer unless it has reached the bottom. Fixed
 or sticky elements, heights tied to the screen and nested scrolling
 areas can require the Mac to handle the whole scroll.
 
-When the tab closes or the Mac stops drawing, the last picture stays
-on screen. Reopening a closed page shows the picture saved when the
+When the Mac’s display sleeps or its window is unavailable, the phone
+marks the page paused. The last picture stays on screen when the tab
+closes or capture fails. A persistent failure offers **Try again**. Reopening a closed page shows the picture saved when the
 agent presented it. Computers without live viewing show that picture
 with the time it was taken.
 

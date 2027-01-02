@@ -180,8 +180,15 @@ The Mac marks the tab **In use from your phone** while the phone has a
 view open. To show a tab the agent already opened, supply its id as
 `tab` with `present` set to true and omit `url`. The phone scrolls the
 tab through native wheel events. A visible tab stays in place. A hidden
-one moves beyond the window’s left edge at phone width until the phone
-leaves or the user brings the tab forward.
+one moves beyond the window’s left edge at phone width. WebKit draws
+it there while the Mac window and display are available. The first
+phone watching controls the size and scrolling. Other phones can watch.
+When the first leaves, the next takes control. Browser tool answers
+report the width while a phone watches.
+
+When the last phone leaves or the user brings the parked tab forward,
+Chord restores its frame and the scroll positions in the same document.
+Navigating replaces the document and its saved positions.
 
 The tools act within the calling session's own tabs. `browser_tabs` lists
 only those, the tools that act on a tab take its id, and a call that names
