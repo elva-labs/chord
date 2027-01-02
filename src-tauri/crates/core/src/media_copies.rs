@@ -63,7 +63,7 @@ fn make_folder(path: &Path) -> std::io::Result<()> {
 }
 
 /// Writes a copy, readable by the user alone.
-fn write_own(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_own(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         make_folder(parent)?;
     }

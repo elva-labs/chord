@@ -538,6 +538,7 @@ fn revising_one_file_keeps_other_media_and_bounds_history_parts() {
         calls.insert(
             0,
             Call {
+                browser: None,
                 id: i.to_string(),
                 call: None,
                 at: SystemTime::now(),
@@ -1260,4 +1261,28 @@ fn page_players_have_a_separate_live_allowance() {
         .unwrap();
     p["path"] = json!("film.webm");
     assert_eq!(desk.read(&p).unwrap_err(), LARGE);
+}
+
+#[test]
+fn shown_browser_picture_is_session_media_and_survives_a_closed_tab() {
+    let desk = Desk::new();
+    desk.core
+        .present_browser("t", "Basket", "localhost:5173", b"picture", "source")
+        .unwrap();
+    let rows = desk
+        .ask("phone_presentations", json!({"token":"t"}), "one")
+        .unwrap();
+    assert_eq!(rows[0]["browser"], "localhost:5173");
+    assert_eq!(rows[0]["files"][0]["kind"], "image");
+    let mut read = json!({"token":"t","id":rows[0]["id"],"index":0,"offset":0});
+    assert_eq!(
+        desk.read(&read).unwrap()["data"],
+        STANDARD.encode("picture")
+    );
+    read["token"] = json!("other");
+    assert!(desk.read(&read).is_err());
+    forget(desk.home.path(), &["t".to_owned()]);
+    assert!(!journal(desk.home.path(), "t")
+        .with_extension("pages")
+        .exists());
 }

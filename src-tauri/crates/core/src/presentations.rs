@@ -21,6 +21,8 @@ const INVALID: &str = "This file is not available to the phone.";
 
 #[derive(Serialize, Deserialize)]
 struct Call {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    browser: Option<Page>,
     id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     call: Option<String>,
@@ -55,6 +57,7 @@ fn journal(home: &Path, token: &str) -> PathBuf {
 }
 
 fn remove_journal(path: &Path) {
+    let _ = fs::remove_dir_all(path.with_extension("pages"));
     for file in [
         path.to_owned(),
         path.with_extension("tmp"),
@@ -205,7 +208,6 @@ fn record(home: &Path, request: &show::PresentRequest, call: Option<&str>) -> Re
     let Some(token) = request.session.as_deref().filter(|s| !s.is_empty()) else {
         return Ok(());
     };
-    let path = journal(home, token);
     let at = SystemTime::now();
     let files = request
         .files
@@ -228,6 +230,7 @@ fn record(home: &Path, request: &show::PresentRequest, call: Option<&str>) -> Re
         })
         .collect();
     let call = Call {
+        browser: None,
         id: uuid::Uuid::new_v4().to_string(),
         call: call
             .filter(|id| {
@@ -244,18 +247,80 @@ fn record(home: &Path, request: &show::PresentRequest, call: Option<&str>) -> Re
             .map(|s| s.chars().take(512).collect()),
         files,
     };
+    insert(home, token, call)
+}
+
+#[derive(Serialize, Deserialize)]
+struct Page {
+    address: String,
+    source: String,
+}
+
+impl Core {
+    pub fn present_browser(
+        &self,
+        token: &str,
+        title: &str,
+        address: &str,
+        picture: &[u8],
+        source: &str,
+    ) -> Result<(), String> {
+        let home = self.home().ok_or(UNAVAILABLE)?;
+        let folder = journal(home, token).with_extension("pages");
+
+        let id = uuid::Uuid::new_v4().to_string();
+        let path = folder.join(format!("{id}.png"));
+        media_copies::write_own(&path, picture).map_err(|_| INVALID)?;
+        let call = Call {
+            browser: Some(Page {
+                address: address.to_owned(),
+                source: source.to_owned(),
+            }),
+            id,
+            call: None,
+            at: SystemTime::now(),
+            caption: Some(title.chars().take(512).collect()),
+            files: vec![Presented {
+                path,
+                size: picture.len() as u64,
+                digest: Some(digest(picture)),
+                assets: [],
+                resources: vec![],
+                copy: None,
+            }],
+        };
+        insert(home, token, call)
+    }
+}
+
+fn insert(home: &Path, token: &str, call: Call) -> Result<(), String> {
+    let path = journal(home, token);
     let _lock = session_store::lock_resolved(&path).map_err(|_| UNAVAILABLE)?;
     let mut calls = load(&path)?;
     // A frequently revised file must not crowd other rows out of Media.
     calls.insert(0, call);
     let mut seen = HashSet::new();
     let mut index = 0;
+    let mut expired = Vec::new();
     calls.retain(|call| {
         index += 1;
         let latest = seen.len() < KEEP && seen.insert(call.key());
+        if index > KEEP
+            && !latest
+            && call.browser.is_some()
+            && uuid::Uuid::parse_str(&call.id).is_ok()
+        {
+            expired.push(
+                path.with_extension("pages")
+                    .join(format!("{}.png", call.id)),
+            );
+        }
         index <= KEEP || latest
     });
     save(&path, &calls)?;
+    for file in expired {
+        let _ = fs::remove_file(file);
+    }
     show::append(
         home,
         &show::Request::Presented {
@@ -438,13 +503,17 @@ fn describe(call: &Call, media: bool) -> Value {
             "kind":kind(&file.path)
         }));
     }
-    json!({
+    let mut description = json!({
         "id":call.id,
         "call":call.call,
         "at":call.at.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
         "caption":call.caption,
         "files":files
-    })
+    });
+    if let Some(page) = &call.browser {
+        description["browser"] = json!(page.address);
+    }
+    description
 }
 
 pub(crate) fn list(core: &Core, request: List) -> Result<Value, String> {
