@@ -174,6 +174,13 @@ and while the display the window is on is asleep, since nothing paints
 then. A tab whose page did not load and a new tab are drawn by the viewer
 rather than by the tab's own view, and are refused too.
 
+With `present` set to true, `browser_open` also saves a picture for the
+session’s [phone conversation and Media list](phone.md#browser-pages).
+The Mac marks the tab **In use from your phone** while the phone has a
+view open. The phone’s view loads the same address in the browser’s
+data store. It stays beyond the window’s left edge and receives native
+wheel events. The tab on the computer stays in place and remains usable.
+
 The tools act within the calling session's own tabs. `browser_tabs` lists
 only those, the tools that act on a tab take its id, and a call that names
 no tab means the session's front tab, whichever session the user is looking
