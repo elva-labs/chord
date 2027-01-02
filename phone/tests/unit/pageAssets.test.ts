@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { pagePath, pageAssets } from "../../src/pageAssets";
 import { fakePhone } from "./fakePhone";
-import { pageExcerpt, Files } from "../../src/presentations";
+import { pageExcerpt, Files, PlayerBudget } from "../../src/presentations";
 
 it("resolves stylesheet references without leaving the presentation folder", () => {
   expect(pagePath("../font%20one.woff2?v=1","css/main.css")).toBe("font one.woff2");
@@ -155,7 +155,7 @@ it.each([150,4000])("a 4 MB picture advances before forty rechecks on each %i ms
 it("bounds player reads separately and never puts their bytes in the file cache", async () => {
   const {phone} = fakePhone();
   const first = { start:0, mime:"audio/wav", data:btoa("a"), total:1, digest:"ypeBEsobvcr6wjGzmiPcTaeG7_gUfE5yuYB3ha_uSLs", changed:false };
-  const read = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce({...first,total:8*1024*1024})
+  const read = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce({...first,total:8*1024*1024+1})
     .mockResolvedValueOnce({...first,mime:"image/png"});
   phone.conversationCall = read;
   phone.presentedCache = vi.fn(async () => null);
@@ -194,4 +194,31 @@ it("a stalled player yields to another file and resumes with its digest", async 
   expect(read.mock.calls[2][3]).toMatchObject({id:"other"});
   expect(read.mock.calls[3][3]).toMatchObject({path:"a.wav",offset:24576,knownDigest:digest});
   assets.stop();
+});
+
+it("credits each held player once, independently of the opening allowance", () => {
+  const size = 8*1024*1024, budget = new PlayerBudget();
+  budget.hold(1,size);
+  budget.hold(2,size);
+  expect(()=>budget.check(1,1)).toThrow("This page is too large for the phone.");
+  budget.release(1);
+  budget.release(1);
+  budget.release(99);
+  budget.check(size,size);
+  budget.hold(3,size);
+  expect(()=>budget.check(1,1)).toThrow("This page is too large for the phone.");
+});
+
+it("charges even the late replies of cancelled players to the opening", async () => {
+  const size = 8*1024*1024, budget = new PlayerBudget();
+  const part = {start:0,total:size,changed:false,digest:"one",mime:"audio/wav",data:"A".repeat(131072)};
+  const calls = [];
+  for (let i=0;i<341;i++) {
+    calls.push(budget.part(98304,async()=>part));
+    budget.release(i);
+  }
+  await Promise.all(calls);
+  budget.check(32768,32768);
+  expect(()=>budget.check(32769,32769)).toThrow("This page is too large for the phone.");
+  await expect(budget.part(98304,async()=>part)).rejects.toThrow("This page is too large for the phone.");
 });

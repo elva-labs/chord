@@ -241,12 +241,17 @@
   const players = new Map(), pendingPlayers = new Map();
   const native = HTMLMediaElement.prototype;
   const {play, load, pause} = native;
+  const revoke = URL.revokeObjectURL.bind(URL);
+  const objectURL = URL.createObjectURL.bind(URL);
   let nextPlayer = 0;
   fallback.textContent += `
     [data-chord-player]::-webkit-media-controls { visibility:hidden }
-    audio[data-chord-player], video[data-chord-player]:not([poster]) { opacity:0!important }
+    audio[data-chord-player], video[data-chord-player]:not([poster]) {
+      box-shadow:inset 0 0 0 100vmax rgba(128,128,128,.14)!important;
+      object-position:-100000px -100000px!important;
+    }
     [data-chord-control] {
-      all:initial!important; position:absolute!important; z-index:2147483647!important;
+      all:initial!important; pointer-events:none!important; position:absolute!important; z-index:2147483647!important;
       width:max-content!important; overflow-wrap:anywhere!important; box-sizing:border-box!important; transform:translate(-50%,-50%)!important;
       font:13px/18px system-ui,sans-serif!important; font-variant-numeric:tabular-nums!important;
       background:#fafafa!important; color:#373737!important; text-align:center!important;
@@ -254,62 +259,107 @@
     }
     [data-chord-control=dark] { color:#eee!important; background:#282828!important }
     button[data-chord-control] {
-      background:#17191de6!important; color:white!important; cursor:pointer!important;
+      pointer-events:auto!important; background:#17191de6!important; color:white!important; cursor:pointer!important;
       width:46px!important; height:46px!important; border-radius:50%!important;
     }
+    [data-chord-control=dark] { box-shadow:0 0 0 1px #fff6,0 2px 6px #0006!important }
     button[data-chord-control]::after {
       content:""; display:block; margin:auto; width:0; border:9px solid transparent;
       border-left:15px solid white; transform:translateX(6px);
     }
     button[data-chord-control]:focus-visible { outline:2px solid currentColor!important }
   `;
-  function positionPlayer({el, control}) {
-    if (!control) return;
-    const rect = el.getBoundingClientRect();
-    const scale = fit * zoom;
-    const style = control.style;
-    style.setProperty("display",rect.width && rect.height && getComputedStyle(el).visibility === "visible" ? "block":"none","important");
-    style.setProperty("left",(rect.left+scrollX+rect.width/2)/scale+"px","important");
-    style.setProperty("top",(rect.top+scrollY+rect.height/2-offset)/scale+"px","important");
-    style.setProperty("max-width",rect.width/scale+"px","important");
+  // Fixed descendants of a translated root use that root as their
+  // containing block. Measure the layer in the same coordinates as the
+  // player, including the page's fit and pinch zoom.
+  const layer = document.createElement("div");
+  layer.style.cssText = "all:initial!important;position:fixed!important;inset:0!important;overflow:hidden!important;pointer-events:none!important;contain:strict!important;z-index:2147483647!important";
+  const status = document.createElement("span");
+  status.setAttribute("role","status");
+  status.style.cssText = "position:absolute!important;width:1px!important;height:1px!important;overflow:hidden!important;clip-path:inset(50%)!important";
+  layer.append(status);
+  let framePending = false;
+  function schedulePlayers() {
+    if (framePending || !layer.isConnected || layer.childElementCount === 1) return;
+    framePending = true;
+    requestAnimationFrame(()=>{
+      framePending = false;
+      placePlayers();
+    });
   }
   function placePlayers() {
-    for (const state of players.values()) positionPlayer(state);
+    if (!layer.isConnected) return;
+    let visible = false;
+    const origin = layer.getBoundingClientRect();
+    const scale = fit * zoom;
+    for (const {el,control} of players.values()) {
+      if (!control) continue;
+      const rect = el.getBoundingClientRect();
+      const x = rect.left + rect.width/2, y = rect.top + rect.height/2;
+      const top = document.elementsFromPoint(x,y).find(node=>!layer.contains(node));
+      const show = rect.width && rect.height && top === el && !hidden(el);
+      const style = control.style;
+      function set(key,value) {
+        if (style.getPropertyValue(key) !== value) style.setProperty(key,value,"important");
+      }
+      set("display",show ? "block":"none");
+      if (!show) continue;
+      visible = true;
+      set("left",(x-origin.left)/scale+"px");
+      set("top",(y-origin.top)/scale+"px");
+      set("max-width",rect.width/scale+"px");
+    }
+    if (visible) schedulePlayers();
   }
-  const sizes = new ResizeObserver(placePlayers);
-  sizes.observe(document.documentElement);
-  addEventListener("scroll",placePlayers,true);
+  const sizes = new ResizeObserver(schedulePlayers);
+  const intersections = new IntersectionObserver(schedulePlayers,{threshold:[0,0.5,1]});
+  for (const event of ["scroll","transitionend","animationend"]) addEventListener(event,schedulePlayers,true);
+  new MutationObserver(changes=>{
+    if (changes.some(change=>!layer.contains(change.target))) schedulePlayers();
+  }).observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:["style","class","hidden","open"]});
   let dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  function label(el) {
+    const ids = el.getAttribute("aria-labelledby")?.split(/\s+/) ?? [];
+    return ids.map(id=>document.getElementById(id)?.textContent).join(" ").trim() ||
+      el.getAttribute("aria-label") || el.title || (el.matches("video") ? "film" : "sound");
+  }
   function control(state, words) {
     const {el} = state;
     state.control?.remove();
     state.control = null;
     el.toggleAttribute("data-chord-player", !state.blob);
     if (!el.isConnected || (!words && (!el.controls || state.blob))) return;
+    if (!layer.isConnected) document.documentElement.append(layer);
     const node = document.createElement(words ? "span" : "button");
     node.setAttribute("data-chord-control",dark ? "dark" : "light");
     if (words) {
-      node.setAttribute("role","status");
       node.textContent = words;
     } else {
       node.type = "button";
-      node.setAttribute("aria-label","Play");
-      node.onclick = () => el.play().catch(()=>{});
+      node.setAttribute("aria-label","Play "+label(el));
+      node.onclick = () => {
+        el.focus({preventScroll:true});
+        el.play().catch(()=>{});
+      };
     }
     state.control = node;
-    document.documentElement.append(node);
-    positionPlayer(state);
+    layer.append(node);
+    placePlayers();
   }
   function release(state) {
     const {el,blob,id} = state;
     players.delete(el);
+    state.watch?.disconnect();
+    el.removeEventListener("error",mediaError,true);
     sizes.unobserve(el);
+    intersections.unobserve(el);
     state.control?.remove();
     el.removeAttribute("data-chord-player");
     if (pendingPlayers.delete(id)) send({player:id,cancel:true});
     state.reject?.(new DOMException("Source changed","AbortError"));
     if (blob) {
-      URL.revokeObjectURL(blob);
+      revoke(state.objectURL);
+      send({player:id,cancel:true});
       if (el.getAttribute("src") === blob) {
         pause.call(el);
         if (state.direct) el.setAttribute("src",state.url);
@@ -322,16 +372,24 @@
     const src = el.getAttribute("src");
     const installed = old?.blob && src === old.blob;
     const direct = installed ? old.direct : src !== null;
-    const url = direct ? (installed ? old.url : src) :
-      [...el.children].find(s=>s.matches("source[src]") && (!s.type || el.canPlayType(s.type)))?.getAttribute("src");
+    const source = direct ? el : [...el.children].find(s=>s.matches("source[src]") && (!s.type || el.canPlayType(s.type)));
+    const url = installed && direct ? old.url : source?.getAttribute("src");
     if (old) {
-      if (!el.srcObject && url === old.url && direct === old.direct && (!old.blob || src === old.blob)) return old;
+      if (!el.srcObject && source === old.source && url === old.url && direct === old.direct && (!old.blob || src === old.blob)) return old;
       release(old);
     }
     if (el.srcObject || !url || /^\s*(data:|blob:|#)/i.test(url)) return;
-    const state = {el,url,direct,connected:el.isConnected};
+    const state = {el,url,direct,source,connected:el.isConnected};
     players.set(el,state);
+    // Detached Audio instances have neither a document observer nor a
+    // window in their error event path.
+    if (!state.connected) {
+      el.addEventListener("error",mediaError,true);
+      state.watch = new MutationObserver(()=>player(el));
+      state.watch.observe(el,{attributes:true,attributeFilter:["src"]});
+    }
     sizes.observe(el);
+    intersections.observe(el);
     control(state);
     return state;
   }
@@ -347,6 +405,7 @@
       state.id = ++nextPlayer;
       pendingPlayers.set(state.id,state);
       control(state,"Loading…");
+      status.textContent = "Loading "+label(state.el);
       // Give the first paint and its local references a turn before autoplay.
       requestAnimationFrame(()=>requestAnimationFrame(()=>{
         if (!pendingPlayers.has(state.id)) return;
@@ -366,13 +425,17 @@
     }
     pendingPlayers.delete(id);
     if (error) {
-      control(state,error);
+      failure(state,error);
       state.error = new DOMException(error,"NotSupportedError");
       state.reject?.(state.error);
+      state.source.dispatchEvent(new Event("error"));
       return;
     }
     const {el} = state;
-    state.blob = URL.createObjectURL(new Blob([bytes],{type:mime}));
+    state.objectURL = objectURL(new Blob([bytes],{type:mime}));
+    state.blob = state.objectURL + (state.url.match(/#t=[0-9.,:]+$/)?.[0] ?? "");
+    if (state.paused) el.autoplay = false;
+    status.textContent = "Loaded "+label(el);
     el.src = state.blob;
     control(state);
     load.call(el);
@@ -380,6 +443,7 @@
   }
   native.play = function() {
     const state = player(this);
+    if (state) state.paused = false;
     return state && !state.blob ? requestPlayer(state,true) : play.call(this);
   };
   native.load = function() {
@@ -388,17 +452,38 @@
     else load.call(this);
   };
   native.pause = function() {
-    const state = players.get(this);
+    const state = player(this);
+    if (state && !state.blob) state.paused = true;
     if (state && !state.blob && state.start) {
       state.reject(new DOMException("Paused","AbortError"));
       state.start = null;
     }
     pause.call(this);
   };
-  addEventListener("error",({target})=>{
-    const state = players.get(target);
-    if (state?.blob && target.error) control(state,"This file couldn’t be loaded.");
-  },true);
+  function hidden(el) {
+    return el.checkVisibility ? !el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})
+      : getComputedStyle(el).visibility !== "visible" || getComputedStyle(el).opacity === "0";
+  }
+  function failure(state,words) {
+    const {el} = state;
+    const rect = el.getBoundingClientRect();
+    if (!el.isConnected || !rect.width || !rect.height || hidden(el))
+      send({miss:true});
+    else control(state,words);
+    status.textContent = label(el)+". "+words;
+  }
+  // The browser attempts the original relative URL before the port
+  // supplies the bytes. Only the result of the replacement reaches authors.
+  function mediaError(event) {
+    const target = event.target;
+    const el = target instanceof HTMLSourceElement ? target.parentElement : target;
+    if (!(el instanceof HTMLMediaElement)) return;
+    const state = player(el);
+    if (!state || !event.isTrusted) return;
+    if (!state.blob || target !== el || !el.error) event.stopImmediatePropagation();
+    else failure(state,"This file couldn’t be loaded.");
+  }
+  addEventListener("error",mediaError,true);
   new MutationObserver(changes=>{
     const changed = new Set();
     if (changes.some(change=>change.removedNodes.length)) {
@@ -421,9 +506,11 @@
       const state = player(el);
       if (state && !state.connected) {
         state.connected = true;
+        state.watch?.disconnect();
+        el.removeEventListener("error",mediaError,true);
         control(state,state.error?.message ?? (pendingPlayers.has(state.id) ? "Loading…" : null));
       }
-      if (state && !state.blob && el.autoplay) requestPlayer(state,true).catch(()=>{});
+      if (state && !state.blob && el.autoplay) requestPlayer(state,!state.paused)?.catch(()=>{});
     }
   }).observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:["src","type","controls","autoplay"]});
   port1.onmessage = event => {

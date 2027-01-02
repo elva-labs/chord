@@ -117,3 +117,26 @@ it("keeps a page's layout in its still, with films as posters and nothing runnin
   expect(pageStill("<canvas></canvas><script>draw()</script>")).toBeNull();
   expect(pageStill("<p>Words</p>")).toContain("Words");
 });
+
+it("a player id cannot be reused after a release or credited twice",()=>{
+  const player=vi.fn();
+  const receive=pageMessages({ask:vi.fn(),player},vi.fn(),vi.fn());
+  for (const data of [{player:2,url:"bell.wav"},{player:2,cancel:true,size:1e9},
+      {player:2,url:"another.wav"},{player:2,cancel:true},{player:5,cancel:true}])
+    receive(new MessageEvent("message",{data}));
+  expect(player.mock.calls).toEqual([[2,"bell.wav"],[2,null]]);
+});
+
+it("waits for the sandbox child before inspecting its window", async () => {
+  const {startPage} = await import("../../src/nativePage");
+  const child = vi.fn();
+  const contentWindow = Object.defineProperty({length:0},"0",{get:child});
+  const frame = {contentWindow,sandbox:{add:vi.fn()}} as unknown as HTMLIFrameElement;
+  const connect = vi.fn();
+  const stop = startPage(frame,"",connect);
+  try {
+    window.dispatchEvent(new MessageEvent("message",{origin:"null",data:"chord-page",ports:[{} as MessagePort]}));
+    expect(child).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+  } finally { stop(); }
+});

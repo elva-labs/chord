@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { pageProtection, canRunPages, markPage, pageMessages, startPage, staticPage } from "../nativePage";
-  import { pageIsDark } from "../screen.svelte";
+  import { screen } from "../screen.svelte";
   import { pageAssets } from "../pageAssets";
   import type { Files, Presented, Swipe } from "../presentations";
 
@@ -62,10 +62,12 @@
       if (document.hidden) settle();
     }, drawn);
     const stopReading = beforeLock(settle);
+    let themePort = $state.raw<MessagePort>();
+    $effect(() => themePort?.postMessage({dark:screen.dark}));
     const stop = startPage(frame, source, channel => {
       port = channel;
       port.onmessage = receive;
-      port.postMessage({dark:pageIsDark(document.documentElement.dataset.theme ?? null, matchMedia("(prefers-color-scheme: dark)").matches)});
+      themePort = channel;
       const { scale, x, y } = location;
       if (scale !== 1 || x || y) port.postMessage({ restore: { scale, x, y } });
       // A page that ends the app from here on opens with its scripts off.

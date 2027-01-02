@@ -1832,7 +1832,15 @@ can also request it with `play()`, `load()` or `autoplay`. A `preload`
 hint alone leaves the file on the computer. For a list of sources the
 phone asks for the first whose declared type it can play, accepting a
 source without a type. The player shows progress or an error, including
-when an older computer refuses the file.
+when an older computer refuses the file. A sound with no visible player
+reports a failure in the line below the page. A page’s error handler
+can supply a fallback after the transfer fails.
+
+The Play button takes its name from the player’s label or title.
+Pressing it moves keyboard focus to the player. Screen readers announce
+the start and outcome of the transfer. Pausing during the transfer
+prevents playback on arrival, including for a player with autoplay.
+A time fragment such as `#t=12` starts playback at that point.
 
 Images, stylesheets and fonts go first. Opening another file interrupts
 the transfer. After a connection loss the phone resumes from the first
@@ -2029,9 +2037,14 @@ releases its buffered bytes.
 Each file can hold up to 8 MiB. A Markdown document can load up to
 64 images totalling 16 MiB. An HTML page has the same allowance shared
 among images, stylesheets and fonts, and a separate allowance of 64
-films and sounds totalling 8 MiB.
-The phone accepts at most 64 player requests per opening and counts each
-delivery against the 8 MiB, even after the player releases its URL.
+films and sounds totalling 32 MiB.
+
+The phone accepts up to 64 player requests per opening. It holds up to
+16 MiB of films and sounds at once, including the file being loaded.
+Removing a player or changing its source frees its share. The phone
+receives up to 32 MiB per opening, including parts of cancelled transfers
+and repeated parts. Releasing a file leaves this count unchanged.
+A player reports whether the file or the page exceeds its limit.
 
 The computer buffers the whole file. For an 8 MiB file the phone assembles
 about 10.7 MiB of base64 before decoding and checking the bytes. It passes

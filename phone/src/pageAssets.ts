@@ -1,4 +1,4 @@
-import { amountWords, decode, MAX, contents, dataUrl, relativeImage, Stalled, type Files, type Presented, type ResourceRead } from "./presentations";
+import { amountWords, decode, PlayerBudget, pageTooLarge, fileTooLarge, contents, dataUrl, relativeImage, Stalled, type Files, type Presented, type ResourceRead } from "./presentations";
 
 // Resolve a sheet's own references before sending a decoded name to
 // the host. A parent step can consume only a folder already entered.
@@ -56,10 +56,8 @@ export function pageAssets(files: Files, id: string, file: Presented, online: bo
   function yieldToOthers() {
     return queue.some(path => priority(path) === 0) || [...active].some(path => priority(path) === 0);
   }
-  // Only the first player may hold a partial file. Charge delivered bytes
-  // for the whole opening, even if a script keeps a blob after removal.
   const players = new Map<number, {path: string; read: ResourceRead; retries: number}>();
-  let remaining = MAX;
+  const budget = new PlayerBudget();
   let currentPlayer: AbortController | undefined;
   let retryPlayer: ReturnType<typeof setTimeout> | undefined;
   function playNext() {
@@ -67,10 +65,10 @@ export function pageAssets(files: Files, id: string, file: Presented, online: bo
     const [player, item] = players.entries().next().value!;
     const transfer = currentPlayer = new AbortController();
     const {signal} = transfer;
-    item.read.player = { remaining, interrupt: () => transfer.abort() };
+    item.read.player = { budget, interrupt: () => transfer.abort() };
     void files.open(id, file, true, signal, copy => {
       const bytes = decode(copy.data);
-      remaining -= bytes.byteLength;
+      budget.hold(player, bytes.byteLength);
       players.delete(player);
       send({player, mime:copy.mime, bytes}, [bytes.buffer]);
     }, false, item.path, item.retries > 0, item.read, (received,total) => {
@@ -85,7 +83,7 @@ export function pageAssets(files: Files, id: string, file: Presented, online: bo
         return;
       }
       players.delete(player);
-      send({player, error: /too large/.test(error?.message) ? "This file is too large for the phone."
+      send({player, error: error?.message === pageTooLarge || error?.message === fileTooLarge ? error.message
         : error?.message === "this file is gone" ? "This file is gone." : failed});
     }).finally(() => {
       currentPlayer = undefined;
@@ -144,6 +142,7 @@ export function pageAssets(files: Files, id: string, file: Presented, online: bo
   return {
     player(player: number, url: string | null) {
       if (url === null) {
+        budget.release(player);
         if (players.keys().next().value === player) {
           currentPlayer?.abort();
           clearTimeout(retryPlayer);
@@ -154,7 +153,7 @@ export function pageAssets(files: Files, id: string, file: Presented, online: bo
         return;
       }
       const path = pagePath(url);
-      if (!path || !playable.test(path) || players.has(player) || players.size >= 64)
+      if (!path || !playable.test(path) || players.has(player) || budget.has(player) || players.size >= 64)
         return send({player, error:failed});
       players.set(player, {path, read:{yieldToOthers:()=>active.size > 0}, retries:0});
       if (!online) send({player, progress:"Waiting for the computer"});
@@ -178,7 +177,7 @@ export function pageAssets(files: Files, id: string, file: Presented, online: bo
       online = connected;
       stop();
       retryPlayer = undefined;
-      if (!online) for (const player of players.keys()) send({player, progress:"Waiting for the computer"});
+      for (const player of players.keys()) send({player, progress:online ? "Loading…" : "Waiting for the computer"});
       controller = new AbortController();
       queue.length = 0;
       for (const [path, current] of paths) {

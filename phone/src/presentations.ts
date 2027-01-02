@@ -144,7 +144,7 @@ const PART = 24 * 1024;
 const LARGE = 4 * PART;
 const PREVIEW_LIMIT = 1024 * 1024;
 const fitsPreview = (copy: Copy) => copy.data.length <= Math.ceil(PREVIEW_LIMIT / 3) * 4;
-export const MAX = 8 * 1024 * 1024;
+const MAX = 8 * 1024 * 1024;
 const image = /^image\/(png|jpeg|gif|webp|avif|x-icon|svg\+xml|bmp)$/;
 /** A document can only ask the computer for decoded names below it. */
 export function relativeImage(src: string) {
@@ -359,9 +359,49 @@ export function amountWords(received: number, total: number) {
 
 // Owned by one open file. Only complete copies enter the disk cache.
 export type PageRead = { prefix?: Prefix };
+export const pageTooLarge = "This page is too large for the phone.";
+export const fileTooLarge = "This file is too large for the phone.";
+
+// Owned by one opening. Only one player assembles a file at a time.
+// Reserve in-flight replies until the native calls settle, even if the
+// reader stops waiting for them. A cancellation cannot refund received bytes.
+export class PlayerBudget {
+  private remaining = 32 * 1024 * 1024;
+  private held = new Map<number, number>();
+
+  get smallParts() { return this.remaining < LARGE; }
+  hold(id: number, bytes: number) { this.held.set(id, bytes); }
+  release(id: number) { this.held.delete(id); }
+  has(id: number) { return this.held.has(id); }
+
+  check(total: number, missing: number) {
+    if (total > MAX) throw new Error(fileTooLarge);
+    let held = total;
+    for (const size of this.held.values()) held += size;
+    if (held > 16 * 1024 * 1024 || missing > this.remaining) throw new Error(pageTooLarge);
+  }
+
+  async part(limit: number, request: () => Promise<Part>) {
+    if (this.remaining < limit) throw new Error(pageTooLarge);
+    const reserved = limit;
+    this.remaining -= reserved;
+    let received = 0;
+    try {
+      const part = await request();
+      const data = part.data;
+      received = data.length / 4 * 3 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+      if (part.total > MAX) throw new Error(fileTooLarge);
+      if (received > reserved) throw new Error(pageTooLarge);
+      return part;
+    } finally {
+      this.remaining += reserved - received;
+    }
+  }
+}
+
 export type ResourceRead = PageRead & {
   yieldToOthers: () => boolean;
-  player?: { remaining: number; interrupt: () => void };
+  player?: { budget: PlayerBudget; interrupt: () => void };
 };
 
 export class Files {
@@ -444,6 +484,10 @@ export class Files {
     let reduced = pagePreview;
     const state = resource ?? (!path && !preview ? readState : undefined);
     const read = () => serial(machine, async () => {
+      const request = (params: Record<string, unknown>, limit: number) => {
+        const fetch = () => phone.conversationCall<Part>(machine, token, "phone_presented_file", params);
+        return player ? player.budget.part(limit, fetch) : fetch();
+      };
       let first: Part | undefined;
       let matching: Promise<Copy | null> | undefined;
       if (state?.prefix && state.prefix.offset >= state.prefix.total) state.prefix = undefined;
@@ -453,15 +497,15 @@ export class Files {
       let offset = resume?.offset ?? 0;
       let canPause = true;
       // A prefix from a small-part host may not end at a large-part boundary.
-      const small = smallParts || offset % LARGE !== 0 || resume?.small === true;
+      const small = smallParts || player?.budget.smallParts || offset % LARGE !== 0 || resume?.small === true;
       for (;;) {
         signal.throwIfAborted();
         const singlePart = reduced || (preview && still);
         const known = singlePart ? undefined : cache.copy ?? (still || pagePreview ? undefined : memory);
-        const result = await readPart(signal, () => phone.conversationCall<Part>(machine, token, "phone_presented_file", {
+        const result = await readPart(signal, () => request({
           id, index: file.index, path, offset, ...(small ? { smallParts: true } : {}),
           ...(singlePart ? { preview: true } : {}), knownDigest: resume?.digest ?? (offset === 0 ? known?.digest : undefined),
-        }), matching).catch(error => {
+        }, first ? Math.min(first.large ? LARGE : PART, first.total - offset) : small ? PART : LARGE), matching).catch(error => {
           // Image-only hosts refuse page previews. A card reads a small page whole.
           if (reduced && preview !== "reduced" && file.size <= PREVIEW_LIMIT && error?.message === "This file is not available to the phone.") {
             reduced = false;
@@ -498,7 +542,7 @@ export class Files {
         first ??= part;
         const size = part.large === true ? LARGE : PART;
         const mime = part.mime;
-        if (player && part.total > player.remaining) throw new Error("This file is too large for the phone.");
+
         const valid = player ? path && file.kind === "page" && /^(video\/(mp4|webm|quicktime|ogg)|audio\/(mpeg|mp4|wav|ogg|flac))$/.test(mime)
           : path ? image.test(mime) || (file.kind === "page" && /^(text\/css|font\/(woff2?|ttf|otf))$/.test(mime))
           : file.kind === "page" ? mime === "text/html"
@@ -513,6 +557,13 @@ export class Files {
         }
         if (part.unchanged && !offset && known && known.digest === part.digest) return { ...known, changed: part.changed };
         checkData(part, size);
+        if (player && part === first) {
+          let missing = Math.max(0, part.total - offset - size);
+          for (const start of prefix?.ahead?.keys() ?? []) {
+            if (start >= offset + size) missing -= Math.min(PART, part.total - start);
+          }
+          player.budget.check(part.total, missing);
+        }
         if (!offset && lookup && !pagePreview) {
           const match = (value: Copy | null) => value?.digest === part.digest && value.mime === mime
             ? { data: value.data, digest: part.digest, mime, changed: part.changed } : null;
@@ -525,10 +576,10 @@ export class Files {
         if (typeof part.snapshot === "string" && part.snapshot && part === first && !singlePart) {
           const saved = prefix ?? { data, offset, digest: part.digest, mime, total: part.total };
           if (state) state.prefix = saved;
-          return ranges(signal, part, saved, start => phone.conversationCall<Part>(machine, token, "phone_presented_file", {
+          return ranges(signal, part, saved, start => request({
             id, index: file.index, path, offset: start, snapshot: part.snapshot,
             ...(part.large ? {} : { smallParts: true }),
-          }), matching, canPause ? resource : undefined, progress);
+          }, Math.min(size, part.total - start)), matching, canPause ? resource : undefined, progress);
         }
         data += part.data;
         progress?.(Math.min(offset + size, part.total), part.total);
