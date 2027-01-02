@@ -25,6 +25,8 @@ use tauri::{
 
 #[cfg(any(target_os = "macos", test))]
 pub mod capture;
+#[cfg(target_os = "macos")]
+pub mod stream;
 
 /// How long a load-failure check waits for a host to answer before it
 /// reports the tab as unreachable.
@@ -834,63 +836,107 @@ pub async fn browser_present(
     owner: Owner,
     token: String,
 ) -> Result<(), String> {
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (window, browser, core, id, owner, token);
-        Err("This computer cannot capture a browser picture.".into())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let id = TabId::new(id);
-        let views = browser.hold_views().await;
-        let current = || {
-            browser
-                .tabs
-                .lock()
-                .unwrap()
-                .get(id)
-                .filter(|tab| {
-                    matches!(owner, Owner::Session { .. })
-                        && tab.owner == owner
-                        && tab.opener == Opener::Agent
-                        && tab.error.is_none()
-                        && !tab.loading
-                })
-                .cloned()
-                .ok_or("The page is not available.")
-        };
-        let tab = current()?;
-        let url = Url::parse(&tab.url).map_err(|_| "Invalid address")?;
-        let mut host = url.host().ok_or("Missing host")?.to_string();
-        if let Some(port) = url.port() {
-            host.push_str(&format!(":{port}"));
-        }
-        let address = host.as_str();
-        let view = window
-            .get_webview(&id.label())
-            .ok_or("The page is closed.")?;
-        let picture = capture::take(
-            views,
-            capture::Tab(view),
-            browser.place_size(),
-            capture::WAITS,
-        )
-        .await?;
-        let _guard = browser.hold_views().await;
-        if current()?.url != tab.url {
-            return Err("The page has changed.".into());
-        }
-        let source = uuid::Uuid::new_v4().to_string();
+    let id = TabId::new(id);
+    let views = browser.views.lock().await;
+    let current = || {
         browser
-            .shown
+            .tabs
             .lock()
             .unwrap()
-            .insert(source.clone(), (id, tab.url));
-        let title = if tab.title.is_empty() {
-            address
-        } else {
-            &tab.title
-        };
-        core.present_browser(&token, title, address, &picture, &source)
+            .get(id)
+            .filter(|tab| {
+                matches!(owner, Owner::Session { .. })
+                    && tab.owner == owner
+                    && tab.opener == Opener::Agent
+                    && tab.error.is_none()
+                    && !tab.loading
+            })
+            .cloned()
+            .ok_or("The page is not available.")
+    };
+    let tab = current()?;
+    let url = Url::parse(&tab.url).map_err(|_| "Invalid address")?;
+    let mut host = url.host().ok_or("Missing host")?.to_string();
+    if let Some(port) = url.port() {
+        host.push_str(&format!(":{port}"));
     }
+    let address = host.as_str();
+    let view = window
+        .get_webview(&id.label())
+        .ok_or("The page is closed.")?;
+    #[cfg(not(target_os = "macos"))]
+    let picture = {
+        let placed = browser.tabs.lock().unwrap().active() == Some(id)
+            && browser.place.lock().unwrap().showing;
+        if !placed {
+            set_rect(&view, (-832., 0., 800., 600.))?;
+            view.show().map_err(|e| e.to_string())?;
+        }
+        let result = still_picture(&view).await;
+        if !placed {
+            view.hide().map_err(|e| e.to_string())?;
+        }
+        drop(views);
+        result?
+    };
+    #[cfg(target_os = "macos")]
+    let picture = capture::take(
+        views,
+        capture::Tab(view),
+        browser.place_size(),
+        capture::WAITS,
+    )
+    .await?;
+    let _guard = browser.views.lock().await;
+    if current()?.url != tab.url {
+        return Err("The page has changed.".into());
+    }
+    let source = uuid::Uuid::new_v4().to_string();
+    #[cfg(target_os = "macos")]
+    browser
+        .shown
+        .lock()
+        .unwrap()
+        .insert(source.clone(), (id, tab.url));
+    let title = if tab.title.is_empty() {
+        address
+    } else {
+        &tab.title
+    };
+    core.present_browser(&token, title, address, &picture, &source)
+}
+
+#[cfg(windows)]
+mod windows_picture;
+
+#[cfg(not(target_os = "macos"))]
+async fn still_picture(view: &Webview<Wry>) -> Result<Vec<u8>, String> {
+    let (send, recv) = std::sync::mpsc::channel::<Vec<u8>>();
+    view.with_webview(move |platform| {
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt};
+            platform.inner().snapshot(
+                SnapshotRegion::Visible,
+                SnapshotOptions::empty(),
+                None::<&webkit2gtk::gio::Cancellable>,
+                move |result| {
+                    if let Ok(surface) = result {
+                        let mut png = Vec::new();
+                        if surface.write_to_png(&mut png).is_ok() {
+                            let _ = send.send(png);
+                        }
+                    }
+                },
+            );
+        }
+        #[cfg(windows)]
+        windows_picture::start(platform.controller(), send);
+    })
+    .map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || recv.recv_timeout(Duration::from_secs(3)))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or_else(|| "Could not capture this page.".into())
 }

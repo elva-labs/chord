@@ -194,6 +194,7 @@ pub enum Owner {
 #[serde(rename_all = "camelCase")]
 pub struct Tab {
     pub id: TabId,
+    pub watchers: usize,
     /// The current URL, updated as navigation happens.
     pub url: String,
     pub title: String,
@@ -296,6 +297,7 @@ impl Tabs {
         }
         self.fronts.insert(owner.clone(), id);
         self.tabs.push(Tab {
+            watchers: 0,
             id,
             url,
             title: String::new(),
@@ -501,6 +503,16 @@ impl Tabs {
         true
     }
 
+    pub fn watching(&mut self, id: TabId, started: bool) {
+        if let Some(tab) = self.get_mut(id) {
+            if started {
+                tab.watchers += 1;
+            } else {
+                tab.watchers = tab.watchers.saturating_sub(1);
+            }
+        }
+    }
+
     pub fn titled(&mut self, id: TabId, title: String) -> bool {
         let Some(tab) = self.get_mut(id) else {
             return false;
@@ -564,6 +576,18 @@ mod tests {
         let mut tabs = Tabs::new();
         tabs.show(Some(me()));
         tabs
+    }
+
+    #[test]
+    fn a_tab_stays_marked_until_the_last_phone_leaves() {
+        let mut tabs = shown();
+        let id = tabs.open(None, Opener::Agent, me());
+        tabs.watching(id, true);
+        tabs.watching(id, true);
+        tabs.watching(id, false);
+        assert_eq!(tabs.snapshot().tabs[0].watchers, 1);
+        tabs.watching(id, false);
+        assert_eq!(tabs.snapshot().tabs[0].watchers, 0);
     }
 
     #[test]

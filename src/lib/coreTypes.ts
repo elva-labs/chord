@@ -2880,6 +2880,7 @@ export type BrowserOwner =
 
 /** A tab of the embedded browser, as the native layer keeps it. */
 export interface BrowserTab {
+  watchers?: number;
   id: number;
   /** The current url, updated as navigation happens. `about:blank` is a
       new tab, drawn by the frontend rather than the native view. */

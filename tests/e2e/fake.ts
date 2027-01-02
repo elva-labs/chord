@@ -890,6 +890,12 @@ export async function installFakeCore(
         w.__browserTabs?.(browserSnapshot());
       };
 
+      Object.assign(window, {watchTab() {
+        const snapshot=browserSnapshot();
+        Object.assign(snapshot.tabs[0],{watchers:1});
+        (window as unknown as {__browserTabs:(tabs: unknown)=>void}).__browserTabs(snapshot);
+      }});
+
       // The tab a page-tool call names, or the active one for null.
       const resolveFakeTab = (id: number | null): FakeBrowserTab | undefined =>
         id === null

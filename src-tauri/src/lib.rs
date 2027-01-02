@@ -5963,6 +5963,8 @@ pub fn run() {
             });
             app.manage(Arc::clone(&relay));
             relay.account_changed(app.handle());
+            #[cfg(target_os = "macos")]
+            browser::stream::install(app.handle().clone(), &core);
             app.manage(core);
             app.manage(hub);
             let remotes = Remotes::new(app.handle().clone());

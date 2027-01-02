@@ -61,6 +61,19 @@ test.describe("the browser's tools", () => {
     await expect(page.locator(CHANGES)).toBeVisible();
   });
 
+  test("a phone viewer is identified above the desktop page", async ({page}) => {
+    await page.getByTestId("new-session").click();
+    await startNew(page);
+    await push(page,{id:"phone-tab", tool:"browser_open", arguments:{url:"http://localhost:5173",present:true},session:"session-1"});
+    await expect.poll(() => answerTo(page,"phone-tab")).not.toBeNull();
+    await expect(page.getByTestId("browser-phone")).toHaveCount(0);
+    await page.evaluate(() => (window as unknown as {watchTab:()=>void}).watchTab());
+    const notice=page.getByTestId("browser-phone");
+    await expect(notice).toBeVisible();
+    await expect(notice).toHaveText("In use from your phone");
+    await expect(page.getByTestId("browser-body")).toBeVisible();
+  });
+
   test("browser_open opens a tab, shows it, and answers with its id and url", async ({ page }) => {
     await page.getByTestId("new-session").click();
     await startNew(page);
