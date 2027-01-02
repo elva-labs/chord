@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { pagePath, pageAssets } from "../../src/pageAssets";
 import { fakePhone } from "./fakePhone";
-import { pageExcerpt, Files } from "../../src/presentations";
+import { pageExcerpt, Files, PlayerBudget } from "../../src/presentations";
 
 it("resolves stylesheet references without leaving the presentation folder", () => {
   expect(pagePath("../font%20one.woff2?v=1","css/main.css")).toBe("font one.woff2");
@@ -150,4 +150,75 @@ it.each([150,4000])("a 4 MB picture advances before forty rechecks on each %i ms
     assets.stop();
     vi.useRealTimers();
   }
+});
+
+it("bounds player reads separately and never puts their bytes in the file cache", async () => {
+  const {phone} = fakePhone();
+  const first = { start:0, mime:"audio/wav", data:btoa("a"), total:1, digest:"ypeBEsobvcr6wjGzmiPcTaeG7_gUfE5yuYB3ha_uSLs", changed:false };
+  const read = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce({...first,total:8*1024*1024+1})
+    .mockResolvedValueOnce({...first,mime:"image/png"});
+  phone.conversationCall = read;
+  phone.presentedCache = vi.fn(async () => null);
+  const send = vi.fn(), missing = vi.fn();
+  const assets = pageAssets(new Files(phone,"m","t"), "id",
+    {index:0,kind:"page",size:12,name:"a.html"}, true, send, missing);
+  assets.player(1,"a.wav");
+  assets.player(2,"b.wav");
+  assets.player(3,"c.wav");
+  assets.player(4,"../a.wav");
+  await vi.waitFor(()=>expect(send).toHaveBeenCalledWith(expect.objectContaining({player:3,error:"This file couldn’t be loaded."})));
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({player:2,error:"This file is too large for the phone."}));
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(phone.presentedCache).not.toHaveBeenCalled();
+  expect(missing).not.toHaveBeenCalled();
+  assets.stop();
+});
+
+it("a stalled player yields to another file and resumes with its digest", async () => {
+  const {phone} = fakePhone();
+  const bytes = Buffer.alloc(24577);
+  const digest = Buffer.from(await crypto.subtle.digest("SHA-256",bytes)).toString("base64url");
+  const sound = {mime:"audio/wav",total:bytes.length,digest,changed:false};
+  const read = vi.fn()
+    .mockResolvedValueOnce({...sound,start:0,data:bytes.subarray(0,24576).toString("base64")})
+    .mockImplementationOnce(()=>new Promise(()=>{}))
+    .mockResolvedValueOnce({mime:"image/png",start:0,total:1,data:btoa("x"),digest:"pic",changed:false})
+    .mockResolvedValueOnce({...sound,start:24576,data:"AA=="});
+  phone.conversationCall = read;
+  const files = new Files(phone,"busy","t"), send = vi.fn();
+  const assets = pageAssets(files,"id",{index:0,kind:"page",size:12,name:"a.html"},true,send,vi.fn());
+  assets.player(1,"a.wav");
+  await vi.waitFor(()=>expect(read).toHaveBeenCalledTimes(2));
+  await files.open("other",{index:0,kind:"image",size:1,name:"image.png"},true,new AbortController().signal,vi.fn());
+  await vi.waitFor(()=>expect(send).toHaveBeenCalledWith(expect.objectContaining({player:1,mime:"audio/wav"}),expect.any(Array)));
+  expect(read.mock.calls[2][3]).toMatchObject({id:"other"});
+  expect(read.mock.calls[3][3]).toMatchObject({path:"a.wav",offset:24576,knownDigest:digest});
+  assets.stop();
+});
+
+it("credits each held player once, independently of the opening allowance", () => {
+  const size = 8*1024*1024, budget = new PlayerBudget();
+  budget.hold(1,size);
+  budget.hold(2,size);
+  expect(()=>budget.check(1,1)).toThrow("This page is too large for the phone.");
+  budget.release(1);
+  budget.release(1);
+  budget.release(99);
+  budget.check(size,size);
+  budget.hold(3,size);
+  expect(()=>budget.check(1,1)).toThrow("This page is too large for the phone.");
+});
+
+it("charges even the late replies of cancelled players to the opening", async () => {
+  const size = 8*1024*1024, budget = new PlayerBudget();
+  const part = {start:0,total:size,changed:false,digest:"one",mime:"audio/wav",data:"A".repeat(131072)};
+  const calls = [];
+  for (let i=0;i<341;i++) {
+    calls.push(budget.part(98304,async()=>part));
+    budget.release(i);
+  }
+  await Promise.all(calls);
+  budget.check(32768,32768);
+  expect(()=>budget.check(32769,32769)).toThrow("This page is too large for the phone.");
+  await expect(budget.part(98304,async()=>part)).rejects.toThrow("This page is too large for the phone.");
 });

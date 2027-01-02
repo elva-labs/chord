@@ -1886,3 +1886,350 @@ test("a swipe begun on the picture goes on after the page has taken its place", 
   await expect(viewer.getByText("2 of 2")).toBeVisible();
   await expect.poll(left).toBe(0);
 });
+
+// Three seconds of VP9 fading from black to white, and four seconds of mono PCM.
+const fade = readFileSync(new URL("../fixtures/fade.webm", import.meta.url));
+function wave() {
+  const b = Buffer.alloc(44 + 64000);
+  b.write("RIFF");
+  b.writeUInt32LE(b.length - 8, 4);
+  b.write("WAVEfmt ", 8);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(8000, 24);
+  b.writeUInt32LE(16000, 28);
+  b.writeUInt16LE(2, 32);
+  b.writeUInt16LE(16, 34);
+  b.write("data", 36);
+  b.writeUInt32LE(b.length - 44, 40);
+  for (let i = 44; i < b.length; i += 2) b.writeInt16LE(Math.round(1000 * Math.sin(i / 8)), i);
+  return b;
+}
+function playable(bytes: Buffer, mime: string) {
+  return { data: bytes.toString("base64"), mime, changed: false, digest: createHash("sha256").update(bytes).digest("base64url") };
+}
+async function players(page: Page, body: string, held = false, theme = "light") {
+  const html = `<style>body{margin:20px;font:16px system-ui;background:${theme==="dark"?"#222;color:white":"#fafafa"}}
+    video{width:100%;height:220px;background:#cfe2e8;object-fit:cover}audio{width:100%}</style>
+    <h2>Ferries to Vinga</h2>${body}`;
+  await open(page,"modern",theme,true,markdown,false,html);
+  const host = { snapshot:null, history:null, media:rows, presented:{
+    "page/0":copy(html,"text/html"), "page/0/map.svg":copy(drawing(false)),
+    "page/0/fade.webm":playable(fade,"video/webm"), "page/0/bell.wav":playable(wave(),"audio/wav")
+  }, resourceErrors:{"gone.wav":"this file is gone","long.webm":"This file is too large for the phone."} };
+  await setConversation(page,"ferry",held ? {...host,holdResource:"bell.wav",holdOffset:24576} : host);
+  await media(page);
+  await page.getByTestId("media-row").last().click();
+  const frame = page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe");
+  await expect(frame.getByRole("heading")).toBeVisible();
+  await opened(page);
+  const reads = async () => (await heard(page)).calls.filter(c=>c.params.path).map(c=>c.params);
+  return { frame, reads, host };
+}
+
+for (const theme of ["light","dark"]) test("local players wait, report progress and explain size in " + theme, async ({page,browserName}) => {
+  const {frame,reads,host} = await players(page,`<video controls poster="map.svg" preload="auto">
+    <source type="video/impossible" src="wrong.webm"><source type="video/webm" src="fade.webm">
+    <source type="video/webm" src="other.webm"></video><p>Harbour bell</p><audio controls src="bell.wav"></audio>
+    <p>Full crossing</p><video controls src="long.webm"></video>`,true,theme);
+  const shot = async (state:string) => {
+    const dir = process.env.CHORD_PLAYER_SHOTS;
+    if (dir && browserName==="chromium") await page.screenshot({path:`${dir}/${theme}-${state}.png`,scale:"css"});
+  };
+  const film = frame.locator("video").first(), audio = frame.locator("audio");
+  await expect(film).toHaveAttribute("poster",/^data:/);
+  const play = frame.getByRole("button",{name:/^Play /});
+  await expect(play).toHaveCount(3);
+  expect((await reads()).map(p=>p.path)).toEqual(["map.svg"]);
+  const box = await audio.boundingBox();
+  await shot("waiting");
+  if (process.env.CHORD_PLAYER_SHOTS && browserName==="chromium")
+    await page.screenshot({path:`${process.env.CHORD_PLAYER_SHOTS}/${theme}-sound.png`,clip:(await audio.boundingBox())!,scale:"css"});
+  await play.first().tap();
+  await expect(film).toHaveJSProperty("videoWidth",64);
+  await expect.poll(()=>film.evaluate(el=>(el as HTMLVideoElement).currentTime)).toBeGreaterThan(0);
+  await film.evaluate(el=>{ (el as HTMLVideoElement).currentTime = 2; });
+  await expect.poll(()=>film.evaluate(el=>(el as HTMLVideoElement).currentTime)).toBeGreaterThanOrEqual(2);
+  expect((await reads()).map(p=>p.path)).toEqual(["map.svg","fade.webm"]);
+  await play.first().tap();
+  await expect(frame.getByText("24 of 64 KB")).toBeVisible();
+  expect(await audio.boundingBox()).toEqual(box);
+  await shot("loading");
+  await setSessions(page,list(false));
+  await expect(frame.getByText(/Waiting for/)).toBeVisible();
+  await setConversation(page,"ferry",host);
+  await setSessions(page,list());
+  await expect.poll(()=>audio.evaluate(el=>(el as HTMLMediaElement).currentTime)).toBeGreaterThan(0);
+  expect((await reads()).filter(p=>p.path==="bell.wav")[2]).toMatchObject({offset:24576,knownDigest:host.presented["page/0/bell.wav"].digest});
+  await play.tap();
+  await expect(frame.getByText("This file is too large for the phone.",{exact:true})).toBeVisible();
+  await expect(page.getByText("Some files couldn’t be loaded.")).toHaveCount(0);
+  await shot("large");
+});
+
+test("local players give pictures priority, autoplay and release replaced and removed sources",async({page})=>{
+  const {frame,reads} = await players(page,`<video muted autoplay playsinline src="fade.webm"></video><img src="map.svg">
+`);
+  const film = frame.locator("video");
+  await expect(film).toHaveAttribute("src",/^blob:/);
+  await expect.poll(()=>film.evaluate(el=>(el as HTMLMediaElement).currentTime)).toBeGreaterThan(0);
+  expect((await reads()).map(p=>p.path)).toEqual(["map.svg","fade.webm"]);
+  const first = await film.getAttribute("src");
+  await film.evaluate(node=>{
+    const el = node as HTMLVideoElement;
+    el.autoplay=false;
+    el.src="bell.wav";
+    el.load();
+  });
+  await expect(film).toHaveJSProperty("duration",4);
+  await expect(film).toHaveJSProperty("paused",true);
+  const second = await film.getAttribute("src");
+  await film.evaluate(el=>el.remove());
+  for (const url of [first,second]) {
+    expect(await frame.locator("body").evaluate((_,url)=>new Promise(resolve=>{
+      const probe = document.createElement("video");
+      probe.onerror = ()=>resolve("released");
+      probe.onloadedmetadata = ()=>resolve("still available");
+      probe.src = url!;
+      probe.load();
+    }),url)).toBe("released");
+  }
+});
+
+test("local players handle script play, missing files and an older computer",async({page})=>{
+  const {frame} = await players(page,`<audio controls src="gone.wav"></audio><video controls src="old.webm"></video>
+    <button onclick="const a=document.createElement('audio');document.body.append(a);a.src='bell.wav';a.play().then(()=>this.textContent='Playing')">Ring</button>`);
+  await frame.getByRole("button",{name:"Ring"}).tap();
+  await expect(frame.getByText("Playing")).toBeVisible();
+  const play = frame.getByRole("button",{name:/^Play /});
+  await play.first().tap();
+  await expect(frame.getByText("This file is gone.",{exact:true})).toBeVisible();
+  await play.tap();
+  await expect(frame.getByText("This file couldn’t be loaded.",{exact:true})).toBeVisible();
+  await expect(page.getByText("Some files couldn’t be loaded.")).toHaveCount(0);
+});
+
+for (const close of [false,true]) test("local players stop during a read on "+(close?"close":"removal"),async({page})=>{
+  const {frame,reads} = await players(page,'<audio controls src="bell.wav"></audio>',true);
+  await frame.getByRole("button",{name:"Play"}).tap();
+  await expect(frame.getByText("24 of 64 KB")).toBeVisible();
+  if (close) await page.getByTestId("presentation-viewer").getByTestId("media-close").click();
+  else await frame.locator("audio").evaluate(el=>el.remove());
+  await expect(frame.getByText("24 of 64 KB")).toHaveCount(0);
+  await page.evaluate(()=>window.dispatchEvent(new Event("release-resource")));
+  await expect(page.getByTestId(close?"media-row":"presented-page").first()).toBeVisible();
+  expect((await reads()).map(p=>p.offset)).toEqual([0,24576]);
+});
+
+test("embedded sound keeps its own source and needs no player transfer", async ({page})=>{
+  const src = "data:audio/wav;base64,"+wave().toString("base64");
+  const {frame,reads} = await players(page,`<audio controls src="${src}"></audio>
+    <button onclick="document.querySelector('audio').play()">Ring</button>`);
+  await frame.getByRole("button",{name:"Ring"}).tap();
+  const audio = frame.locator("audio");
+  await expect.poll(()=>audio.evaluate(el=>(el as HTMLMediaElement).currentTime)).toBeGreaterThan(0);
+  expect(await audio.getAttribute("src")).toBe(src);
+  expect(await reads()).toEqual([]);
+});
+
+for (const theme of ["light","dark"]) test("player review carousel and cover "+theme,async({page,browserName})=>{
+  const {frame}=await players(page,`<div style="overflow:hidden"><div id="track" style="display:flex">
+    <div style="flex:0 0 100%">Slide one</div><div style="flex:0 0 100%"><video controls src="fade.webm"></video></div>
+    <div style="flex:0 0 100%"><video controls src="bell.wav"></video></div></div></div>
+    <p>Text under</p><div id="menu" hidden style="position:fixed;inset:0;background:white;z-index:999" onclick="this.remove()">Menu</div>`,false,theme);
+  const play=frame.getByRole("button",{name:"Play film"});
+  await expect(frame.locator("html")).toHaveCSS("zoom","1");
+  await expect(play).toHaveCount(0);
+  await frame.locator("#track").evaluate(e=>(e as HTMLElement).style.transform="translateX(-100%)");
+  await expect(play).toBeVisible();
+  const dir=process.env.CHORD_PLAYER_SHOTS;
+  if(dir && browserName==="chromium") await page.screenshot({path:`${dir}/${theme}-carousel.png`,scale:"css"});
+  const box=(await play.boundingBox())!;
+  await frame.locator("#menu").evaluate(e=>e.removeAttribute("hidden"));
+  await expect(play).toHaveCount(0);
+  await page.touchscreen.tap(box.x+box.width/2,box.y+box.height/2);
+  await expect(play).toBeVisible();
+  await frame.locator("#track").evaluate(e=>(e as HTMLElement).style.transform="none");
+  await expect(play).toHaveCount(0);
+});
+
+for (const early of [true,false]) test("player review pause autoplay "+early,async({page})=>{
+  const {frame}=await players(page,`<audio controls autoplay muted src="bell.wav"></audio>${early?"<script>document.querySelector('audio').pause()</script>":""}`,true);
+  const audio=frame.locator("audio");
+  await expect(frame.getByText("24 of 64 KB")).toBeVisible();
+  if(!early) await audio.evaluate(e=>(e as HTMLMediaElement).pause());
+  await page.evaluate(()=>window.dispatchEvent(new Event("release-resource")));
+  await expect(audio).toHaveJSProperty("duration",4);
+  await expect(audio).toHaveJSProperty("paused",true);
+});
+
+test("player review errors reach fallbacks only after failure",async({page})=>{
+  const {frame}=await players(page,`<video controls src="old.webm" onerror="out.textContent+='v'"></video>
+    <audio controls><source src="gone.wav" onerror="out.textContent+='s'"></audio><p id=out>errors</p>
+    <button onclick="new Audio('gone.wav').play().catch(()=>{})">Ring</button>`);
+  const out=frame.locator("#out");
+  await expect(out).toHaveText("errors");
+  await frame.getByRole("button",{name:"Play film"}).tap();
+  await expect(out).toHaveText("errorsv");
+  await frame.getByRole("button",{name:"Play sound"}).tap();
+  await expect(out).toHaveText("errorsvs");
+  await frame.getByText("Ring").tap();
+  await expect(page.getByText("Some files couldn’t be loaded.")).toBeVisible();
+});
+
+test("player review labels, focus, theme and queued progress",async({page})=>{
+  const {frame}=await players(page,'<audio controls aria-label="Harbour bell" src="bell.wav"></audio><video controls title="Trip" src="fade.webm"></video>',true);
+  const button=frame.getByRole("button",{name:"Play Harbour bell"});
+  await button.press("Enter");
+  await expect(frame.locator("audio")).toBeFocused();
+  await expect(frame.getByText("24 of 64 KB")).toBeVisible();
+  await expect(frame.getByRole("status").filter({hasText:"24 of"})).toHaveCount(0);
+  await page.evaluate(()=>document.documentElement.dataset.theme="dark");
+  await expect(frame.locator("[data-chord-control=dark]")).toHaveCount(2);
+  await frame.getByRole("button",{name:"Play Trip"}).tap();
+  await setSessions(page,list(false));
+  await expect(frame.getByText(/Waiting for/)).toHaveCount(2);
+  await setSessions(page,list());
+  await expect(frame.getByText(/Waiting for/)).toHaveCount(0);
+});
+
+test("player review load alone, time fragment and reinsertion",async({page})=>{
+  const {frame}=await players(page,'<audio controls src="bell.wav#t=2"></audio><script>document.querySelector("audio").load()</script>');
+  const audio=frame.locator("audio");
+  await expect(audio).toHaveJSProperty("duration",4);
+  await expect(audio).toHaveJSProperty("paused",true);
+  await expect(audio).toHaveAttribute("src",/#t=2$/);
+  await audio.evaluate(e=>{Reflect.set(window,"bell",e);e.remove()});
+  await frame.locator("body").evaluate(e=>e.append(Reflect.get(window,"bell")));
+  await frame.getByRole("button",{name:"Play sound"}).tap();
+  await expect.poll(()=>audio.evaluate(e=>(e as HTMLMediaElement).currentTime)).toBeGreaterThanOrEqual(2);
+});
+
+test("player review a wide page keeps the control centred while scrolling",async({page})=>{
+  const {frame}=await players(page,'<div style="width:900px;height:180px"></div><video controls src="fade.webm"></video><div style="height:3000px"></div>');
+  const button=frame.getByRole("button",{name:"Play film"});
+  const centred=async()=>{
+    const film=await frame.locator("video").boundingBox(), play=await button.boundingBox();
+    return !!film && !!play && Math.abs(film.x+film.width/2-play.x-play.width/2)<2 &&
+      Math.abs(film.y+film.height/2-play.y-play.height/2)<2;
+  };
+  await expect.poll(centred).toBe(true);
+  await frame.locator("html").evaluate(()=>scrollTo(0,80));
+  await expect.poll(centred).toBe(true);
+});
+
+test("player review hidden sound reports failure under the page",async({page})=>{
+  await players(page,'<audio hidden controls src="gone.wav"></audio><script>document.querySelector("audio").load()</script>');
+  await expect(page.getByText("Some files couldn’t be loaded.")).toBeVisible();
+});
+
+async function playerShot(page: Page, engine: string, theme: string, name: string) {
+  const dir = process.env.CHORD_PLAYER_SHOTS;
+  if (dir && engine === "chromium") await page.screenshot({path:`${dir}/${theme}-${name}.png`,scale:"css"});
+}
+
+for (const theme of ["light","dark"]) {
+  for (const modal of [true,false]) test(`film controls follow an open ${modal?"dialog":"popover"} ${theme}`,async({page,browserName})=>{
+    const tag=modal?"dialog":"div";
+    const {frame}=await players(page,`<button onclick="box.${modal?"showModal":"showPopover"}()">Open</button>
+      <${tag} id="box" ${modal?"":"popover"} style="width:300px;border:0;border-radius:12px;background:inherit;color:inherit">
+      <video controls playsinline src="fade.webm" poster="map.svg"></video><p>The crossing</p></${tag}>`,false,theme);
+    await frame.getByText("Open").tap();
+    const play=frame.locator("#box").getByRole("button",{name:"Play film"});
+    await expect(play).toBeVisible();
+    await expect(frame.locator("video")).toHaveAttribute("poster",/^data:/);
+    if(modal) await playerShot(page,browserName,theme,"dialog");
+    await play.tap();
+    await expect(frame.locator("video")).toHaveAttribute("src",/^blob:/);
+  });
+
+  test("custom player keeps its button and shows transfer results "+theme,async({page,browserName})=>{
+    const {frame}=await players(page,`<div style="position:relative">
+      <video controls playsinline poster="map.svg" src="bell.wav"></video>
+      <div style="position:absolute;inset:0;display:grid;place-items:center">
+      <button style="padding:10px 20px" onclick="document.querySelector('video').play().catch(()=>{})">Listen</button></div></div>`,true,theme);
+    const button=frame.getByText("Listen");
+    await expect(frame.locator("video")).toHaveAttribute("poster",/^data:/);
+    await expect(frame.getByRole("button",{name:"Play film"})).toHaveCount(0);
+    await button.tap();
+    await expect(frame.getByText("24 of 64 KB")).toBeVisible();
+    await playerShot(page,browserName,theme,"custom-loading");
+    await frame.locator("video").evaluate(el=>el.setAttribute("src","gone.wav"));
+    await button.tap();
+    await expect(frame.getByText("This file is gone.",{exact:true})).toBeVisible();
+    await expect(page.getByText("Some files couldn’t be loaded.")).toHaveCount(0);
+    await playerShot(page,browserName,theme,"custom-failed");
+  });
+}
+
+test("a covered failure goes below the page and changing covers reveals Play",async({page})=>{
+  const {frame}=await players(page,`<style>aside{position:fixed;inset:130px 0 0;background:white;z-index:9}
+    aside[data-state=closed],input:checked~aside{display:none}</style>
+    <input type=checkbox><video controls src="gone.wav"></video><aside>Cover</aside>`);
+  const play=frame.getByRole("button",{name:"Play film"});
+  await expect(play).toHaveCount(0);
+  await frame.locator("aside").evaluate(el=>el.setAttribute("data-state","closed"));
+  await expect(play).toBeVisible();
+  await frame.locator("aside").evaluate(el=>el.removeAttribute("data-state"));
+  await expect(play).toHaveCount(0);
+  await frame.locator("input").tap();
+  await expect(play).toBeVisible();
+  await frame.locator("input").tap();
+  await frame.locator("video").evaluate(el=>(el as HTMLVideoElement).load());
+  await expect(page.getByText("Some files couldn’t be loaded.")).toBeVisible();
+  await expect(frame.getByText("This file is gone.",{exact:true})).toBeHidden();
+});
+
+test("still controls settle and resume for a scripted animation",async({page})=>{
+  const {frame}=await players(page,'<audio controls src="bell.wav"></audio>');
+  const button=frame.getByRole("button",{name:"Play sound"});
+  await expect(button).toBeVisible();
+  const stats=await frame.locator("audio").evaluate(async el=>{
+    const original=document.elementsFromPoint;
+    let hits=0;
+    document.elementsFromPoint=function(x,y){hits++;return original.call(this,x,y)};
+    const start=performance.now();
+    for(let i=0;i<32;i++) await new Promise(requestAnimationFrame);
+    document.elementsFromPoint=original;
+    const elapsed=performance.now()-start;
+    await el.animate([{transform:"none"},{transform:"translateY(90px)"}],{duration:350,fill:"forwards"}).finished;
+    return {hits,elapsed};
+  });
+  expect(stats.hits).toBeLessThan(10+stats.elapsed/250);
+  await expect.poll(async()=>{
+    const audio=(await frame.locator("audio").boundingBox())!, play=(await button.boundingBox())!;
+    return Math.abs(play.y+play.height/2-audio.y-audio.height/2);
+  }).toBeLessThan(2);
+});
+
+test("remote players keep native errors and controls",async({page})=>{
+  const {frame,reads}=await players(page,`<p id="log"></p>
+    <video controls src="https://example.test/a.mp4" onerror="document.querySelector('p').textContent='fallback'"></video>
+    <audio controls src="//example.test/a.wav"></audio><video controls src="http://example.test/b.mp4"></video>`);
+  await expect(frame.locator("#log")).toHaveText("fallback");
+  await expect(frame.locator("[data-chord-player]")).toHaveCount(0);
+  await expect(page.getByText("Some files couldn’t be loaded.")).toBeVisible();
+  expect(await reads()).toEqual([]);
+});
+
+test("detached Audio keeps its fallback until the local request fails",async({page})=>{
+  const {frame}=await players(page,`<p id=o>waiting</p><script>const a=new Audio("bell.wav");a.onerror=()=>o.textContent="error"</script>
+    <button onclick="a.play().then(()=>this.textContent='Playing')">Ring</button>`);
+  await expect(frame.locator("#o")).toHaveText("waiting");
+  await frame.getByText("Ring").tap();
+  await expect(frame.getByText("Playing")).toBeVisible();
+  await expect(frame.locator("#o")).toHaveText("waiting");
+});
+
+test.describe("Android waiting film",()=>{
+  test.use({userAgent:"Mozilla/5.0 (Linux; Android 14; wv)"});
+  test("the WebView placeholder leaves with the temporary control",async({page})=>{
+    const {frame}=await players(page,'<video controls src="fade.webm"></video>');
+    const video=frame.locator("video");
+    await expect(video).toHaveAttribute("poster",/^data:image\/svg/);
+    await frame.getByRole("button",{name:"Play film"}).tap();
+    await expect(video).toHaveAttribute("src",/^blob:/);
+    await expect(video).not.toHaveAttribute("poster",/.+/);
+  });
+});

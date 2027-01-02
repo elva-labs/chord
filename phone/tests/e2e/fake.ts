@@ -29,6 +29,7 @@ export interface FakeConversation {
   /** Every read of a whole file fails. */
   failFull?: boolean;
   mediaError?: boolean;
+  resourceErrors?: Record<string, string>;
   holdResource?: string;
   holdOffset?: number;
   holdPreview?: boolean;
@@ -383,6 +384,8 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           if (followed.holdPreview && params.preview) {
             await new Promise<void>(resolve => window.addEventListener("release-preview", () => resolve(), { once: true }));
           }
+          const error = params.path && followed.resourceErrors?.[String(params.path)];
+          if (error) throw { refused: true, message: error };
           if ((followed.holdResource || followed.holdOffset) && params.path === followed.holdResource && params.offset === (followed.holdOffset ?? 0)) {
             await new Promise<void>(resolve => window.addEventListener("release-resource", () => resolve(), { once: true }));
           }

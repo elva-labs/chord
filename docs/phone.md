@@ -31,6 +31,8 @@ Tap **Briefing** to read the notes that
 carried work into a new conversation. Tap a thumbnail to zoom in or
 choose **Media** to see [files the agent presented](reference/phone.md#presented-files).
 Page thumbnails show the top of the page with scripts off.
+In an open page, tap Play to load a local film or sound. The player
+shows how much has arrived.
 
 Check the line under an [outgoing message](reference/phone.md#outgoing-messages)
 to see whether it arrived. When supported, the account can hold messages

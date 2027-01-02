@@ -163,7 +163,7 @@ export function dataUrl(copy: Copy) {
 
 // Older WebViews lack the native decoder. Fill a single buffer there
 // without materializing an array of individual characters.
-function decode(data: string) {
+export function decode(data: string) {
   const native = Uint8Array as typeof Uint8Array & { fromBase64?(data: string): Uint8Array<ArrayBuffer> };
   if (native.fromBase64) return native.fromBase64(data);
   const binary = atob(data);
@@ -220,12 +220,28 @@ function readPart(signal: AbortSignal, request: () => Promise<Part>, cached?: Pr
 // A new offset-zero request replaces the connection’s unfinished file.
 // Serialize live reads, releasing the queue on cancellation or timeout.
 const queues = new Map<string, Promise<void>>();
-async function serial<T>(machine: string, read: () => Promise<T>) {
+const players = new Map<string, Set<() => void>>();
+async function serial<T>(machine: string, read: () => Promise<T>, interrupt?: () => void) {
+  // A foreground request preempts even a stalled player. Its next
+  // attempt joins the tail with the ranges it has already received.
+  if (interrupt) {
+    const waiting = players.get(machine) ?? new Set();
+    waiting.add(interrupt);
+    players.set(machine, waiting);
+  } else {
+    players.get(machine)?.forEach(stop => stop());
+  }
   const result = (queues.get(machine) ?? Promise.resolve()).then(read);
   const tail = result.then(() => {}, () => {});
   queues.set(machine, tail);
   try { return await result; }
-  finally { if (queues.get(machine) === tail) queues.delete(machine); }
+  finally {
+    if (interrupt) players.get(machine)?.delete(interrupt);
+    if (queues.get(machine) === tail) {
+      queues.delete(machine);
+      players.delete(machine);
+    }
+  }
 }
 
 type Progress = (received: number, total: number) => void;
@@ -343,8 +359,49 @@ export function amountWords(received: number, total: number) {
 
 // Owned by one open file. Only complete copies enter the disk cache.
 export type PageRead = { prefix?: Prefix };
+export const pageTooLarge = "This page is too large for the phone.";
+export const fileTooLarge = "This file is too large for the phone.";
+
+// Owned by one opening. Only one player assembles a file at a time.
+// Reserve in-flight replies until the native calls settle, even if the
+// reader stops waiting for them. A cancellation cannot refund received bytes.
+export class PlayerBudget {
+  private remaining = 32 * 1024 * 1024;
+  private held = new Map<number, number>();
+
+  get smallParts() { return this.remaining < LARGE; }
+  hold(id: number, bytes: number) { this.held.set(id, bytes); }
+  release(id: number) { this.held.delete(id); }
+  has(id: number) { return this.held.has(id); }
+
+  check(total: number, missing: number) {
+    if (total > MAX) throw new Error(fileTooLarge);
+    let held = total;
+    for (const size of this.held.values()) held += size;
+    if (held > 16 * 1024 * 1024 || missing > this.remaining) throw new Error(pageTooLarge);
+  }
+
+  async part(limit: number, request: () => Promise<Part>) {
+    if (this.remaining < limit) throw new Error(pageTooLarge);
+    const reserved = limit;
+    this.remaining -= reserved;
+    let received = 0;
+    try {
+      const part = await request();
+      const data = part.data;
+      received = data.length / 4 * 3 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+      if (part.total > MAX) throw new Error(fileTooLarge);
+      if (received > reserved) throw new Error(pageTooLarge);
+      return part;
+    } finally {
+      this.remaining += reserved - received;
+    }
+  }
+}
+
 export type ResourceRead = PageRead & {
   yieldToOthers: () => boolean;
+  player?: { budget: PlayerBudget; interrupt: () => void };
 };
 
 export class Files {
@@ -385,8 +442,10 @@ export class Files {
     show: (copy: Copy, placeholder?: boolean) => void, preview: boolean | "reduced" = false, path?: string, smallParts = false,
     readState: PageRead | ResourceRead = {}, progress?: Progress) {
     const { phone, machine, token } = this;
+    const resource = "yieldToOthers" in readState ? readState : undefined;
+    const player = resource?.player;
     const key = JSON.stringify([id, file.index, path]);
-    const cached = this.previews.get(key);
+    const cached = player ? undefined : this.previews.get(key);
     // A reduced page must never run in the viewer or validate a full read.
     const memory = !preview && cached?.reduced ? undefined : cached;
     const page = file.kind === "page" && !path;
@@ -401,7 +460,7 @@ export class Files {
     // A slow cache lookup can still spare the remaining parts once the
     // computer supplies the digest. A late result never paints on its own.
     const cache: { copy?: Copy | null } = {};
-    const lookup = !phone.presentedCache || (preview && still && online) ? null
+    const lookup = player || !phone.presentedCache || (preview && still && online) ? null
       : phone.presentedCache(machine, token, key, !!preview).catch(() => null).then(value => cache.copy = value);
     const saved = lookup && await within(signal, online ? 500 : READ_TIMEOUT, () => lookup).catch(() => null);
     signal.throwIfAborted();
@@ -423,9 +482,12 @@ export class Files {
       }
     }
     let reduced = pagePreview;
-    const resource = "yieldToOthers" in readState ? readState : undefined;
     const state = resource ?? (!path && !preview ? readState : undefined);
     const read = () => serial(machine, async () => {
+      const request = (params: Record<string, unknown>, limit: number) => {
+        const fetch = () => phone.conversationCall<Part>(machine, token, "phone_presented_file", params);
+        return player ? player.budget.part(limit, fetch) : fetch();
+      };
       let first: Part | undefined;
       let matching: Promise<Copy | null> | undefined;
       if (state?.prefix && state.prefix.offset >= state.prefix.total) state.prefix = undefined;
@@ -435,15 +497,15 @@ export class Files {
       let offset = resume?.offset ?? 0;
       let canPause = true;
       // A prefix from a small-part host may not end at a large-part boundary.
-      const small = smallParts || offset % LARGE !== 0 || resume?.small === true;
+      const small = smallParts || player?.budget.smallParts || offset % LARGE !== 0 || resume?.small === true;
       for (;;) {
         signal.throwIfAborted();
         const singlePart = reduced || (preview && still);
         const known = singlePart ? undefined : cache.copy ?? (still || pagePreview ? undefined : memory);
-        const result = await readPart(signal, () => phone.conversationCall<Part>(machine, token, "phone_presented_file", {
+        const result = await readPart(signal, () => request({
           id, index: file.index, path, offset, ...(small ? { smallParts: true } : {}),
           ...(singlePart ? { preview: true } : {}), knownDigest: resume?.digest ?? (offset === 0 ? known?.digest : undefined),
-        }), matching).catch(error => {
+        }, first ? Math.min(first.large ? LARGE : PART, first.total - offset) : small ? PART : LARGE), matching).catch(error => {
           // Image-only hosts refuse page previews. A card reads a small page whole.
           if (reduced && preview !== "reduced" && file.size <= PREVIEW_LIMIT && error?.message === "This file is not available to the phone.") {
             reduced = false;
@@ -480,7 +542,9 @@ export class Files {
         first ??= part;
         const size = part.large === true ? LARGE : PART;
         const mime = part.mime;
-        const valid = path ? image.test(mime) || (file.kind === "page" && /^(text\/css|font\/(woff2?|ttf|otf))$/.test(mime))
+
+        const valid = player ? path && file.kind === "page" && /^(video\/(mp4|webm|quicktime|ogg)|audio\/(mpeg|mp4|wav|ogg|flac))$/.test(mime)
+          : path ? image.test(mime) || (file.kind === "page" && /^(text\/css|font\/(woff2?|ttf|otf))$/.test(mime))
           : file.kind === "page" ? mime === "text/html"
           : file.kind === "image" ? image.test(mime)
           : file.kind === "document" ? mime === "text/markdown" : file.kind === "diagram" && mime === "text/vnd.mermaid";
@@ -493,6 +557,13 @@ export class Files {
         }
         if (part.unchanged && !offset && known && known.digest === part.digest) return { ...known, changed: part.changed };
         checkData(part, size);
+        if (player && part === first) {
+          let missing = Math.max(0, part.total - offset - size);
+          for (const start of prefix?.ahead?.keys() ?? []) {
+            if (start >= offset + size) missing -= Math.min(PART, part.total - start);
+          }
+          player.budget.check(part.total, missing);
+        }
         if (!offset && lookup && !pagePreview) {
           const match = (value: Copy | null) => value?.digest === part.digest && value.mime === mime
             ? { data: value.data, digest: part.digest, mime, changed: part.changed } : null;
@@ -505,15 +576,18 @@ export class Files {
         if (typeof part.snapshot === "string" && part.snapshot && part === first && !singlePart) {
           const saved = prefix ?? { data, offset, digest: part.digest, mime, total: part.total };
           if (state) state.prefix = saved;
-          return ranges(signal, part, saved, start => phone.conversationCall<Part>(machine, token, "phone_presented_file", {
+          return ranges(signal, part, saved, start => request({
             id, index: file.index, path, offset: start, snapshot: part.snapshot,
             ...(part.large ? {} : { smallParts: true }),
-          }), matching, canPause ? resource : undefined, progress);
+          }, Math.min(size, part.total - start)), matching, canPause ? resource : undefined, progress);
         }
         data += part.data;
         progress?.(Math.min(offset + size, part.total), part.total);
         offset += size;
-        if (offset >= part.total) return { mime, data, digest: first.digest, changed: first.changed };
+        if (offset >= part.total) {
+          if (player && !await verified(data, first.digest)) throw new Error("Invalid presented file.");
+          return { mime, data, digest: first.digest, changed: first.changed };
+        }
         if (resource) {
           resource.prefix = { data, digest: first.digest, mime, total: part.total, offset };
           if (canPause && part.total > LARGE) {
@@ -525,7 +599,7 @@ export class Files {
           }
         }
       }
-    });
+    }, player?.interrupt);
     const copy = await read().catch(error => {
       signal.throwIfAborted();
       if (path || !state?.prefix || state.prefix.offset >= state.prefix.total ||
@@ -543,7 +617,7 @@ export class Files {
     if (preview) this.remember(key, reduced ? { ...copy, reduced } : copy);
     else if (!path && !still && (page ? fitsPreview(copy) : memory)) this.remember(key, copy);
     show(copy);
-    if (!preview) void phone.presentedCache?.(machine, token, key, false, copy).catch(() => {});
+    if (!preview && !player) void phone.presentedCache?.(machine, token, key, false, copy).catch(() => {});
   }
 }
 
