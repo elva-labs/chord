@@ -39,7 +39,7 @@ You own your data. What passes between your machines is end-to-end encrypted, an
 
 Long conversations are expensive to come back to, because the agent reads everything again. In Chord, agents keep notes as they go. Come back after lunch and a big conversation carries on from its notes, with the decisions and open questions in place.
 
-When an agent hands out work, its Claude Code helpers can run on a smaller model, and each reports back in a few lines instead of a whole conversation.
+An agent can also hand a job to the harness and model that suit it: a big model plans, a small one does the lookups, and work can go to Codex while Claude leads. Each helper reports back in a few lines instead of a whole conversation.
 
 [How Chord saves tokens](docs/tokens.md)
 

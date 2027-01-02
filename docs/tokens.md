@@ -16,6 +16,7 @@ Agents in Chord keep notes as they work: what is being built, what was decided a
 
 When one agent [starts another](orchestrator.md), Chord keeps the cost down:
 
+- **The right harness:** an agent can start work on Claude Code, Codex or Antigravity CLI and name the model, so a simple job doesn't use the model that planned it, and the work can be spread over the plans you have.
 - **A smaller model:** an agent on Opus starts Claude Code helpers on Sonnet, and one on Fable starts them on Opus. Reviews and helpers given a model of their own are left as they are.
 - **Short reports:** each session ends with a short report, so the one that started it doesn't read the whole conversation.
 - **Fewer interruptions:** reports that arrive close together are delivered together, so the first agent is woken once.
