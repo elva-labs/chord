@@ -57,6 +57,15 @@ export async function handle(request: BrowserRequest): Promise<void> {
   let answered: Answered;
   try {
     answered = await run(request);
+    if (answered.content && request.tool !== "browser_open" && request.tool !== "browser_close") {
+      const tabs = request.tool === "browser_tabs" ? ownTabs(request) : [resolveTab(request)];
+      for (const found of tabs) {
+        if ("refusal" in found) continue;
+        const tab = "tab" in found ? found.tab : found;
+        if (tab.watchers && tab.watchWidth)
+          answered.content += "\nA phone is watching tab " + tab.id + " at " + tab.watchWidth + " points wide.";
+      }
+    }
   } catch (error) {
     answered = refused(String(error));
   }

@@ -434,6 +434,13 @@ describe("browser_navigate", () => {
 });
 
 describe("browser_snapshot", () => {
+  it("reports the width a watching phone sees",async()=>{
+    browser.tabs=[tab(1,"https://a.example/",{watchers:2,watchWidth:390})];
+    browser.active=1;
+    await handle(call("browser_snapshot"));
+    expect(last().content).toContain("390");
+    expect(last().content).toContain("phone");
+  });
   it("refuses when no tab is open", async () => {
     await handle(call("browser_snapshot"));
     expect(last().error).toBe("No tab is open.");

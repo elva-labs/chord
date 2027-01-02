@@ -32,7 +32,7 @@ pub(crate) struct Pull {
     direct: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Viewport {
     pub width: u16,
     pub height: u16,
@@ -41,6 +41,7 @@ pub struct Viewport {
 
 #[derive(PartialEq, Eq)]
 pub struct Picture {
+    pub details: Value,
     pub jpeg: Vec<u8>,
     pub top: i32,
     pub tall: bool,
@@ -51,6 +52,7 @@ pub struct Picture {
 pub enum End {
     Closed,
     Stalled,
+    TooLarge,
 }
 #[derive(Default, Clone, Copy)]
 pub struct Wheel {
@@ -132,18 +134,15 @@ impl RelayBudget {
 }
 
 impl Slot {
-    fn offer(
-        &self,
-        picture: Picture,
-        last: &mut Option<(String, i32, bool, String, bool)>,
-    ) -> bool {
-        let signature = (
+    fn offer(&self, picture: Picture, last: &mut Option<Value>) -> bool {
+        let signature = json!([
             crate::presentations::digest(&picture.jpeg),
             picture.top,
             picture.tall,
             picture.address.clone(),
             picture.bottom,
-        );
+            picture.details
+        ]);
         let changed = last.as_ref() != Some(&signature);
         let mut s = self.state.lock().unwrap();
         if changed && s.done.is_none() {
@@ -185,7 +184,7 @@ impl Slot {
                 180 * 1024
             };
             if picture.jpeg.len() > limit {
-                return Err(End::Stalled);
+                return Err(End::TooLarge);
             }
             let changed = self.offer(picture, &mut last);
             let s = self.state.lock().unwrap();
@@ -260,7 +259,9 @@ impl Slot {
             .unwrap();
         s.busy = false;
         if let Some(end) = s.done {
-            return Ok(json!({"state":match end {End::Closed=>"closed",End::Stalled=>"stalled"}}));
+            return Ok(
+                json!({"state":match end {End::Closed=>"closed",End::Stalled=>"stalled",End::TooLarge=>"large"}}),
+            );
         }
         if !ready(&s) || (!direct && !self.budget.take(Instant::now())) {
             return Ok(json!({"state":"waiting"}));
@@ -278,7 +279,7 @@ impl Slot {
         };
         drop(s);
         Ok(
-            json!({"state":"frame","jpeg":jpeg,"address":picture.address,"bottom":picture.bottom,"more":more,"top":picture.top,"tall":picture.tall,"direct":direct}),
+            json!({"state":"frame","jpeg":jpeg,"address":picture.address,"details":picture.details,"bottom":picture.bottom,"more":more,"top":picture.top,"tall":picture.tall,"direct":direct}),
         )
     }
 }
@@ -290,6 +291,9 @@ impl Streams {
     pub(crate) fn pull(&self, core: &Core, p: Pull) -> Result<Value, String> {
         let client = caller::connection().ok_or("No connection.")?;
         let source = crate::presentations::browser(core, &p.token, &p.id)?;
+        if source.starts_with("remote:") {
+            return Ok(json!({"state":"elsewhere"}));
+        }
         let Some(open) = self.open.get().cloned() else {
             return Err("Live browser viewing is unavailable on this computer.".into());
         };
@@ -368,6 +372,7 @@ mod tests {
     use super::*;
     fn picture(value: u8) -> Picture {
         Picture {
+            details: Value::Null,
             jpeg: vec![value],
             top: i32::from(value),
             tall: true,

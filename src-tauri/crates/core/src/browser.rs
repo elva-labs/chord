@@ -9,6 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod capture;
+pub mod parking;
 
 /// What a typed address becomes, or why it does not become anything.
 ///
@@ -195,6 +196,7 @@ pub enum Owner {
 pub struct Tab {
     pub id: TabId,
     pub watchers: usize,
+    pub watch_width: Option<u32>,
     /// The current URL, updated as navigation happens.
     pub url: String,
     pub title: String,
@@ -298,6 +300,7 @@ impl Tabs {
         self.fronts.insert(owner.clone(), id);
         self.tabs.push(Tab {
             watchers: 0,
+            watch_width: None,
             id,
             url,
             title: String::new(),
@@ -500,6 +503,17 @@ impl Tabs {
         if self.checking.get(&id).map(String::as_str) == Some(for_url) {
             self.checking.remove(&id);
         }
+        true
+    }
+
+    pub fn watch_width(&mut self, id: TabId, width: Option<u32>) -> bool {
+        let Some(tab) = self.get_mut(id) else {
+            return false;
+        };
+        if tab.watch_width == width {
+            return false;
+        }
+        tab.watch_width = width;
         true
     }
 

@@ -1270,6 +1270,17 @@ fn remote_card_is_written_by_the_session_core() {
     let (_, row) = recent(&desk.home, "t", SystemTime::UNIX_EPOCH, SystemTime::now()).unwrap();
     assert_eq!(row["about"], "a page");
     assert_eq!(row["row"]["browser"], "localhost");
+    desk.core
+        .browser_source(|_, _| Err(crate::browser_stream::End::Closed));
+    let answer = caller::connected(7, || {
+        desk.ask(
+            "phone_browser",
+            json!({"token":"t","id":row["row"]["id"],"visit":1,"width":390,"height":700}),
+            "one",
+        )
+    })
+    .unwrap();
+    assert_eq!(answer["state"], "elsewhere");
 }
 
 #[test]
@@ -1372,6 +1383,7 @@ fn browser_pulls_share_one_view_until_the_connection_leaves() {
             let _keep = &life;
             top += dy.dy;
             Ok(Picture {
+                details: Value::Null,
                 jpeg: top.to_le_bytes().to_vec(),
                 top,
                 tall: false,
