@@ -13,6 +13,7 @@ export type Presented = {
   kind: "image" | "document" | "diagram" | "page" | "unsupported";
 };
 /** Hosts without a harness call id need argument matching. */
+export type ScrollArea = {left:number;right:number;start:number;end:number;up:boolean;down:boolean};
 export type Presentation = { browser?: string; liveAt?: number; call?: string | null; id: string; caption: string | null; at: number; files: Presented[] };
 export type Copy = { data: string; mime: string; digest: string; changed: boolean };
 type Part = Copy & { snapshot?: string; start: number; total: number; unchanged?: boolean; large?: boolean };
@@ -441,9 +442,9 @@ export class Files {
 
   private readBrowser(params: Record<string, unknown>) {
     return this.phone.conversationCall<
-      { state: "frame"; jpeg: string; top: number; tall: boolean; direct: boolean; bottom: boolean; address: string; more?: boolean } |
+      { state: "frame"; jpeg: string; top: number; tall: boolean; direct: boolean; bottom: boolean; address: string; more?: boolean; details?: {title:string;paused:boolean;leader:boolean;areas:ScrollArea[]} } |
       { state: "part"; jpeg:string; more:boolean } |
-      { state: "waiting" | "stalled" | "closed" }
+      { state: "waiting" | "stalled" | "closed" | "elsewhere" | "large" }
     >(this.machine, this.token, "phone_browser", params);
   }
 

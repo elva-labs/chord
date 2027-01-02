@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { beforeLock } from "../place.svelte";
-  import { dataUrl, type Files, type Presentation } from "../presentations";
+  import { dataUrl, type Files, type ScrollArea, type Presentation } from "../presentations";
   import MediaScreen from "./MediaScreen.svelte";
 
   let { row, files, place, online, close, shown }: {
@@ -19,6 +19,15 @@
   let height = $state(0);
   let width = $state(0);
   let address = $state("");
+  let title = $state("");
+  let notice = $state("");
+  let retry = $state(0);
+  let areas:ScrollArea[] = [];
+  let zoom = $state(1);
+  let panX = $state(0);
+  let panY = $state(0);
+  let picture = $state<HTMLImageElement>();
+  const fingers = new Map<number,{x:number;y:number}>();
   let tall = false;
   let bottom = false;
   let relay = false;
@@ -53,6 +62,9 @@
       status = "offline";
       return;
     }
+    void retry;
+    notice = "";
+    zoom=1; panX=panY=0;
     const source = files;
     const request = { id:row.id, visit:crypto.getRandomValues(new Uint32Array(1))[0],
       width:Math.round(width), height:Math.round(height) };
@@ -61,6 +73,7 @@
     let pending = 0;
     status = "opening";
     dy = 0;
+    let failures = 0;
     let backoff = 200;
     let idle = 0;
     let pulling = false;
@@ -81,6 +94,15 @@
         const reply = await source.browser({...request,...point,dy:delta});
         if (!here) return;
         if (reply.state === "part") throw Error("Incomplete picture");
+        if (reply.state === "large") throw Error("Picture too large");
+        if (reply.state === "elsewhere") {
+          status = "still";
+          notice = "This tab is on another computer.";
+          live = "";
+          captured = undefined;
+          edge = false;
+          return;
+        }
         if (reply.state === "closed") {
           status = "closed";
           edge = false;
@@ -104,13 +126,18 @@
           const offset = top + crop - reply.top;
           crop = reply.tall && tall ? Math.max(0, Math.min(request.height, offset)) : 0;
           top = reply.top;
-          address = reply.address;
+          address = reply.address.split(/[/?#]/)[0];
+          title = reply.details?.title ?? "";
+          areas = reply.details?.areas ?? [];
+          notice = reply.details?.paused ? "Page paused while the Mac display or window is unavailable."
+            : reply.details?.leader === false ? "Another phone is controlling the scroll." : "";
           bottom = reply.bottom;
           relay = !reply.direct;
           tall = reply.tall;
           live = image.src;
           captured = Date.now();
-          status = "live";
+          failures = 0;
+          status = notice ? "paused" : "live";
           pending = 0;
           edge = false;
         } else if (pending && performance.now() - pending > 1800) {
@@ -126,6 +153,15 @@
         const reason = String((error as {message?:unknown})?.message ?? error);
         if (/unknown method|no such method|unavailable on this computer|unsupported method/i.test(reason)) {
           status = "still";
+          return;
+        }
+        const revoked = /conversation.*(unavailable|not open)|access|permission|revoked/i.test(reason);
+        if (++failures >= 4 || revoked) {
+          status = "failed";
+          notice = revoked ? "This conversation is no longer available."
+            : /too large/i.test(reason) ? "The page picture is too large to send."
+            : /busy|transferring|already being read/i.test(reason) ? place + " is busy."
+            : "Could not get a picture from " + place + ".";
           return;
         }
         status = "retry";
@@ -149,7 +185,10 @@
     if (!streaming || !delta || !Number.isFinite(delta)) return;
     if (!tall) {
       dy = Math.max(-height, Math.min(height, dy + delta));
-      edge = relay && !(bottom && delta > 0);
+      const x = point.x/width, y = point.y/width;
+      const inner = areas.some(a=> x>=a.left && x<=a.right && y>=a.start && y<=a.end &&
+        (delta>0 ? a.down : a.up));
+      edge = relay && (inner || (delta>0 ? !bottom : top>0));
       wake();
       return;
     }
@@ -164,19 +203,41 @@
 
   function locate(event: MouseEvent) {
     const rect = stage.getBoundingClientRect();
-    point = {x:Math.max(0, Math.round(event.clientX-rect.left)),
-      y:Math.max(0, Math.round(event.clientY-rect.top+crop))};
+    point = {x:Math.max(0, Math.round((event.clientX-rect.left-panX)/zoom)),
+      y:Math.max(0, Math.round(Math.min((picture?.clientHeight ?? height)-1,(event.clientY-rect.top-panY)/zoom+crop)))};
   }
   function down(event: PointerEvent) {
-    if (!event.isPrimary) return;
     cancelAnimationFrame(momentum);
     stage.setPointerCapture(event.pointerId);
+    fingers.set(event.pointerId,{x:event.clientX,y:event.clientY});
+    if (fingers.size>1) { finger=null; velocity=0; return; }
     locate(event);
     finger = event.clientY;
     velocity = 0;
     lastMove = event.timeStamp;
   }
   function move(event: PointerEvent) {
+    const old = fingers.get(event.pointerId);
+    if (!old) return;
+    const other = [...fingers.entries()].find(([id])=>id!==event.pointerId)?.[1];
+    fingers.set(event.pointerId,{x:event.clientX,y:event.clientY});
+    if (other || zoom>1) {
+      const rect = stage.getBoundingClientRect();
+      let ratio = 1;
+      if (other) {
+        const d = Math.max(1,Math.hypot(old.x-other.x,old.y-other.y));
+        const next = Math.min(5,Math.max(1,zoom*Math.hypot(event.clientX-other.x,event.clientY-other.y)/d));
+        ratio = next/zoom;
+        zoom = next;
+      }
+      const left = (other?.x ?? old.x)-rect.left;
+      const top = (other?.y ?? old.y)-rect.top;
+      panX = Math.min(0,Math.max(width*(1-zoom),other ? left+(panX-left)*ratio : panX+event.clientX-old.x));
+      panY = Math.min(0,Math.max(Math.min(0,height-(picture?.clientHeight ?? height)*zoom),other ? top+(panY-top)*ratio : panY+event.clientY-old.y));
+      if (zoom===1) panX=panY=0;
+      finger=null;
+      return;
+    }
     if (!event.isPrimary || finger === null) return;
     const distance = finger - event.clientY;
     velocity = distance / Math.max(8,event.timeStamp-lastMove);
@@ -185,6 +246,7 @@
     finger = event.clientY;
   }
   function up(event: PointerEvent) {
+    fingers.delete(event.pointerId);
     if (!event.isPrimary || finger === null) return;
     finger = null;
     if (event.pointerType !== "touch" || event.timeStamp-lastMove>100) return;
@@ -202,27 +264,32 @@
 </script>
 
 <svelte:document onvisibilitychange={() => hidden = document.hidden} />
-<MediaScreen title={address || (row.browser ?? "")} subtitle={streaming ? "Streaming from " + place : "From " + place + ", " + time} {close}>
+<MediaScreen title={[address || row.browser, title || row.caption].filter(Boolean).join(" · ")} subtitle={streaming ? "Streaming from " + place : "From " + place + ", " + time} {close}>
   <div class="page" role="group" aria-label="Browser page" bind:this={stage} bind:clientWidth={width} bind:clientHeight={height}
-    onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={() => finger = null}
+    onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={event => {fingers.delete(event.pointerId); finger = null;}}
     onwheel={event => {locate(event); scroll(event.deltaY);}}>
     {#if live || still}
-      <img data-testid="browser-picture" src={live || still} alt={row.caption ?? "Page"} onload={shown}
-        draggable="false" style:transform={`translateY(${-crop}px)`} />
+      <img bind:this={picture} data-testid="browser-picture" src={live || still} alt={row.caption ?? "Page"} onload={shown}
+        draggable="false" style:transform={`translate(${panX}px,${panY-crop*zoom}px) scale(${zoom})`} />
     {/if}
     {#if edge || status === "retry" || status === "opening" || status === "offline"}
       <span role="status">Waiting for the computer</span>
     {/if}
   </div>
-  {#if status === "closed" || status === "still"}
-    <footer role="status">{status === "closed" ? "This page is closed on " + place + "." : "Live viewing is unavailable."}
+  {#if status === "failed" || status === "paused"}
+    <footer role="status">{notice}
+      {#if status === "failed"}<button onclick={() => retry++}>Try again</button>{/if}
+    </footer>
+  {:else if status === "closed" || status === "still"}
+    <footer role="status">{status === "closed" ? "This page is closed on " + place + "." : notice || "Live viewing is unavailable."}
       {#if !live}This is how it looked at {time}.{/if}</footer>
   {/if}
 </MediaScreen>
 
 <style>
   .page { position:relative; flex:1; min-height:0; overflow:hidden; touch-action:none; user-select:none; background:var(--surface); }
-  img { display:block; width:100%; pointer-events:none; }
+  button { margin-left:12px; padding:8px; }
+  img { transform-origin:top left; display:block; width:100%; pointer-events:none; }
   span { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); background:var(--surface); padding:7px 14px; border-radius:12px; box-shadow:0 1px 6px #0005; white-space:nowrap; font-size:14px; }
   footer { position:absolute; bottom:0; width:100%; background:var(--deep); padding:12px 14px; border-top:1px solid var(--rule); font-size:14px; color:var(--quiet-ink); }
 </style>
