@@ -207,7 +207,7 @@ fn pages_and_documents_allow_only_plain_relative_paths_and_their_own_types() {
         desk.put(name, "abc");
     }
     let mut p = desk.present(&["index.html", "x.md", ".secret.png", "photo.jpg"], "page");
-    for name in ["sub/x.css", "sub/x.png", "font.woff2"] {
+    for name in ["sub/x.css", "sub/x.png", "font.woff2", "x.mp4", "x.mp3"] {
         p["path"] = json!(name);
         assert_eq!(desk.read(&p).unwrap()["data"], "YWJj");
     }
@@ -227,8 +227,8 @@ fn pages_and_documents_allow_only_plain_relative_paths_and_their_own_types() {
         "%252e%252e/x.png",
         "sub%2fx.png",
         "x.js",
-        "x.mp4",
-        "x.mp3",
+        "../x.mp4",
+        ".private.mp3",
         "x.json",
         "x.md",
         "sub",
@@ -245,7 +245,7 @@ fn pages_and_documents_allow_only_plain_relative_paths_and_their_own_types() {
         p["path"] = json!(name);
         assert_eq!(desk.read(&p).unwrap()["data"], "YWJj");
     }
-    for name in ["sub/x.css", "font.woff2"] {
+    for name in ["sub/x.css", "font.woff2", "x.mp4", "x.mp3"] {
         p["path"] = json!(name);
         assert_eq!(desk.read(&p).unwrap_err(), INVALID);
     }
@@ -1227,4 +1227,30 @@ fn text_ranges_keep_json_escapes_bounded_and_binary_files_base64_encoded() {
     assert_eq!(desk.read(&p).unwrap()["utf8"], "船".repeat(300));
     p["index"] = json!(1);
     assert_eq!(desk.read(&p).unwrap()["data"], STANDARD.encode("plain"));
+}
+
+#[test]
+fn page_players_have_a_separate_live_allowance() {
+    let desk = Desk::new();
+    desk.put("page.html", "test");
+    desk.put("sound.wav", "x");
+    let mut p = desk.present(&["page.html"], "players");
+    for name in ["film.webm", "poster.png", "map.png"] {
+        File::create(desk.folder.join(name))
+            .unwrap()
+            .set_len(show::MEDIA_CAP)
+            .unwrap();
+        p["path"] = json!(name);
+        desk.read(&p).unwrap();
+    }
+    p["path"] = json!("sound.wav");
+    assert!(desk.read(&p).unwrap_err().contains("too large"));
+    desk.put("film.webm", "short");
+    assert_eq!(desk.read(&p).unwrap()["mime"], "audio/wav");
+    File::create(desk.folder.join("film.webm"))
+        .unwrap()
+        .set_len(show::MEDIA_CAP + 1)
+        .unwrap();
+    p["path"] = json!("film.webm");
+    assert_eq!(desk.read(&p).unwrap_err(), LARGE);
 }

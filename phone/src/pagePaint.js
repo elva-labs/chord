@@ -236,8 +236,204 @@
       }
     }
   }).observe(document, {subtree:true, childList:true, attributes:true, attributeFilter:["style","src","href","rel","srcset","poster"]});
+  // Keep the author's player, poster, event handlers and place in the page.
+  // The temporary control sits over it until the native controls can play.
+  const players = new Map(), pendingPlayers = new Map();
+  const native = HTMLMediaElement.prototype;
+  const {play, load, pause} = native;
+  let nextPlayer = 0;
+  fallback.textContent += `
+    [data-chord-player]::-webkit-media-controls { visibility:hidden }
+    audio[data-chord-player], video[data-chord-player]:not([poster]) { opacity:0!important }
+    [data-chord-control] {
+      all:initial!important; position:absolute!important; z-index:2147483647!important;
+      width:max-content!important; overflow-wrap:anywhere!important; box-sizing:border-box!important; transform:translate(-50%,-50%)!important;
+      font:13px/18px system-ui,sans-serif!important; font-variant-numeric:tabular-nums!important;
+      background:#fafafa!important; color:#373737!important; text-align:center!important;
+      border-radius:12px!important; padding:5px 12px!important; box-shadow:0 1px 5px #0003!important;
+    }
+    [data-chord-control=dark] { color:#eee!important; background:#282828!important }
+    button[data-chord-control] {
+      background:#17191de6!important; color:white!important; cursor:pointer!important;
+      width:46px!important; height:46px!important; border-radius:50%!important;
+    }
+    button[data-chord-control]::after {
+      content:""; display:block; margin:auto; width:0; border:9px solid transparent;
+      border-left:15px solid white; transform:translateX(6px);
+    }
+    button[data-chord-control]:focus-visible { outline:2px solid currentColor!important }
+  `;
+  function positionPlayer({el, control}) {
+    if (!control) return;
+    const rect = el.getBoundingClientRect();
+    const scale = fit * zoom;
+    const style = control.style;
+    style.setProperty("display",rect.width && rect.height && getComputedStyle(el).visibility === "visible" ? "block":"none","important");
+    style.setProperty("left",(rect.left+scrollX+rect.width/2)/scale+"px","important");
+    style.setProperty("top",(rect.top+scrollY+rect.height/2-offset)/scale+"px","important");
+    style.setProperty("max-width",rect.width/scale+"px","important");
+  }
+  function placePlayers() {
+    for (const state of players.values()) positionPlayer(state);
+  }
+  const sizes = new ResizeObserver(placePlayers);
+  sizes.observe(document.documentElement);
+  addEventListener("scroll",placePlayers,true);
+  let dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  function control(state, words) {
+    const {el} = state;
+    state.control?.remove();
+    state.control = null;
+    el.toggleAttribute("data-chord-player", !state.blob);
+    if (!el.isConnected || (!words && (!el.controls || state.blob))) return;
+    const node = document.createElement(words ? "span" : "button");
+    node.setAttribute("data-chord-control",dark ? "dark" : "light");
+    if (words) {
+      node.setAttribute("role","status");
+      node.textContent = words;
+    } else {
+      node.type = "button";
+      node.setAttribute("aria-label","Play");
+      node.onclick = () => el.play().catch(()=>{});
+    }
+    state.control = node;
+    document.documentElement.append(node);
+    positionPlayer(state);
+  }
+  function release(state) {
+    const {el,blob,id} = state;
+    players.delete(el);
+    sizes.unobserve(el);
+    state.control?.remove();
+    el.removeAttribute("data-chord-player");
+    if (pendingPlayers.delete(id)) send({player:id,cancel:true});
+    state.reject?.(new DOMException("Source changed","AbortError"));
+    if (blob) {
+      URL.revokeObjectURL(blob);
+      if (el.getAttribute("src") === blob) {
+        pause.call(el);
+        if (state.direct) el.setAttribute("src",state.url);
+        else el.removeAttribute("src");
+      }
+    }
+  }
+  function player(el) {
+    const old = players.get(el);
+    const src = el.getAttribute("src");
+    const installed = old?.blob && src === old.blob;
+    const direct = installed ? old.direct : src !== null;
+    const url = direct ? (installed ? old.url : src) :
+      [...el.children].find(s=>s.matches("source[src]") && (!s.type || el.canPlayType(s.type)))?.getAttribute("src");
+    if (old) {
+      if (!el.srcObject && url === old.url && direct === old.direct && (!old.blob || src === old.blob)) return old;
+      release(old);
+    }
+    if (el.srcObject || !url || /^\s*(data:|blob:|#)/i.test(url)) return;
+    const state = {el,url,direct,connected:el.isConnected};
+    players.set(el,state);
+    sizes.observe(el);
+    control(state);
+    return state;
+  }
+  function requestPlayer(state, start) {
+    if (state.error) return Promise.reject(state.error);
+    if (start && !state.start) {
+      // Let the browser register the gesture on this very element now.
+      // Its local URL cannot load under the frame's policy.
+      if (navigator.userActivation?.isActive) play.call(state.el).catch(()=>{});
+      state.start = new Promise((resolve,reject)=>Object.assign(state,{resolve,reject}));
+    }
+    if (!state.id) {
+      state.id = ++nextPlayer;
+      pendingPlayers.set(state.id,state);
+      control(state,"Loading…");
+      // Give the first paint and its local references a turn before autoplay.
+      requestAnimationFrame(()=>requestAnimationFrame(()=>{
+        if (!pendingPlayers.has(state.id)) return;
+        if (state.id > 64 || state.url.length > 3072)
+          return playerReply({player:state.id,error:"This file couldn’t be loaded."});
+        send({player:state.id,url:state.url.trim()});
+      }));
+    }
+    return state.start;
+  }
+  function playerReply({player:id,bytes,mime,progress,error}) {
+    const state = pendingPlayers.get(id);
+    if (!state) return;
+    if (progress) {
+      if (state.control) state.control.textContent = progress;
+      return;
+    }
+    pendingPlayers.delete(id);
+    if (error) {
+      control(state,error);
+      state.error = new DOMException(error,"NotSupportedError");
+      state.reject?.(state.error);
+      return;
+    }
+    const {el} = state;
+    state.blob = URL.createObjectURL(new Blob([bytes],{type:mime}));
+    el.src = state.blob;
+    control(state);
+    load.call(el);
+    if (state.start) play.call(el).then(state.resolve,state.reject);
+  }
+  native.play = function() {
+    const state = player(this);
+    return state && !state.blob ? requestPlayer(state,true) : play.call(this);
+  };
+  native.load = function() {
+    const state = player(this);
+    if (state && !state.blob && !state.error) requestPlayer(state,false);
+    else load.call(this);
+  };
+  native.pause = function() {
+    const state = players.get(this);
+    if (state && !state.blob && state.start) {
+      state.reject(new DOMException("Paused","AbortError"));
+      state.start = null;
+    }
+    pause.call(this);
+  };
+  addEventListener("error",({target})=>{
+    const state = players.get(target);
+    if (state?.blob && target.error) control(state,"This file couldn’t be loaded.");
+  },true);
+  new MutationObserver(changes=>{
+    const changed = new Set();
+    if (changes.some(change=>change.removedNodes.length)) {
+      for (const state of players.values()) if (state.connected && !state.el.isConnected) release(state);
+    }
+    for (const {target,addedNodes,attributeName} of changes) {
+      if (target instanceof HTMLMediaElement) changed.add(target);
+      if (target instanceof HTMLSourceElement && target.parentElement instanceof HTMLMediaElement) changed.add(target.parentElement);
+      for (const node of addedNodes) if (node.nodeType === 1) {
+        if (node instanceof HTMLMediaElement) changed.add(node);
+        for (const el of node.querySelectorAll("video,audio")) changed.add(el);
+      }
+      if (attributeName === "controls") {
+        const state = players.get(target);
+        if (state && !state.id) control(state);
+      }
+    }
+    for (const el of changed) {
+      if (!el.isConnected) continue;
+      const state = player(el);
+      if (state && !state.connected) {
+        state.connected = true;
+        control(state,state.error?.message ?? (pendingPlayers.has(state.id) ? "Loading…" : null));
+      }
+      if (state && !state.blob && el.autoplay) requestPlayer(state,true).catch(()=>{});
+    }
+  }).observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:["src","type","controls","autoplay"]});
   port1.onmessage = event => {
     const data = readData(event);
+    if (typeof data.dark === "boolean") {
+      dark = data.dark;
+      for (const {control} of players.values()) control?.setAttribute("data-chord-control",dark ? "dark" : "light");
+      return;
+    }
+    if (data.player) return playerReply(data);
     if (data.restore) {
       restore = data.restore;
       zoom = restore.scale;
@@ -258,6 +454,7 @@
     if (target instanceof HTMLImageElement && /^(data:|blob:)/i.test(target.src)) send({miss:true});
   }, true);
   addEventListener("securitypolicyviolation", ({effectiveDirective,blockedURI}) => {
+    if (effectiveDirective === "media-src") return;
     // The first browser request for a local file can race the observer.
     if (!/^(img|font|style)-src/.test(effectiveDirective) ||
         !blockedURI.startsWith(location.ancestorOrigins?.[0] + "/") && !/^(chordpage:|http:\/\/chordpage\.localhost|about:)/.test(blockedURI)) send({miss:true});
@@ -317,6 +514,7 @@
     offset = zoom === 1 && fit < 1 ? Math.max(0,room * 0.45) : 0;
     if (offset) root.style.translate = "0 "+offset/fit+"px";
     root.style.touchAction = zoom > 1 ? "pan-x pan-y" : "pan-y";
+    placePlayers();
     if (restore) {
       scrollTo(restore.x, restore.y);
       if (Math.abs(scrollX-restore.x) < 1 && Math.abs(scrollY-restore.y) < 1) restore = null;

@@ -126,12 +126,12 @@ function lockedPage(html: string) {
   return withPagePrelude("<!doctype html>" + html, scriptless);
 }
 
-type Assets = { ask(url: string, sheet: string): void };
+type Assets = { ask(url: string, sheet: string): void; player?(id: number, url: string | null): void };
 
 /** No page message is a command. The only possible file reads go through
     the current presentation's resource budget. Layout stays in the page. */
 export function pageMessages(assets: Assets, swipe: Swipe, miss: () => void, link: () => void = () => {}, moved?: (place: { x: number; y: number; scale: number }) => void, drawn: () => void = () => {}) {
-  let at = performance.now(), available = 240, requests = 0;
+  let at = performance.now(), available = 240, requests = 0, players = 0;
   return ({data}: MessageEvent) => {
     // A place is no request, so scrolling takes nothing from the allowance.
     if (moved && data?.position) {
@@ -146,6 +146,12 @@ export function pageMessages(assets: Assets, swipe: Swipe, miss: () => void, lin
     at = now;
     if (available < 1 || !data || typeof data !== "object") return;
     available--;
+    if (Number.isSafeInteger(data.player) && data.player > 0) {
+      if (data.cancel === true) return assets.player?.(data.player, null);
+      if (typeof data.url === "string" && data.url.length <= 3072 && ++players <= 64)
+        return assets.player?.(data.player, data.url);
+      return;
+    }
     if (data.link === true) return link();
     if (data.miss === true) return miss();
     if (typeof data.url === "string" && typeof data.sheet === "string") {

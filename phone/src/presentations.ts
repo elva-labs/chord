@@ -144,7 +144,7 @@ const PART = 24 * 1024;
 const LARGE = 4 * PART;
 const PREVIEW_LIMIT = 1024 * 1024;
 const fitsPreview = (copy: Copy) => copy.data.length <= Math.ceil(PREVIEW_LIMIT / 3) * 4;
-const MAX = 8 * 1024 * 1024;
+export const MAX = 8 * 1024 * 1024;
 const image = /^image\/(png|jpeg|gif|webp|avif|x-icon|svg\+xml|bmp)$/;
 /** A document can only ask the computer for decoded names below it. */
 export function relativeImage(src: string) {
@@ -163,7 +163,7 @@ export function dataUrl(copy: Copy) {
 
 // Older WebViews lack the native decoder. Fill a single buffer there
 // without materializing an array of individual characters.
-function decode(data: string) {
+export function decode(data: string) {
   const native = Uint8Array as typeof Uint8Array & { fromBase64?(data: string): Uint8Array<ArrayBuffer> };
   if (native.fromBase64) return native.fromBase64(data);
   const binary = atob(data);
@@ -220,12 +220,28 @@ function readPart(signal: AbortSignal, request: () => Promise<Part>, cached?: Pr
 // A new offset-zero request replaces the connection’s unfinished file.
 // Serialize live reads, releasing the queue on cancellation or timeout.
 const queues = new Map<string, Promise<void>>();
-async function serial<T>(machine: string, read: () => Promise<T>) {
+const players = new Map<string, Set<() => void>>();
+async function serial<T>(machine: string, read: () => Promise<T>, interrupt?: () => void) {
+  // A foreground request preempts even a stalled player. Its next
+  // attempt joins the tail with the ranges it has already received.
+  if (interrupt) {
+    const waiting = players.get(machine) ?? new Set();
+    waiting.add(interrupt);
+    players.set(machine, waiting);
+  } else {
+    players.get(machine)?.forEach(stop => stop());
+  }
   const result = (queues.get(machine) ?? Promise.resolve()).then(read);
   const tail = result.then(() => {}, () => {});
   queues.set(machine, tail);
   try { return await result; }
-  finally { if (queues.get(machine) === tail) queues.delete(machine); }
+  finally {
+    if (interrupt) players.get(machine)?.delete(interrupt);
+    if (queues.get(machine) === tail) {
+      queues.delete(machine);
+      players.delete(machine);
+    }
+  }
 }
 
 type Progress = (received: number, total: number) => void;
@@ -345,6 +361,7 @@ export function amountWords(received: number, total: number) {
 export type PageRead = { prefix?: Prefix };
 export type ResourceRead = PageRead & {
   yieldToOthers: () => boolean;
+  player?: { remaining: number; interrupt: () => void };
 };
 
 export class Files {
@@ -385,8 +402,10 @@ export class Files {
     show: (copy: Copy, placeholder?: boolean) => void, preview: boolean | "reduced" = false, path?: string, smallParts = false,
     readState: PageRead | ResourceRead = {}, progress?: Progress) {
     const { phone, machine, token } = this;
+    const resource = "yieldToOthers" in readState ? readState : undefined;
+    const player = resource?.player;
     const key = JSON.stringify([id, file.index, path]);
-    const cached = this.previews.get(key);
+    const cached = player ? undefined : this.previews.get(key);
     // A reduced page must never run in the viewer or validate a full read.
     const memory = !preview && cached?.reduced ? undefined : cached;
     const page = file.kind === "page" && !path;
@@ -401,7 +420,7 @@ export class Files {
     // A slow cache lookup can still spare the remaining parts once the
     // computer supplies the digest. A late result never paints on its own.
     const cache: { copy?: Copy | null } = {};
-    const lookup = !phone.presentedCache || (preview && still && online) ? null
+    const lookup = player || !phone.presentedCache || (preview && still && online) ? null
       : phone.presentedCache(machine, token, key, !!preview).catch(() => null).then(value => cache.copy = value);
     const saved = lookup && await within(signal, online ? 500 : READ_TIMEOUT, () => lookup).catch(() => null);
     signal.throwIfAborted();
@@ -423,7 +442,6 @@ export class Files {
       }
     }
     let reduced = pagePreview;
-    const resource = "yieldToOthers" in readState ? readState : undefined;
     const state = resource ?? (!path && !preview ? readState : undefined);
     const read = () => serial(machine, async () => {
       let first: Part | undefined;
@@ -480,7 +498,9 @@ export class Files {
         first ??= part;
         const size = part.large === true ? LARGE : PART;
         const mime = part.mime;
-        const valid = path ? image.test(mime) || (file.kind === "page" && /^(text\/css|font\/(woff2?|ttf|otf))$/.test(mime))
+        if (player && part.total > player.remaining) throw new Error("This file is too large for the phone.");
+        const valid = player ? path && file.kind === "page" && /^(video\/(mp4|webm|quicktime|ogg)|audio\/(mpeg|mp4|wav|ogg|flac))$/.test(mime)
+          : path ? image.test(mime) || (file.kind === "page" && /^(text\/css|font\/(woff2?|ttf|otf))$/.test(mime))
           : file.kind === "page" ? mime === "text/html"
           : file.kind === "image" ? image.test(mime)
           : file.kind === "document" ? mime === "text/markdown" : file.kind === "diagram" && mime === "text/vnd.mermaid";
@@ -513,7 +533,10 @@ export class Files {
         data += part.data;
         progress?.(Math.min(offset + size, part.total), part.total);
         offset += size;
-        if (offset >= part.total) return { mime, data, digest: first.digest, changed: first.changed };
+        if (offset >= part.total) {
+          if (player && !await verified(data, first.digest)) throw new Error("Invalid presented file.");
+          return { mime, data, digest: first.digest, changed: first.changed };
+        }
         if (resource) {
           resource.prefix = { data, digest: first.digest, mime, total: part.total, offset };
           if (canPause && part.total > LARGE) {
@@ -525,7 +548,7 @@ export class Files {
           }
         }
       }
-    });
+    }, player?.interrupt);
     const copy = await read().catch(error => {
       signal.throwIfAborted();
       if (path || !state?.prefix || state.prefix.offset >= state.prefix.total ||
@@ -543,7 +566,7 @@ export class Files {
     if (preview) this.remember(key, reduced ? { ...copy, reduced } : copy);
     else if (!path && !still && (page ? fitsPreview(copy) : memory)) this.remember(key, copy);
     show(copy);
-    if (!preview) void phone.presentedCache?.(machine, token, key, false, copy).catch(() => {});
+    if (!preview && !player) void phone.presentedCache?.(machine, token, key, false, copy).catch(() => {});
   }
 }
 

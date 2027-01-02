@@ -1886,3 +1886,137 @@ test("a swipe begun on the picture goes on after the page has taken its place", 
   await expect(viewer.getByText("2 of 2")).toBeVisible();
   await expect.poll(left).toBe(0);
 });
+
+// Three seconds of VP9 fading from black to white, and four seconds of mono PCM.
+const fade = readFileSync(new URL("../fixtures/fade.webm", import.meta.url));
+function wave() {
+  const b = Buffer.alloc(44 + 64000);
+  b.write("RIFF");
+  b.writeUInt32LE(b.length - 8, 4);
+  b.write("WAVEfmt ", 8);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(8000, 24);
+  b.writeUInt32LE(16000, 28);
+  b.writeUInt16LE(2, 32);
+  b.writeUInt16LE(16, 34);
+  b.write("data", 36);
+  b.writeUInt32LE(b.length - 44, 40);
+  for (let i = 44; i < b.length; i += 2) b.writeInt16LE(Math.round(1000 * Math.sin(i / 8)), i);
+  return b;
+}
+function playable(bytes: Buffer, mime: string) {
+  return { data: bytes.toString("base64"), mime, changed: false, digest: createHash("sha256").update(bytes).digest("base64url") };
+}
+async function players(page: Page, body: string, held = false, theme = "light") {
+  const html = `<style>body{margin:20px;font:16px system-ui;background:${theme==="dark"?"#222;color:white":"#fafafa"}}
+    video{width:100%;height:220px;background:#cfe2e8;object-fit:cover}audio{width:100%}</style>
+    <h2>Ferries to Vinga</h2>${body}`;
+  await open(page,"modern",theme,true,markdown,false,html);
+  const host = { snapshot:null, history:null, media:rows, presented:{
+    "page/0":copy(html,"text/html"), "page/0/map.svg":copy(drawing(false)),
+    "page/0/fade.webm":playable(fade,"video/webm"), "page/0/bell.wav":playable(wave(),"audio/wav")
+  }, resourceErrors:{"gone.wav":"this file is gone","long.webm":"This file is too large for the phone."} };
+  await setConversation(page,"ferry",held ? {...host,holdResource:"bell.wav",holdOffset:24576} : host);
+  await media(page);
+  await page.getByTestId("media-row").last().click();
+  const frame = page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe");
+  await expect(frame.getByRole("heading")).toBeVisible();
+  await opened(page);
+  const reads = async () => (await heard(page)).calls.filter(c=>c.params.path).map(c=>c.params);
+  return { frame, reads, host };
+}
+
+for (const theme of ["light","dark"]) test("local players wait, report progress and explain size in " + theme, async ({page,browserName}) => {
+  const {frame,reads,host} = await players(page,`<video controls poster="map.svg" preload="auto">
+    <source type="video/impossible" src="wrong.webm"><source type="video/webm" src="fade.webm">
+    <source type="video/webm" src="other.webm"></video><p>Harbour bell</p><audio controls src="bell.wav"></audio>
+    <p>Full crossing</p><video controls src="long.webm"></video>`,true,theme);
+  const shot = async (state:string) => {
+    const dir = process.env.CHORD_PLAYER_SHOTS;
+    if (dir && browserName==="chromium") await page.screenshot({path:`${dir}/${theme}-${state}.png`,scale:"css"});
+  };
+  const film = frame.locator("video").first(), audio = frame.locator("audio");
+  await expect(film).toHaveAttribute("poster",/^data:/);
+  const play = frame.getByRole("button",{name:"Play",exact:true});
+  await expect(play).toHaveCount(3);
+  expect((await reads()).map(p=>p.path)).toEqual(["map.svg"]);
+  const box = await audio.boundingBox();
+  await shot("waiting");
+  await play.first().tap();
+  await expect(film).toHaveJSProperty("videoWidth",64);
+  await expect.poll(()=>film.evaluate(el=>(el as HTMLVideoElement).currentTime)).toBeGreaterThan(0);
+  await film.evaluate(el=>{ (el as HTMLVideoElement).currentTime = 2; });
+  await expect.poll(()=>film.evaluate(el=>(el as HTMLVideoElement).currentTime)).toBeGreaterThanOrEqual(2);
+  expect((await reads()).map(p=>p.path)).toEqual(["map.svg","fade.webm"]);
+  await play.first().tap();
+  await expect(frame.getByText("24 of 64 KB")).toBeVisible();
+  expect(await audio.boundingBox()).toEqual(box);
+  await shot("loading");
+  await setSessions(page,list(false));
+  await expect(frame.getByText(/Waiting for/)).toBeVisible();
+  await setConversation(page,"ferry",host);
+  await setSessions(page,list());
+  await expect.poll(()=>audio.evaluate(el=>(el as HTMLMediaElement).currentTime)).toBeGreaterThan(0);
+  expect((await reads()).filter(p=>p.path==="bell.wav")[2]).toMatchObject({offset:24576,knownDigest:host.presented["page/0/bell.wav"].digest});
+  await play.tap();
+  await expect(frame.getByText("This file is too large for the phone.")).toBeVisible();
+  await expect(page.getByText("Some files couldn’t be loaded.")).toHaveCount(0);
+  await shot("large");
+});
+
+test("local players give pictures priority, autoplay and release replaced and removed sources",async({page})=>{
+  const {frame,reads} = await players(page,`<video muted autoplay playsinline src="fade.webm"></video><img src="map.svg">
+    <script>window.freed=[]; const revoke=URL.revokeObjectURL; URL.revokeObjectURL=url=>{freed.push(url);revoke(url)}</script>`);
+  const film = frame.locator("video");
+  await expect(film).toHaveAttribute("src",/^blob:/);
+  await expect.poll(()=>film.evaluate(el=>(el as HTMLMediaElement).currentTime)).toBeGreaterThan(0);
+  expect((await reads()).map(p=>p.path)).toEqual(["map.svg","fade.webm"]);
+  await film.evaluate(node=>{
+    const el = node as HTMLVideoElement;
+    el.autoplay=false;
+    el.src="bell.wav";
+    el.load();
+  });
+  await expect(film).toHaveJSProperty("duration",4);
+  await expect(film).toHaveJSProperty("paused",true);
+  await film.evaluate(el=>el.remove());
+  await expect.poll(()=>frame.locator("body").evaluate(()=>Reflect.get(window,"freed").length)).toBe(2);
+});
+
+test("local players handle script play, missing files and an older computer",async({page})=>{
+  const {frame} = await players(page,`<audio controls src="gone.wav"></audio><video controls src="old.webm"></video>
+    <button onclick="const a=document.createElement('audio');document.body.append(a);a.src='bell.wav';a.play().then(()=>this.textContent='Playing')">Ring</button>`);
+  await frame.getByRole("button",{name:"Ring"}).tap();
+  await expect(frame.getByText("Playing")).toBeVisible();
+  const play = frame.getByRole("button",{name:"Play",exact:true});
+  await play.first().tap();
+  await expect(frame.getByText("This file is gone.")).toBeVisible();
+  await play.tap();
+  await expect(frame.getByText("This file couldn’t be loaded.")).toBeVisible();
+  await expect(page.getByText("Some files couldn’t be loaded.")).toHaveCount(0);
+});
+
+for (const close of [false,true]) test("local players stop during a read on "+(close?"close":"removal"),async({page})=>{
+  const {frame,reads} = await players(page,'<audio controls src="bell.wav"></audio>',true);
+  await frame.getByRole("button",{name:"Play"}).tap();
+  await expect(frame.getByText("24 of 64 KB")).toBeVisible();
+  if (close) await page.getByTestId("presentation-viewer").getByTestId("media-close").click();
+  else await frame.locator("audio").evaluate(el=>el.remove());
+  await expect(frame.getByText("24 of 64 KB")).toHaveCount(0);
+  await page.evaluate(()=>window.dispatchEvent(new Event("release-resource")));
+  await expect(page.getByTestId(close?"media-row":"presented-page").first()).toBeVisible();
+  expect((await reads()).map(p=>p.offset)).toEqual([0,24576]);
+});
+
+test("embedded sound keeps its own source and needs no player transfer", async ({page})=>{
+  const src = "data:audio/wav;base64,"+wave().toString("base64");
+  const {frame,reads} = await players(page,`<audio controls src="${src}"></audio>
+    <button onclick="document.querySelector('audio').play()">Ring</button>`);
+  await frame.getByRole("button",{name:"Ring"}).tap();
+  const audio = frame.locator("audio");
+  await expect.poll(()=>audio.evaluate(el=>(el as HTMLMediaElement).currentTime)).toBeGreaterThan(0);
+  expect(await audio.getAttribute("src")).toBe(src);
+  expect(await reads()).toEqual([]);
+});

@@ -110,7 +110,7 @@ pub fn page_file_type(path: &Path) -> Option<&'static str> {
 
 /// Whether a type is read a range at a time, and so may be larger than
 /// [`PAGE_FILE_CAP`].
-fn streamed(mime: &str) -> bool {
+pub(crate) fn streamed(mime: &str) -> bool {
     mime.starts_with("video/") || mime.starts_with("audio/")
 }
 

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { pageProtection, canRunPages, markPage, pageMessages, startPage, staticPage } from "../nativePage";
+  import { pageIsDark } from "../screen.svelte";
   import { pageAssets } from "../pageAssets";
   import type { Files, Presented, Swipe } from "../presentations";
 
@@ -46,7 +47,7 @@
     let port: MessagePort | undefined;
     let late: ReturnType<typeof setTimeout> | undefined;
     const assets = pageAssets(files, id, untrack(() => file), false,
-      data => port?.postMessage(data), any => unavailable = any);
+      (data, transfer) => port?.postMessage(data, transfer ?? []), any => unavailable = any);
     $effect(() => assets.connect(online));
     const location = untrack(() => point);
     // Only the latest place of a frame is kept.
@@ -64,6 +65,7 @@
     const stop = startPage(frame, source, channel => {
       port = channel;
       port.onmessage = receive;
+      port.postMessage({dark:pageIsDark(document.documentElement.dataset.theme ?? null, matchMedia("(prefers-color-scheme: dark)").matches)});
       const { scale, x, y } = location;
       if (scale !== 1 || x || y) port.postMessage({ restore: { scale, x, y } });
       // A page that ends the app from here on opens with its scripts off.

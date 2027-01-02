@@ -1,4 +1,4 @@
-import { contents, dataUrl, relativeImage, Stalled, type Files, type Presented, type ResourceRead } from "./presentations";
+import { amountWords, decode, MAX, contents, dataUrl, relativeImage, Stalled, type Files, type Presented, type ResourceRead } from "./presentations";
 
 // Resolve a sheet's own references before sending a decoded name to
 // the host. A parent step can consume only a folder already entered.
@@ -19,8 +19,17 @@ export function pagePath(url: string, sheet = "") {
   return new TextEncoder().encode(path).length <= 1024 && path || null;
 }
 
+function transient(error: {message?: string; refused?: boolean}) {
+  return error instanceof Stalled || error?.message === "This transfer expired. Open the file again." ||
+    error?.message === "This file changed while being read. Open it again." ||
+    (error?.message && !error.refused && !(error instanceof Error));
+}
+
+const playable = /\.(mp4|m4v|webm|mov|ogv|mp3|m4a|wav|ogg|oga|flac)$/i;
+const failed = "This file couldn’t be loaded.";
+
 export function pageAssets(files: Files, id: string, file: Presented, online: boolean,
-  send: (value: object) => void, missing: (any: boolean) => void) {
+  send: (value: object, transfer?: Transferable[]) => void, missing: (any: boolean) => void) {
   let controller = new AbortController();
   const paths = new Map<string, { bytes: number; digest?: string; read: ResourceRead; retries: number }>();
   const queue: string[] = [];
@@ -33,6 +42,8 @@ export function pageAssets(files: Files, id: string, file: Presented, online: bo
   const retrying = new Set<ReturnType<typeof setTimeout>>();
   function stop() {
     controller.abort();
+    currentPlayer?.abort();
+    clearTimeout(retryPlayer);
     for (const timer of retrying) clearTimeout(timer);
     retrying.clear();
   }
@@ -44,6 +55,42 @@ export function pageAssets(files: Files, id: string, file: Presented, online: bo
   }
   function yieldToOthers() {
     return queue.some(path => priority(path) === 0) || [...active].some(path => priority(path) === 0);
+  }
+  // Only the first player may hold a partial file. Charge delivered bytes
+  // for the whole opening, even if a script keeps a blob after removal.
+  const players = new Map<number, {path: string; read: ResourceRead; retries: number}>();
+  let remaining = MAX;
+  let currentPlayer: AbortController | undefined;
+  let retryPlayer: ReturnType<typeof setTimeout> | undefined;
+  function playNext() {
+    if (!online || controller.signal.aborted || currentPlayer || active.size || queue.length || !players.size) return;
+    const [player, item] = players.entries().next().value!;
+    const transfer = currentPlayer = new AbortController();
+    const {signal} = transfer;
+    item.read.player = { remaining, interrupt: () => transfer.abort() };
+    void files.open(id, file, true, signal, copy => {
+      const bytes = decode(copy.data);
+      remaining -= bytes.byteLength;
+      players.delete(player);
+      send({player, mime:copy.mime, bytes}, [bytes.buffer]);
+    }, false, item.path, item.retries > 0, item.read, (received,total) => {
+      send({player, progress:amountWords(received,total)});
+    }).catch(error => {
+      if (signal.aborted) return;
+      if (transient(error)) {
+        retryPlayer = setTimeout(() => {
+          retryPlayer = undefined;
+          playNext();
+        }, Math.min(8000, 500 * 2 ** item.retries++));
+        return;
+      }
+      players.delete(player);
+      send({player, error: /too large/.test(error?.message) ? "This file is too large for the phone."
+        : error?.message === "this file is gone" ? "This file is gone." : failed});
+    }).finally(() => {
+      currentPlayer = undefined;
+      if (!retryPlayer) playNext();
+    });
   }
   function pump() {
     const { signal } = controller;
@@ -74,10 +121,7 @@ export function pageAssets(files: Files, id: string, file: Presented, online: bo
       }, error => {
         if (signal.aborted || !online) return;
         // A brief transport loss need not change the session's online flag.
-        const transient = error instanceof Stalled || error?.message === "This transfer expired. Open the file again." ||
-          error?.message === "This file changed while being read. Open it again." ||
-          (error?.message && !error.refused && !(error instanceof Error));
-        if (transient) {
+        if (transient(error)) {
           const timer = setTimeout(() => {
             retrying.delete(timer);
             if (signal.aborted) return;
@@ -95,11 +139,30 @@ export function pageAssets(files: Files, id: string, file: Presented, online: bo
         pump();
       });
     }
+    if (!retryPlayer) playNext();
   }
   return {
+    player(player: number, url: string | null) {
+      if (url === null) {
+        if (players.keys().next().value === player) {
+          currentPlayer?.abort();
+          clearTimeout(retryPlayer);
+          retryPlayer = undefined;
+        }
+        players.delete(player);
+        pump();
+        return;
+      }
+      const path = pagePath(url);
+      if (!path || !playable.test(path) || players.has(player) || players.size >= 64)
+        return send({player, error:failed});
+      players.set(player, {path, read:{yieldToOthers:()=>active.size > 0}, retries:0});
+      if (!online) send({player, progress:"Waiting for the computer"});
+      pump();
+    },
     ask(url: string, sheet: string) {
       const path = (!sheet || paths.has(sheet)) && pagePath(url, sheet);
-      if (!path || (!paths.has(path) && paths.size >= 64)) {
+      if (!path || playable.test(path) || (!paths.has(path) && paths.size >= 64)) {
         send({ url, sheet, failed: true });
         return miss();
       }
@@ -107,12 +170,15 @@ export function pageAssets(files: Files, id: string, file: Presented, online: bo
       if (paths.has(path)) return;
       paths.set(path, { bytes: 0, retries: 0, read: { yieldToOthers } });
       queue.push(path);
+      currentPlayer?.abort();
       pump();
     },
     connect(connected: boolean) {
       if (online === connected) return;
       online = connected;
       stop();
+      retryPlayer = undefined;
+      if (!online) for (const player of players.keys()) send({player, progress:"Waiting for the computer"});
       controller = new AbortController();
       queue.length = 0;
       for (const [path, current] of paths) {

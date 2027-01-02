@@ -681,7 +681,8 @@ fn resource(page: &Path, name: &str) -> Result<PathBuf, String> {
     let mime = page_files::page_file_type(Path::new(name)).ok_or(INVALID)?;
     match kind(page) {
         "page" | "document" if mime.starts_with("image/") => {}
-        "page" if mime.starts_with("font/") || mime == "text/css" => {}
+        "page" if mime.starts_with("font/") || mime == "text/css" || page_files::streamed(mime) => {
+        }
         _ => return Err(INVALID.into()),
     }
     let target = page_files::resolve(page, name, crate::api::home_directory().as_deref()).map_err(
@@ -715,10 +716,19 @@ struct Checked {
 // Count each live name once at its current size, including cache checks.
 // The caller verifies the names again under the journal lock before saving.
 fn reserve(page: &Path, names: &mut Vec<String>, name: &str, size: u64) -> Result<bool, String> {
+    let player =
+        |path: &str| page_files::page_file_type(Path::new(path)).is_some_and(page_files::streamed);
+    let media = player(name);
+    let limit = if media {
+        show::MEDIA_CAP
+    } else {
+        media_copies::PAGE_BYTES
+    };
+    let mut count = 0;
     let mut total = size;
     let before = names.len();
     names.retain(|other| {
-        if other == name {
+        if other == name || player(other) != media {
             return true;
         }
         let Ok(path) = resource(page, other) else {
@@ -727,11 +737,12 @@ fn reserve(page: &Path, names: &mut Vec<String>, name: &str, size: u64) -> Resul
         let Some(meta) = open(&path).ok().and_then(|f| f.metadata().ok()) else {
             return false;
         };
+        count += 1;
         total = total.saturating_add(meta.len());
         true
     });
     let added = !names.iter().any(|other| other == name);
-    if total > media_copies::PAGE_BYTES || (added && names.len() >= media_copies::PAGE_FILES) {
+    if total > limit || count >= media_copies::PAGE_FILES {
         return Err("This page is too large for the phone.".into());
     }
     if added {

@@ -264,7 +264,8 @@ The phone keeps project drafts with its other sealed drafts.
 Android WebView and iPhone WKWebView run a presented page’s inline
 scripts in a sandboxed frame with an opaque origin. The page can see
 what you type or tap inside it. It can use that input to choose which
-images, stylesheets or fonts to request from its folder on the computer.
+images, stylesheets, fonts, films or sounds to request from its folder on
+the computer.
 
 On Android scripts run immediately on supported devices. They can
 send information out in DNS lookups, including what you type and
@@ -1826,6 +1827,21 @@ can also show a faint background. CSS backgrounds, SVG images and
 video posters stay blank while they wait. A missing image keeps its
 alt text. A line below the page reports files that could not load.
 
+In an open HTML page, tap Play to load a local film or sound. The page
+can also request it with `play()`, `load()` or `autoplay`. A `preload`
+hint alone leaves the file on the computer. For a list of sources the
+phone asks for the first whose declared type it can play, accepting a
+source without a type. The player shows progress or an error, including
+when an older computer refuses the file.
+
+Images, stylesheets and fonts go first. Opening another file interrupts
+the transfer. After a connection loss the phone resumes from the first
+missing part. Once the whole file arrives the player can seek within it.
+Playback follows the phone’s format and autoplay rules. The player
+releases its local URL when the source changes or the player disappears.
+Closing the page stops the transfer. Media embedded in the HTML itself
+needs no separate transfer.
+
 Large pictures pause to let small ones through. While the page is open,
 the phone keeps the parts it has read. When the connection returns,
 it asks for missing files, resumes paused reads and then checks finished
@@ -1842,11 +1858,12 @@ try again. With scripts off the page shows only static markup, without
 folder files or the viewer’s zoom gestures. [Privacy](#privacy) describes
 what scripts can access.
 
-For video, sound, PDF and other unsupported files the card says
-**Open on the computer**.
+For video, sound, PDF and other unsupported files presented on their own
+the card says **Open on the computer**.
 
 The phone keeps up to 32 opened files, including images in Markdown
-and each file loaded by a page.
+and a page’s images, stylesheets and fonts. Films and sounds loaded by
+a page stay out of this cache.
 The limit is 24 MiB after base64 encoding and before sealing. Opening a
 saved file shows it immediately and checks for changes when connected.
 The phone checks a document before asking the computer for its images.
@@ -1915,7 +1932,9 @@ Empty rows drop out too.
 starting at zero. To load an image for a Markdown document or HTML page,
 use the same `index` and include the image's decoded relative `path`.
 The image must be in the same folder or a subfolder. Only HTML pages
-can also load stylesheets and fonts this way.
+can also load stylesheets, fonts, films and sounds this way. Film types
+are MP4, M4V, WebM, MOV and OGV. Sound types are MP3, M4A, WAV, OGG,
+OGA and FLAC.
 
 For an image preview the phone requests offset zero with `preview: true`
 and omits `path` and `knownDigest`. The computer returns a single JPEG
@@ -2007,10 +2026,22 @@ recently used unfinished file
 first. Closing a connection or leaving a transfer idle for 30 seconds
 releases its buffered bytes.
 
-The desktop limits apply to keep memory and disk reads bounded. Each file
-can hold up to 8 MiB. Each Markdown document or HTML page can load up
-to 64 additional files totalling 16 MiB. The allowance follows the
-presentation across connections and starts over on each opening of the
+Each file can hold up to 8 MiB. A Markdown document can load up to
+64 images totalling 16 MiB. An HTML page has the same allowance shared
+among images, stylesheets and fonts, and a separate allowance of 64
+films and sounds totalling 8 MiB.
+The phone accepts at most 64 player requests per opening and counts each
+delivery against the 8 MiB, even after the player releases its URL.
+
+The computer buffers the whole file. For an 8 MiB file the phone assembles
+about 10.7 MiB of base64 before decoding and checking the bytes. It passes
+the buffer to the frame, which makes a blob for playback. Larger files
+would increase peak memory on both devices. Over the relay, media
+shares the computer’s [409,600 bytes per second](remote.md#letting-other-machines-open-the-desktop)
+with other traffic. Retrying a part uses that allowance again.
+
+On the computer each allowance follows the presentation across
+connections and starts over on each opening of the
 document or page, including a page resume or cache hit. Preview
 requests leave the allowance alone.
 The computer counts each resource name once at its current size,
