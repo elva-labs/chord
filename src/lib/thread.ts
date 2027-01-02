@@ -36,17 +36,11 @@ type ResultRow = TimedResult & { kind: "result"; key: string; wentOn?: false };
 
 /** Keep the transcript's order. A result between steps of one run belongs
     inside it. All others get rows of their own, even before history arrives. */
-export function placeResults(entries: Entry[], results: TimedResult[], writtenAt: (entry: Entry) => number | null, endedAt?: (entry: Extract<Entry, { kind: "agent" }>) => number | null, earlier = false) {
+export function placeResults(entries: Entry[], results: TimedResult[], writtenAt: (entry: Entry) => number | null, endedAt?: (entry: Extract<Entry, { kind: "agent" }>) => number | null) {
   const within = new Map<string, TimedResult[]>();
   if (!results.length) return { rows: entries, within };
   const rows: (Entry | ResultRow)[] = [];
   let next = 0;
-  if (earlier) {
-    // Recompute the boundary from the joined transcript on every page.
-    const first = entries.find(entry => writtenAt(entry) !== null);
-    const from = first ? writtenAt(first) ?? Infinity : Infinity;
-    while (next < results.length && results[next].at < from) next++;
-  }
   function before(at: number) {
     while (next < results.length && results[next].at < at) {
       const result = results[next++];

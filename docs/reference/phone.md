@@ -625,6 +625,11 @@ cache read, the conversation follow, the run snapshot and the history
 read. A dash means that stage had yet to finish when the thread appeared.
 A cached conversation can appear before either remote read finishes.
 
+On the phone, `history` records the kind of read (`cache`, `tail`,
+`earlier`, `catchup`, `reset`, `gap` or `failed`) and the state of the
+beginning of the displayed history (`unknown`, `more`, `start` or `cut`).
+These entries contain no session identifiers, cursors or conversation text.
+
 On a host, `session-ended peer-close` can include the last stage reached.
 `before-hello` means the host received no complete request. `before-reply`
 means it had a request but had yet to encode an answer. Otherwise `watch`,
@@ -840,6 +845,13 @@ and contained no messages. It lists the scopes from the requested one
 through the one returned. The phone remembers that sequence even before
 its first catch-up and keeps the messages together while it matches.
 Older computers may omit this confirmation.
+
+The phone saves the computer’s answer about the beginning with the
+first item’s cursor. A missing answer or a different first item leaves
+the beginning unknown. With a cursor the phone can ask for earlier
+messages again. Until the computer confirms the start, the thread
+withholds unmatched presentations dated before the loaded messages.
+A cut marks earlier messages that the computer cannot supply.
 
 Even an empty catch-up can name the first retained item of a linked
 conversation in `start`, or of an unlinked conversation in `first`.

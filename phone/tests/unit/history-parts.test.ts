@@ -448,3 +448,30 @@ test("an empty catch-up repairs a saved tail without its earlier flag", async ()
   await talk.earlier();
   expect(questions(talk)).toEqual(["Question 1", "Question 2"]);
 });
+
+test("a stale start and an empty catch-up cannot admit older media", async () => {
+  const { fake, talk } = setup();
+  const saved = part(2, false);
+  saved.beginning = { cursor: "0:0", state: "start" };
+  const old = { id: "old", at: 5, liveAt: 50, caption: null, files: [] };
+  const recent = { ...old, id: "recent", at: 21 };
+  saved.presentations = [old, recent];
+  fake.phone.historyCache = async () => saved;
+  const logged = vi.fn(async () => {});
+  fake.phone.historyState = logged;
+  fake.answerCall("integrated_history", ({ part: request }) => {
+    const read = part(0);
+    if (!(request as { before?: string }).before) {
+      read.items = [];
+      read.part!.ids = [];
+    }
+    return { ...read, presentations: saved.presentations };
+  });
+  await talk.open();
+  expect(talk.beginning).toEqual({ state: "unknown", before: "2:0", from: 20 });
+  talk.conversation.earlierMore = null;
+  expect(talk.timed.map(row => row.id)).toEqual(["recent"]);
+  await talk.earlier();
+  expect(talk.timed.map(row => row.id)).toEqual(["old", "recent"]);
+  expect(logged.mock.calls).toEqual([["cache", "unknown"], ["catchup", "unknown"], ["earlier", "start"]]);
+});

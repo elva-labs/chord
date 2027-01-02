@@ -115,7 +115,7 @@ test("a subagent's card stays outside closed work with a stale list and a change
 test("cold start with complete history places a previous conversation's card before the first turn", async ({ page }) => {
   const items = pictures("absent").map(item => ({ ...item, at: item.at + 100 }));
   await installFakePhone(page, { sessions: sessions(false), histories: { [STUDIO + "/guide"]: {
-    cut: false, items, presentations: [images], media: [images],
+    cut: false, beginning: { state: "start", cursor: null }, items, presentations: [images], media: [images],
   } } });
   await page.goto("/");
   await page.getByTestId("session-row").first().click();
@@ -146,15 +146,14 @@ test("a journal row splits closed work at its recorded time on a cold start", as
   expect(at).toBeLessThan(after);
 });
 
-test("a cold journal alone draws a single card without a transcript", async ({ page }) => {
+test("a cold journal alone cannot establish the start of history", async ({ page }) => {
   await installFakePhone(page, { sessions: sessions(false), histories: { [STUDIO + "/guide"]: {
     cut: false, items: [], presentations: [images],
   } } });
   await page.goto("/");
   await page.getByTestId("session-row").first().click();
-  const card = page.getByTestId("thread").getByTestId("presentation-card");
-  await expect(card).toBeInViewport();
-  await expect(card).toContainText("3 images");
+  await expect(page.getByTestId("thread")).toBeVisible();
+  await expect(page.getByTestId("thread").getByTestId("presentation-card")).toHaveCount(0);
 });
 
 test("the computer can place a card before the step arrives and identify it after a reread", async ({ page }) => {

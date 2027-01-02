@@ -1,5 +1,5 @@
-import { cards, Files, type Presentation } from "./presentations";
-import { cutAtGap, forThread, joinHistory, type ReadHistory } from "./historyParts";
+import { cards, unpaired, Files, type Presentation } from "./presentations";
+import { cutAtGap, forThread, joinHistory, historyStart, restoreHistory, type HistoryRead, type ReadHistory } from "./historyParts";
 import { accountPhone, connected } from "./phone";
 import { following } from "./sessions.svelte";
 /**
@@ -271,8 +271,7 @@ export class Talk {
     }
     while (this.#arrivals.size > 128) this.#arrivals.delete(this.#arrivals.keys().next().value!);
     this.#pair([...known.values()].sort((a, b) => a.at - b.at).slice(-128));
-    this.#history ??= { items: [], cut: false };
-    this.#history.presentations = this.presentations;
+    if (this.#history) this.#history.presentations = this.presentations;
     this.#saveNow();
     this.lastPresentation = this.presentations.at(-1)?.id;
   }
@@ -304,14 +303,35 @@ export class Talk {
     this.#applied = revision;
     const placed = this.#keepLiveTimes(rows, heardAt);
     this.#pair(this.#arrivals.size ? this.#withArrivals(placed, revision) : placed);
-    this.#history ??= { items: [], cut: false };
-    this.#history.presentations = this.presentations;
-    this.#history.earlierPresentations = false;
+    if (this.#history) this.#history.presentations = this.presentations;
+    if (this.#history) this.#history.earlierPresentations = false;
     this.#saveNow();
     if (this.media || rows.length >= 128) void this.readMedia().catch(() => {});
   }
 
-  #history: ReadHistory | null = null;
+  #history = $state.raw<ReadHistory | null>(null);
+  #reset = false;
+
+  get beginning() { return historyStart(this.#history, this.#live); }
+  get hasEarlier() { return this.beginning.before !== undefined; }
+
+  get timed() {
+    // Live events extend the loaded interval before the first transcript read.
+    if (!this.#history?.items.length) void this.conversation.revision;
+    const { from } = this.beginning;
+    return unpaired(this.presentations, this.media, this.presented)
+      .filter(row => row.at >= from);
+  }
+
+  #record(read: HistoryRead) {
+    void this.#phone.historyState?.(read, this.beginning.state).catch(() => {});
+  }
+
+  #accept(history: ReadHistory, read: HistoryRead) {
+    this.#history = history;
+    this.#earlierState();
+    this.#record(read);
+  }
   #sentAfterCursor = new Map<string, string>();
   #live: IntegratedHistory["items"] = [];
   #boundaryTries = 0;
@@ -337,8 +357,8 @@ export class Talk {
   #saveNow() {
     if (this.#saveTimer !== null) clearTimeout(this.#saveTimer);
     this.#saveTimer = null;
-    if (!this.#closed && this.#history) void this.#phone.historyCache?.(this.machine, this.token, {
-      ...this.#history, media: this.media ?? undefined,
+    if (!this.#closed && (this.#history || this.presentations.length)) void this.#phone.historyCache?.(this.machine, this.token, {
+      ...(this.#history ?? { items: [], cut: true, presentations: this.presentations }), media: this.media ?? undefined,
       live: this.#live.filter(item => !["compacting", "compacted"].includes(item.event.type)),
       models: $state.snapshot(this.conversation.ready?.models ?? this.conversation.inheritedModels),
     }).catch(() => {});
@@ -346,7 +366,18 @@ export class Talk {
   #thread(history: ReadHistory, items = history.items) {
     const of: HistoryOf = { agent: "claude-code", project: this.machine, session: this.token };
     const head = history.part?.head;
-    return { items: items.map(item => withImagesOf(forThread(item, head), of)), cut: history.cut };
+    const rows = items.map(item => withImagesOf(forThread(item, head), of));
+    // The prompt for a split turn can still be on the preceding page.
+    // Keep its id in the stored events for delivery checks and the next join.
+    if (historyStart(history).state !== "start") {
+      const first = rows.findIndex(row => row.event.type === "turnStarted");
+      const row = rows[first];
+      if (row?.event.type === "turnStarted" && row.event.messages.length) {
+        const known = new Set(rows.slice(0, first).flatMap(({ event }) => event.type === "message" ? [event.message] : []));
+        rows[first] = { ...row, event: { ...row.event, messages: row.event.messages.filter(id => known.has(id)) } };
+      }
+    }
+    return { items: rows, cut: history.cut };
   }
 
   /** A briefing can arrive before its transcript and link. */
@@ -362,44 +393,48 @@ export class Talk {
   }
 
   #earlierRetryAt = 0;
-  hasEarlier = $state(false);
   readingEarlier = $state(false);
 
   #earlierState() {
     this.conversation.earlierMore = this.hasEarlier ? (beforeLay) => this.earlier(beforeLay) : null;
     this.conversation.earlierMoreLoading = this.readingEarlier;
-    this.conversation.earlierCut = !this.hasEarlier && (this.#history?.cut ?? false);
+    this.conversation.earlierCut = this.beginning.state === "cut";
   }
 
   /** Rebuilds the joined history with its visible entry anchored. */
   async earlier(beforeLay?: () => void) {
     const kept = this.#history;
-    if (Date.now() < this.#earlierRetryAt || !kept?.part || !this.hasEarlier || this.readingEarlier || this.#reading || !this.#active || this.#closed) return;
+    const { before } = this.beginning;
+    if (Date.now() < this.#earlierRetryAt || !kept?.part || !before || this.readingEarlier || this.#reading || !this.#active || this.#closed) return;
     const revision = this.#readingDescriptions();
     const provisionalBefore = new Set(this.#provisional);
     this.readingEarlier = true;
     this.conversation.earlierMoreWhy = null;
     this.#earlierState();
     try {
-      const read = await this.#call<ReadHistory | null>("integrated_history", { part: { before: kept.part.ids[0] } });
-      if (this.#closed || this.#history !== kept || read === null) return;
+      const read = await this.#call<ReadHistory | null>("integrated_history", { part: { before } });
+      if (this.#closed || this.#history !== kept) return;
+      if (!read) throw new Error("Earlier messages are unavailable.");
       if (read.part?.unlinked) { await this.#readAgain(); return; }
-      if (!read.part || read.part.missing) { this.#history = null; await this.#readAgain(); return; }
-      this.#history = joinHistory(kept, read, "before");
+      if (!read.part || read.part.missing) { this.#reset = true; await this.#readAgain(); return; }
+      if (read.part.before && (!read.part.ids.length || read.part.ids[0] === before))
+        throw new Error("Earlier messages are unavailable.");
+      const joined = joinHistory(kept, read, "before");
       this.#dropProvisional(provisionalBefore);
       beforeLay?.();
       // The thread tells messages, replies and calls it has from new ones
       // by their names. These have none, and stand there already.
       const known = new Set(kept.items);
       const unnamed = ["plan", "compacted", "notice", "goal", "reviewStarted", "reviewed"];
-      const items = this.#history.items.filter(item => !known.has(item) || !unnamed.includes(item.event.type));
-      this.conversation.lay(this.#thread(this.#history, items), null);
+      const items = joined.items.filter(item => !known.has(item) || !unnamed.includes(item.event.type));
+      this.conversation.lay(this.#thread(joined, items), null);
       this.#hideRemoved(this.conversation);
-      if (this.#history.presentations) this.#history.presentations = this.#keepLiveTimes(this.#history.presentations);
-      this.#descriptions(this.#history, revision);
-      this.hasEarlier = read.part.before;
+      if (joined.presentations) joined.presentations = this.#keepLiveTimes(joined.presentations);
+      this.#descriptions(joined, revision);
+      this.#accept(joined, "earlier");
       this.#keepHistory();
     } catch (error) {
+      this.#record("failed");
       this.conversation.earlierMoreWhy = words(error);
       this.#earlierRetryAt = Date.now() + 3000;
     }
@@ -532,19 +567,18 @@ export class Talk {
       if (cached && this.phase !== "open") {
         const { live, media, ...history } = cached;
         this.media = media ?? null;
-        this.#history = history;
+        const restored = restoreHistory(history);
         this.conversation.inheritedModels = cached.models ?? [];
         this.#live = (live ?? []).filter(item => !["compacting", "compacted"].includes(item.event.type));
-        this.conversation.lay(this.#thread(cached, [...cached.items, ...this.#live]), null);
+        this.conversation.lay(this.#thread(restored, [...restored.items, ...this.#live]), null);
         for (const { event } of this.#live) {
           if (event.type === "message") this.#briefed(this.conversation, event.message, event.text);
         }
         this.#pair(history.presentations ?? []);
         placeSteps(this.conversation, cached.plan);
         this.#showUnsent(this.conversation);
-        this.hasEarlier = cached.part?.before ?? false;
+        this.#accept(restored, "cache");
         this.phase = "open";
-        this.#earlierState();
       }
       this.#putAsked();
     } catch { /* An unavailable cache leaves the live read available. */ }
@@ -823,6 +857,7 @@ export class Talk {
           await this.#readOnce();
         }
       } catch (error) {
+        this.#record("failed");
         const open = this.phase === "open";
         this.phase = open || quiet ? "open" : !this.#active ? "reading" : "failed";
         this.why = open || !this.#active ? null : words(error);
@@ -862,7 +897,7 @@ export class Talk {
     });
     void snapshotting.then(() => this.#mark("snapshot"), () => this.#mark("snapshot"));
     const presentationRevision = this.#readingDescriptions();
-    const keptHistory = this.#history;
+    const keptHistory = this.#reset ? null : this.#history;
     const reading = () =>
       this.#call<ReadHistory | null>("integrated_history", { part: keptHistory?.part?.ids.length ? { after: (keptHistory.part.cursor ?? keptHistory.part.ids.at(-1)) } : {} }).then(
         (read) => ({ read, why: null }),
@@ -885,7 +920,7 @@ export class Talk {
       }
       readSince = read?.items ?? [];
       completeSince = read?.part !== undefined && !read.part.missing && !read.part.shortened;
-      let combined = read === null ? null : joinHistory(this.#history ?? keptHistory, read, "after");
+      let combined = read === null ? null : joinHistory(keptHistory ? this.#history ?? keptHistory : null, read, "after");
       while (combined?.part?.after) {
         const next = await this.#call<ReadHistory | null>("integrated_history", { part: { after: (combined.part.cursor ?? combined.part.ids.at(-1)) } });
         if (this.#closed || this.#again) return combined;
@@ -912,6 +947,7 @@ export class Talk {
       if (this.#closed || this.#again) return;
     }
     if (earlier.why !== null && earlier.why !== NO_CONVERSATION) throw { message: earlier.why };
+    const beforeGap = earlier.read;
     if (earlier.read) earlier.read = cutAtGap(earlier.read, this.canCutHistory);
     const reset = earlier.read?.part?.missing === true;
     const incomplete = earlier.read === null || (!reset && earlier.read.items.length === 0 && (this.conversation.entries.length > 0 || this.conversation.below.length > 0));
@@ -969,8 +1005,6 @@ export class Talk {
     if (!incomplete) this.#emptyTries = 0;
     this.catchingUp = false;
     this.#retryDelay = 1000;
-    if (earlier.read !== null && !stays) { this.#history = earlier.read; this.#live = live; }
-    this.hasEarlier = this.#history?.part?.before ?? false;
     if (fresh !== this.conversation) carrySteps(this.conversation, fresh);
     this.conversation = fresh;
     if (earlier.read !== null) {
@@ -978,7 +1012,11 @@ export class Talk {
       if (stays && this.#history) this.#history.presentations = this.presentations;
     } else this.#checkJournalOnce();
     if (this.#presentationEvents) void this.#subscribe();
-    this.#earlierState();
+    if (earlier.read !== null && !stays) {
+      this.#live = live;
+      this.#accept(earlier.read, beforeGap !== earlier.read ? "gap" : reset || this.#reset ? "reset" : keptHistory ? "catchup" : "tail");
+      this.#reset = false;
+    } else this.#earlierState();
     this.running = snapshot !== null;
     this.offersMoved += 1;
     this.requestsLoaded = true;

@@ -954,7 +954,7 @@
     if (!lastOfTurn.has(entry.key)) return null;
     return entry.turn === conversation.current ? Infinity : conversation.turns[entry.turn]?.endedAt ?? null;
   }
-  const placed = $derived(placeResults(transcript, results, writtenAt, runEnd, !!conversation.earlierMore || conversation.earlierCut || conversation.late));
+  const placed = $derived(placeResults(transcript, results, writtenAt, runEnd));
   const rows = $derived(placed.rows);
   let rowAt = $derived(new Map(rows.map((entry, at) => [entry.key, at])));
 
