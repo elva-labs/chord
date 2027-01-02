@@ -230,7 +230,7 @@ impl Streams {
         let client = caller::connection().ok_or("No connection.")?;
         let source = crate::presentations::browser(core, &p.token, &p.id)?;
         let Some(open) = self.open.get().cloned() else {
-            return Ok(json!({"state":"closed"}));
+            return Err("Live browser viewing is unavailable on this computer.".into());
         };
         let viewport = Viewport {
             width: p.width.clamp(240, 900),

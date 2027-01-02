@@ -1308,7 +1308,21 @@ fn browser_requires_a_paired_reader_and_a_page_in_that_conversation() {
         |_| Box::new(|_| true)
     ))
     .is_err());
-    assert_eq!(ask(params.clone()).unwrap()["state"], "closed");
+    assert_eq!(
+        ask(params.clone()).unwrap_err(),
+        "Live browser viewing is unavailable on this computer."
+    );
+    desk.core
+        .browser_source(|_, _| Err(crate::browser_stream::End::Closed));
+    let start = Instant::now();
+    loop {
+        let reply = ask(params.clone()).unwrap();
+        if reply["state"] != "waiting" {
+            assert_eq!(reply["state"], "closed");
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
     params["token"] = json!("other");
     assert!(ask(params.clone()).is_err());
     params["token"] = json!("t");
