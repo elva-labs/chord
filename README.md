@@ -4,7 +4,7 @@
 
 ![Chord in three looks: every session in a list, a conversation, and a diff. A phone in front shows an agent asking to run a command.](docs/hero.png)
 
-https://github.com/user-attachments/assets/561c3ff5-d3db-4dda-a703-20f530d15987
+<a href="https://github.com/user-attachments/assets/561c3ff5-d3db-4dda-a703-20f530d15987"><img src="docs/film.png" width="480" alt="Watch the one-minute film about Chord."></a>
 
 ```
 brew tap elva-labs/elva
