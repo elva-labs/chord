@@ -1,6 +1,6 @@
 # <img src="docs/app-icon.png" width="36" height="36" alt="" align="top"> Chord
 
-**Run Claude Code, Codex and Antigravity CLI side by side, from your desktop and your phone.** Your agents work with your own login, settings and tools. Chord shows what they do, tells you when they need you, and lets them use the app too.
+**Run Claude Code, Codex and Antigravity CLI side by side, from your desktop and your phone.** Your agents work with your own login, settings and tools. Chord shows what they do, tells you when they need you, lets them use the app too, and keeps long work from eating your tokens.
 
 ![Chord in three looks: every session in a list, a conversation, and a diff. A phone in front shows an agent asking to run a command.](docs/hero.png)
 
@@ -35,6 +35,14 @@ You own your data. What passes between your machines is end-to-end encrypted, an
 
 [Set up a server](docs/remote.md#setting-up-a-server) · [What is encrypted](docs/reference/phone.md#privacy)
 
+## Your tokens go to the work
+
+Long conversations are expensive to come back to, because the agent reads everything again. In Chord, agents keep notes as they go. Come back after lunch and a big conversation carries on from its notes, with the decisions and open questions in place.
+
+When an agent hands out work, its Claude Code helpers can run on a smaller model, and each reports back in a few lines instead of a whole conversation.
+
+[How Chord saves tokens](docs/tokens.md)
+
 ## A team that checks its own work
 
 Give a task to a team: one agent plans, one builds, others review. You choose what needs approval, and the work isn't handed over until it has it. If they can't agree, you decide.
@@ -68,7 +76,6 @@ Describe the look you want and the agent makes it. Nothing changes until you all
 - **[Secrets](docs/reference/sessions.md#secrets):** let an agent use a token without the value showing up in the conversation.
 - **[Quick chats](docs/sessions.md#chats):** ask something on the side without leaving what you're doing.
 - **[Plugins](docs/plugins.md):** keep your to-dos, Git changes or pull requests beside your sessions.
-- **[Long work costs less](docs/tokens.md):** a big conversation you come back to goes on from its notes instead of being read again.
 
 ## Before you start
 
