@@ -812,6 +812,7 @@ const tauriCore: Core = {
     invoke<void>("browser_type", { id, ref, text, submit }),
   browserConsole: (id) =>
     invoke<BrowserConsoleEntry[]>("browser_console", { id }),
+  browserPresent: (id, owner, token) => invoke<void>("browser_present", { id, owner, token }),
   browserScreenshot: (id) => invoke<string>("browser_screenshot", { id }),
   browserEval: (id, script) => invoke<string>("browser_eval", { id, script }),
 
@@ -1699,6 +1700,7 @@ const detachedCore: Core = {
   async browserConsole() {
     return [];
   },
+  async browserPresent() { throw new Error("no core"); },
   async browserScreenshot() {
     throw new Error("no core");
   },

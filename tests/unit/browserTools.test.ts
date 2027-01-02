@@ -89,6 +89,7 @@ vi.mock("$lib/core", () => ({
       if (typeError !== null) throw new Error(typeError);
     },
     browserConsole: async () => consoleEntries,
+    browserPresent: async (id: number) => captured.push(id),
     browserScreenshot: async (id: number | null) => {
       captured.push(id);
       if (screenshotError !== null) throw new Error(screenshotError);
@@ -225,6 +226,13 @@ function twoSessions() {
 }
 
 describe("browser_open", () => {
+  it("only presents an explicitly shown session page", async () => {
+    const { ownerB } = twoSessions();
+    openResult = { tabs: [tab(1, "https://example.com/", { owner: ownerB })], owner: ownerB, active: 1 };
+    await handle(call("browser_open", { url: "https://example.com", present: true }, { session: "s2" }));
+    expect(captured).toEqual([1]);
+  });
+
   it("opens the url for the project on screen, shows the browser, and answers with the tab", async () => {
     openResult = { tabs: [tab(1, "https://example.com/", { title: "Example" })], owner: HERE, active: 1 };
     await handle(call("browser_open", { url: "https://example.com" }));
@@ -243,6 +251,7 @@ describe("browser_open", () => {
     };
     await handle(call("browser_open", { url: "https://example.com" }, { session: "s2" }));
     expect(opened).toEqual([{ url: "https://example.com", owner: ownerB, agent: true }]);
+    expect(captured).toEqual([]);
     expect(b.key).toBeDefined();
     expect(browser.showing).toBe(true);
   });

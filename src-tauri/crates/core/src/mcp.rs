@@ -913,7 +913,8 @@ pub fn browser_open_tool() -> Value {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "url": { "type": "string", "description": "The address to open." }
+                "url": { "type": "string", "description": "The address to open." },
+                "present": { "type": "boolean", "description": "Set true only to show this page to the user in this conversation and Media on their phone. Omit for your own checks. On a Mac the phone can scroll a separate view of this address while the tab stays open. Do not use for sign-in or private input." }
             },
             "required": ["url"]
         }

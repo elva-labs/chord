@@ -5630,6 +5630,7 @@ export interface Core {
   /** The tab's console messages since the last call, then clears them. */
   browserConsole(id: number | null): Promise<BrowserConsoleEntry[]>;
   /** A screenshot of the tab, as the path of the PNG it was written to. */
+  browserPresent(id: number, owner: BrowserOwner, token: string): Promise<void>;
   browserScreenshot(id: number | null): Promise<string>;
   /** Runs `script` as the body of an async function in the tab's page, and
       answers with its result, JSON encoded. */

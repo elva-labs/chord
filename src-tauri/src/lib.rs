@@ -6320,6 +6320,7 @@ pub fn run() {
             notices::notice_clear,
             launch::take_opened,
             browser::browser_open,
+            browser::browser_present,
             browser::browser_focus,
             browser::browser_close_owner,
             browser::browser_close,

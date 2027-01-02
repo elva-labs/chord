@@ -53,6 +53,8 @@ struct Place {
 /// The embedded browser's state: its tabs, and where the active one sits.
 pub struct Browser {
     tabs: Mutex<Tabs>,
+    #[cfg(target_os = "macos")]
+    shown: Mutex<std::collections::HashMap<String, (TabId, String)>>,
     place: Mutex<Place>,
     /// Held by everything that builds, shows, hides, moves or closes a
     /// tab's view, and by a screenshot for as long as it has a view out of
@@ -64,6 +66,8 @@ impl Default for Browser {
     fn default() -> Self {
         Self {
             tabs: Mutex::new(Tabs::default()),
+            #[cfg(target_os = "macos")]
+            shown: Mutex::default(),
             place: Mutex::new(Place::default()),
             views: tauri::async_runtime::Mutex::new(()),
         }
@@ -566,6 +570,12 @@ pub async fn browser_close_owner(
     // what comes back.
     let mut failure = None;
     for id in closed {
+        #[cfg(target_os = "macos")]
+        browser
+            .shown
+            .lock()
+            .unwrap()
+            .retain(|_, (tab, _)| *tab != id);
         if let Some(webview) = window.get_webview(&id.label()) {
             if let Err(error) = webview.close() {
                 failure.get_or_insert(error.to_string());
@@ -602,6 +612,12 @@ pub async fn browser_close(
     let active = {
         let mut tabs = browser.tabs.lock().unwrap();
         tabs.close(id);
+        #[cfg(target_os = "macos")]
+        browser
+            .shown
+            .lock()
+            .unwrap()
+            .retain(|_, (tab, _)| *tab != id);
         tabs.active()
     };
     if let Some(active) = active {
@@ -807,4 +823,74 @@ pub async fn browser_hide(window: Window, browser: State<'_, Arc<Browser>>) -> R
 #[tauri::command]
 pub async fn browser_tabs(browser: State<'_, Arc<Browser>>) -> Result<Snapshot, String> {
     Ok(browser.tabs.lock().unwrap().snapshot())
+}
+
+#[tauri::command]
+pub async fn browser_present(
+    window: Window,
+    browser: State<'_, Arc<Browser>>,
+    core: State<'_, Arc<chord_core::Core>>,
+    id: u32,
+    owner: Owner,
+    token: String,
+) -> Result<(), String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, browser, core, id, owner, token);
+        Err("This computer cannot capture a browser picture.".into())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let id = TabId::new(id);
+        let views = browser.hold_views().await;
+        let current = || {
+            browser
+                .tabs
+                .lock()
+                .unwrap()
+                .get(id)
+                .filter(|tab| {
+                    matches!(owner, Owner::Session { .. })
+                        && tab.owner == owner
+                        && tab.opener == Opener::Agent
+                        && tab.error.is_none()
+                        && !tab.loading
+                })
+                .cloned()
+                .ok_or("The page is not available.")
+        };
+        let tab = current()?;
+        let url = Url::parse(&tab.url).map_err(|_| "Invalid address")?;
+        let mut host = url.host().ok_or("Missing host")?.to_string();
+        if let Some(port) = url.port() {
+            host.push_str(&format!(":{port}"));
+        }
+        let address = host.as_str();
+        let view = window
+            .get_webview(&id.label())
+            .ok_or("The page is closed.")?;
+        let picture = capture::take(
+            views,
+            capture::Tab(view),
+            browser.place_size(),
+            capture::WAITS,
+        )
+        .await?;
+        let _guard = browser.hold_views().await;
+        if current()?.url != tab.url {
+            return Err("The page has changed.".into());
+        }
+        let source = uuid::Uuid::new_v4().to_string();
+        browser
+            .shown
+            .lock()
+            .unwrap()
+            .insert(source.clone(), (id, tab.url));
+        let title = if tab.title.is_empty() {
+            address
+        } else {
+            &tab.title
+        };
+        core.present_browser(&token, title, address, &picture, &source)
+    }
 }

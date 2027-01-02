@@ -3797,6 +3797,7 @@ export async function installFakeCore(
             { level: "log", text: `console for ${tab.url}`, time: Date.now(), url: tab.url },
           ];
         },
+        browserPresent: async () => {},
         browserScreenshot: async (id: number | null) => {
           const tab = resolveFakeTab(id);
           if (tab === undefined) throw new Error("no such tab");

@@ -149,7 +149,14 @@ async function openBrowserTool(request: BrowserRequest): Promise<Answered> {
     const row = byKey(owner.key);
     if (row !== null) held(request, reveal);
   }
-  return arrived("Opened", await settled(tab.id), tab.id);
+  const loaded = await settled(tab.id);
+  const answer = arrived("Opened", loaded, tab.id);
+  if (!answer.error && request.arguments.present === true) {
+    if (!request.session || owner.kind !== "session" || !ownerOpen(owner))
+      return refused("Showing a page on the phone needs an open session.");
+    await core().browserPresent(tab.id, owner, request.session);
+  }
+  return answer;
 }
 
 const noOwner = "No project Chord has open runs here.";
