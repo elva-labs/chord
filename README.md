@@ -4,6 +4,8 @@
 
 ![Chord in three looks: every session in a list, a conversation, and a diff. A phone in front shows an agent asking to run a command.](docs/hero.png)
 
+https://github.com/user-attachments/assets/561c3ff5-d3db-4dda-a703-20f530d15987
+
 ```
 brew tap elva-labs/elva
 brew install --cask chord@beta
