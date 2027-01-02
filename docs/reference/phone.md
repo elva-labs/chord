@@ -1896,17 +1896,19 @@ chose to present. Opening a tab for the agent’s own checks creates no
 card. You can reopen a card from **Media**.
 
 On a Mac, **Streaming from** names the computer drawing the page.
-The Mac loads the address again at the phone’s width. Cookies are shared
-with the computer’s Chord browser. Unsaved changes and scroll position
-can differ. Swipe vertically to scroll. The phone sends no clicks or
-typing. Closing the viewer, locking the phone or losing the connection
-ends the stream.
+The phone shows the agent’s tab, including unsaved changes, and follows
+it as it navigates. A tab visible on the Mac fits the width of the phone.
+A hidden tab takes the phone’s width. A session running on another
+computer gets the saved picture only. Swipe vertically to scroll.
+The phone sends no clicks or typing. Closing the viewer, locking the
+phone or losing the connection ends the stream.
 
 A direct connection can show frequent changes. On the relay the Mac
 sends at most one new picture a second. On ordinary pages you can scroll
 within a taller picture while the next one arrives. At its edge the
-phone waits for the computer. Fixed or sticky elements and nested
-scrolling areas can require the Mac to handle the whole scroll.
+phone waits for the computer unless it has reached the bottom. Fixed
+or sticky elements, heights tied to the screen and nested scrolling
+areas can require the Mac to handle the whole scroll.
 
 When the tab closes or the Mac stops drawing, the last picture stays
 on screen. Reopening a closed page shows the picture saved when the

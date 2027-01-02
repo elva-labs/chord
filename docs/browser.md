@@ -17,7 +17,7 @@ a button, fill in a field, check the console or take a screenshot.
 
 A page the agent [shows on your phone](reference/phone.md#browser-pages)
 appears in the conversation and under **Media**. On a Mac you can scroll
-a separate view from the phone while the tab stays open.
+the agent’s tab from the phone while it stays open.
 
 The browser accepts HTTP and HTTPS addresses. For a service that
 requires a passkey or refuses embedded sign-in, use your usual browser.

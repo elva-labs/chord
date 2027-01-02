@@ -177,9 +177,11 @@ rather than by the tab's own view, and are refused too.
 With `present` set to true, `browser_open` also saves a picture for the
 session’s [phone conversation and Media list](phone.md#browser-pages).
 The Mac marks the tab **In use from your phone** while the phone has a
-view open. The phone’s view loads the same address in the browser’s
-data store. It stays beyond the window’s left edge and receives native
-wheel events. The tab on the computer stays in place and remains usable.
+view open. To show a tab the agent already opened, supply its id as
+`tab` with `present` set to true and omit `url`. The phone scrolls the
+tab through native wheel events. A visible tab stays in place. A hidden
+one moves beyond the window’s left edge at phone width until the phone
+leaves or the user brings the tab forward.
 
 The tools act within the calling session's own tabs. `browser_tabs` lists
 only those, the tools that act on a tab take its id, and a call that names
