@@ -4,13 +4,7 @@ import { once } from "node:events";
 import { scene } from "./capture";
 import { open, name, request, lighthouse, prompt, say, show, diagram } from "./world";
 
-const source = `const root = document.documentElement;
-const btn = document.querySelector("button");
-
-btn.onclick = () => {
-  const dark = root.classList.toggle("dark");
-  btn.innerText = dark ? "☀ Light" : "☾ Dark";
-};`;
+const source = readFileSync("scripts/record/theme.js", "utf8");
 
 scene("agent-uses-the-app", async (f) => {
   const p = f.page;

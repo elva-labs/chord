@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, viewport-fit=cover"><meta name="description" content="A record cut from a Git history. Each day is a groove, and once round is 24 hours."><title>Chord, the B side</title>
+<style>
+  @font-face { font-family: Archivo; src: url(archivo-latin-600-normal.woff2); font-weight: 600 }
+  @font-face { font-family: Archivo; src: url(archivo-latin-800-normal.woff2); font-weight: 800 }
+  @font-face { font-family: Plex; src: url(ibm-plex-mono-latin-500-normal.woff2); font-weight: 500 }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #ffa0b2 }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none }
+  button { position: absolute; left: 4.6vw; top: 4.6vw; min-width: 104px; min-height: 46px; font: 600 17px Archivo, system-ui, sans-serif; color: #fff2e2; background: #2b1830; border: 0; border-radius: 99px; padding: 0 24px; cursor: pointer; -webkit-tap-highlight-color: transparent }
+  button:focus-visible, canvas:focus-visible { outline: 3px solid #2b1830; outline-offset: 3px } canvas:focus-visible { outline-offset: -6px }
+</style>
+<canvas tabindex="0" role="slider" aria-label="Day under the needle" aria-valuemin="0"></canvas><button>Play</button>
+<script src="history.js"></script>
+<script src="record.js"></script>
+<script src="piece.js"></script>
+<script>
+  const PIECE = "the piece";
+  const canvas = document.querySelector("canvas"), c = canvas.getContext("2d"), button = document.querySelector("button"), score = written(WHOLE), tune = score.notes.filter((n) => n.inst === "tune");
+  const SPEED = 360 / WHOLE.bar, UP = 0.7, DOWN = 1.6, LEAD = WHOLE.lead, LAND = score.land;
+  if (navigator.audioSession) navigator.audioSession.type = "playback";
+  // state: "rest" with the arm beside the record, "held" with the needle in hand, "lowers" on its way down, "plays", "stands" paused on a groove, "ends" after the last note.
+  let state = "rest", turn = -38, speed = 0, tip = REST, lift = 1, day = 0, from = null, last = performance.now(), ctx, music, source, asked = 0, shown = "", ended = null;
+  async function ready() {
+    if (!ctx) { ctx = new AudioContext(); music = ctx.decodeAudioData(Uint8Array.from(atob(PIECE), (x) => x.charCodeAt(0)).buffer); }
+    ctx.resume();
+    return music;
+  }
+  function hush(fade = 0.09) {
+    if (!source) return;
+    const { s, g } = source, now = ctx.currentTime; source = null;
+    g.gain.cancelScheduledValues(now); g.gain.setValueAtTime(g.gain.value, now); g.gain.linearRampToValueAtTime(0, now + fade); s.stop(now + fade + 0.05);
+  }
+  /** The moment of the piece nearest to a day that fits the record turned as it is, so that the music comes in on the record's own beat. */
+  function moment(day, turn) {
+    const part = ((((turn - 90) / 360) % 1) + 1) % 1, far = (at) => Math.abs(dayOf(WHOLE, at) - day);
+    return WHOLE.bars.map((_, i) => LEAD + (i + part) * WHOLE.bar).reduce((a, b) => (far(b) < far(a) ? b : a));
+  }
+  /** Lowers the needle on a day, and plays from there once the record is up to speed. */
+  async function play(to) {
+    const mine = ++asked;
+    state = "lowers"; day = to; ended = null; label();
+    const sound = await ready();
+    if (mine !== asked) return;
+    const wait = Math.max(0.35, UP * (1 - speed / SPEED)), way = (speed + SPEED) / 2 * UP * (1 - speed / SPEED) + SPEED * (wait - UP * (1 - speed / SPEED));
+    // From the first day the piece begins at its beginning, and the record waits for it there.
+    let at = moment(to, turn + way);
+    if (to === 0 && at > LEAD) at -= WHOLE.bar;
+    const begins = ctx.currentTime + wait, s = ctx.createBufferSource(), g = ctx.createGain();
+    s.buffer = sound; s.connect(g).connect(ctx.destination); g.gain.setValueAtTime(0, begins); g.gain.linearRampToValueAtTime(1, begins + 0.03); s.start(begins + Math.max(0, -at), Math.max(0, at));
+    hush(); source = { s, g }; from = { begins, at, turn: turn + way, base: turn + way - turned(WHOLE, at) };
+  }
+  const clock = () => from.at + ctx.currentTime - from.begins;
+  function stop(to) { asked++; hush(); state = to; label(); }
+  const label = () => { button.textContent = state === "plays" || state === "lowers" ? "Pause" : "Play"; };
+  function toggle() { if (state === "plays" || state === "lowers") stop("stands"); else play(state === "stands" ? day : 0); }
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000), before = turn; last = now;
+    const near = (x, to, s) => x + (to - x) * (1 - Math.exp(-dt / s));
+    if (state === "lowers" && source && ctx.currentTime >= from.begins) state = "plays";
+    if (state === "plays") {
+      const t = clock();
+      turn = from.base + turned(WHOLE, t); speed = SPEED;
+      if (t >= LAND) { state = "ends"; ended = now; source = null; label(); }
+      else { day = dayOf(WHOLE, t); tip = near(tip, edge(day), 0.05); lift = near(lift, 0, 0.06); }
+    } else {
+      const want = state === "lowers" ? SPEED : state === "held" ? SPEED * 0.999 : 0, most = (SPEED / (want ? UP : state === "ends" ? 4 : DOWN)) * dt;
+      speed += clamp(want - speed, -most, most); turn += speed * dt;
+      if (state === "lowers") { tip = near(tip, edge(day), 0.09); lift = near(lift, 0, 0.16); }
+      if (state === "held") lift = near(lift, 1, 0.05);
+      if (state === "stands") lift = near(lift, 0, 0.1);
+      if (state === "ends" && now - ended > 900) { lift = near(lift, 1, 0.15); if (now - ended > 1300) tip = near(tip, REST, 0.45); if (now - ended > 6400) state = "rest"; }
+    }
+    const d = Math.min(2, devicePixelRatio), w = innerWidth, h = innerHeight, key = [w, h, d, state, turn.toFixed(2), tip.toFixed(4), lift.toFixed(3)].join();
+    if (key !== shown) {
+      shown = key;
+      if (canvas.width !== Math.round(w * d) || canvas.height !== Math.round(h * d)) { canvas.width = Math.round(w * d); canvas.height = Math.round(h * d); }
+      c.setTransform(d, 0, 0, d, 0, 0);
+      const on = state !== "rest" && state !== "ends", since = ended === null ? 9 : (now - ended) / 1000, chips = state === "plays" ? lit(tune, (t) => edge(dayOf(WHOLE, t)), clock(), SPEED).filter((x) => x.r >= tip - 0.001) : [];
+      sleeve(c, w, h, { quick: true, turn, before, tip, lift, chips, under: on ? day : null, rings: since < 1.1 ? [{ at: 0.24 + since * 0.9, by: 1 - since / 1.1 }] : [] });
+      const i = on ? Math.min(MINUTES.length - 1, Math.floor(day)) : 0;
+      canvas.setAttribute("aria-valuenow", i); canvas.setAttribute("aria-valuetext", dateOf(i));
+    }
+    requestAnimationFrame(frame);
+  }
+  const reach = (e) => { const p = layout(innerWidth, innerHeight); return Math.hypot(e.clientX - p.x, e.clientY - p.y) / p.R; };
+  /** Whether a finger is on the record or on the head of the arm, wherever that stands. */
+  const grips = (e) => { const p = layout(innerWidth, innerHeight), a = needle(tip); return reach(e) < 1.02 || Math.hypot(e.clientX - p.x - p.R * tip * Math.cos(a), e.clientY - p.y - p.R * tip * Math.sin(a)) < Math.max(26, p.R * 0.12); };
+  const lead = (e) => { tip = clamp(reach(e), edge(MINUTES.length - 0.01), REST); day = dayAt(tip); };
+  canvas.onpointerdown = (e) => { if (!grips(e)) return; ready(); stop("held"); canvas.setPointerCapture(e.pointerId); lead(e); canvas.style.cursor = "grabbing"; };
+  canvas.onpointermove = (e) => { if (state === "held" && canvas.hasPointerCapture(e.pointerId)) lead(e); else canvas.style.cursor = grips(e) ? "grab" : ""; };
+  canvas.onpointerup = () => { if (state !== "held") return; if (tip > 1) stop("rest"); else play(day); canvas.style.cursor = "grab"; };
+  canvas.onpointercancel = () => { if (state === "held") stop("rest"); };
+  canvas.onkeydown = (e) => { const by = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -7, PageUp: 7 }[e.key], to = e.key === "Home" ? 0 : e.key === "End" ? MINUTES.length - 1 : by && clamp(Math.floor(day) + by, 0, MINUTES.length - 1); if (to !== undefined) { e.preventDefault(); day = to; if (state === "plays" || state === "lowers") play(to); else { state = "stands"; tip = edge(to); } } else if (e.key === " ") { e.preventDefault(); toggle(); } };
+  button.onclick = toggle;
+  canvas.setAttribute("aria-valuemax", MINUTES.length - 1);
+  Promise.all([...document.fonts].map((face) => face.load())).then(() => { last = performance.now(); requestAnimationFrame(frame); });
+</script>
+</html>
