@@ -1910,7 +1910,10 @@ sends at most one new picture a second. On ordinary pages you can scroll
 within a taller picture while the next one arrives. At its edge the
 phone waits for the computer unless it has reached the bottom. Fixed
 or sticky elements, heights tied to the screen and nested scrolling
-areas can require the Mac to handle the whole scroll.
+areas can require the Mac to handle the whole scroll. Chord stops trying
+a taller picture after two layout changes until the page navigates.
+If the sharper picture exceeds the relay limit, Chord reduces its width
+to keep the page live.
 
 When the Mac’s display sleeps or its window is unavailable, the phone
 marks the page paused. The last picture stays on screen when the tab

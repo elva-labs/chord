@@ -186,9 +186,10 @@ phone watching controls the size and scrolling. Other phones can watch.
 When the first leaves, the next takes control. Browser tool answers
 report the width while a phone watches.
 
-When the last phone leaves or the user brings the parked tab forward,
-Chord restores its frame and the scroll positions in the same document.
-Navigating replaces the document and its saved positions.
+When the last phone leaves, Chord keeps the tab parked for 12 seconds
+so a reconnect can resume at the same spot. After that, or when the user
+brings the tab forward, Chord restores its frame. It restores the scroll
+positions only while the same document and address remain open.
 
 The tools act within the calling session's own tabs. `browser_tabs` lists
 only those, the tools that act on a tab take its id, and a call that names

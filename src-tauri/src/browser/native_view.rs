@@ -24,8 +24,9 @@ pub fn park(view: &WKWebView, w: f64, h: f64, paused: bool, first: bool) {
             r#"const positions = Array.from(document.querySelectorAll("*"))
             .filter(n => n.scrollTop || n.scrollLeft || n.scrollHeight > n.clientHeight || n.scrollWidth > n.clientWidth)
             .map(n => [n, n.scrollLeft, n.scrollTop]);
-            const x=scrollX,y=scrollY;
+            const x=scrollX,y=scrollY,route=location.href;
             globalThis.restore = () => {
+                if (route!==location.href) return;
                 for (const [node,left,top] of positions) {node.scrollLeft=left;node.scrollTop=top;}
                 scrollTo({left:x,top:y,behavior:"instant"});
             };"#,

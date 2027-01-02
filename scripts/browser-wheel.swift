@@ -50,7 +50,12 @@ class Probe: NSObject, WKNavigationDelegate {
                                 restored = try await view.evaluateJavaScript("document.querySelector('section').scrollTop") as! Int
                             } while restored != 0 && Date().timeIntervalSince(start) < 10
                             guard restored == 0 else { print("Not restored", restored); exit(1) }
-                            print("Painted, scrolled to", top, "and restored")
+                            operate(native, 0)
+                            _ = try await view.evaluateJavaScript("location.hash='next'; document.querySelector('section').scrollTop=123")
+                            operate(native, 2)
+                            let next = try await view.evaluateJavaScript("document.querySelector('section').scrollTop")
+                            guard next as? Int == 123 else { print("Restored across routes"); exit(1) }
+                            print("Painted, scrolled to", top, "and restored only on the same route")
                             exit(0)
                         }
                     }
