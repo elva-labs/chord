@@ -26,6 +26,8 @@ use tauri::{
 #[cfg(any(target_os = "macos", test))]
 pub mod capture;
 #[cfg(target_os = "macos")]
+mod native_view;
+#[cfg(target_os = "macos")]
 pub mod stream;
 
 /// How long a load-failure check waits for a host to answer before it
@@ -57,7 +59,7 @@ pub struct Browser {
     tabs: Mutex<Tabs>,
     shown: Mutex<std::collections::HashMap<String, TabId>>,
     #[cfg(target_os = "macos")]
-    parked: Mutex<std::collections::HashMap<TabId, Rectangle>>,
+    parked: Mutex<std::collections::HashMap<TabId, chord_core::browser::parking::Parking>>,
     place: Mutex<Place>,
     /// Held by everything that builds, shows, hides, moves or closes a
     /// tab's view, and by a screenshot for as long as it has a view out of
@@ -499,7 +501,7 @@ fn place_and_show(window: &Window, browser: &Browser, id: TabId) -> Result<(), S
         return Ok(());
     };
     #[cfg(target_os = "macos")]
-    browser.parked.lock().unwrap().remove(&id);
+    stream::show(browser, id, &webview);
     set_rect(&webview, rect)?;
     webview.show().map_err(|e| e.to_string())
 }
@@ -876,9 +878,24 @@ pub async fn browser_present(
     };
     #[cfg(target_os = "macos")]
     let picture = {
-        let picture = stream::card(&view).await?;
-        drop(views);
-        picture
+        match capture::take(
+            views,
+            capture::Tab(view.clone()),
+            browser.place_size(),
+            capture::WAITS,
+        )
+        .await
+        {
+            Ok(picture) => picture,
+            Err(reason)
+                if reason == chord_core::browser::capture::WINDOW_AWAY
+                    || reason == chord_core::browser::capture::DISPLAY_ASLEEP =>
+            {
+                let _guard = browser.views.lock().await;
+                stream::paused_card(&view).await?
+            }
+            Err(reason) => return Err(reason),
+        }
     };
     let _guard = browser.views.lock().await;
     current()?;

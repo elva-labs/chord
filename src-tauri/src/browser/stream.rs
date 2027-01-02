@@ -1,11 +1,12 @@
 //! A stream borrows the session tab. Only a hidden view changes size.
 use super::*;
+use chord_core::browser::capture::Frame;
 use chord_core::browser_stream::{Capture, End, Picture, Viewport, Wheel};
 use objc2::Message;
-use objc2_app_kit::{NSBitmapImageFileType, NSEvent, NSScreen};
-use objc2_core_graphics::{CGEvent, CGScrollEventUnit};
+use objc2_app_kit::NSBitmapImageFileType;
 use objc2_foundation::{NSNumber, NSPoint, NSRect, NSSize, NSString};
 use objc2_web_kit::{WKContentWorld, WKSnapshotConfiguration, WKWebView};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 
 pub fn install(app: AppHandle, core: &chord_core::Core) {
@@ -16,66 +17,114 @@ struct Watch {
     browser: Arc<Browser>,
     tab: Webview<Wry>,
     id: TabId,
+    key: u64,
+}
+
+fn restore(tab: &Webview<Wry>, frame: Frame) {
+    let _ = tab.with_webview(move |platform| {
+        let view = unsafe { &*(platform.inner() as *const WKWebView) };
+        native_view::restore(
+            view,
+            NSRect::new(
+                NSPoint::new(frame.x, frame.y),
+                NSSize::new(frame.width, frame.height),
+            ),
+        );
+    });
+}
+
+pub(super) fn show(browser: &Browser, id: TabId, tab: &Webview<Wry>) {
+    let frame = browser
+        .parked
+        .lock()
+        .unwrap()
+        .get_mut(&id)
+        .and_then(|entry| entry.show());
+    if let Some(frame) = frame {
+        restore(tab, frame);
+    }
 }
 
 impl Watch {
     fn watching(&self, start: bool) {
-        let mut tabs = self.browser.tabs.lock().unwrap();
-        tabs.watching(self.id, start);
-        let last = tabs.get(self.id).is_none_or(|t| t.watchers == 0);
-        let snapshot = tabs.snapshot();
-        drop(tabs);
-        if last {
-            if let Some((x, y, w, h)) = self.browser.parked.lock().unwrap().remove(&self.id) {
-                let _ = self.tab.with_webview(move |platform| {
-                    let view = unsafe { &*(platform.inner() as *const WKWebView) };
-                    if view.isHidden() {
-                        view.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)));
-                    }
-                });
+        let snapshot = {
+            let mut tabs = self.browser.tabs.lock().unwrap();
+            tabs.watching(self.id, start);
+            if tabs.get(self.id).is_some_and(|t| t.watchers == 0) {
+                tabs.watch_width(self.id, None);
             }
-        }
+            tabs.snapshot()
+        };
         emit_snapshot(self.tab.app_handle(), &snapshot);
     }
-    fn picture(&self, wheel: Wheel, size: Viewport, tall: bool) -> Result<Picture, End> {
-        let _guard = tauri::async_runtime::block_on(self.browser.views.lock());
+    fn picture(
+        &self,
+        wheel: Wheel,
+        size: Viewport,
+        tall: bool,
+        sharp: bool,
+    ) -> Result<Picture, End> {
         let id = self.id;
-        if self.browser.tabs.lock().unwrap().get(id).is_none() {
+        let key = self.key;
+        let browser = self.browser.clone();
+        let app = self.tab.app_handle().clone();
+        let (send, recv) = mpsc::sync_channel(1);
+        let guard = tauri::async_runtime::block_on(self.browser.views.lock());
+        if browser.tabs.lock().unwrap().get(id).is_none() {
             return Err(End::Closed);
         }
-        let browser = self.browser.clone();
-        let (send, recv) = mpsc::sync_channel(1);
         self.tab
             .with_webview(move |platform| {
                 let view = unsafe { &*(platform.inner() as *const WKWebView) };
-                let hidden = view.isHidden();
-                if hidden {
-                    let f = view.frame();
-                    browser.parked.lock().unwrap().entry(id).or_insert((
-                        f.origin.x,
-                        f.origin.y,
-                        f.size.width,
-                        f.size.height,
-                    ));
-                    let w = f64::from(size.width);
-                    let h = f64::from(size.height) * if tall { 2. } else { 1. };
-                    let rect = NSRect::new(NSPoint::new(-w - 32., 0.), NSSize::new(w, h));
-                    if f != rect {
-                        view.setFrame(rect);
-                    }
+                let shown = browser.active() == Some(id) && browser.place.lock().unwrap().showing;
+                let f = view.frame();
+                let frame = Frame {
+                    x: f.origin.x,
+                    y: f.origin.y,
+                    width: f.size.width,
+                    height: f.size.height,
+                };
+                let mut entries = browser.parked.lock().unwrap();
+                let Some(plan) = entries.get_mut(&id).and_then(|p| p.plan(key, shown, frame))
+                else {
+                    return;
+                };
+                let state = capture::native::window_state(view);
+                let paused = state.display_asleep || !state.visible || state.minimised;
+                let expand = plan.leader && plan.park && !size.direct && !paused;
+                if plan.park && (plan.leader || plan.first) {
+                    let height = f64::from(plan.size.height) * if expand && tall { 2. } else { 1. };
+                    native_view::park(view, f64::from(plan.size.width), height, paused, plan.first);
                 }
-                if wheel.dy != 0 {
-                    scroll(view, wheel, size);
+                drop(entries);
+                let mut tabs = browser.tabs.lock().unwrap();
+                let width = view.bounds().size.width.round() as u32;
+                let changed = tabs.watch_width(id, Some(width)).then(|| tabs.snapshot());
+                drop(tabs);
+                if let Some(snapshot) = changed {
+                    emit_snapshot(&app, &snapshot);
                 }
+                if wheel.dy != 0 && plan.leader && !paused {
+                    native_view::scroll(view, wheel, size);
+                }
+                let options = Options {
+                    size,
+                    tall,
+                    expand,
+                    paused,
+                    leader: plan.leader,
+                    sharp,
+                };
                 unsafe {
-                    snapshot(view, size, hidden && tall, hidden && !size.direct, send);
+                    snapshot(view, options, send);
                 }
             })
             .map_err(|_| End::Stalled)?;
+        drop(guard);
         let (tiff, mut picture) = recv
             .recv_timeout(Duration::from_secs(2))
             .map_err(|_| End::Stalled)?;
-        drop(_guard);
+
         // Only owned bitmap bytes cross the main-thread boundary.
         picture.jpeg = objc2::rc::autoreleasepool(|_| unsafe {
             let data = objc2_foundation::NSData::from_vec(tiff);
@@ -95,7 +144,7 @@ impl Watch {
                     return Ok(bytes.to_vec());
                 }
             }
-            Err(End::Stalled)
+            Err(End::TooLarge)
         })?;
         Ok(picture)
     }
@@ -104,6 +153,13 @@ impl Watch {
 impl Drop for Watch {
     fn drop(&mut self) {
         let _guard = tauri::async_runtime::block_on(self.browser.views.lock());
+        let mut entries = self.browser.parked.lock().unwrap();
+        let frame = entries.get_mut(&self.id).and_then(|p| p.leave(self.key));
+        entries.retain(|_, p| !p.empty());
+        drop(entries);
+        if let Some(frame) = frame {
+            restore(&self.tab, frame);
+        }
         self.watching(false);
     }
 }
@@ -121,47 +177,59 @@ fn open(app: &AppHandle, source: &str, size: Viewport) -> Result<Capture, End> {
         .get(source)
         .ok_or(End::Closed)?;
     let tab = app.get_webview(&id.label()).ok_or(End::Closed)?;
-    let watch = Watch { browser, tab, id };
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let key = NEXT.fetch_add(1, Ordering::Relaxed);
+    browser
+        .parked
+        .lock()
+        .unwrap()
+        .entry(id)
+        .or_default()
+        .join(key, size);
+    let watch = Watch {
+        browser,
+        tab,
+        id,
+        key,
+    };
     watch.watching(true);
     let mut tall = false;
+    let mut last_input = Instant::now();
+    let mut baseline = None;
+    let mut rejected = None;
     Ok(Box::new(move |wheel| {
-        let mut picture = watch.picture(wheel, size, tall)?;
+        if wheel.dy != 0 {
+            last_input = Instant::now();
+        }
+        let sharp = last_input.elapsed() >= Duration::from_millis(650);
+        let mut picture = watch.picture(wheel, size, tall, sharp)?;
+        let geometry = picture.details["geometry"].clone();
+        if tall && baseline.as_ref() != Some(&geometry) {
+            picture.tall = false;
+            rejected = baseline.take();
+        }
+        if !tall && rejected.as_ref() == Some(&geometry) {
+            picture.tall = false;
+        }
         if picture.tall != tall {
+            if picture.tall {
+                baseline = Some(geometry);
+            }
             tall = picture.tall;
-            picture = watch.picture(Wheel::default(), size, tall)?;
-            if tall && !picture.tall {
+            picture = watch.picture(Wheel::default(), size, tall, sharp)?;
+            if tall && (!picture.tall || baseline.as_ref() != Some(&picture.details["geometry"])) {
+                rejected = baseline.take();
                 tall = false;
-                picture = watch.picture(Wheel::default(), size, false)?;
+                picture = watch.picture(Wheel::default(), size, false, sharp)?;
             }
         }
+        picture.details.as_object_mut().unwrap().remove("geometry");
         picture.tall = tall;
         Ok(picture)
     }))
 }
 
-// A CG-backed NSEvent has no window. Its locationInWindow is the global
-// point with the primary screen's Y axis flipped.
-fn scroll(view: &WKWebView, wheel: Wheel, size: Viewport) {
-    let scale = view.bounds().size.width / f64::from(size.width);
-    let point = NSPoint::new(f64::from(wheel.x) * scale, f64::from(wheel.y) * scale);
-    let mut at = view.convertPoint_toView(point, None);
-    let screens = NSScreen::screens(objc2::MainThreadMarker::new().unwrap());
-    let Some(screen) = screens.firstObject() else {
-        return;
-    };
-    at.y = screen.frame().size.height - at.y;
-    let dy = (f64::from(wheel.dy) * scale).round().clamp(-10000., 10000.) as i32;
-    if let Some(event) =
-        CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, -dy, 0, 0)
-    {
-        CGEvent::set_location(Some(&event), at);
-        if let Some(event) = NSEvent::eventWithCGEvent(&event) {
-            view.scrollWheel(&event);
-        }
-    }
-}
-
-pub async fn card(tab: &Webview<Wry>) -> Result<Vec<u8>, String> {
+pub async fn paused_card(tab: &Webview<Wry>) -> Result<Vec<u8>, String> {
     let (send, recv) = mpsc::sync_channel(1);
     tab.with_webview(move |platform| unsafe {
         let view = &*(platform.inner() as *const WKWebView);
@@ -199,16 +267,31 @@ pub async fn card(tab: &Webview<Wry>) -> Result<Vec<u8>, String> {
     .await
 }
 
-unsafe fn snapshot(
-    view: &WKWebView,
+struct Options {
     size: Viewport,
     tall: bool,
     expand: bool,
+    paused: bool,
+    leader: bool,
+    sharp: bool,
+}
+unsafe fn snapshot(
+    view: &WKWebView,
+    options: Options,
     answer: mpsc::SyncSender<(Vec<u8>, Picture)>,
 ) {
+    let Options {
+        size,
+        tall,
+        expand,
+        paused,
+        leader,
+        sharp,
+    } = options;
     let mtm = objc2::MainThreadMarker::new().unwrap();
     let world =
         WKContentWorld::worldWithName(&NSString::from_str(crate::browser_page::APP_WORLD), mtm);
+    let width = view.bounds().size.width;
     let retained = view.retain();
     let layout = block2::RcBlock::new(
         move |value: *mut objc2::runtime::AnyObject, error: *mut objc2_foundation::NSError| {
@@ -230,6 +313,7 @@ unsafe fn snapshot(
                         let _ = answer.try_send((
                             tiff.to_vec(),
                             Picture {
+                                details:serde_json::json!({"paused":paused,"leader":leader,"title":layout["title"],"areas":layout["areas"],"geometry":layout["geometry"]}),
                                 jpeg: Vec::new(),
                                 top: layout["top"].as_i64().unwrap_or_default() as i32,
                                 address: layout["address"]
@@ -249,14 +333,21 @@ unsafe fn snapshot(
             );
             let config = WKSnapshotConfiguration::new(mtm);
             config.setAfterScreenUpdates(false);
-            config.setSnapshotWidth(Some(&NSNumber::new_f64(
-                f64::from(size.width) * if size.direct { 1. } else { 0.6 },
-            )));
+            config.setSnapshotWidth(Some(&NSNumber::new_f64(if size.direct || sharp {
+                width.min(1100.)
+            } else {
+                f64::from(size.width) * 0.6
+            })));
             retained.takeSnapshotWithConfiguration_completionHandler(Some(&config), &block);
         },
     );
+    let mut script = String::new();
+    if !paused {
+        script.push_str("await new Promise(r=>{requestAnimationFrame(()=>requestAnimationFrame(r));setTimeout(r,500)});");
+    }
+    script.push_str(include_str!("viewport.js"));
     view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
-        &NSString::from_str(include_str!("viewport.js")),
+        &NSString::from_str(&script),
         None,
         None,
         &world,

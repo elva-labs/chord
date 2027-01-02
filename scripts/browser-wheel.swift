@@ -1,14 +1,24 @@
-// Run with swift on macOS. This window never comes on screen.
+// Pass the browser_wheel example library on macOS.
 import WebKit
 
+let library = dlopen(CommandLine.arguments[1], RTLD_NOW)!
+let operate = unsafeBitCast(dlsym(library, "browser_probe")!,
+                            to: (@convention(c) (UnsafeRawPointer, UInt32) -> Void).self)
 let app = NSApplication.shared
 let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
                       styleMask: .borderless, backing: .buffered, defer: false)
 let config = WKWebViewConfiguration()
 config.websiteDataStore = .nonPersistent()
-let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
+let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 500, height: 500), configuration: config)
 window.contentView!.addSubview(view)
 view.isHidden = true
+window.setFrameOrigin(NSPoint(x: -2000, y: 0))
+window.orderFront(nil)
+let selector = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
+if view.responds(to: selector) {
+    typealias Switch = @convention(c) (AnyObject, Selector, Bool) -> Void
+    unsafeBitCast(view.method(for: selector), to: Switch.self)(view, selector, false)
+}
 
 class Probe: NSObject, WKNavigationDelegate {
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
@@ -17,23 +27,30 @@ class Probe: NSObject, WKNavigationDelegate {
                 let options = WKSnapshotConfiguration()
                 options.afterScreenUpdates = false
                 _ = try await view.evaluateJavaScript("document.querySelector('input').value = 'draft'; location.hash = 'moved'")
-                view.frame = NSRect(x: -432, y: 10, width: 400, height: 600)
+                let native = UnsafeRawPointer(Unmanaged.passUnretained(view).toOpaque())
+                operate(native, 0)
+                precondition(!view.isHidden && view.frame.maxX < 0 && view.frame.width == 400)
+                _ = try await view.callAsyncJavaScript("await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))", arguments: [:], in: nil, contentWorld: .page)
+                let painted = try await view.evaluateJavaScript("document.querySelector('canvas').getContext('2d').getImageData(0,0,1,1).data[3]")
+                precondition(painted as? Int == 255)
                 let state = try await view.evaluateJavaScript("document.querySelector('input').value + location.hash")
                 precondition(state as? String == "draft#moved")
                 let before = try await view.takeSnapshot(configuration: options)
-                let point = view.convert(NSPoint(x: 80, y: 125), to: nil)
-                let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
-                                    wheelCount: 1, wheel1: -100, wheel2: 0, wheel3: 0)!
-                wheel.location = CGPoint(x: point.x, y: NSScreen.screens.first!.frame.height - point.y)
-                let event = NSEvent(cgEvent: wheel)!
                 let start = Date()
                 repeat {
-                    view.scrollWheel(with: event)
+                    operate(native, 1)
                     let top = try await view.evaluateJavaScript("document.querySelector('section').scrollTop") as! Int
                     if top > 0 {
                         let after = try await view.takeSnapshot(configuration: options)
                         if before.tiffRepresentation != after.tiffRepresentation {
-                            print("Inner scroll position", top)
+                            operate(native, 2)
+                            precondition(view.isHidden && view.frame.width == 500)
+                            var restored: Int
+                            repeat {
+                                restored = try await view.evaluateJavaScript("document.querySelector('section').scrollTop") as! Int
+                            } while restored != 0 && Date().timeIntervalSince(start) < 10
+                            guard restored == 0 else { print("Not restored", restored); exit(1) }
+                            print("Painted, scrolled to", top, "and restored")
                             exit(0)
                         }
                     }
@@ -48,10 +65,11 @@ let probe = Probe()
 view.navigationDelegate = probe
 view.loadHTMLString("""
 <style>
-section { width:160px; height:200px; overflow:auto }
+body { margin:0 } section { width:160px; height:100vh; overflow:auto }
 main { height:2000px; background:linear-gradient(red,blue) }
 </style>
-<section><main></main></section><input>
+<section><canvas></canvas><main></main></section><input>
+<script>requestAnimationFrame(()=>document.querySelector("canvas").getContext("2d").fillRect(0,0,100,100))</script>
 """, baseURL: nil)
 DispatchQueue.main.asyncAfter(deadline: .now()+30) { fatalError("WebKit did not answer") }
 app.run()

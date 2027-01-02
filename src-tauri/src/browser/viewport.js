@@ -1,23 +1,26 @@
+const root = document.scrollingElement;
 const top = Math.round(scrollY);
-const limit = Math.max(0, document.scrollingElement?.scrollHeight - innerHeight);
-const address = location.host + (location.pathname === "/" ? "" : location.pathname) + location.search + location.hash;
-const sensitive = /(?:\d|\.)(?:[dsl]?vh|vmin|vmax)\b/i;
-const nodes = document.querySelectorAll("*");
-let safe = nodes.length < 2000 && document.scrollingElement?.scrollHeight > innerHeight;
-try {
-  for (const sheet of [...document.styleSheets, ...document.adoptedStyleSheets]) {
-    if (!safe || [...sheet.cssRules].some(rule => sensitive.test(rule.cssText) || /^@(?:import|media)/i.test(rule.cssText))) {
-      safe = false;
-      break;
-    }
-  }
-} catch { safe = false; }
-for (let i = 0; safe && i < nodes.length; i++) {
-  const node = nodes[i];
+const limit = Math.max(0, root.scrollHeight - innerHeight);
+const areas = [];
+let safe = limit > 0;
+let geometry = root.scrollHeight;
+for (const node of document.querySelectorAll("*")) {
+  if (node === root || !node.getClientRects().length) continue;
+  const rect = node.getBoundingClientRect();
+  if (!rect.width || !rect.height) continue;
   const style = getComputedStyle(node);
-  safe = !sensitive.test(node.getAttribute("style")) && !node.shadowRoot && node.tagName !== "IFRAME" &&
-    !["fixed", "sticky"].includes(style.position) &&
-    !(node !== document.scrollingElement && /^(auto|scroll)$/.test(style.overflowY) &&
-      node.scrollHeight > node.clientHeight);
+  if (style.visibility === "hidden") continue;
+  if (style.position === "sticky" || style.position === "fixed") safe = false;
+  // Compare rendered boxes before and after extending the viewport.
+  for (const n of [rect.height, rect.width, rect.top + scrollY])
+    geometry = (Math.imul(geometry,31) + Math.round(n)) | 0;
+  if (/^(auto|scroll)$/.test(style.overflowY) && node.scrollHeight > node.clientHeight) {
+    safe = false;
+    if (rect.bottom > 0 && rect.top < innerHeight && areas.length < 48)
+      areas.push({left:rect.left/innerWidth,right:rect.right/innerWidth,
+        start:rect.top/innerWidth,end:rect.bottom/innerWidth,up:node.scrollTop>0,
+        down:node.scrollTop+node.clientHeight<node.scrollHeight-1});
+  }
 }
-return JSON.stringify({top, safe, address, room: limit - top >= innerHeight, bottom: top >= limit - 1});
+return JSON.stringify({top, safe, geometry, areas, address:location.host,
+  title:document.title.slice(0,200), room:limit-top>=innerHeight, bottom:top>=limit-1});

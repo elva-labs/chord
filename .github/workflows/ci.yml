@@ -381,7 +381,9 @@ jobs:
         run: cargo fmt --all --check
         working-directory: src-tauri
       - if: runner.os == 'macOS'
-        run: swift scripts/browser-wheel.swift
+        run: |
+          cargo build --manifest-path src-tauri/Cargo.toml --example browser_wheel
+          swift scripts/browser-wheel.swift src-tauri/target/debug/examples/libbrowser_wheel.dylib
       - run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: src-tauri
       - if: github.event_name != 'pull_request' || runner.os == 'Linux'
