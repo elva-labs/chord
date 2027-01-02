@@ -2123,3 +2123,113 @@ test("player review hidden sound reports failure under the page",async({page})=>
   await players(page,'<audio hidden controls src="gone.wav"></audio><script>document.querySelector("audio").load()</script>');
   await expect(page.getByText("Some files couldn’t be loaded.")).toBeVisible();
 });
+
+async function playerShot(page: Page, engine: string, theme: string, name: string) {
+  const dir = process.env.CHORD_PLAYER_SHOTS;
+  if (dir && engine === "chromium") await page.screenshot({path:`${dir}/${theme}-${name}.png`,scale:"css"});
+}
+
+for (const theme of ["light","dark"]) {
+  for (const modal of [true,false]) test(`film controls follow an open ${modal?"dialog":"popover"} ${theme}`,async({page,browserName})=>{
+    const tag=modal?"dialog":"div";
+    const {frame}=await players(page,`<button onclick="box.${modal?"showModal":"showPopover"}()">Open</button>
+      <${tag} id="box" ${modal?"":"popover"} style="width:300px;border:0;border-radius:12px;background:inherit;color:inherit">
+      <video controls playsinline src="fade.webm" poster="map.svg"></video><p>The crossing</p></${tag}>`,false,theme);
+    await frame.getByText("Open").tap();
+    const play=frame.locator("#box").getByRole("button",{name:"Play film"});
+    await expect(play).toBeVisible();
+    await expect(frame.locator("video")).toHaveAttribute("poster",/^data:/);
+    if(modal) await playerShot(page,browserName,theme,"dialog");
+    await play.tap();
+    await expect(frame.locator("video")).toHaveAttribute("src",/^blob:/);
+  });
+
+  test("custom player keeps its button and shows transfer results "+theme,async({page,browserName})=>{
+    const {frame}=await players(page,`<div style="position:relative">
+      <video controls playsinline poster="map.svg" src="bell.wav"></video>
+      <div style="position:absolute;inset:0;display:grid;place-items:center">
+      <button style="padding:10px 20px" onclick="document.querySelector('video').play().catch(()=>{})">Listen</button></div></div>`,true,theme);
+    const button=frame.getByText("Listen");
+    await expect(frame.locator("video")).toHaveAttribute("poster",/^data:/);
+    await expect(frame.getByRole("button",{name:"Play film"})).toHaveCount(0);
+    await button.tap();
+    await expect(frame.getByText("24 of 64 KB")).toBeVisible();
+    await playerShot(page,browserName,theme,"custom-loading");
+    await frame.locator("video").evaluate(el=>el.setAttribute("src","gone.wav"));
+    await button.tap();
+    await expect(frame.getByText("This file is gone.",{exact:true})).toBeVisible();
+    await expect(page.getByText("Some files couldn’t be loaded.")).toHaveCount(0);
+    await playerShot(page,browserName,theme,"custom-failed");
+  });
+}
+
+test("a covered failure goes below the page and changing covers reveals Play",async({page})=>{
+  const {frame}=await players(page,`<style>aside{position:fixed;inset:130px 0 0;background:white;z-index:9}
+    aside[data-state=closed],input:checked~aside{display:none}</style>
+    <input type=checkbox><video controls src="gone.wav"></video><aside>Cover</aside>`);
+  const play=frame.getByRole("button",{name:"Play film"});
+  await expect(play).toHaveCount(0);
+  await frame.locator("aside").evaluate(el=>el.setAttribute("data-state","closed"));
+  await expect(play).toBeVisible();
+  await frame.locator("aside").evaluate(el=>el.removeAttribute("data-state"));
+  await expect(play).toHaveCount(0);
+  await frame.locator("input").tap();
+  await expect(play).toBeVisible();
+  await frame.locator("input").tap();
+  await frame.locator("video").evaluate(el=>(el as HTMLVideoElement).load());
+  await expect(page.getByText("Some files couldn’t be loaded.")).toBeVisible();
+  await expect(frame.getByText("This file is gone.",{exact:true})).toBeHidden();
+});
+
+test("still controls settle and resume for a scripted animation",async({page})=>{
+  const {frame}=await players(page,'<audio controls src="bell.wav"></audio>');
+  const button=frame.getByRole("button",{name:"Play sound"});
+  await expect(button).toBeVisible();
+  const stats=await frame.locator("audio").evaluate(async el=>{
+    const original=document.elementsFromPoint;
+    let hits=0;
+    document.elementsFromPoint=function(x,y){hits++;return original.call(this,x,y)};
+    const start=performance.now();
+    for(let i=0;i<32;i++) await new Promise(requestAnimationFrame);
+    document.elementsFromPoint=original;
+    const elapsed=performance.now()-start;
+    await el.animate([{transform:"none"},{transform:"translateY(90px)"}],{duration:350,fill:"forwards"}).finished;
+    return {hits,elapsed};
+  });
+  expect(stats.hits).toBeLessThan(10+stats.elapsed/250);
+  await expect.poll(async()=>{
+    const audio=(await frame.locator("audio").boundingBox())!, play=(await button.boundingBox())!;
+    return Math.abs(play.y+play.height/2-audio.y-audio.height/2);
+  }).toBeLessThan(2);
+});
+
+test("remote players keep native errors and controls",async({page})=>{
+  const {frame,reads}=await players(page,`<p id="log"></p>
+    <video controls src="https://example.test/a.mp4" onerror="document.querySelector('p').textContent='fallback'"></video>
+    <audio controls src="//example.test/a.wav"></audio><video controls src="http://example.test/b.mp4"></video>`);
+  await expect(frame.locator("#log")).toHaveText("fallback");
+  await expect(frame.locator("[data-chord-player]")).toHaveCount(0);
+  await expect(page.getByText("Some files couldn’t be loaded.")).toBeVisible();
+  expect(await reads()).toEqual([]);
+});
+
+test("detached Audio keeps its fallback until the local request fails",async({page})=>{
+  const {frame}=await players(page,`<p id=o>waiting</p><script>const a=new Audio("bell.wav");a.onerror=()=>o.textContent="error"</script>
+    <button onclick="a.play().then(()=>this.textContent='Playing')">Ring</button>`);
+  await expect(frame.locator("#o")).toHaveText("waiting");
+  await frame.getByText("Ring").tap();
+  await expect(frame.getByText("Playing")).toBeVisible();
+  await expect(frame.locator("#o")).toHaveText("waiting");
+});
+
+test.describe("Android waiting film",()=>{
+  test.use({userAgent:"Mozilla/5.0 (Linux; Android 14; wv)"});
+  test("the WebView placeholder leaves with the temporary control",async({page})=>{
+    const {frame}=await players(page,'<video controls src="fade.webm"></video>');
+    const video=frame.locator("video");
+    await expect(video).toHaveAttribute("poster",/^data:image\/svg/);
+    await frame.getByRole("button",{name:"Play film"}).tap();
+    await expect(video).toHaveAttribute("src",/^blob:/);
+    await expect(video).not.toHaveAttribute("poster",/.+/);
+  });
+});

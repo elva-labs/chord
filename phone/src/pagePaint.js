@@ -243,10 +243,24 @@
   const {play, load, pause} = native;
   const revoke = URL.revokeObjectURL.bind(URL);
   const objectURL = URL.createObjectURL.bind(URL);
+  // Android WebView draws its own large play graphic as the default
+  // poster. Use the browser's default video dimensions while waiting.
+  const blankPoster = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='150'/%3E";
+  function waiting(state,on) {
+    const {el} = state;
+    el.toggleAttribute("data-chord-player",on);
+    if (!on && state.placeholder && el.getAttribute("poster") === blankPoster)
+      el.removeAttribute("poster");
+    if (on && /Android/.test(navigator.userAgent) && el.matches("video:not([poster])") && !refs.get(el)?.url) {
+      state.placeholder = true;
+      el.setAttribute("poster",blankPoster);
+    }
+  }
   let nextPlayer = 0;
   fallback.textContent += `
     [data-chord-player]::-webkit-media-controls { visibility:hidden }
-    audio[data-chord-player], video[data-chord-player]:not([poster]) {
+    audio[data-chord-player], video[data-chord-player]:not([poster]),
+    video[data-chord-player][poster="${blankPoster}"] {
       box-shadow:inset 0 0 0 100vmax rgba(128,128,128,.14)!important;
       object-position:-100000px -100000px!important;
     }
@@ -269,18 +283,43 @@
     }
     button[data-chord-control]:focus-visible { outline:2px solid currentColor!important }
   `;
-  // Fixed descendants of a translated root use that root as their
-  // containing block. Measure the layer in the same coordinates as the
-  // player, including the page's fit and pinch zoom.
-  const layer = document.createElement("div");
-  layer.style.cssText = "all:initial!important;position:fixed!important;inset:0!important;overflow:hidden!important;pointer-events:none!important;contain:strict!important;z-index:2147483647!important";
-  const status = document.createElement("span");
-  status.setAttribute("role","status");
-  status.style.cssText = "position:absolute!important;width:1px!important;height:1px!important;overflow:hidden!important;clip-path:inset(50%)!important";
-  layer.append(status);
-  let framePending = false;
+  // A modal makes controls outside it inert. Keep each fixed layer in
+  // the same top-layer subtree as its players.
+  const layers = new WeakMap();
+  const containers = CSS.supports("selector(:popover-open)") ? "dialog[open],:popover-open" : "dialog[open]";
+  function layerFor(el) {
+    const host = el.closest(containers) || document.documentElement;
+    let layer = layers.get(host);
+    if (!layer) {
+      layer = document.createElement("div");
+      layer.style.cssText = "all:initial!important;position:fixed!important;inset:0!important;overflow:hidden!important;pointer-events:none!important;contain:strict!important;z-index:2147483647!important";
+      const status = document.createElement("span");
+      status.setAttribute("role","status");
+      status.style.cssText = "position:absolute!important;width:1px!important;height:1px!important;overflow:hidden!important;clip-path:inset(50%)!important";
+      layer.append(status);
+      layers.set(host,layer);
+    }
+    if (layer.parentElement !== host) host.append(layer);
+    return layer;
+  }
+  function announce(el,words) {
+    if (el.isConnected) layerFor(el).firstChild.textContent = words;
+  }
+  // An author control shares a close-fitting wrapper with the media.
+  // A menu elsewhere in the page hides both our button and our words.
+  function ownOverlay(el,top,rect) {
+    for (let box=el.parentElement; box && box!==document.body; box=box.parentElement) {
+      if (!box.contains(top)) continue;
+      const bounds = box.getBoundingClientRect();
+      return ["left","right","top","bottom"].every(edge=>Math.abs(bounds[edge]-rect[edge]) <= 16);
+    }
+    return false;
+  }
+  const controls = new Set();
+  let framePending = false, stable = 0, slow;
   function schedulePlayers() {
-    if (framePending || !layer.isConnected || layer.childElementCount === 1) return;
+    if (framePending || !controls.size) return;
+    clearTimeout(slow);
     framePending = true;
     requestAnimationFrame(()=>{
       framePending = false;
@@ -288,35 +327,53 @@
     });
   }
   function placePlayers() {
-    if (!layer.isConnected) return;
-    let visible = false;
-    const origin = layer.getBoundingClientRect();
-    const scale = fit * zoom;
-    for (const {el,control} of players.values()) {
-      if (!control) continue;
+    if (!controls.size) return;
+    let moved = false;
+    for (const state of controls) {
+      const {el,control} = state;
+      const layer = layerFor(el);
+      if (control.parentElement !== layer) layer.append(control);
       const rect = el.getBoundingClientRect();
       const x = rect.left + rect.width/2, y = rect.top + rect.height/2;
-      const top = document.elementsFromPoint(x,y).find(node=>!layer.contains(node));
-      const show = rect.width && rect.height && top === el && !hidden(el);
+      const hits = document.elementsFromPoint(x,y).filter(node=>!node.hasAttribute("data-chord-control"));
+      const custom = hits[0] !== el && control.matches("span") && hits.includes(el) && ownOverlay(el,hits[0],rect);
+      const show = rect.width && rect.height && (hits[0] === el || custom) && !hidden(el);
+      const origin = layer.getBoundingClientRect();
+      const scale = fit * zoom;
+      const left = (x-origin.left)/scale;
+      const middle = custom ? y - Math.min(42*scale,rect.height/4) : y;
+      const top = (middle-origin.top)/scale;
+      const position = show ? [left,top,rect.width/scale].join(",") : "hidden";
+      if (state.position === position) continue;
+      state.position = position;
+      moved = true;
       const style = control.style;
-      function set(key,value) {
-        if (style.getPropertyValue(key) !== value) style.setProperty(key,value,"important");
-      }
-      set("display",show ? "block":"none");
+      style.setProperty("display",show ? "block":"none","important");
       if (!show) continue;
-      visible = true;
-      set("left",(x-origin.left)/scale+"px");
-      set("top",(y-origin.top)/scale+"px");
-      set("max-width",rect.width/scale+"px");
+      style.setProperty("left",left+"px","important");
+      style.setProperty("top",top+"px","important");
+      style.setProperty("max-width",rect.width/scale+"px","important");
     }
-    if (visible) schedulePlayers();
+    stable = moved ? 0 : stable+1;
+    clearTimeout(slow);
+    if (stable < 3 || document.getAnimations?.().some(a=>a.playState==="running")) schedulePlayers();
+    else slow = setTimeout(schedulePlayers,250);
   }
   const sizes = new ResizeObserver(schedulePlayers);
   const intersections = new IntersectionObserver(schedulePlayers,{threshold:[0,0.5,1]});
-  for (const event of ["scroll","transitionend","animationend"]) addEventListener(event,schedulePlayers,true);
-  new MutationObserver(changes=>{
-    if (changes.some(change=>!layer.contains(change.target))) schedulePlayers();
-  }).observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:["style","class","hidden","open"]});
+  for (const event of ["scroll","transitionrun","transitionend","animationstart","animationend",
+      "click","input","change","toggle","keyup"]) addEventListener(event,schedulePlayers,true);
+  const layout = new MutationObserver(schedulePlayers);
+  function removeControl(state) {
+    if (!controls.delete(state)) return;
+    state.control.remove();
+    state.control = null;
+    state.position = null;
+    if (!controls.size) {
+      clearTimeout(slow);
+      layout.disconnect();
+    }
+  }
   let dark = matchMedia("(prefers-color-scheme: dark)").matches;
   function label(el) {
     const ids = el.getAttribute("aria-labelledby")?.split(/\s+/) ?? [];
@@ -325,11 +382,9 @@
   }
   function control(state, words) {
     const {el} = state;
-    state.control?.remove();
-    state.control = null;
-    el.toggleAttribute("data-chord-player", !state.blob);
+    removeControl(state);
+    waiting(state,!state.blob);
     if (!el.isConnected || (!words && (!el.controls || state.blob))) return;
-    if (!layer.isConnected) document.documentElement.append(layer);
     const node = document.createElement(words ? "span" : "button");
     node.setAttribute("data-chord-control",dark ? "dark" : "light");
     if (words) {
@@ -343,7 +398,8 @@
       };
     }
     state.control = node;
-    layer.append(node);
+    if (!controls.size) layout.observe(document,{subtree:true,childList:true,attributes:true});
+    controls.add(state);
     placePlayers();
   }
   function release(state) {
@@ -353,8 +409,8 @@
     el.removeEventListener("error",mediaError,true);
     sizes.unobserve(el);
     intersections.unobserve(el);
-    state.control?.remove();
-    el.removeAttribute("data-chord-player");
+    removeControl(state);
+    waiting(state,false);
     if (pendingPlayers.delete(id)) send({player:id,cancel:true});
     state.reject?.(new DOMException("Source changed","AbortError"));
     if (blob) {
@@ -367,6 +423,40 @@
       }
     }
   }
+  // Only take over relative names the app can resolve as player files.
+  // The app and computer independently enforce the path and kind checks.
+  function localMedia(url) {
+    if (!url || url.length > 3072) return false;
+    const parts = [];
+    for (const raw of url.trim().split(/[?#]/,1)[0].split("/")) {
+      if (raw === ".") continue;
+      if (raw === "..") {
+        if (!parts.pop()) return false;
+        continue;
+      }
+      let name;
+      try { name = decodeURIComponent(raw); } catch { return false; }
+      if (!name || name.startsWith(".") || /[:/%\\\0]/.test(name)) return false;
+      parts.push(name);
+    }
+    const path = parts.join("/");
+    return /\.(mp4|m4v|webm|mov|ogv|mp3|m4a|wav|ogg|oga|flac)$/i.test(path) &&
+      new TextEncoder().encode(path).length <= 1024;
+  }
+  // An Audio constructed with a source starts selection before play().
+  // Its first error never passes through the document while detached.
+  window.Audio = new Proxy(Audio,{
+    construct(target,args,constructor) {
+      const audio = Reflect.construct(target,args,constructor);
+      if (localMedia(audio.getAttribute("src"))) {
+        audio.addEventListener("error",event=>{
+          if (event.isTrusted && !audio.isConnected && localMedia(audio.getAttribute("src")))
+            event.stopImmediatePropagation();
+        },{capture:true,once:true});
+      }
+      return audio;
+    }
+  });
   function player(el) {
     const old = players.get(el);
     const src = el.getAttribute("src");
@@ -378,7 +468,7 @@
       if (!el.srcObject && source === old.source && url === old.url && direct === old.direct && (!old.blob || src === old.blob)) return old;
       release(old);
     }
-    if (el.srcObject || !url || /^\s*(data:|blob:|#)/i.test(url)) return;
+    if (el.srcObject || !localMedia(url)) return;
     const state = {el,url,direct,source,connected:el.isConnected};
     players.set(el,state);
     // Detached Audio instances have neither a document observer nor a
@@ -405,7 +495,7 @@
       state.id = ++nextPlayer;
       pendingPlayers.set(state.id,state);
       control(state,"Loading…");
-      status.textContent = "Loading "+label(state.el);
+      announce(state.el,"Loading "+label(state.el));
       // Give the first paint and its local references a turn before autoplay.
       requestAnimationFrame(()=>requestAnimationFrame(()=>{
         if (!pendingPlayers.has(state.id)) return;
@@ -435,7 +525,7 @@
     state.objectURL = objectURL(new Blob([bytes],{type:mime}));
     state.blob = state.objectURL + (state.url.match(/#t=[0-9.,:]+$/)?.[0] ?? "");
     if (state.paused) el.autoplay = false;
-    status.textContent = "Loaded "+label(el);
+    announce(el,"Loaded "+label(el));
     el.src = state.blob;
     control(state);
     load.call(el);
@@ -466,11 +556,9 @@
   }
   function failure(state,words) {
     const {el} = state;
-    const rect = el.getBoundingClientRect();
-    if (!el.isConnected || !rect.width || !rect.height || hidden(el))
-      send({miss:true});
-    else control(state,words);
-    status.textContent = label(el)+". "+words;
+    control(state,words);
+    if (!state.control || state.control.style.display === "none") send({miss:true});
+    announce(el,label(el)+". "+words);
   }
   // The browser attempts the original relative URL before the port
   // supplies the bytes. Only the result of the replacement reaches authors.
@@ -479,7 +567,12 @@
     const el = target instanceof HTMLSourceElement ? target.parentElement : target;
     if (!(el instanceof HTMLMediaElement)) return;
     const state = player(el);
-    if (!state || !event.isTrusted) return;
+    if (!event.isTrusted) return;
+    if (!state || (target !== el && !localMedia(target.getAttribute("src")))) {
+      const url = target.getAttribute("src");
+      if (url && !/^\s*(data:|blob:|#)/i.test(url)) send({miss:true});
+      return;
+    }
     if (!state.blob || target !== el || !el.error) event.stopImmediatePropagation();
     else failure(state,"This file couldn’t be loaded.");
   }
