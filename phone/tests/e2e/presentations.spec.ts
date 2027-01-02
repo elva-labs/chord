@@ -2307,9 +2307,30 @@ for (const mode of ["direct","relay","sticky","paused","second","elsewhere","bus
         const end=(await picture.boundingBox())!.y;
         await picture.dispatchEvent("wheel",{deltaY:-90});
         await expect.poll(async()=> (await picture.boundingBox())!.y).toBeGreaterThan(end);
+        if(test.info().project.name==="phone"){
+          const cdp=await page.context().newCDPSession(page);
+          const touch=(type:"touchStart"|"touchMove"|"touchEnd",ys:number[]) =>
+            cdp.send("Input.dispatchTouchEvent",{type,touchPoints:ys.map((y,id)=>({x:180,y,id}))});
+          await touch("touchStart",[320,420]);
+          await touch("touchMove",[290,450]);
+          await touch("touchEnd",[]);
+          const stage=view.getByRole("group",{name:"Browser page"});
+          const box=(await stage.boundingBox())!;
+          await expect.poll(async()=> (await picture.boundingBox())!.width).toBeGreaterThan(box.width);
+          for(let n=0;n<3;n++){
+            await touch("touchStart",[800]);
+            await touch("touchMove",[120]);
+            await touch("touchEnd",[]);
+          }
+          await expect.poll(async()=>{
+            const img=(await picture.boundingBox())!;
+            return img.y+img.height;
+          }).toBeGreaterThanOrEqual(box.y+box.height-1);
+        }
       }
       await expect.poll(async()=> (await heard(page)).calls.some(c=>c.method==="phone_browser" && Number(c.params.dy)>0)).toBeTruthy();
     }else{
+      if(mode==="large") await expect(picture).toHaveAttribute("src",/^data:image\/jpeg/);
       if(mode==="busy" || mode==="revoked" || mode==="large"){
         await expect(view).toContainText(mode==="busy"?"is busy":mode==="revoked"?"no longer available":"too large");
         await expect(view.getByRole("button",{name:"Try again"})).toBeVisible();

@@ -381,7 +381,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
           const calls = heard.calls.filter(c=>c.method===method);
           if(followed.browser==="busy") throw {message:"The browser is busy."};
           if(followed.browser==="revoked") throw {message:"This conversation is unavailable."};
-          if(followed.browser==="elsewhere" || followed.browser==="large") return {state:followed.browser};
+          if(followed.browser==="elsewhere" || (followed.browser==="large" && calls.length%2===0)) return {state:followed.browser};
           if (followed.browser === "closed" || (followed.browser === "stalled" && calls.length === 1))
             return {state:followed.browser};
           if (followed.browser==="direct" && calls.length===1) throw Error("busy");

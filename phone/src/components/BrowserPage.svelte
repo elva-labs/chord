@@ -74,6 +74,7 @@
     status = "opening";
     dy = 0;
     let failures = 0;
+    let oversized: number[] = [];
     let backoff = 200;
     let idle = 0;
     let pulling = false;
@@ -156,10 +157,17 @@
           return;
         }
         const revoked = /conversation.*(unavailable|not open)|access|permission|revoked/i.test(reason);
-        if (++failures >= 4 || revoked) {
+        // A soft picture between oversized updates does not end a failure streak.
+        const large = /too large/i.test(reason);
+        if (large) {
+          const now = performance.now();
+          oversized = oversized.filter(at => now - at < 30000);
+          oversized.push(now);
+        }
+        if (++failures >= 4 || oversized.length >= 4 || revoked) {
           status = "failed";
           notice = revoked ? "This conversation is no longer available."
-            : /too large/i.test(reason) ? "The page picture is too large to send."
+            : large ? "The page picture is too large to send."
             : /busy|transferring|already being read/i.test(reason) ? place + " is busy."
             : "Could not get a picture from " + place + ".";
           return;
@@ -233,7 +241,9 @@
       const left = (other?.x ?? old.x)-rect.left;
       const top = (other?.y ?? old.y)-rect.top;
       panX = Math.min(0,Math.max(width*(1-zoom),other ? left+(panX-left)*ratio : panX+event.clientX-old.x));
-      panY = Math.min(0,Math.max(Math.min(0,height-(picture?.clientHeight ?? height)*zoom),other ? top+(panY-top)*ratio : panY+event.clientY-old.y));
+      const remaining = (picture?.clientHeight ?? height) - crop;
+      const nextY = other ? top+(panY-top)*ratio : panY+event.clientY-old.y;
+      panY = Math.min(0, Math.max(height - remaining*zoom, nextY));
       if (zoom===1) panX=panY=0;
       finger=null;
       return;
