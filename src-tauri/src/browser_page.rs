@@ -18,8 +18,6 @@ use std::sync::Arc;
 #[cfg(target_os = "macos")]
 use chord_core::browser::TabId;
 use serde::{Deserialize, Serialize};
-#[cfg(target_os = "macos")]
-use tauri::Manager;
 use tauri::{State, Window};
 
 use crate::browser::Browser;
@@ -136,7 +134,7 @@ fn resolve_tab(
         Some(id) => TabId::new(id),
         None => browser.active().ok_or("no tab is open")?,
     };
-    let webview = window.get_webview(&tab_id.label()).ok_or("no such tab")?;
+    let webview = crate::browser::command_view(window, tab_id)?;
     Ok((tab_id, webview))
 }
 

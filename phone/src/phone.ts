@@ -275,6 +275,7 @@ export type ConversationMethod =
   | "integrated_history"
   | "phone_presentation_follow"
   | "phone_presentations"
+  | "phone_browser"
   | "phone_presented_file"
   | "history_images"
   | "integrated_send"

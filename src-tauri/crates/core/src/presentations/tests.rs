@@ -538,6 +538,7 @@ fn revising_one_file_keeps_other_media_and_bounds_history_parts() {
         calls.insert(
             0,
             Call {
+                browser: None,
                 id: i.to_string(),
                 call: None,
                 at: SystemTime::now(),
@@ -1260,4 +1261,156 @@ fn page_players_have_a_separate_live_allowance() {
         .unwrap();
     p["path"] = json!("film.webm");
     assert_eq!(desk.read(&p).unwrap_err(), LARGE);
+}
+
+#[test]
+fn remote_card_is_written_by_the_session_core() {
+    let desk = Desk::new();
+    crate::protocol::dispatch(&desk.core,"browser_card",json!({"token":"t","address":"localhost","title":"Page","source":"tab","picture":STANDARD.encode("png")}), |_| unreachable!()).unwrap();
+    let (_, row) = recent(&desk.home, "t", SystemTime::UNIX_EPOCH, SystemTime::now()).unwrap();
+    assert_eq!(row["about"], "a page");
+    assert_eq!(row["row"]["browser"], "localhost");
+    desk.core
+        .browser_source(|_, _, _| Err(crate::browser_stream::End::Closed));
+    let answer = caller::connected(7, || {
+        desk.ask(
+            "phone_browser",
+            json!({"token":"t","id":row["row"]["id"],"visit":1,"width":390,"height":700}),
+            "one",
+        )
+    })
+    .unwrap();
+    assert_eq!(answer["state"], "elsewhere");
+}
+
+#[test]
+fn shown_browser_picture_is_session_media_and_survives_a_closed_tab() {
+    let desk = Desk::new();
+    desk.core
+        .present_browser("t", "Basket", "localhost:5173", b"picture", "source")
+        .unwrap();
+    let rows = desk
+        .ask("phone_presentations", json!({"token":"t"}), "one")
+        .unwrap();
+    desk.core
+        .present_browser("t", "Updated", "localhost", b"new", "source")
+        .unwrap();
+    let latest = desk
+        .ask("phone_presentations", json!({"token":"t"}), "one")
+        .unwrap();
+    assert_eq!(latest.as_array().unwrap().len(), 1);
+    assert_eq!(latest[0]["browser"], "localhost");
+    assert_eq!(rows[0]["browser"], "localhost:5173");
+    assert_eq!(rows[0]["files"][0]["kind"], "image");
+    let mut read = json!({"token":"t","id":rows[0]["id"],"index":0,"offset":0});
+    assert_eq!(
+        desk.read(&read).unwrap()["data"],
+        STANDARD.encode("picture")
+    );
+    read["token"] = json!("other");
+    assert!(desk.read(&read).is_err());
+    forget(desk.home.path(), &["t".to_owned()]);
+    assert!(!journal(desk.home.path(), "t")
+        .with_extension("pages")
+        .exists());
+}
+
+#[test]
+fn browser_requires_a_paired_reader_and_a_page_in_that_conversation() {
+    let desk = Desk::new();
+    desk.put("pic.jpg", "ordinary");
+    let file = desk.present(&["pic.jpg"], "pic");
+    desk.core
+        .present_browser("t", "Page", "localhost", b"picture", "source")
+        .unwrap();
+    let rows = desk
+        .ask("phone_presentations", json!({"token":"t"}), "one")
+        .unwrap();
+    let mut params = json!({"token":"t","id":rows[0]["id"],"visit":1,"width":390,"height":700});
+    let ask = |p: Value| caller::connected(7, || desk.ask("phone_browser", p, "one"));
+    assert!(caller::connected(7, || dispatch_by(
+        &desk.core,
+        "phone_browser",
+        params.clone(),
+        None,
+        |_| Box::new(|_| true)
+    ))
+    .is_err());
+    assert_eq!(
+        ask(params.clone()).unwrap_err(),
+        "Live browser viewing is unavailable on this computer."
+    );
+    desk.core
+        .browser_source(|_, _, _| Err(crate::browser_stream::End::Closed));
+    let start = Instant::now();
+    loop {
+        let reply = ask(params.clone()).unwrap();
+        if reply["state"] != "waiting" {
+            assert_eq!(reply["state"], "closed");
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+    params["token"] = json!("other");
+    assert!(ask(params.clone()).is_err());
+    params["token"] = json!("t");
+    params["id"] = file["id"].clone();
+    assert!(ask(params).is_err());
+}
+
+#[test]
+fn browser_pulls_share_one_view_until_the_connection_leaves() {
+    use crate::browser_stream::Picture;
+    let desk = Desk::new();
+    desk.core
+        .present_browser("t", "Page", "localhost", b"card", "source")
+        .unwrap();
+    let rows = desk
+        .ask("phone_presentations", json!({"token":"t"}), "one")
+        .unwrap();
+    let (end, ended) = std::sync::mpsc::channel();
+    struct Signal(std::sync::mpsc::Sender<()>);
+    impl Drop for Signal {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+    desk.core.browser_source(move |source, _, _| {
+        assert_eq!(source, "source");
+        let life = Signal(end.clone());
+        let mut top: i32 = 0;
+        Ok(Box::new(move |dy| {
+            let _keep = &life;
+            top += dy.dy;
+            Ok(Picture {
+                details: Value::Null,
+                jpeg: top.to_le_bytes().to_vec(),
+                top,
+                tall: false,
+                address: "localhost".into(),
+                bottom: false,
+            })
+        }))
+    });
+    let pull = |dy| {
+        caller::connected(7, || {
+            desk.ask("phone_browser",json!({
+        "token":"t","id":rows[0]["id"],"visit":1,"width":390,"height":700,"dy":dy,"direct":true
+    }),"one")
+        })
+        .unwrap()
+    };
+    let next = |mut answer: Value| {
+        let start = Instant::now();
+        while answer["state"] == "waiting" {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            answer = pull(0);
+        }
+        answer
+    };
+    assert_eq!(next(pull(0))["top"], 0);
+    assert_eq!(next(pull(75))["top"], 75);
+    assert_eq!(next(pull(-25))["top"], 50);
+    desk.core.streams.disconnect(7);
+    ended.recv_timeout(Duration::from_secs(10)).unwrap();
 }

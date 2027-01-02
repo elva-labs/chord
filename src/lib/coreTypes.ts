@@ -2880,6 +2880,8 @@ export type BrowserOwner =
 
 /** A tab of the embedded browser, as the native layer keeps it. */
 export interface BrowserTab {
+  watchers?: number;
+  watchWidth?: number | null;
   id: number;
   /** The current url, updated as navigation happens. `about:blank` is a
       new tab, drawn by the frontend rather than the native view. */
@@ -5630,6 +5632,7 @@ export interface Core {
   /** The tab's console messages since the last call, then clears them. */
   browserConsole(id: number | null): Promise<BrowserConsoleEntry[]>;
   /** A screenshot of the tab, as the path of the PNG it was written to. */
+  browserPresent(id: number, owner: BrowserOwner, token: string, cwd: string): Promise<void>;
   browserScreenshot(id: number | null): Promise<string>;
   /** Runs `script` as the body of an async function in the tab's page, and
       answers with its result, JSON encoded. */

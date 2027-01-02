@@ -20,6 +20,7 @@ export interface FakeConversation {
   snapshot: IntegratedSnapshot | null;
   history: ReadHistory | null;
   journal?: ReadHistory["presentations"];
+  browser?: "direct" | "relay" | "sticky" | "paused" | "second" | "elsewhere" | "busy" | "revoked" | "large" | "closed" | "stalled";
   media?: import("../../src/presentations").Presentation[];
   presented?: Record<string, import("../../src/presentations").Copy & { snapshot?: string }>;
   /** What a preview of a file is, where it is not the file itself. */
@@ -373,6 +374,41 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         case "phone_presentation_follow": {
           const rows = followed.journal ?? [];
           return rows.slice(rows.findIndex(row => row.id === params.after) + 1);
+        }
+        case "phone_browser": {
+          if (params.stop) return null;
+          if (!followed.browser) throw Error("Unknown method");
+          const calls = heard.calls.filter(c=>c.method===method);
+          if(followed.browser==="busy") throw {message:"The browser is busy."};
+          if(followed.browser==="revoked") throw {message:"This conversation is unavailable."};
+          if(followed.browser==="elsewhere" || (followed.browser==="large" && calls.length%2===0)) return {state:followed.browser};
+          if (followed.browser === "closed" || (followed.browser === "stalled" && calls.length === 1))
+            return {state:followed.browser};
+          if (followed.browser==="direct" && calls.length===1) throw Error("busy");
+          if (!params.offset && !params.dy && calls.filter(c => c.params.visit === params.visit).length > 1)
+            return {state:"waiting"};
+          if (followed.browser==="sticky" && Number(params.dy)<0) return {state:"waiting"};
+          if ((followed.browser === "relay" || followed.browser === "sticky") && params.dy)
+            await new Promise<void>(resolve => window.addEventListener("refill", () => resolve(), { once:true }));
+          const canvas = document.createElement("canvas");
+          canvas.width = Number(params.width);
+          canvas.height = Number(params.height) * (followed.browser === "relay" ? 2 : 1);
+          const ctx = canvas.getContext("2d")!;
+          ctx.fillStyle = "#fffaf3"; ctx.fillRect(0,0,canvas.width,canvas.height);
+          ctx.fillStyle = "#33241b"; ctx.font = "bold 22px sans-serif";
+          ctx.fillText("Ferries to Vinga",20,42);
+          ctx.font = "16px sans-serif";
+          for (let i=0;i<32;i++) {
+            ctx.fillText(String(i%24).padStart(2,"0")+":15",20,92+i*60);
+            ctx.fillText("Pier "+(i%4+1),canvas.width-84,92+i*60);
+          }
+          const jpeg = canvas.toDataURL("image/jpeg").split(",")[1];
+          if (params.offset) return {state:"part",jpeg:jpeg.slice(Number(params.offset)),more:false};
+          const more = followed.browser === "relay";
+          return {state:"frame",address:"localhost:5173/new",bottom:followed.browser==="sticky" || !!params.dy,
+            details:{title:"Ferries to Vinga",paused:followed.browser==="paused",leader:followed.browser!=="second",
+              areas:followed.browser==="sticky"?[{left:0,right:1,start:0,end:2,up:false,down:true}]:[]},
+            jpeg:more ? jpeg.slice(0,512) : jpeg,more,top:params.dy,tall:more,direct:followed.browser==="direct"};
         }
         case "phone_presentations":
           if (followed.mediaError) throw Error();

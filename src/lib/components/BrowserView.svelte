@@ -210,6 +210,9 @@
     {/if}
   </label>
 </div>
+{#if tab?.watchers}
+  <p class="notice" data-testid="browser-phone">In use from your phone</p>
+{/if}
 {#if errorText !== null}
   <p class="notice error" data-testid="browser-error">{errorText}</p>
 {/if}

@@ -517,7 +517,7 @@ async fn conversation_call(
         .await;
     }
     guarded_blocking(&phone, "conversation_call", move || {
-        if method == "phone_presented_file" {
+        if matches!(method.as_str(), "phone_presented_file" | "phone_browser") {
             return app.state::<Pairing>().media_operation(account, || {
                 let sessions = app.state::<sessions::Sessions>();
                 let open = sessions.machine(&machine);

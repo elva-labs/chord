@@ -13,7 +13,8 @@ export type Presented = {
   kind: "image" | "document" | "diagram" | "page" | "unsupported";
 };
 /** Hosts without a harness call id need argument matching. */
-export type Presentation = { liveAt?: number; call?: string | null; id: string; caption: string | null; at: number; files: Presented[] };
+export type ScrollArea = {left:number;right:number;start:number;end:number;up:boolean;down:boolean};
+export type Presentation = { browser?: string; liveAt?: number; call?: string | null; id: string; caption: string | null; at: number; files: Presented[] };
 export type Copy = { data: string; mime: string; digest: string; changed: boolean };
 type Part = Copy & { snapshot?: string; start: number; total: number; unchanged?: boolean; large?: boolean };
 
@@ -34,7 +35,8 @@ export function kind(file: Presented) {
   }
 }
 
-export function description({ files }: Presentation) {
+export function description({ files, browser }: Presentation) {
+  if (browser) return "Page · " + browser;
   const name = kind(files[0]);
   if (files.length === 1) return name;
   if (name === "Audio" && files.every(f => kind(f) === name)) return files.length + " audio files";
@@ -45,7 +47,8 @@ export function isPresent(call: ToolCall | null): call is ToolCall {
   return !!call && !call.parent && !call.error && call.done && !call.withdrawn &&
     call.answer?.choice !== "deny" && call.answer?.choice !== "cancel" &&
     !call.decisions?.some(decision => decision.outcome === "refused") &&
-    call.name === "mcp__chord__present";
+    (call.name === "mcp__chord__present" ||
+      (call.name === "mcp__chord__browser_open" && callKey(call) === "browser"));
 }
 
 function callKey(call: ToolCall) {
@@ -55,6 +58,8 @@ function callKey(call: ToolCall) {
     try { value = JSON.parse(value); }
     catch { return null; }
   }
+  if (call.name === "mcp__chord__browser_open")
+    return (value as {present?: unknown} | null)?.present === true ? "browser" : null;
   const input = value as { files?: unknown; caption?: unknown } | null;
   if (!Array.isArray(input?.files) || !input.files.length ||
       !input.files.every(path => typeof path === "string" && path.trim())) return null;
@@ -105,7 +110,7 @@ export function cards(conversation: Conversation, rows: Presentation[]) {
       exact.set(row.call, row);
       continue;
     }
-    const key = JSON.stringify([row.caption, row.files.map(file => file.name)]);
+    const key = row.browser ? "browser" : JSON.stringify([row.caption, row.files.map(file => file.name)]);
     const group = groups.get(key) ?? { calls: [], rows: [] };
     group.rows.push(row);
     groups.set(key, group);
@@ -427,6 +432,21 @@ export class Files {
   }
 
   constructor(private phone: Phone, private machine: string, private token: string) {}
+
+  private browserQueue = Promise.resolve();
+  browser(params: Record<string, unknown>) {
+    const next = this.browserQueue.then(() => this.readBrowser(params));
+    this.browserQueue = next.then(() => {}, () => {});
+    return next;
+  }
+
+  private readBrowser(params: Record<string, unknown>) {
+    return this.phone.conversationCall<
+      { state: "frame"; jpeg: string; top: number; tall: boolean; direct: boolean; bottom: boolean; address: string; more?: boolean; details?: {title:string;paused:boolean;leader:boolean;areas:ScrollArea[]} } |
+      { state: "part"; jpeg:string; more:boolean } |
+      { state: "waiting" | "stalled" | "closed" | "elsewhere" | "large" }
+    >(this.machine, this.token, "phone_browser", params);
+  }
 
   onResume(resume: () => void) {
     const visible = () => { if (!document.hidden) resume(); };

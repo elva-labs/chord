@@ -290,6 +290,7 @@ export function demoPhone(): Phone & { dispose(): void } {
         });
         return { allowed: true, told: true, lead: LEAD, message, text: roundTold };
       }
+      case "phone_browser": return {state:"closed"};
       case "phone_presentation_follow": return [];
       case "phone_presentations":
         return presentations;

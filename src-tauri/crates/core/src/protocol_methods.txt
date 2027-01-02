@@ -3,6 +3,7 @@ accounts_here
 agent_detect
 agent_harnesses
 browser_answer
+browser_card
 check_page_file
 clone_repository
 conduct_answer
@@ -85,6 +86,7 @@ path_rename
 phone_approvals
 phone_approvals_allow_round
 phone_approvals_waive
+phone_browser
 phone_command_offers
 phone_command_run
 phone_command_state

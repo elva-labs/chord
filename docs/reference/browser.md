@@ -174,6 +174,25 @@ and while the display the window is on is asleep, since nothing paints
 then. A tab whose page did not load and a new tab are drawn by the viewer
 rather than by the tab's own view, and are refused too.
 
+With `present` set to true, `browser_open` also saves a picture for the
+session’s [phone conversation and Media list](phone.md#browser-pages).
+The Mac marks the tab **In use from your phone** while the phone has a
+view open. To show a tab the agent already opened, supply its id as
+`tab` with `present` set to true and omit `url`. The phone scrolls the
+tab through native wheel events. A visible tab stays in place. A hidden
+one moves beyond the window’s left edge at phone width. WebKit draws
+it there while the Mac window and display are available. The first
+phone watching controls the size and scrolling. Other phones can watch.
+When the first leaves, the next takes control. Browser tool answers
+report the width while a phone watches.
+
+When the last phone leaves, Chord keeps the tab parked for 12 seconds
+so a reconnect can resume at the same spot. Chord restores the frame
+sooner when the user brings the tab forward or the agent uses it.
+It also restores the original scroll positions when the page updates
+its address during scrolling. Navigation to another page or an agent
+changing the route leaves the new position alone.
+
 The tools act within the calling session's own tabs. `browser_tabs` lists
 only those, the tools that act on a tab take its id, and a call that names
 no tab means the session's front tab, whichever session the user is looking

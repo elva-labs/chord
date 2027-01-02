@@ -971,7 +971,26 @@ impl Host {
             }
         }
         let mut out = Vec::new();
-        let lines: Vec<String> = received.incoming.into_iter().map(incoming_line).collect();
+        // Only the receiving host knows which path is in use.
+        let direct = held.session.paths().is_some_and(|paths| paths.direct());
+        let lines: Vec<String> = received
+            .incoming
+            .into_iter()
+            .map(incoming_line)
+            .map(|line| {
+                if line.contains("phone_browser") || line.contains(r"\u") {
+                    if let Ok(mut request) =
+                        serde_json::from_str::<chord_link::protocol::Request>(&line)
+                    {
+                        if request.method == "phone_browser" && request.params.is_object() {
+                            request.params["direct"] = direct.into();
+                            return serde_json::to_string(&request).unwrap();
+                        }
+                    }
+                }
+                line
+            })
+            .collect();
         if let Some(first) = lines.first() {
             if matches!(held.purpose, Purpose::Pending(_)) {
                 self.notices.retain(|n| n.peer != from);

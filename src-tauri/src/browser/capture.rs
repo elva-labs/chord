@@ -117,7 +117,7 @@ async fn blocking_recv<T: Send + 'static>(
 pub use native::{display_asleep, paint_while_covered, Tab};
 
 #[cfg(target_os = "macos")]
-mod native {
+pub(crate) mod native {
     use std::sync::mpsc::Sender;
     use std::sync::Arc;
 
@@ -138,7 +138,7 @@ mod native {
 
     /// The state of the window `view` is in, and of the display it is on.
     /// A view in no window counts as one in a window that is hidden.
-    fn window_state(view: &WKWebView) -> WindowState {
+    pub(crate) fn window_state(view: &WKWebView) -> WindowState {
         let Some(window) = view.window() else {
             return WindowState {
                 visible: false,
@@ -333,7 +333,11 @@ mod native {
                 // Back in its place before the image is encoded, so the view
                 // is out for no longer than it takes to draw.
                 pending.end(&View(&retained));
-                let _ = answer.send(png(image, error));
+                let _ = answer.send(encode(
+                    image,
+                    error,
+                    objc2_app_kit::NSBitmapImageFileType::PNG,
+                ));
             },
         );
         let configuration = WKSnapshotConfiguration::new(mtm);
@@ -341,10 +345,11 @@ mod native {
         view.takeSnapshotWithConfiguration_completionHandler(Some(&configuration), &block);
     }
 
-    /// The PNG bytes of a snapshot's image, or why there are none.
-    unsafe fn png(
+    /// Encodes the snapshot on the main thread.
+    pub(crate) unsafe fn encode(
         image: *mut objc2_app_kit::NSImage,
         error: *mut objc2_foundation::NSError,
+        format: objc2_app_kit::NSBitmapImageFileType,
     ) -> Result<Vec<u8>, String> {
         if !error.is_null() {
             let error: &objc2_foundation::NSError = &*error;
@@ -361,11 +366,8 @@ mod native {
             .ok_or("could not build a bitmap representation")?;
         let properties = objc2_foundation::NSDictionary::new();
         let png = rep
-            .representationUsingType_properties(
-                objc2_app_kit::NSBitmapImageFileType::PNG,
-                &properties,
-            )
-            .ok_or("could not encode the image as PNG")?;
+            .representationUsingType_properties(format, &properties)
+            .ok_or("could not encode the image")?;
         Ok(png.to_vec())
     }
 }

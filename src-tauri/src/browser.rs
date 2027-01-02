@@ -25,6 +25,12 @@ use tauri::{
 
 #[cfg(any(target_os = "macos", test))]
 pub mod capture;
+#[cfg(target_os = "macos")]
+mod native_view;
+#[cfg(target_os = "macos")]
+mod quality;
+#[cfg(target_os = "macos")]
+pub mod stream;
 
 /// How long a load-failure check waits for a host to answer before it
 /// reports the tab as unreachable.
@@ -53,6 +59,9 @@ struct Place {
 /// The embedded browser's state: its tabs, and where the active one sits.
 pub struct Browser {
     tabs: Mutex<Tabs>,
+    shown: Mutex<std::collections::HashMap<String, TabId>>,
+    #[cfg(target_os = "macos")]
+    parked: Mutex<std::collections::HashMap<TabId, chord_core::browser::parking::Parking>>,
     place: Mutex<Place>,
     /// Held by everything that builds, shows, hides, moves or closes a
     /// tab's view, and by a screenshot for as long as it has a view out of
@@ -64,6 +73,9 @@ impl Default for Browser {
     fn default() -> Self {
         Self {
             tabs: Mutex::new(Tabs::default()),
+            shown: Mutex::default(),
+            #[cfg(target_os = "macos")]
+            parked: Mutex::default(),
             place: Mutex::new(Place::default()),
             views: tauri::async_runtime::Mutex::new(()),
         }
@@ -490,6 +502,8 @@ fn place_and_show(window: &Window, browser: &Browser, id: TabId) -> Result<(), S
     let (Some(rect), Some(webview)) = (rect, window.get_webview(&id.label())) else {
         return Ok(());
     };
+    #[cfg(target_os = "macos")]
+    stream::show(browser, id, &webview);
     set_rect(&webview, rect)?;
     webview.show().map_err(|e| e.to_string())
 }
@@ -566,6 +580,7 @@ pub async fn browser_close_owner(
     // what comes back.
     let mut failure = None;
     for id in closed {
+        browser.shown.lock().unwrap().retain(|_, tab| *tab != id);
         if let Some(webview) = window.get_webview(&id.label()) {
             if let Err(error) = webview.close() {
                 failure.get_or_insert(error.to_string());
@@ -602,6 +617,7 @@ pub async fn browser_close(
     let active = {
         let mut tabs = browser.tabs.lock().unwrap();
         tabs.close(id);
+        browser.shown.lock().unwrap().retain(|_, tab| *tab != id);
         tabs.active()
     };
     if let Some(active) = active {
@@ -647,6 +663,14 @@ pub async fn browser_activate(
     Ok(snapshot)
 }
 
+/// A command takes the parked view back during the reconnect grace period.
+pub(crate) fn command_view(window: &Window, id: TabId) -> Result<Webview<Wry>, String> {
+    let webview = window.get_webview(&id.label()).ok_or("no such tab")?;
+    #[cfg(target_os = "macos")]
+    stream::agent(&window.state::<Arc<Browser>>(), id, &webview);
+    Ok(webview)
+}
+
 #[tauri::command]
 pub async fn browser_navigate(
     window: Window,
@@ -657,7 +681,7 @@ pub async fn browser_navigate(
 ) -> Result<(), String> {
     let id = TabId::new(id);
     let address = normalize_url(&address)?;
-    let webview = window.get_webview(&id.label()).ok_or("no such tab")?;
+    let webview = command_view(&window, id)?;
     let url = address.parse::<Url>().map_err(|e| e.to_string())?;
     webview.navigate(url).map_err(|e| e.to_string())?;
     settle_on(&browser, &app, id, address);
@@ -667,7 +691,7 @@ pub async fn browser_navigate(
 #[tauri::command]
 pub async fn browser_back(window: Window, id: u32) -> Result<(), String> {
     let id = TabId::new(id);
-    let webview = window.get_webview(&id.label()).ok_or("no such tab")?;
+    let webview = command_view(&window, id)?;
     step_back(&webview)
 }
 
@@ -695,7 +719,7 @@ fn step_back(webview: &Webview<Wry>) -> Result<(), String> {
 #[tauri::command]
 pub async fn browser_forward(window: Window, id: u32) -> Result<(), String> {
     let id = TabId::new(id);
-    let webview = window.get_webview(&id.label()).ok_or("no such tab")?;
+    let webview = command_view(&window, id)?;
     step_forward(&webview)
 }
 
@@ -730,7 +754,7 @@ pub async fn browser_reload(
     id: u32,
 ) -> Result<(), String> {
     let id = TabId::new(id);
-    let webview = window.get_webview(&id.label()).ok_or("no such tab")?;
+    let webview = command_view(&window, id)?;
     let url = {
         let tabs = browser.tabs.lock().unwrap();
         tabs.get(id).ok_or("no such tab")?.url.clone()
@@ -755,7 +779,7 @@ pub async fn browser_home(
             .clone()
             .unwrap_or_else(|| "about:blank".to_string())
     };
-    let webview = window.get_webview(&tab_id.label()).ok_or("no such tab")?;
+    let webview = command_view(&window, tab_id)?;
     let url = target.parse::<Url>().map_err(|e| e.to_string())?;
     webview.navigate(url).map_err(|e| e.to_string())?;
     settle_on(&browser, &app, tab_id, target);
@@ -807,4 +831,146 @@ pub async fn browser_hide(window: Window, browser: State<'_, Arc<Browser>>) -> R
 #[tauri::command]
 pub async fn browser_tabs(browser: State<'_, Arc<Browser>>) -> Result<Snapshot, String> {
     Ok(browser.tabs.lock().unwrap().snapshot())
+}
+
+#[tauri::command]
+pub async fn browser_present(
+    window: Window,
+    browser: State<'_, Arc<Browser>>,
+    core: State<'_, Arc<chord_core::Core>>,
+    id: u32,
+    owner: Owner,
+    token: String,
+    cwd: String,
+) -> Result<(), String> {
+    let id = TabId::new(id);
+    let views = browser.views.lock().await;
+    let current = || {
+        browser
+            .tabs
+            .lock()
+            .unwrap()
+            .get(id)
+            .filter(|tab| {
+                matches!(owner, Owner::Session { .. })
+                    && tab.owner == owner
+                    && tab.opener == Opener::Agent
+                    && tab.error.is_none()
+                    && !tab.loading
+            })
+            .cloned()
+            .ok_or("The page is not available.")
+    };
+    let tab = current()?;
+    let url = Url::parse(&tab.url).map_err(|_| "Invalid address")?;
+    let mut host = url.host().ok_or("Missing host")?.to_string();
+    if let Some(port) = url.port() {
+        host.push_str(&format!(":{port}"));
+    }
+    let address = host.as_str();
+    let view = command_view(&window, id).map_err(|_| "The page is closed.")?;
+    #[cfg(not(target_os = "macos"))]
+    let picture = {
+        let placed = browser.tabs.lock().unwrap().active() == Some(id)
+            && browser.place.lock().unwrap().showing;
+        if !placed {
+            set_rect(&view, (-832., 0., 800., 600.))?;
+            view.show().map_err(|e| e.to_string())?;
+        }
+        let result = still_picture(&view).await;
+        if !placed {
+            view.hide().map_err(|e| e.to_string())?;
+        }
+        drop(views);
+        result?
+    };
+    #[cfg(target_os = "macos")]
+    let picture = {
+        match capture::take(
+            views,
+            capture::Tab(view.clone()),
+            browser.place_size(),
+            capture::WAITS,
+        )
+        .await
+        {
+            Ok(picture) => picture,
+            Err(reason)
+                if reason == chord_core::browser::capture::WINDOW_AWAY
+                    || reason == chord_core::browser::capture::DISPLAY_ASLEEP =>
+            {
+                let _guard = browser.views.lock().await;
+                stream::paused_card(&view).await?
+            }
+            Err(reason) => return Err(reason),
+        }
+    };
+    let _guard = browser.views.lock().await;
+    current()?;
+    let source = {
+        let mut shown = browser.shown.lock().unwrap();
+        let existing = shown
+            .iter()
+            .find(|(_, tab)| **tab == id)
+            .map(|(key, _)| key.clone());
+        existing.unwrap_or_else(|| {
+            let key = uuid::Uuid::new_v4().to_string();
+            shown.insert(key.clone(), id);
+            key
+        })
+    };
+    drop(_guard);
+    let title = if tab.title.is_empty() {
+        address
+    } else {
+        &tab.title
+    };
+    if let crate::Route::Remote { host, .. } = crate::route(&cwd) {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let remotes = Arc::clone(window.state::<Arc<crate::Remotes>>().inner());
+        let params = serde_json::json!({"token":token,"title":title,"address":address,"source":source,"picture":STANDARD.encode(picture)});
+        return crate::blocking(move || {
+            remotes
+                .connection(&host)?
+                .call("browser_card", params)
+                .map(|_| ())
+        })
+        .await;
+    }
+    core.present_browser(&token, title, address, &picture, &source)
+}
+
+#[cfg(windows)]
+mod windows_picture;
+
+#[cfg(not(target_os = "macos"))]
+async fn still_picture(view: &Webview<Wry>) -> Result<Vec<u8>, String> {
+    let (send, recv) = std::sync::mpsc::channel::<Vec<u8>>();
+    view.with_webview(move |platform| {
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt};
+            platform.inner().snapshot(
+                SnapshotRegion::Visible,
+                SnapshotOptions::empty(),
+                None::<&webkit2gtk::gio::Cancellable>,
+                move |result| {
+                    if let Ok(surface) = result {
+                        let mut png = Vec::new();
+                        if surface.write_to_png(&mut png).is_ok() {
+                            let _ = send.send(png);
+                        }
+                    }
+                },
+            );
+        }
+        #[cfg(windows)]
+        windows_picture::start(platform.controller(), send);
+    })
+    .map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || recv.recv_timeout(Duration::from_secs(3)))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or_else(|| "Could not capture this page.".into())
 }

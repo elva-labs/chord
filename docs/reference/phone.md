@@ -1889,6 +1889,39 @@ Looking at previews leaves this order alone. If the computer is asleep,
 a file without a saved copy opens when the computer returns.
 [Privacy](#privacy) describes how these copies are protected and removed.
 
+### Browser pages
+
+A **Page** card shows a picture and the address of a page the agent
+chose to present. Opening a tab for the agent’s own checks creates no
+card. You can reopen a card from **Media**.
+
+On a Mac, **Streaming from** names the computer drawing the page.
+The phone shows the agent’s tab, including unsaved changes, and follows
+it as it navigates. A tab visible on the Mac fits the width of the phone.
+A hidden tab takes the phone’s width. A session running on another
+computer gets the saved picture only. The heading shows the host and
+page title. Swipe vertically to scroll, or pinch to zoom and drag to pan.
+The first phone watching controls the scroll. Other phones can watch
+until the first one leaves. The phone sends no clicks or typing. Closing the viewer, locking the
+phone or losing the connection ends the stream.
+
+A direct connection can show frequent changes. On the relay the Mac
+sends at most one new picture a second. On ordinary pages you can scroll
+within a taller picture while the next one arrives. At its edge the
+phone waits for the computer unless it has reached the bottom. Fixed
+or sticky elements, heights tied to the screen and nested scrolling
+areas can require the Mac to handle the whole scroll. Chord stops trying
+a taller picture after two layout changes on the loaded page. Updating
+the address while scrolling does not restart those attempts. Chord
+reduces the picture width to fit the relay limit. When even the narrowest
+tall picture is too large, Chord sends a single viewport instead.
+
+When the Mac’s display sleeps or its window is unavailable, the phone
+marks the page paused. The last picture stays on screen when the tab
+closes or capture fails. A persistent failure offers **Try again**. Reopening a closed page shows the picture saved when the
+agent presented it. Computers without live viewing show that picture
+with the time it was taken.
+
 ### How the computer supplies presentations
 
 A computer advertising `phonePresentations` keeps the latest 128 calls to
@@ -1916,6 +1949,14 @@ in presentation order. Each file has its zero-based `index`, base `name`,
 `unsupported` for files such as PDFs that need the computer. These
 descriptions contain no file locations. Raw tool steps in history and
 live events keep their inputs, which can include paths.
+
+A browser card is an image presentation with a `browser` field giving
+the host and port. A paired phone asks for `phone_browser` with the
+session token, presentation id, visit number, width, height and vertical
+distance `dy`. Setting `stop` ends that visit. The computer checks the
+session and presentation on every request. It sends changed JPEGs as
+low priority replies on the encrypted connection. One newer picture can
+replace one waiting for a request. Live pictures stay in memory.
 
 A computer advertising `phonePresentationEvents` includes the harness
 tool call id in `call`, or null when unavailable. After reading history

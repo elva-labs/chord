@@ -294,6 +294,7 @@ export const noopCore = (): Core => {
     browserClick: nothing,
     browserType: nothing,
     browserConsole: nothing,
+    browserPresent: nothing,
     browserScreenshot: nothing,
     browserEval: nothing,
     transcripts: nothing,

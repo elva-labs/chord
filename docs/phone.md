@@ -34,6 +34,10 @@ Page thumbnails show the top of the page with scripts off.
 In an open page, tap Play to load a local film or sound. The player
 shows how much has arrived.
 
+A [browser page](reference/phone.md#browser-pages) the agent shows you
+has a **Page** card. Tap it to scroll the page on a connected Mac or
+see its saved picture.
+
 Check the line under an [outgoing message](reference/phone.md#outgoing-messages)
 to see whether it arrived. When supported, the account can hold messages
 for a sleeping computer for [up to three days](reference/phone.md#how-long-a-message-waits).
