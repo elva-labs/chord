@@ -23,6 +23,16 @@ function transcript(...calls: { id: string; at: number; name?: string; input?: u
 }
 
 describe("presentations", () => {
+  it("pairs browser pictures only with explicit presentation calls", () => {
+    const name = "mcp__chord__browser_open";
+    const url = "http://localhost:5173/shop";
+    const c = transcript({id:"check", at:1, name, input:{url}},
+      {id:"show", at:2, name, input:{url,present:true}});
+    const page = {...row, browser:"localhost:5173", caption:"Basket"};
+    expect([...cards(c,[page])]).toEqual([["show",page]]);
+    expect(description(page)).toBe("Page · localhost:5173");
+  });
+
   it("uses the selected filename in the viewer and the first on the card unless captioned", () => {
     const files = ["vista.png", "quay.png", null].map((name, index) => ({ ...file, name, index }));
     const three = { ...row, files, caption: "  " };

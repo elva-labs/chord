@@ -2233,3 +2233,58 @@ test.describe("Android waiting film",()=>{
     await expect(video).not.toHaveAttribute("poster",/.+/);
   });
 });
+
+for (const mode of ["direct", "relay", "closed", "stalled", undefined] as const) {
+  test(`shown browser page on ${mode ?? "older computer"}`, async ({page}) => {
+    const row = {...rows[0],id:"browser", caption:"Ferries to Vinga",browser:"localhost:5173",files:[rows[0].files[0]]};
+    await installFakePhone(page,{sessions:list(), conversations:{ferry:{snapshot:null,browser:mode,media:[row],
+      presented:{"browser/0":copy(drawing(true))},history:{cut:false,presentations:[row],items:[
+        {at:NOW-2000,event:{type:"turnStarted",messages:[]}},
+        {at:NOW-1000,event:text("words","Here is the timetable for Vinga.")},
+        {at:NOW,event:{type:"toolStarted",call:"tool",parent:null,name:"mcp__chord__browser_open",kind:"mcp"}},
+        {at:NOW,event:{type:"toolInput",call:"tool",parent:null,delta:null,truncated:false,input:{url:"http://localhost:5173",present:true}}},
+        {at:NOW,event:finish("tool")},{at:NOW,event:end()}
+      ]}}}});
+    await page.goto("/");
+    await page.getByTestId("session-row").first().click();
+    const card=page.getByTestId("presentation-card");
+    await expect(card).toContainText("Page · localhost:5173");
+    await expect(card.locator("img")).toBeVisible();
+    const shot=async(name:string)=>{
+      if(process.env.CHORD_BROWSER_SHOTS && test.info().project.name==="phone")
+        await page.screenshot({path:process.env.CHORD_BROWSER_SHOTS+"/"+name+".png",scale:"css"});
+    };
+    if(mode==="relay") await shot("card");
+    await card.click();
+    const view=page.getByTestId("presentation-viewer");
+    await expect(view).toContainText("localhost:5173");
+    const picture=page.getByTestId("browser-picture");
+    await expect(picture).toBeVisible();
+    if(mode==="direct" || mode==="relay"){
+      await expect(view).toContainText("Streaming from Studio");
+      await shot(mode);
+      await picture.dispatchEvent("wheel",{deltaY:90});
+      if(mode==="relay"){
+        await expect.poll(async()=> (await picture.boundingBox())!.y).toBeLessThan(0);
+        await picture.dispatchEvent("wheel",{deltaY:1800});
+        await expect(view).toContainText("Waiting for the computer");
+        await expect.poll(async()=> (await heard(page)).calls.some(c=>c.method==="phone_browser" && Number(c.params.dy)>0)).toBeTruthy();
+        await shot("waiting");
+        await page.evaluate(() => window.dispatchEvent(new Event("refill")));
+        await expect(view).not.toContainText("Waiting for the computer");
+      }
+      await expect.poll(async()=> (await heard(page)).calls.some(c=>c.method==="phone_browser" && Number(c.params.dy)>0)).toBeTruthy();
+    }else{
+      await expect(view).toContainText("From Studio,");
+      if(mode==="closed") {await expect(view).toContainText("closed on Studio"); await shot("closed");}
+      if(mode==="stalled") await expect(view).toContainText("stopped painting");
+    }
+    await page.getByTestId("media-close").click();
+    await expect.poll(async()=> (await heard(page)).calls.some(c=>c.method==="phone_browser" && c.params.stop)).toBeTruthy();
+    await page.getByTestId("top-menu").click();
+    await page.getByTestId("menu-media").click();
+    await expect(page.getByTestId("media-row")).toContainText("Page");
+    await expect(page.getByTestId("media-row").locator("img")).toBeVisible();
+    if(mode==="relay") await shot("media");
+  });
+}

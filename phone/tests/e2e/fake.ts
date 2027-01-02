@@ -20,6 +20,7 @@ export interface FakeConversation {
   snapshot: IntegratedSnapshot | null;
   history: ReadHistory | null;
   journal?: ReadHistory["presentations"];
+  browser?: "direct" | "relay" | "closed" | "stalled";
   media?: import("../../src/presentations").Presentation[];
   presented?: Record<string, import("../../src/presentations").Copy & { snapshot?: string }>;
   /** What a preview of a file is, where it is not the file itself. */
@@ -373,6 +374,28 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         case "phone_presentation_follow": {
           const rows = followed.journal ?? [];
           return rows.slice(rows.findIndex(row => row.id === params.after) + 1);
+        }
+        case "phone_browser": {
+          if (params.stop) return null;
+          if (!followed.browser) throw Error("Unknown method");
+          if (followed.browser === "closed" || followed.browser === "stalled") return {state:followed.browser};
+          if (!params.dy && heard.calls.filter(c => c.method === method && c.params.visit === params.visit).length > 1)
+            return {state:"waiting"};
+          if (followed.browser === "relay" && params.dy)
+            await new Promise<void>(resolve => window.addEventListener("refill", () => resolve(), { once:true }));
+          const canvas = document.createElement("canvas");
+          canvas.width = Number(params.width);
+          canvas.height = Number(params.height) * (followed.browser === "relay" ? 2 : 1);
+          const ctx = canvas.getContext("2d")!;
+          ctx.fillStyle = "#fffaf3"; ctx.fillRect(0,0,canvas.width,canvas.height);
+          ctx.fillStyle = "#33241b"; ctx.font = "bold 22px sans-serif";
+          ctx.fillText("Ferries to Vinga",20,42);
+          ctx.font = "16px sans-serif";
+          for (let i=0;i<32;i++) {
+            ctx.fillText(String(i%24).padStart(2,"0")+":15",20,92+i*60);
+            ctx.fillText("Pier "+(i%4+1),canvas.width-84,92+i*60);
+          }
+          return {state:"frame",jpeg:canvas.toDataURL("image/jpeg").split(",")[1],top:params.dy,tall:followed.browser==="relay",direct:followed.browser==="direct"};
         }
         case "phone_presentations":
           if (followed.mediaError) throw Error();

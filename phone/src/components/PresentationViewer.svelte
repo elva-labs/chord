@@ -3,6 +3,7 @@
   import { dataUrl, pageExcerpt, title, type Files, type Presentation } from "../presentations";
   import type { Place } from "../place.svelte";
   import { rowFade } from "$lib/motion";
+  import BrowserPage from "./BrowserPage.svelte";
   import MediaScreen from "./MediaScreen.svelte";
   import PresentedFile from "./PresentedFile.svelte";
 
@@ -28,12 +29,13 @@
     if (next !== index) visit.choose(row.files[next].index);
   }
   function key(e: KeyboardEvent) {
+    if (!page) return;
     if (e.target instanceof Element && e.target.closest("dialog") !== page.closest("dialog")) return;
     if (e.defaultPrevented || (e.target instanceof Element && e.target.closest("[data-testid=presentation-sheet]")) || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
     if (e.key === "ArrowRight") step(1);
     if (e.key === "ArrowLeft") step(-1);
   }
-  let page: HTMLDivElement;
+  let page: HTMLDivElement | undefined = $state();
   let start: PointerEvent | null = null;
   let offset = $state(0);
   // A page takes a few frames to lay out its picture. One that takes longer
@@ -50,7 +52,7 @@
   function settle(from: number) {
     start = null;
     offset = 0;
-    if (from && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (page && from && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
       page.animate([{ transform: `translateX(${from}px)` }, { transform: "none" }], {
         duration: 210, easing: "cubic-bezier(.2,.8,.2,1)",
       });
@@ -58,7 +60,7 @@
   }
   function down(e: PointerEvent) {
     const target = e.target as Element;
-    if (!e.isPrimary || target.closest('button, pre, table, a, [data-scale]:not([data-scale="1"])') ||
+    if (!page || !e.isPrimary || target.closest('button, pre, table, a, [data-scale]:not([data-scale="1"])') ||
         target.closest("dialog") !== page.closest("dialog")) return settle(offset);
     start = e;
     // The picture a file opens on can go while a finger is on it.
@@ -67,6 +69,7 @@
   // A page reports screen distances from its opaque frame. Everything
   // else reports pointer distances here in the stationary stage.
   function swipe(dx: number, dy: number, end: boolean) {
+    if (!page) return;
     if (!end) {
       if (Math.abs(dx) <= Math.abs(dy)) return;
       offset = (dx > 0 ? index === 0 : index === total - 1) ? dx / 4 : dx;
@@ -83,6 +86,11 @@
 </script>
 
 <svelte:window onkeydown={key} />
+{#if row?.browser && row.files[index]}
+  {#key row.id}
+    <BrowserPage {row} {files} {place} {online} {close} shown={() => visit.reached("shown")} />
+  {/key}
+{:else}
 <MediaScreen title={row ? title(row, index) : "Presented files"} {subtitle} {close} {held}
   filename={row?.files[index]?.name}
   count={total > 1 && index >= 0 ? `${index + 1} of ${total}` : undefined}>
@@ -125,6 +133,7 @@
   </div>
   {@render dock?.()}
 </MediaScreen>
+{/if}
 
 <style>
   p { margin: auto; padding: 14px; text-align: center; overflow-wrap: anywhere; }
