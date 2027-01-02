@@ -720,7 +720,7 @@ fn reserve(page: &Path, names: &mut Vec<String>, name: &str, size: u64) -> Resul
         |path: &str| page_files::page_file_type(Path::new(path)).is_some_and(page_files::streamed);
     let media = player(name);
     let limit = if media {
-        show::MEDIA_CAP
+        32 * 1024 * 1024
     } else {
         media_copies::PAGE_BYTES
     };

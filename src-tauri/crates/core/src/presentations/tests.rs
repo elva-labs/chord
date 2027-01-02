@@ -1235,7 +1235,14 @@ fn page_players_have_a_separate_live_allowance() {
     desk.put("page.html", "test");
     desk.put("sound.wav", "x");
     let mut p = desk.present(&["page.html"], "players");
-    for name in ["film.webm", "poster.png", "map.png"] {
+    for name in [
+        "film.webm",
+        "a.mp4",
+        "b.mp4",
+        "c.mp4",
+        "poster.png",
+        "map.png",
+    ] {
         File::create(desk.folder.join(name))
             .unwrap()
             .set_len(show::MEDIA_CAP)
