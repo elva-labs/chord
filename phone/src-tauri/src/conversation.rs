@@ -165,7 +165,9 @@ pub fn shape(
             Ok(Value::Object(params))
         }
         "phone_browser" => {
-            let mut params = taken(&["id", "visit", "width", "height", "dy", "stop"]);
+            let mut params = taken(&[
+                "id", "visit", "width", "height", "dy", "x", "y", "offset", "stop",
+            ]);
             params.insert("token".into(), json!(row.token));
             Ok(Value::Object(params))
         }
@@ -646,11 +648,13 @@ mod tests {
         assert_eq!(
             shape(
                 "phone_browser",
-                &json!({"token":"other","id":"a","visit":1,"width":390,"height":700,"dy":2,"direct":true,"url":"not accepted"}),
+                &json!({"token":"other","id":"a","visit":1,"width":390,"height":700,"dy":2,"x":132,"y":88,"direct":true,"url":"not accepted"}),
                 &followed(None),
                 Some(&session)
             ),
-            Ok(json!({"token":session.token,"id":"a","visit":1,"width":390,"height":700,"dy":2}))
+            Ok(
+                json!({"token":session.token,"id":"a","visit":1,"width":390,"height":700,"dy":2,"x":132,"y":88})
+            )
         );
         let part =
             json!({"picture":"opaque","offset":0,"full":false,"project":"/etc","token":"another"});

@@ -21,6 +21,12 @@ pub(crate) struct Pull {
     #[serde(default)]
     dy: i32,
     #[serde(default)]
+    x: u16,
+    #[serde(default)]
+    y: u16,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
     stop: bool,
     #[serde(default)]
     direct: bool,
@@ -38,13 +44,21 @@ pub struct Picture {
     pub jpeg: Vec<u8>,
     pub top: i32,
     pub tall: bool,
+    pub address: String,
+    pub bottom: bool,
 }
 #[derive(Clone, Copy)]
 pub enum End {
     Closed,
     Stalled,
 }
-pub type Capture = Box<dyn FnMut(i32) -> Result<Picture, End> + Send>;
+#[derive(Default, Clone, Copy)]
+pub struct Wheel {
+    pub dy: i32,
+    pub x: u16,
+    pub y: u16,
+}
+pub type Capture = Box<dyn FnMut(Wheel) -> Result<Picture, End> + Send>;
 type Open = dyn Fn(&str, Viewport) -> Result<Capture, End> + Send + Sync;
 
 #[derive(Default, Clone)]
@@ -84,7 +98,8 @@ struct Slot {
 }
 struct State {
     wanted: Instant,
-    dy: i32,
+    wheel: Wheel,
+    remainder: Option<String>,
     done: Option<End>,
     latest: Option<Picture>,
     sent: Option<Instant>,
@@ -94,7 +109,8 @@ impl Default for State {
     fn default() -> Self {
         Self {
             wanted: Instant::now(),
-            dy: 0,
+            wheel: Wheel::default(),
+            remainder: None,
             done: None,
             latest: None,
             sent: None,
@@ -116,11 +132,17 @@ impl RelayBudget {
 }
 
 impl Slot {
-    fn offer(&self, picture: Picture, last: &mut Option<(String, i32, bool)>) -> bool {
+    fn offer(
+        &self,
+        picture: Picture,
+        last: &mut Option<(String, i32, bool, String, bool)>,
+    ) -> bool {
         let signature = (
             crate::presentations::digest(&picture.jpeg),
             picture.top,
             picture.tall,
+            picture.address.clone(),
+            picture.bottom,
         );
         let changed = last.as_ref() != Some(&signature);
         let mut s = self.state.lock().unwrap();
@@ -144,6 +166,7 @@ impl Slot {
         }
         let mut capture = open(source, viewport)?;
         let mut last = None;
+        let mut idle = 0u32;
         loop {
             let dy = {
                 let mut s = self.state.lock().unwrap();
@@ -153,7 +176,7 @@ impl Slot {
                 if s.wanted.elapsed() > Duration::from_secs(4) {
                     return Err(End::Stalled);
                 }
-                std::mem::take(&mut s.dy)
+                std::mem::take(&mut s.wheel)
             };
             let picture = capture(dy)?;
             let limit = if viewport.direct {
@@ -166,32 +189,61 @@ impl Slot {
             }
             let changed = self.offer(picture, &mut last);
             let s = self.state.lock().unwrap();
-            let delay = if !viewport.direct {
-                200
-            } else if changed {
-                4
+            idle = if changed || dy.dy != 0 {
+                0
             } else {
-                95
+                (idle + 1).min(6)
+            };
+            let delay = if idle == 0 {
+                if viewport.direct {
+                    16
+                } else {
+                    350
+                }
+            } else {
+                (32u64 << idle).min(1800)
             };
             drop(
                 self.wake
                     .wait_timeout_while(s, Duration::from_millis(delay), |s| {
-                        s.done.is_none() && s.dy == 0
+                        s.done.is_none() && s.wheel.dy == 0
                     })
                     .unwrap(),
             );
         }
     }
 
-    fn pull(&self, dy: i32, direct: bool) -> Result<Value, String> {
+    fn pull(&self, wheel: Wheel, direct: bool, offset: usize) -> Result<Value, String> {
         let mut s = self.state.lock().unwrap();
         if s.busy {
             return Err("A picture is already being read.".into());
         }
+        const PART: usize = 32768;
+        if offset > 0 {
+            s.wanted = Instant::now();
+            let Some(data) = s
+                .remainder
+                .as_ref()
+                .filter(|data| offset < data.len() && offset.is_multiple_of(PART))
+            else {
+                return Ok(json!({"state":"waiting"}));
+            };
+            let end = (offset + PART).min(data.len());
+            let more = end < data.len();
+            let result = json!({"state":"part","jpeg":&data[offset..end],"more":more});
+            if !more {
+                s.remainder = None;
+            }
+            return Ok(result);
+        }
+        s.remainder = None;
         s.busy = true;
         s.wanted = Instant::now();
-        s.dy = (s.dy + dy.clamp(-2000, 2000)).clamp(-4000, 4000);
-        if dy != 0 {
+        if wheel.dy != 0 {
+            s.wheel = Wheel {
+                dy: (s.wheel.dy + wheel.dy.clamp(-2000, 2000)).clamp(-4000, 4000),
+                ..wheel
+            };
             self.wake.notify_all();
         }
         let ready = |s: &State| {
@@ -215,9 +267,18 @@ impl Slot {
         }
         let picture = s.latest.take().unwrap();
         s.sent = Some(Instant::now());
+        let data = STANDARD.encode(picture.jpeg);
+        let more = !direct && data.len() > PART;
+        let jpeg = if more {
+            let first = data[..PART].to_owned();
+            s.remainder = Some(data);
+            first
+        } else {
+            data
+        };
         drop(s);
         Ok(
-            json!({"state":"frame","jpeg":STANDARD.encode(picture.jpeg),"top":picture.top,"tall":picture.tall,"direct":direct}),
+            json!({"state":"frame","jpeg":jpeg,"address":picture.address,"bottom":picture.bottom,"more":more,"top":picture.top,"tall":picture.tall,"direct":direct}),
         )
     }
 }
@@ -247,10 +308,12 @@ impl Streams {
             }
             return Ok(Value::Null);
         }
-        let slot = if let Some(w) = clients
-            .get(&client)
-            .filter(|w| w.visit == p.visit && w.source == source && w.viewport == viewport)
-        {
+        let slot = if let Some(w) = clients.get(&client).filter(|w| {
+            w.visit == p.visit
+                && w.source == source
+                && w.viewport == viewport
+                && !matches!(w.slot.state.lock().unwrap().done, Some(End::Stalled))
+        }) {
             w.slot.clone()
         } else {
             // Include views still finishing a native callback after cancellation.
@@ -286,7 +349,15 @@ impl Streams {
             slot
         };
         drop(clients);
-        let answer = slot.pull(p.dy, p.direct)?;
+        let answer = slot.pull(
+            Wheel {
+                dy: p.dy,
+                x: p.x,
+                y: p.y,
+            },
+            p.direct,
+            p.offset,
+        )?;
         crate::presentations::browser(core, &p.token, &p.id)?;
         Ok(answer)
     }
@@ -300,6 +371,8 @@ mod tests {
             jpeg: vec![value],
             top: i32::from(value),
             tall: true,
+            address: "localhost".into(),
+            bottom: false,
         }
     }
     #[test]
@@ -308,12 +381,26 @@ mod tests {
         let mut previous = None;
         slot.offer(picture(1), &mut previous);
         slot.offer(picture(2), &mut previous);
-        assert_eq!(slot.pull(0, true).unwrap()["top"], 2);
+        assert_eq!(slot.pull(Wheel::default(), true, 0).unwrap()["top"], 2);
         assert!(!slot.offer(picture(2), &mut previous));
         assert!(slot.state.lock().unwrap().latest.is_none());
         slot.offer(picture(3), &mut previous);
         slot.stop();
-        assert_eq!(slot.pull(0, true).unwrap()["state"], "closed");
+        assert_eq!(
+            slot.pull(Wheel::default(), true, 0).unwrap()["state"],
+            "closed"
+        );
+    }
+
+    #[test]
+    fn relay_sends_only_one_part_before_other_traffic_can_run() {
+        let slot = Slot::default();
+        let mut frame = picture(1);
+        frame.jpeg = vec![42; 100_000];
+        slot.offer(frame, &mut None);
+        let first = slot.pull(Wheel::default(), false, 0).unwrap();
+        assert!(first["jpeg"].as_str().unwrap().len() <= 32768);
+        assert_eq!(first["more"], true);
     }
 
     #[test]

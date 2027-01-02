@@ -1370,11 +1370,13 @@ fn browser_pulls_share_one_view_until_the_connection_leaves() {
         let mut top: i32 = 0;
         Ok(Box::new(move |dy| {
             let _keep = &life;
-            top += dy;
+            top += dy.dy;
             Ok(Picture {
                 jpeg: top.to_le_bytes().to_vec(),
                 top,
                 tall: false,
+                address: "localhost".into(),
+                bottom: false,
             })
         }))
     });
