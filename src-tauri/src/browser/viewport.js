@@ -28,19 +28,25 @@ for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         down:node.scrollTop+node.clientHeight<node.scrollHeight-1});
   }
 }
-// This state lives in WebKit’s isolated client world. A new document
-// gets a new global, and a same-document navigation changes the route.
-if (globalThis.chordCrop?.route !== location.href)
-  globalThis.chordCrop = {route: location.href, failures: 0};
+// Scroll-driven history updates stay on the same layout. A new document
+// has its own isolated global, even when it has the same address.
+globalThis.followScroll?.();
+const previous = globalThis.chordCrop;
+if (!previous || (previous.route !== location.href && previous.top === top))
+  globalThis.chordCrop = { failures: 0 };
 const crop = globalThis.chordCrop;
+crop.top = top;
+crop.route = location.href;
+const loaded = document.readyState === "complete";
 if (typeof extended !== "undefined" && extended) {
   if (!safe || geometry !== crop.baseline) {
-    crop.failures++;
+    if (loaded && crop.loaded) crop.failures++;
     safe = false;
   }
 } else if (typeof probing === "undefined" || probing) {
+  crop.loaded = loaded;
   crop.baseline = geometry;
 }
-safe = safe && crop.failures < 2;
+safe = safe && loaded && crop.failures < 2;
 return JSON.stringify({top, safe, areas, geometry, address:location.host,
   title:document.title.slice(0,200), room:limit-top>=innerHeight, bottom:top>=limit-1});

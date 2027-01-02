@@ -47,6 +47,10 @@ impl Parking {
     pub fn show(&mut self) -> Option<Frame> {
         self.original.take()
     }
+    pub fn take_idle(&mut self) -> Option<Frame> {
+        self.idle?;
+        self.show()
+    }
     pub fn leave(&mut self, key: u64) -> bool {
         let Some(index) = self.viewers.iter().position(|v| v.0 == key) else {
             return false;
@@ -78,6 +82,18 @@ mod tests {
         height: 700,
         direct: false,
     };
+    #[test]
+    fn agent_reclaims_only_an_idle_view_and_only_once() {
+        let mut p = Parking::default();
+        p.join(1, PHONE, "a");
+        p.plan(1, false, FRAME);
+        assert_eq!(p.take_idle(), None);
+        assert!(p.leave(1));
+        assert_eq!(p.take_idle(), Some(FRAME));
+        assert_eq!(p.show(), None);
+        p.join(2, PHONE, "a");
+        assert!(p.plan(2, false, FRAME).unwrap().first);
+    }
     #[test]
     fn reconnect_keeps_the_parked_position() {
         let mut p = Parking::default();

@@ -26,7 +26,7 @@ class Probe: NSObject, WKNavigationDelegate {
             do {
                 let options = WKSnapshotConfiguration()
                 options.afterScreenUpdates = false
-                _ = try await view.evaluateJavaScript("document.querySelector('input').value = 'draft'; location.hash = 'moved'")
+                _ = try await view.evaluateJavaScript("document.querySelector('input').value = 'draft'; location.hash = 'moved'; document.querySelector('section').addEventListener('scroll',()=>location.hash='scrolled',{once:true})")
                 let native = UnsafeRawPointer(Unmanaged.passUnretained(view).toOpaque())
                 operate(native, 0)
                 precondition(!view.isHidden && view.frame.maxX < 0 && view.frame.width == 400)
@@ -35,6 +35,7 @@ class Probe: NSObject, WKNavigationDelegate {
                 precondition(painted as? Int == 255)
                 let state = try await view.evaluateJavaScript("document.querySelector('input').value + location.hash")
                 precondition(state as? String == "draft#moved")
+                _ = try await view.callAsyncJavaScript("globalThis.chordCrop={route:location.href,failures:2}", arguments: [:], in: nil, contentWorld: .defaultClient)
                 let before = try await view.takeSnapshot(configuration: options)
                 let start = Date()
                 repeat {
@@ -42,7 +43,10 @@ class Probe: NSObject, WKNavigationDelegate {
                     let top = try await view.evaluateJavaScript("document.querySelector('section').scrollTop") as! Int
                     if top > 0 {
                         let after = try await view.takeSnapshot(configuration: options)
-                        if before.tiffRepresentation != after.tiffRepresentation {
+                        let hash = try await view.evaluateJavaScript("location.hash")
+                        if before.tiffRepresentation != after.tiffRepresentation && hash as? String == "#scrolled" {
+                            let follows = try await view.callAsyncJavaScript("globalThis.followScroll(); return chordCrop.route===location.href && chordCrop.failures===2", arguments: [:], in: nil, contentWorld: .defaultClient)
+                            precondition(follows as? Bool == true)
                             operate(native, 2)
                             precondition(view.isHidden && view.frame.width == 500)
                             var restored: Int

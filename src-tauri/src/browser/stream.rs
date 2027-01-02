@@ -1,5 +1,5 @@
 //! A stream borrows the session tab. Only a hidden view changes size.
-use super::quality::Detail;
+use super::quality::{Detail, Height};
 use super::*;
 use chord_core::browser::capture::Frame;
 use chord_core::browser_stream::{Capture, End, Picture, Viewport, Wheel};
@@ -43,6 +43,22 @@ pub(super) fn show(browser: &Browser, id: TabId, tab: &Webview<Wry>) {
         .and_then(|entry| entry.show());
     if let Some(frame) = frame {
         restore(tab, frame);
+    }
+}
+
+pub(super) fn agent(browser: &Browser, id: TabId, tab: &Webview<Wry>) {
+    let mut entries = browser.parked.lock().unwrap();
+    let Some(entry) = entries.get_mut(&id) else {
+        return;
+    };
+    let frame = entry.take_idle();
+    drop(entries);
+    if let Some(frame) = frame {
+        restore(tab, frame);
+    } else {
+        let _ = with_native_webview(tab, |view| {
+            native_view::script(view, "globalThis.endWheel?.()")
+        });
     }
 }
 
@@ -212,7 +228,7 @@ fn open(app: &AppHandle, source: &str, device: &str, size: Viewport) -> Result<C
         key,
     };
     watch.watching(true);
-    let mut tall = false;
+    let mut height = Height::default();
     let mut last_input = Instant::now();
     let mut ceiling = Detail::Sharp;
     Ok(Box::new(move |wheel| {
@@ -220,7 +236,7 @@ fn open(app: &AppHandle, source: &str, device: &str, size: Viewport) -> Result<C
             last_input = Instant::now();
             ceiling = Detail::Sharp;
         }
-        let mut capture = |input: Wheel, tall: bool| {
+        height.capture(wheel, |input, tall| {
             let take = |input, detail| watch.picture(input, size, tall, detail);
             if size.direct {
                 take(input, Detail::Sharp)
@@ -229,18 +245,7 @@ fn open(app: &AppHandle, source: &str, device: &str, size: Viewport) -> Result<C
             } else {
                 ceiling.capture(input, take)
             }
-        };
-        let mut picture = capture(wheel, tall)?;
-        if picture.tall != tall {
-            tall = picture.tall;
-            picture = capture(Wheel::default(), tall)?;
-            if tall && !picture.tall {
-                tall = false;
-                picture = capture(Wheel::default(), false)?;
-            }
-        }
-        picture.tall = tall;
-        Ok(picture)
+        })
     }))
 }
 

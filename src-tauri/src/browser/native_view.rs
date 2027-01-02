@@ -4,7 +4,7 @@ use objc2_core_graphics::{CGEvent, CGScrollEventUnit};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use objc2_web_kit::{WKContentWorld, WKWebView};
 
-fn script(view: &WKWebView, js: &str) {
+pub(super) fn script(view: &WKWebView, js: &str) {
     unsafe {
         let world = WKContentWorld::defaultClientWorld(objc2::MainThreadMarker::new().unwrap());
         view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
@@ -24,8 +24,30 @@ pub fn park(view: &WKWebView, w: f64, h: f64, paused: bool, first: bool) {
             r#"const positions = Array.from(document.querySelectorAll("*"))
             .filter(n => n.scrollTop || n.scrollLeft || n.scrollHeight > n.clientHeight || n.scrollWidth > n.clientWidth)
             .map(n => [n, n.scrollLeft, n.scrollTop]);
-            const x=scrollX,y=scrollY,route=location.href;
+            const x=scrollX,y=scrollY;
+            let route=location.href;
+            // Accept address changes from scrolling until the next agent command.
+            let scrolled=false;
+            const moved=()=>{ scrolled=true; };
+            globalThis.followScroll=()=>{
+                if (!scrolled || route===location.href) return;
+                if (globalThis.chordCrop?.route===route) globalThis.chordCrop.route=location.href;
+                route=location.href;
+                scrolled=false;
+            };
+            globalThis.beginWheel=()=>{
+                if (route===location.href) addEventListener("scroll",moved,true);
+            };
+            globalThis.endWheel=()=>{
+                removeEventListener("scroll",moved,true);
+                globalThis.followScroll();
+                scrolled=false;
+            };
             globalThis.restore = () => {
+                globalThis.endWheel();
+                delete globalThis.followScroll;
+                delete globalThis.beginWheel;
+                delete globalThis.endWheel;
                 if (route!==location.href) return;
                 for (const [node,left,top] of positions) {node.scrollLeft=left;node.scrollTop=top;}
                 scrollTo({left:x,top:y,behavior:"instant"});
@@ -67,6 +89,7 @@ pub fn scroll(view: &WKWebView, wheel: Wheel, size: Viewport) {
     {
         CGEvent::set_location(Some(&event), at);
         if let Some(event) = NSEvent::eventWithCGEvent(&event) {
+            script(view, "globalThis.beginWheel?.()");
             view.scrollWheel(&event);
         }
     }

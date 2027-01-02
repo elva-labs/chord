@@ -187,9 +187,11 @@ When the first leaves, the next takes control. Browser tool answers
 report the width while a phone watches.
 
 When the last phone leaves, Chord keeps the tab parked for 12 seconds
-so a reconnect can resume at the same spot. After that, or when the user
-brings the tab forward, Chord restores its frame. It restores the scroll
-positions only while the same document and address remain open.
+so a reconnect can resume at the same spot. Chord restores the frame
+sooner when the user brings the tab forward or the agent uses it.
+It also restores the original scroll positions when the page updates
+its address during scrolling. Navigation to another page or an agent
+changing the route leaves the new position alone.
 
 The tools act within the calling session's own tabs. `browser_tabs` lists
 only those, the tools that act on a tab take its id, and a call that names

@@ -34,6 +34,11 @@ test("a changing layout gets two tall attempts per route", async ({page})=>{
     expect((await read(true)).safe).toBe(false);
   }
   expect((await read(false)).safe).toBe(false);
+  await page.evaluate(()=>{
+    scrollTo(0,200);
+    history.replaceState(null,"","#section");
+  });
+  expect((await read(false)).safe).toBe(false);
   await page.evaluate(()=>location.hash="another");
   expect((await read(false)).safe).toBe(true);
 });
@@ -48,4 +53,18 @@ test("large documents bound the work per picture",async ({page})=>{
     return visits;
   })()`);
   expect(count).toBeLessThan(3000);
+});
+
+test("loading shifts do not spend the layout budget", async ({page}) => {
+  await page.setContent('<main style="height:6000px"></main>');
+  const read = async (extended:boolean) => JSON.parse(String(await page.evaluate(
+    `(async (extended)=>{ ${probe} })(${extended})`)));
+  await page.evaluate(() => Object.defineProperty(document, "readyState", {value:"interactive", configurable:true}));
+  for (let i=0;i<2;i++) {
+    await read(false);
+    await page.evaluate(()=>document.querySelector("main")!.style.height=document.body.scrollHeight+50+"px");
+    expect((await read(true)).safe).toBe(false);
+  }
+  await page.evaluate(()=>Reflect.deleteProperty(document,"readyState"));
+  expect((await read(false)).safe).toBe(true);
 });

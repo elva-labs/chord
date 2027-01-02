@@ -663,6 +663,14 @@ pub async fn browser_activate(
     Ok(snapshot)
 }
 
+/// A command takes the parked view back during the reconnect grace period.
+pub(crate) fn command_view(window: &Window, id: TabId) -> Result<Webview<Wry>, String> {
+    let webview = window.get_webview(&id.label()).ok_or("no such tab")?;
+    #[cfg(target_os = "macos")]
+    stream::agent(&window.state::<Arc<Browser>>(), id, &webview);
+    Ok(webview)
+}
+
 #[tauri::command]
 pub async fn browser_navigate(
     window: Window,
@@ -673,7 +681,7 @@ pub async fn browser_navigate(
 ) -> Result<(), String> {
     let id = TabId::new(id);
     let address = normalize_url(&address)?;
-    let webview = window.get_webview(&id.label()).ok_or("no such tab")?;
+    let webview = command_view(&window, id)?;
     let url = address.parse::<Url>().map_err(|e| e.to_string())?;
     webview.navigate(url).map_err(|e| e.to_string())?;
     settle_on(&browser, &app, id, address);
@@ -683,7 +691,7 @@ pub async fn browser_navigate(
 #[tauri::command]
 pub async fn browser_back(window: Window, id: u32) -> Result<(), String> {
     let id = TabId::new(id);
-    let webview = window.get_webview(&id.label()).ok_or("no such tab")?;
+    let webview = command_view(&window, id)?;
     step_back(&webview)
 }
 
@@ -711,7 +719,7 @@ fn step_back(webview: &Webview<Wry>) -> Result<(), String> {
 #[tauri::command]
 pub async fn browser_forward(window: Window, id: u32) -> Result<(), String> {
     let id = TabId::new(id);
-    let webview = window.get_webview(&id.label()).ok_or("no such tab")?;
+    let webview = command_view(&window, id)?;
     step_forward(&webview)
 }
 
@@ -746,7 +754,7 @@ pub async fn browser_reload(
     id: u32,
 ) -> Result<(), String> {
     let id = TabId::new(id);
-    let webview = window.get_webview(&id.label()).ok_or("no such tab")?;
+    let webview = command_view(&window, id)?;
     let url = {
         let tabs = browser.tabs.lock().unwrap();
         tabs.get(id).ok_or("no such tab")?.url.clone()
@@ -771,7 +779,7 @@ pub async fn browser_home(
             .clone()
             .unwrap_or_else(|| "about:blank".to_string())
     };
-    let webview = window.get_webview(&tab_id.label()).ok_or("no such tab")?;
+    let webview = command_view(&window, tab_id)?;
     let url = target.parse::<Url>().map_err(|e| e.to_string())?;
     webview.navigate(url).map_err(|e| e.to_string())?;
     settle_on(&browser, &app, tab_id, target);
@@ -860,9 +868,7 @@ pub async fn browser_present(
         host.push_str(&format!(":{port}"));
     }
     let address = host.as_str();
-    let view = window
-        .get_webview(&id.label())
-        .ok_or("The page is closed.")?;
+    let view = command_view(&window, id).map_err(|_| "The page is closed.")?;
     #[cfg(not(target_os = "macos"))]
     let picture = {
         let placed = browser.tabs.lock().unwrap().active() == Some(id)
