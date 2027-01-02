@@ -1,11 +1,11 @@
 import { expect, test } from "@playwright/test";
 import { relayDone, relaySnapshot } from "../conversations";
-import { STUDIO, machine, session } from "../lists";
+import { NOW, STUDIO, machine, session } from "../lists";
 import { installFakePhone, setSessions, setConversation, tellAgain } from "./fake";
 
 test("catching up gives way to the away notice", async ({ page }) => {
   const list = { inAccount: true, relay: { state: "connected" as const }, machines: [machine(STUDIO, "Studio")], sessions: [session("relay", "Relay conversation")] };
-  await page.clock.install();
+  await page.clock.install({ time: NOW });
   await installFakePhone(page, { sessions: list, conversations: { relay: { history: relayDone(), snapshot: relaySnapshot(false) } } });
   await page.goto("/");
   await page.locator('[data-testid="session-row"][data-token="relay"]').click();
@@ -30,7 +30,7 @@ test("catching up gives way to the away notice", async ({ page }) => {
 test("short trouble is silent and prolonged discovery shares one deadline across screens", async ({ page }) => {
   const live = { inAccount: true, relay: { state: "connected" as const }, machines: [machine(STUDIO, "Studio")], sessions: [session("relay", "Relay conversation")] };
   const lost = { ...live, machines: [machine(STUDIO, "Studio", { state: "looking", follows: "away" })], sessions: live.sessions.map(row => ({ ...row, held: false, live: false })) };
-  await page.clock.install();
+  await page.clock.install({ time: NOW });
   await installFakePhone(page, { sessions: live, conversations: { relay: { history: relayDone(), snapshot: relaySnapshot(false) } } });
   await page.goto("/");
   const row = page.getByTestId("session-row");

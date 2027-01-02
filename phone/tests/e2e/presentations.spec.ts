@@ -374,13 +374,16 @@ for (const theme of ["light", "dark"]) test("page pictures resume between parts 
     "page/0":copy(html,"text/html"), "page/0/big.svg":{...copy(drawing(false)+" ".repeat(2200000)),digest:"large"},
     ...Object.fromEntries(maps.map((name,i) => ["page/0/"+name,copy(drawing(true)+" ".repeat(15000+4400*i))])),
   }};
-  await setConversation(page,"ferry",{...host,holdResource:"big.svg",holdOffset:49152});
+  // Each part takes a moment, as over a connection, so the page gets to ask
+  // for the small pictures before the held one. They go ahead of the rest.
+  const holdOffset = 41 * 24576;
+  await setConversation(page,"ferry",{...host,holdResource:"big.svg",holdOffset,pace:10});
   await media(page);
   await page.getByTestId("media-row").last().click();
   const frame = page.frameLocator("iframe[data-testid=presented-page]").frameLocator("iframe");
   const big = frame.locator("img").first();
   const reads = async () => (await heard(page)).calls.filter(c => c.params.path === "big.svg");
-  await expect.poll(async () => (await reads()).at(-1)?.params.offset).toBe(49152);
+  await expect.poll(async () => (await reads()).at(-1)?.params.offset).toBe(holdOffset);
   const gone = frame.locator("img").nth(1);
   await expect.poll(() => frame.getByAltText("Map").evaluateAll(images =>
     images.filter(img => (img as HTMLImageElement).naturalWidth === 300).length)).toBe(maps.length);
@@ -398,7 +401,7 @@ for (const theme of ["light", "dark"]) test("page pictures resume between parts 
   await expect(big).toHaveAttribute("alt","Overview");
   await expect(big).not.toHaveAttribute("data-chord-waiting","");
   if (shots && browserName === "chromium") await page.screenshot({path:`${shots}/${theme}-loaded.png`,scale:"css"});
-  expect((await reads())[before].params).toMatchObject({offset:49152,knownDigest:host.presented["page/0/big.svg"].digest});
+  expect((await reads())[before].params).toMatchObject({offset:holdOffset,knownDigest:host.presented["page/0/big.svg"].digest});
 });
 
 async function showPage(page: Page, html: string, theme="light") {
@@ -1165,8 +1168,8 @@ test("touch drags an HTML page with the viewer and reveals a still preview", asy
     await expect.poll(async () => (await viewer.locator(".page").boundingBox())!.x).toBe(0);
     await viewer.getByTestId("choose-file").first().click();
     await expect(frame.getByText("First timetable")).toBeVisible();
+    await opened(page);
   }
-  await opened(page);
   await touch("touchStart",175,235);
   await touch("touchMove",90,320);
   await touch("touchEnd");
