@@ -458,6 +458,9 @@ impl Presented {
 
 impl Call {
     fn key(&self) -> Vec<PathBuf> {
+        if let Some(page) = &self.browser {
+            return vec![PathBuf::from(format!("browser:{}", page.source))];
+        }
         let mut paths: Vec<_> = self.files.iter().map(|f| f.path.clone()).collect();
         paths.sort_unstable();
         paths
@@ -477,7 +480,9 @@ pub(crate) fn recent(
         return None;
     }
     let first = kind(&call.files.first()?.path);
-    let noun = if call.files.iter().all(|f| kind(&f.path) == first) {
+    let noun = if call.browser.is_some() {
+        "page"
+    } else if call.files.iter().all(|f| kind(&f.path) == first) {
         match first {
             "page" => "mockup",
             "image" => "image",

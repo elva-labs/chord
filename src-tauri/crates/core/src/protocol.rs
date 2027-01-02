@@ -2063,6 +2063,29 @@ fn run(
         "phone_approvals_waive" => core.phone_decide(parse(params)?, true),
         "phone_project" => core.phone_project(params),
         "phone_projects" => core.phone_projects(),
+        "browser_card" => {
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            #[derive(Deserialize)]
+            struct Card {
+                token: String,
+                title: String,
+                address: String,
+                source: String,
+                picture: String,
+            }
+            let card: Card = parse(params)?;
+            let bytes = STANDARD
+                .decode(card.picture)
+                .map_err(|_| "Invalid picture")?;
+            core.present_browser(
+                &card.token,
+                &card.title,
+                &card.address,
+                &bytes,
+                &card.source,
+            )?;
+            Ok(Value::Null)
+        }
         "phone_browser" => core.streams.pull(core, parse(params)?),
         "phone_presentation_follow" => crate::presentations::follow(core, parse(params)?),
         "phone_presentations" => crate::presentations::list(core, parse(params)?),

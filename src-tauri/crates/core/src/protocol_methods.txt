@@ -3,6 +3,7 @@ accounts_here
 agent_detect
 agent_harnesses
 browser_answer
+browser_card
 check_page_file
 clone_repository
 conduct_answer

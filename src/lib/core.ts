@@ -812,7 +812,7 @@ const tauriCore: Core = {
     invoke<void>("browser_type", { id, ref, text, submit }),
   browserConsole: (id) =>
     invoke<BrowserConsoleEntry[]>("browser_console", { id }),
-  browserPresent: (id, owner, token) => invoke<void>("browser_present", { id, owner, token }),
+  browserPresent: (id, owner, token, cwd) => invoke<void>("browser_present", { id, owner, token, cwd }),
   browserScreenshot: (id) => invoke<string>("browser_screenshot", { id }),
   browserEval: (id, script) => invoke<string>("browser_eval", { id, script }),
 

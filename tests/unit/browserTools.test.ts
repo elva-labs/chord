@@ -231,6 +231,9 @@ describe("browser_open", () => {
     openResult = { tabs: [tab(1, "https://example.com/", { owner: ownerB })], owner: ownerB, active: 1 };
     await handle(call("browser_open", { url: "https://example.com", present: true }, { session: "s2" }));
     expect(captured).toEqual([1]);
+    await handle(call("browser_open", { tab:1, present:true }, {session:"s2"}));
+    expect(captured).toEqual([1,1]);
+    expect(opened).toHaveLength(1);
   });
 
   it("opens the url for the project on screen, shows the browser, and answers with the tab", async () => {

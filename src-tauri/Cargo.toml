@@ -26,6 +26,7 @@ tauri-build = { version = "2", features = [] }
 members = ["crates/core", "crates/link", "../phone/src-tauri"]
 
 [dependencies]
+base64 = "0.23"
 chord-core = { path = "crates/core" }
 tauri = { version = "2", features = ["unstable"] }
 tauri-plugin-opener = "2"

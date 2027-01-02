@@ -1264,6 +1264,15 @@ fn page_players_have_a_separate_live_allowance() {
 }
 
 #[test]
+fn remote_card_is_written_by_the_session_core() {
+    let desk = Desk::new();
+    crate::protocol::dispatch(&desk.core,"browser_card",json!({"token":"t","address":"localhost","title":"Page","source":"tab","picture":STANDARD.encode("png")}), |_| unreachable!()).unwrap();
+    let (_, row) = recent(&desk.home, "t", SystemTime::UNIX_EPOCH, SystemTime::now()).unwrap();
+    assert_eq!(row["about"], "a page");
+    assert_eq!(row["row"]["browser"], "localhost");
+}
+
+#[test]
 fn shown_browser_picture_is_session_media_and_survives_a_closed_tab() {
     let desk = Desk::new();
     desk.core
@@ -1272,6 +1281,14 @@ fn shown_browser_picture_is_session_media_and_survives_a_closed_tab() {
     let rows = desk
         .ask("phone_presentations", json!({"token":"t"}), "one")
         .unwrap();
+    desk.core
+        .present_browser("t", "Updated", "localhost", b"new", "source")
+        .unwrap();
+    let latest = desk
+        .ask("phone_presentations", json!({"token":"t"}), "one")
+        .unwrap();
+    assert_eq!(latest.as_array().unwrap().len(), 1);
+    assert_eq!(latest[0]["browser"], "localhost");
     assert_eq!(rows[0]["browser"], "localhost:5173");
     assert_eq!(rows[0]["files"][0]["kind"], "image");
     let mut read = json!({"token":"t","id":rows[0]["id"],"index":0,"offset":0});

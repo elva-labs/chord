@@ -55,7 +55,6 @@ struct Place {
 /// The embedded browser's state: its tabs, and where the active one sits.
 pub struct Browser {
     tabs: Mutex<Tabs>,
-    #[cfg(target_os = "macos")]
     shown: Mutex<std::collections::HashMap<String, (TabId, String)>>,
     place: Mutex<Place>,
     /// Held by everything that builds, shows, hides, moves or closes a
@@ -68,7 +67,6 @@ impl Default for Browser {
     fn default() -> Self {
         Self {
             tabs: Mutex::new(Tabs::default()),
-            #[cfg(target_os = "macos")]
             shown: Mutex::default(),
             place: Mutex::new(Place::default()),
             views: tauri::async_runtime::Mutex::new(()),
@@ -572,7 +570,6 @@ pub async fn browser_close_owner(
     // what comes back.
     let mut failure = None;
     for id in closed {
-        #[cfg(target_os = "macos")]
         browser
             .shown
             .lock()
@@ -614,7 +611,6 @@ pub async fn browser_close(
     let active = {
         let mut tabs = browser.tabs.lock().unwrap();
         tabs.close(id);
-        #[cfg(target_os = "macos")]
         browser
             .shown
             .lock()
@@ -835,6 +831,8 @@ pub async fn browser_present(
     id: u32,
     owner: Owner,
     token: String,
+    cwd: String,
+    remotes: State<'_, Arc<crate::Remotes>>,
 ) -> Result<(), String> {
     let id = TabId::new(id);
     let views = browser.views.lock().await;
@@ -888,21 +886,37 @@ pub async fn browser_present(
     )
     .await?;
     let _guard = browser.views.lock().await;
-    if current()?.url != tab.url {
-        return Err("The page has changed.".into());
-    }
-    let source = uuid::Uuid::new_v4().to_string();
-    #[cfg(target_os = "macos")]
-    browser
-        .shown
-        .lock()
-        .unwrap()
-        .insert(source.clone(), (id, tab.url));
+    current()?;
+    let source = {
+        let mut shown = browser.shown.lock().unwrap();
+        let existing = shown
+            .iter()
+            .find(|(_, (tab, _))| *tab == id)
+            .map(|(key, _)| key.clone());
+        existing.unwrap_or_else(|| {
+            let key = uuid::Uuid::new_v4().to_string();
+            shown.insert(key.clone(), (id, tab.url));
+            key
+        })
+    };
+    drop(_guard);
     let title = if tab.title.is_empty() {
         address
     } else {
         &tab.title
     };
+    if let crate::Route::Remote { host, .. } = crate::route(&cwd) {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let remotes = Arc::clone(&remotes);
+        let params = serde_json::json!({"token":token,"title":title,"address":address,"source":source,"picture":STANDARD.encode(picture)});
+        return crate::blocking(move || {
+            remotes
+                .connection(&host)?
+                .call("browser_card", params)
+                .map(|_| ())
+        })
+        .await;
+    }
     core.present_browser(&token, title, address, &picture, &source)
 }
 

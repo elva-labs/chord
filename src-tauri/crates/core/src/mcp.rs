@@ -914,9 +914,10 @@ pub fn browser_open_tool() -> Value {
             "type": "object",
             "properties": {
                 "url": { "type": "string", "description": "The address to open." },
-                "present": { "type": "boolean", "description": "Set true only to show this page to the user in this conversation and Media on their phone. Omit for your own checks. On a Mac the phone can scroll a separate view of this address while the tab stays open. Do not use for sign-in or private input." }
+                "tab": { "type":"integer", "description":"To show an existing agent tab without opening or reloading, give its id with present true and omit url." },
+                "present": { "type": "boolean", "description": "Set true only to show this page to the user in this conversation and Media on their phone. Omit for your own checks. On a local Mac the phone can scroll this tab while it stays open. Do not use for sign-in or private input." }
             },
-            "required": ["url"]
+            "oneOf": [{"required":["url"]},{"required":["tab","present"]}]
         }
     })
 }
@@ -5613,7 +5614,7 @@ mod tests {
                 .clone()
         };
         assert_eq!(
-            named("browser_open")["inputSchema"]["required"],
+            named("browser_open")["inputSchema"]["oneOf"][0]["required"],
             json!(["url"])
         );
         assert_eq!(

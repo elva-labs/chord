@@ -101,6 +101,13 @@ function run(request: BrowserRequest): Answered | Promise<Answered> {
 
 async function openBrowserTool(request: BrowserRequest): Promise<Answered> {
   const url = text(request, "url");
+  if (numberArg(request,"tab") !== null) {
+    if (url !== null || request.arguments.present !== true)
+      return refused("Give a tab only with present set to true and no url.");
+    const found = resolveTab(request);
+    if ("refusal" in found) return refused(found.refusal);
+    return showPage(request, found.tab, said("Tab " + found.tab.id));
+  }
   if (url === null) return refused("Opening a tab needs a url.");
   // The tab opens and loads either way, for the calling session. From the
   // session on screen it comes to the front and the viewer shows the
@@ -151,12 +158,21 @@ async function openBrowserTool(request: BrowserRequest): Promise<Answered> {
   }
   const loaded = await settled(tab.id);
   const answer = arrived("Opened", loaded, tab.id);
-  if (!answer.error && request.arguments.present === true) {
-    if (!request.session || owner.kind !== "session" || !ownerOpen(owner))
-      return refused("Showing a page on the phone needs an open session.");
-    await core().browserPresent(tab.id, owner, request.session);
-  }
+  if (loaded && !answer.error && request.arguments.present === true)
+    return showPage(request, loaded, answer);
   return answer;
+}
+
+async function showPage(request: BrowserRequest, tab: BrowserTab, answer: Answered) {
+  const owner = tab.owner;
+  try {
+    if (!request.session || owner.kind !== "session" || !ownerOpen(owner))
+      throw Error("Showing a page on the phone needs an open session.");
+    await core().browserPresent(tab.id, owner, request.session, request.cwd);
+    return said(answer.content + ". Saved a page card for the phone.");
+  } catch (error) {
+    return said(answer.content + ". Could not save the phone card. " + String(error));
+  }
 }
 
 const noOwner = "No project Chord has open runs here.";
