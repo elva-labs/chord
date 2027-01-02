@@ -143,6 +143,52 @@ impl Direct {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HistoryRead {
+    Cache,
+    Tail,
+    Earlier,
+    Catchup,
+    Reset,
+    Gap,
+    Failed,
+}
+
+impl HistoryRead {
+    fn words(self) -> &'static str {
+        match self {
+            Self::Cache => "cache",
+            Self::Tail => "tail",
+            Self::Earlier => "earlier",
+            Self::Catchup => "catchup",
+            Self::Reset => "reset",
+            Self::Gap => "gap",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HistoryStart {
+    Unknown,
+    More,
+    Start,
+    Cut,
+}
+
+impl HistoryStart {
+    fn words(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::More => "more",
+            Self::Start => "start",
+            Self::Cut => "cut",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     Direct(Direct),
@@ -204,6 +250,7 @@ pub enum Event {
     Unreadable,
     AcceptExpired,
     OpenTimeout(crate::relay_client::follow::Stage),
+    History(HistoryRead, HistoryStart),
     ConversationDrawn {
         drawn: u32,
         cache: Option<u32>,
@@ -342,6 +389,7 @@ impl Event {
                     Stage::Replay => "open-timeout replay",
                 }
             }
+            Self::History(..) => "history",
             Self::ConversationDrawn { .. } => "conversation-drawn",
             Self::StreamRenewal => "stream-renewal",
             Self::OpenRenewal => "open-renewal",
@@ -407,6 +455,7 @@ impl Journal {
             .unwrap_or_default()
             .as_millis();
         let detail = match event {
+            Event::History(read, start) => format!(" {} {}", read.words(), start.words()),
             Event::ConversationDrawn {
                 drawn,
                 cache,
@@ -507,6 +556,18 @@ mod tests {
                 "direct-ended direct-receipt"
             ]
         );
+    }
+
+    #[test]
+    fn history_only_accepts_fixed_categories() {
+        let scratch = crate::scratch::Scratch::new("history-journal");
+        let journal = Journal::new(scratch.path());
+        journal
+            .write(Event::History(HistoryRead::Earlier, HistoryStart::More))
+            .unwrap();
+        let log = std::fs::read_to_string(&journal.0).unwrap();
+        assert_eq!(log.split_once(' ').unwrap().1, "history earlier more\n");
+        assert!(serde_json::from_str::<HistoryStart>(r#""some text""#).is_err());
     }
 
     #[test]

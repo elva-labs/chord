@@ -433,3 +433,121 @@ test("a crossing saved without confirmation can be paged again after an upgrade"
   await talk.earlier();
   expect(questions(talk)).toEqual(["Question 1", "Question 2"]);
 });
+
+test("an empty catch-up repairs a saved tail without its earlier flag", async () => {
+  const { fake, talk } = setup();
+  const saved = part(2, false);
+  saved.cut = true;
+  fake.phone.historyCache = async () => saved;
+  fake.answerCall("integrated_history", ({ part: request }) => {
+    if ((request as { before?: string }).before) return part(1);
+    return { items: [], cut: true, part: { first: "0:0", ids: [], before: true, after: false, missing: false, shortened: false } };
+  });
+  await talk.open();
+  expect(talk.hasEarlier).toBe(true);
+  await talk.earlier();
+  expect(questions(talk)).toEqual(["Question 1", "Question 2"]);
+});
+
+test("a stale start and an empty catch-up cannot admit older media", async () => {
+  const { fake, talk } = setup();
+  const saved = part(2, false);
+  saved.beginning = { cursor: "0:0", state: "start" };
+  const old = { id: "old", at: 5, liveAt: 50, caption: null, files: [] };
+  const recent = { ...old, id: "recent", at: 21 };
+  saved.presentations = [old, recent];
+  fake.phone.historyCache = async () => saved;
+  const logged = vi.fn(async () => {});
+  fake.phone.historyState = logged;
+  fake.answerCall("integrated_history", ({ part: request }) => {
+    const read = part(0);
+    if (!(request as { before?: string }).before) {
+      read.items = [];
+      read.part!.ids = [];
+    }
+    return { ...read, presentations: saved.presentations };
+  });
+  await talk.open();
+  expect(talk.beginning).toEqual({ state: "unknown", before: "2:0", from: 20 });
+  talk.conversation.earlierMore = null;
+  expect(talk.timed.map(row => row.id)).toEqual(["recent"]);
+  await talk.earlier();
+  expect(talk.timed.map(row => row.id)).toEqual(["old", "recent"]);
+  expect(logged.mock.calls).toEqual([["cache", "unknown"], ["catchup", "unknown"], ["earlier", "start"]]);
+});
+
+test("an unreadable reset probe keeps the new turn pageable without older cards", async () => {
+  const { fake, talk } = setup();
+  fake.answerCall("integrated_history", () => part(1));
+  await talk.open();
+  const replacement = part(2, false);
+  replacement.part!.missing = true;
+  replacement.presentations = [{ id: "old", at: 11, caption: null, files: [] }];
+  let offline = true;
+  fake.answerCall("integrated_history", ({ part: request }) => {
+    if (!(request as { before?: string }).before) return replacement;
+    if (offline) throw new Error("Offline");
+    return { ...part(1), presentations: replacement.presentations };
+  });
+  await talk.retry();
+  expect(questions(talk)).toEqual(["Question 2"]);
+  expect(talk.conversation.earlierMoreWhy).toBeTruthy();
+  expect(talk.hasEarlier).toBe(true);
+  expect(talk.timed).toHaveLength(0);
+  offline = false;
+  await talk.earlier();
+  expect(questions(talk)).toEqual(["Question 1", "Question 2"]);
+  expect(talk.timed).toHaveLength(1);
+});
+
+test("a reconnect overtaking a scroll retries the earlier cursor without another scroll", async () => {
+  const { fake, talk } = setup();
+  let release!: () => void;
+  let earlier = 0;
+  fake.answerCall("integrated_history", ({ part: request }) => {
+    const { before, after } = request as { before?: string; after?: string };
+    if (!before) return after ? part(3) : part(2);
+    if (++earlier === 1) return new Promise(resolve => { release = () => resolve(part(1)); });
+    return part(1);
+  });
+  await talk.open();
+  const scroll = talk.earlier();
+  await talk.retry();
+  expect(questions(talk)).toEqual(["Question 2", "Question 3"]);
+  release();
+  await scroll;
+  expect(questions(talk)).toEqual(["Question 1", "Question 2", "Question 3"]);
+  expect(talk.readingEarlier).toBe(false);
+});
+
+test("an earlier page arriving between two forward pages survives both", async () => {
+  const { fake, talk } = setup();
+  let giveEarlier!: () => void;
+  let giveLast!: () => void;
+  let ready!: () => void;
+  const waiting = new Promise<void>(resolve => { ready = resolve; });
+  let held = false;
+  fake.answerCall("integrated_history", ({ part: request }) => {
+    const { before, after } = request as { before?: string; after?: string };
+    if (before) return new Promise(resolve => { giveEarlier = () => resolve(part(1)); });
+    if (!after) return part(2);
+    if (after === "2:3") {
+      const next = part(3);
+      next.part!.after = true;
+      return next;
+    }
+    if (held) return part(4);
+    held = true;
+    return new Promise(resolve => { giveLast = () => resolve(part(4)); ready(); });
+  });
+  await talk.open();
+  const scroll = talk.earlier();
+  const refresh = talk.retry();
+  await waiting;
+  giveEarlier();
+  await scroll;
+  expect(questions(talk)).toEqual(["Question 1", "Question 2"]);
+  giveLast();
+  await refresh;
+  expect(questions(talk)).toEqual(["Question 1", "Question 2", "Question 3", "Question 4"]);
+});

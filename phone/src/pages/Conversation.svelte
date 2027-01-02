@@ -32,7 +32,7 @@
   import Viewer from "../components/PresentationViewer.svelte";
   import Markdown from "$lib/components/conversation/Markdown.svelte";
   import { renderSaid } from "$lib/markdown";
-  import { closingFor, questionFor, unpaired, type Presentation } from "../presentations";
+  import { closingFor, questionFor, type Presentation } from "../presentations";
   import { openPicture, type OpenPicture } from "../pictures";
   import PictureViewer from "../components/PictureViewer.svelte";
   import Picture from "../components/Picture.svelte";
@@ -209,7 +209,7 @@
   const supported = $derived(followed ? !!where?.phonePresentations : !!(where?.phonePresentations || talk?.presentations.length || talk?.media));
   const subtitle = $derived([session?.title, session?.projectName, place].filter(Boolean).join(" · "));
   const presented = $derived(talk?.presented);
-  const timed = $derived(talk ? unpaired(talk.presentations, talk.media, talk.presented) : []);
+  const timed = $derived(talk?.timed ?? []);
   const results = $derived(timed.map(({ id, at, liveAt }) => ({ id, at: liveAt ?? at, render: timedCard })).sort((a, b) => a.at - b.at));
   setContext("thread-tool-result", (call: string) => presented?.has(call) ? presentation : undefined);
 

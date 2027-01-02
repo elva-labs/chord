@@ -270,6 +270,14 @@ pub(crate) fn page(
                 "after": range.end < len, "missing": missing, "shortened": shortened,
                 "cursor": cursor, "anchors": ids[range.clone()].iter().map(|id| anchors.get(id)).collect::<Vec<_>>(),
                 "edges": range.clone().map(|at| at == range.start || edges.binary_search(&at).is_ok()).collect::<Vec<_>>()}});
+        // A catch-up cursor proves the suffix's contents but says nothing
+        // about how far back the phone kept it. Linked records name their
+        // first item in start, which also signals a predecessor.
+        if request.after.is_some() && segment.as_ref().is_none_or(|s| !s.older) {
+            if let Some(first) = original_ids.first() {
+                answer["part"]["first"] = json!(first);
+            }
+        }
         if let Some(s) = &segment {
             let part = &mut answer["part"];
             part["head"] = json!(s.head);

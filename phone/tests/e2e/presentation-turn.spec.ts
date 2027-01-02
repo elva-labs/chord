@@ -112,10 +112,10 @@ test("a subagent's card stays outside closed work with a stale list and a change
   }
 });
 
-test("cold start places a previous conversation's card before the first loaded turn", async ({ page }) => {
+test("cold start with complete history places a previous conversation's card before the first turn", async ({ page }) => {
   const items = pictures("absent").map(item => ({ ...item, at: item.at + 100 }));
   await installFakePhone(page, { sessions: sessions(false), histories: { [STUDIO + "/guide"]: {
-    cut: true, items, presentations: [images], media: [images],
+    cut: false, beginning: { state: "start", cursor: null }, items, presentations: [images], media: [images],
   } } });
   await page.goto("/");
   await page.getByTestId("session-row").first().click();
@@ -146,15 +146,14 @@ test("a journal row splits closed work at its recorded time on a cold start", as
   expect(at).toBeLessThan(after);
 });
 
-test("a cold journal alone draws a single card without a transcript", async ({ page }) => {
+test("a cold journal alone cannot establish the start of history", async ({ page }) => {
   await installFakePhone(page, { sessions: sessions(false), histories: { [STUDIO + "/guide"]: {
     cut: false, items: [], presentations: [images],
   } } });
   await page.goto("/");
   await page.getByTestId("session-row").first().click();
-  const card = page.getByTestId("thread").getByTestId("presentation-card");
-  await expect(card).toBeInViewport();
-  await expect(card).toContainText("3 images");
+  await expect(page.getByTestId("thread")).toBeVisible();
+  await expect(page.getByTestId("thread").getByTestId("presentation-card")).toHaveCount(0);
 });
 
 test("the computer can place a card before the step arrives and identify it after a reread", async ({ page }) => {
@@ -316,4 +315,145 @@ test("a missed subagent card follows its replayed answer without a conversation 
   await expect(reply).toHaveText("Pictures ready.");
   expect((await card.boundingBox())!.y).toBeGreaterThan((await reply.boundingBox())!.y);
   expect((await heard(page)).calls.filter(c => c.method === "integrated_history")).toHaveLength(1);
+});
+
+for (const cachedTail of [false, true]) test(`scrolling a split turn reaches messages across compaction, cached tail ${cachedTail}`, async ({ page }) => {
+  const whole = pagedConversation();
+  whole.items = whole.items.filter(({ event }, i) =>
+    (event.type !== "turnStarted" || i === 1) && (event.type !== "turnEnded" || i === 47));
+  for (const { event } of whole.items)
+    if (event.type === "message" && event.message !== "q0") event.state = "taken";
+  whole.items.splice(13, 0, { at: NOW + 550, event: {
+    type: "compacted", reason: "full", tokensBefore: 8000, tokensAfter: 900,
+  } });
+  whole.presentations = Array.from({ length: 10 }, (_, i) => ({
+    id: String(i), call: null, at: NOW + i * 100 + 1, caption: "Chart " + i,
+    files: [{ index: 0, name: "chart.md", size: 2, kind: "document" as const }],
+  }));
+  const items = whole.items.slice(-8);
+  const cached = { items, cut: true, presentations: whole.presentations, part: {
+    ids: items.map((_, i) => "item-" + (whole.items.length - items.length + i)),
+    before: false, after: false, missing: false, shortened: false,
+  } };
+  await installFakePhone(page, { sessions: sessions(), histories: cachedTail ? { [STUDIO + "/guide"]: cached } : undefined,
+    conversations: { guide: { history: whole, snapshot: null, partItems: 8 } } });
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  const thread = page.getByTestId("thread");
+  const cards = page.getByTestId("presentation-card");
+  await expect(page.getByText("Answer 11:", { exact: false })).toBeVisible();
+  await expect(page.getByTestId("show-earlier-messages")).toBeEnabled();
+  await expect(cards.filter({ hasText: "Chart 4" })).toHaveCount(0);
+  for (const i of [5, 1, 0]) {
+    await thread.evaluate(el => { el.scrollTop = 0; });
+    await expect(page.getByTestId("user-message").filter({ hasText: "Question " + i + ":" })).toBeVisible();
+  }
+  await expect(page.getByTestId("compaction")).toHaveCount(1);
+  await expect(cards).toHaveCount(10);
+  const y = async (id: string, text: string) => (await page.getByTestId(id).filter({ hasText: text }).boundingBox())!.y;
+  const chart = await y("presentation-card", "Chart 4");
+  expect(chart).toBeGreaterThan(await y("user-message", "Question 4:"));
+  expect(chart).toBeLessThan(await y("user-message", "Question 5:"));
+});
+
+test("an unreadable start leaves one line and only cards from the available time", async ({ page }) => {
+  const whole = pagedConversation();
+  whole.cut = true;
+  whole.presentations = [0, 9].map(i => ({
+    id: String(i), call: null, at: NOW + i * 100, caption: "Chart " + i,
+    files: [{ index: 0, name: "chart.md", size: 2, kind: "document" as const }],
+  }));
+  whole.items = whole.items.slice(-16);
+  await installFakePhone(page, { sessions: sessions(), conversations: { guide: { history: whole, snapshot: null } } });
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  await expect(page.getByTestId("earlier-cut")).toHaveCount(1);
+  await expect(page.getByTestId("presentation-card")).toHaveCount(1);
+  await expect(page.getByTestId("presentation-card")).toContainText("Chart 9");
+});
+
+test("scrolling into a tall first reply reads earlier messages above its cards", async ({ page }) => {
+  const whole = pagedConversation();
+  whole.items = whole.items.slice(0, 4);
+  whole.items.push(
+    { at: NOW + 100, event: { type: "turnStarted", messages: [] } },
+    { at: NOW + 101, event: { type: "text", block: "start", text: "First chart", parent: null, done: true } },
+    { at: NOW + 200, event: { type: "text", block: "end", text: "Last chart", parent: null, done: true } },
+    { at: NOW + 201, event: pictures("absent").at(-1)!.event },
+  );
+  whole.presentations = Array.from({ length: 24 }, (_, i) => ({
+    id: String(i), at: NOW + 110 + i, caption: "Chart " + i,
+    files: [{ index: 0, name: "chart.md", size: 2, kind: "document" as const }],
+  }));
+  await installFakePhone(page, { sessions: sessions(), conversations: { guide: { history: whole, snapshot: null, partItems: 4 } } });
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  const thread = page.getByTestId("thread");
+  await expect(page.getByText("Last chart", { exact: true })).toBeInViewport();
+  await expect(page.getByTestId("user-message")).toHaveCount(0);
+  await expect.poll(() => thread.evaluate(el => el.scrollTop)).toBeGreaterThan(400);
+  await thread.evaluate(el => { el.scrollTop = 350; });
+  await expect(page.getByTestId("user-message")).toContainText("Question 0:");
+});
+
+test("unlocking into a plugin turn keeps the preceding reply and card when the last cursor changes", async ({ page }) => {
+  const whole = pagedConversation();
+  const opener = whole.items[44].event;
+  if (opener.type !== "message") throw new Error("Missing opener");
+  opener.sender = { kind: "plugin", name: "github" };
+  whole.presentations = [1, 10].map(i => ({
+    id: String(i), at: NOW + i * 100 + 2, caption: "Chart " + i,
+    files: [{ index: 0, name: "chart.md", size: 2, kind: "document" as const }],
+  }));
+  const items = whole.items.slice(40, 46);
+  items.push({ at: NOW + 1102, event: { type: "text", block: "a11", text: "Still working", parent: null, done: false } });
+  await installFakePhone(page, { sessions: sessions(), conversations: { guide: { snapshot: null, history: {
+    ...whole, items, cut: true, part: { ids: items.map((_, i) => i === 6 ? "unfinished" : "item-" + (40 + i)),
+      before: true, after: false, missing: false, shortened: false },
+  } } } });
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  const recent = page.getByTestId("presentation-card").filter({ hasText: "Chart 10" });
+  await expect(page.getByText("Still working")).toBeVisible();
+  await expect(recent).toBeVisible();
+  await tellGate(page, { state: "locked", ask: false });
+  await setConversation(page, "guide", { snapshot: null, history: whole, partItems: 4 });
+  await tellAgain(page);
+  await tellGate(page, { state: "open", ask: false });
+  await expect(page.getByText("Answer 11:", { exact: false })).toBeVisible();
+  await expect(page.getByText("Still working")).toHaveCount(0);
+  await expect(page.getByText("Answer 10:", { exact: false })).toBeVisible();
+  await expect(recent).toBeVisible();
+  await expect(page.getByTestId("presentation-card")).toHaveCount(1);
+  await expect(page.getByTestId("show-earlier-messages")).toBeEnabled();
+});
+
+test("one scroll during a held reconnect brings back the earlier reply with its card", async ({ page }) => {
+  const history = pagedConversation();
+  history.presentations = [2, 6].map(i => ({
+    id: String(i), at: NOW + i * 100 + 2, caption: "Chart " + i,
+    files: [{ index: 0, name: "chart.md", size: 2, kind: "document" as const }],
+  }));
+  const guide = { history, snapshot: null, partItems: 16 };
+  await installFakePhone(page, { sessions: sessions(), conversations: { guide } });
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  const thread = page.getByTestId("thread");
+  const cards = page.getByTestId("presentation-card");
+  const more = page.getByTestId("show-earlier-messages");
+  const anchor = page.getByTestId("user-message").filter({ hasText: "Question 8:" });
+  await expect.poll(() => thread.evaluate(el => el.scrollTop)).toBeGreaterThan(200);
+  await setConversation(page, "guide", { ...guide, holdSnapshot: true });
+  await tellAgain(page);
+  await expect.poll(async () => (await heard(page)).calls.filter(c => c.method === "integrated_snapshot").length).toBe(2);
+  await thread.evaluate(el => { el.scrollTop = 0; });
+  await expect(more).toBeDisabled();
+  await expect(anchor).toBeInViewport();
+  await expect(cards).toHaveCount(0);
+  await endStarts(page);
+  await expect(more).toBeEnabled();
+  await expect(page.getByText("Answer 6:", { exact: false })).toBeVisible();
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toContainText("Chart 6");
+  await expect(anchor).toBeInViewport();
 });

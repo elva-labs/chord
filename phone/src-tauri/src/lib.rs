@@ -330,6 +330,24 @@ async fn conversation_drawn(
     .await
 }
 
+#[tauri::command]
+async fn history_state(
+    app: tauri::AppHandle,
+    phone: State<'_, Phone>,
+    account: u64,
+    read: chord_link::relay::journal::HistoryRead,
+    start: chord_link::relay::journal::HistoryStart,
+) -> Result<(), Failure> {
+    guarded_blocking(&phone, "history_state", move || {
+        app.state::<Pairing>().in_account(account, || {
+            app.state::<sessions::Sessions>()
+                .record(chord_link::relay::journal::Event::History(read, start));
+            Ok(())
+        })
+    })
+    .await
+}
+
 /// The history last read, sealed under the outgoing words' independent key.
 #[tauri::command]
 async fn history_cache(
@@ -1274,6 +1292,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         sessions,
         sessions_try_now,
         conversation_drawn,
+        history_state,
         outgoing,
         mail,
         history_cache,
@@ -1309,6 +1328,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         sessions,
         sessions_try_now,
         conversation_drawn,
+        history_state,
         outgoing,
         mail,
         history_cache,

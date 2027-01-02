@@ -954,7 +954,7 @@
     if (!lastOfTurn.has(entry.key)) return null;
     return entry.turn === conversation.current ? Infinity : conversation.turns[entry.turn]?.endedAt ?? null;
   }
-  const placed = $derived(placeResults(transcript, results, writtenAt, runEnd, !!conversation.earlierMore));
+  const placed = $derived(placeResults(transcript, results, writtenAt, runEnd));
   const rows = $derived(placed.rows);
   let rowAt = $derived(new Map(rows.map((entry, at) => [entry.key, at])));
 
@@ -1482,6 +1482,20 @@
     return find();
   }
 
+  // The first message can sit below several screens of cards or contain
+  // them itself. Start paging when scrolling up reaches that message.
+  function nearStart(view: HTMLElement) {
+    if (view.scrollTop < 200) return true;
+    if (view.scrollTop >= lastTop || !results.length) return false;
+    const first = rows.find(row => row.kind === "user" || row.kind === "agent");
+    if (!first) return true;
+    const node = rowNodes().find(row => row.dataset.row === first.key);
+    if (!node) return false;
+    const bounds = node.getBoundingClientRect();
+    const top = view.getBoundingClientRect().top;
+    return bounds.bottom >= top && bounds.top < top + 200;
+  }
+
   /** Reads the messages before the first ones drawn and lays them above,
       with what was on screen where it stood. */
   export async function showEarlier() {
@@ -1703,7 +1717,7 @@
       return said === undefined ? null : (said.at ?? timeOf(said.id));
     }
     if (entry.kind === "command") return conversation.commands[entry.command]?.at ?? null;
-    return entry.kind === "agent" ? entry.at : null;
+    return entry.kind === "agent" || entry.kind === "compaction" ? entry.at : null;
   }
 
   /** The times set between the rows, by the row each stands before. The row
@@ -1729,9 +1743,10 @@
   class={["thread", { foot: conversation.earlier === "loading" || conversation.earlier === "read", windowed }]}
   bind:this={scroller}
   onscroll={() => {
+    const earlier = autoEarlier && scroller !== null && !conversation.earlierMoreLoading && conversation.earlierMore && nearStart(scroller);
     heard();
     look();
-    if (autoEarlier && scroller !== null && scroller.scrollTop < 200 && !conversation.earlierMoreLoading && conversation.earlierMore) void showEarlier();
+    if (earlier) void showEarlier();
   }}
   onpointerdown={(e) => {
     // A press on the scrollbar itself scrolls, until it is let go. The
@@ -1789,8 +1804,8 @@
         <p class="note" data-testid="earlier-more-why">These messages {notRead(conversation.earlierMoreWhy)}</p>
       {/if}
     {/if}
-    {#if conversation.earlierCut}
-      <p class="intro" data-testid="earlier-cut">The start of this conversation is too long to show here.</p>
+    {#if conversation.earlierCut && !transcript[0]?.startCut}
+      <p class="intro" data-testid="earlier-cut">Earlier messages are unavailable.</p>
     {/if}
     <!-- Earlier messages that could not be read are said to be missing for
          as long as the thread is drawn, above whatever comes after. -->
@@ -1822,7 +1837,7 @@
       {#if entry.wentOn}
         <div class="divider" data-testid="went-on"><span>Went on from its notes here</span></div>
         {#if entry.startCut}
-          <p class="intro" data-testid="linked-start-cut">The start of this conversation is too long to show here.</p>
+          <p class="intro" data-testid="linked-start-cut">Earlier messages are unavailable.</p>
         {/if}
       {:else if breaks.has(entry.key)}
         {const when = $derived(writtenAt(entry))}

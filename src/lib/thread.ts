@@ -36,31 +36,36 @@ type ResultRow = TimedResult & { kind: "result"; key: string; wentOn?: false };
 
 /** Keep the transcript's order. A result between steps of one run belongs
     inside it. All others get rows of their own, even before history arrives. */
-export function placeResults(entries: Entry[], results: TimedResult[], writtenAt: (entry: Entry) => number | null, endedAt?: (entry: Extract<Entry, { kind: "agent" }>) => number | null, earlier = false) {
+export function placeResults(entries: Entry[], results: TimedResult[], writtenAt: (entry: Entry) => number | null, endedAt?: (entry: Extract<Entry, { kind: "agent" }>) => number | null) {
   const within = new Map<string, TimedResult[]>();
   if (!results.length) return { rows: entries, within };
   const rows: (Entry | ResultRow)[] = [];
   let next = 0;
-  if (earlier) {
-    // Recompute the boundary from the joined transcript on every page.
-    const first = entries.find(entry => writtenAt(entry) !== null);
-    const from = first ? writtenAt(first) ?? Infinity : Infinity;
-    while (next < results.length && results[next].at < from) next++;
-  }
   function before(at: number) {
     while (next < results.length && results[next].at < at) {
       const result = results[next++];
       rows.push({ ...result, kind: "result", key: "result-" + result.id });
     }
   }
-  for (const entry of entries) {
-    before(writtenAt(entry) ?? -Infinity);
+  for (const [index, entry] of entries.entries()) {
+    const at = writtenAt(entry) ?? -Infinity;
+    // Loading a predecessor can leave an unreadable interval between records.
+    if (entry.startCut) {
+      while (next < results.length && results[next].at < at) next++;
+    } else before(at);
     rows.push(entry);
     if (entry.kind !== "agent" || next === results.length) continue;
     // A card can be the final item, even in the same millisecond as the end.
     const end = endedAt?.(entry) ?? entry.parts.at(-1)?.at ?? -Infinity;
+    // A turn split across pages can end after the messages in its later
+    // fragment. Only the time up to the next dated row belongs here.
+    let until = Infinity;
+    for (let i = index + 1; i < entries.length; i++) {
+      const at = writtenAt(entries[i]);
+      if (at !== null) { until = at; break; }
+    }
     const start = next;
-    while (next < results.length && results[next].at <= end) next++;
+    while (next < results.length && results[next].at <= end && results[next].at < until) next++;
     if (next > start) within.set(entry.key, results.slice(start, next));
   }
   before(Infinity);

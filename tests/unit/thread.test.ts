@@ -1635,10 +1635,21 @@ it("places timed results before, inside and after runs and in an empty thread", 
   expect(placed.rows.map(row => row.key)).toEqual(["result-1", "run", "result-5"]);
   expect(placed.within.get(run.key)).toEqual([results[1]]);
   expect(placeResults([], results, () => null).rows).toHaveLength(3);
-  const partial = placeResults([run], results, () => run.at, () => Infinity, true);
+  const partial = placeResults([run], results.slice(1), () => run.at, () => Infinity);
   expect(partial.rows).toEqual([run]);
   expect(partial.within.get(run.key)).toEqual(results.slice(1));
-  const complete = placeResults([run], results, () => run.at, () => 5, false);
+  const complete = placeResults([run], results, () => run.at, () => 5);
   expect(complete.rows.map(row => row.key)).toEqual(["result-1", "run"]);
   expect(complete.within.get(run.key)).toEqual(results.slice(1));
+});
+
+it("keeps timed cards between loaded messages and out of a missing linked start", () => {
+  const render = createRawSnippet<[string]>(() => ({ render: () => "<span></span>" }));
+  const results = [2, 4, 6].map(at => ({ id: String(at), at, render }));
+  const run = { kind: "agent" as const, turn: 1, key: "run", at: 1, parts: [text({ at: 2 })] };
+  const linked = { ...run, turn: 2, key: "linked", at: 5, parts: [text({ at: 7 })], wentOn: true, startCut: true };
+  const placed = placeResults([run, linked], results, row => row.kind === "agent" ? row.at : null);
+  expect(placed.rows).toEqual([run, linked]);
+  expect(placed.within.get(run.key)).toEqual([results[0]]);
+  expect(placed.within.get(linked.key)).toEqual([results[2]]);
 });

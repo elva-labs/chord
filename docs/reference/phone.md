@@ -625,6 +625,11 @@ cache read, the conversation follow, the run snapshot and the history
 read. A dash means that stage had yet to finish when the thread appeared.
 A cached conversation can appear before either remote read finishes.
 
+On the phone, `history` records the kind of read (`cache`, `tail`,
+`earlier`, `catchup`, `reset`, `gap` or `failed`) and the state of the
+beginning of the displayed history (`unknown`, `more`, `start` or `cut`).
+These entries contain no session identifiers, cursors or conversation text.
+
 On a host, `session-ended peer-close` can include the last stage reached.
 `before-hello` means the host received no complete request. `before-reply`
 means it had a request but had yet to encode an answer. Otherwise `watch`,
@@ -724,8 +729,9 @@ text or images.
 
 A conversation opens on its last part. Scrolling near the top reads earlier
 turns above it while the visible message stays in place. Show earlier
-messages also reads the next part. A desktop without parts returns the
-whole conversation.
+messages also reads the next part. A scroll during reconnection waits for
+the refreshed history and continues from its first message. A desktop
+without parts returns the whole conversation.
 
 When a session [goes on from its notes](sessions.md#going-on-from-the-notes),
 scrolling up or tapping **Show earlier messages** continues into each
@@ -841,15 +847,29 @@ through the one returned. The phone remembers that sequence even before
 its first catch-up and keeps the messages together while it matches.
 Older computers may omit this confirmation.
 
+The phone saves the computer’s answer about the beginning with the
+first item’s cursor. A missing answer or a different first item leaves
+the beginning unknown. With a cursor the phone can ask for earlier
+messages again. Until the computer confirms the start, the thread
+withholds unmatched presentations dated before the loaded messages.
+A cut marks earlier messages that the computer cannot supply.
+
 Even an empty catch-up can name the first retained item of a linked
-conversation in `start`. When that item starts the phone’s saved history,
-the phone offers earlier messages again. A new id with no recorded
+conversation in `start`, or of an unlinked conversation in `first`.
+When the saved part of that conversation begins later, the phone offers
+earlier messages again. It also offers them when the saved history begins
+at the start of a linked conversation. A new id with no recorded
 link gets the same retries as an empty read before replacing saved text.
 After a switch the phone keeps what it read, catches up to the end of
 that conversation and reads forward into the next. With an older phone
 or computer the history covers only the current conversation.
 
-History cursors also identify the prefix already read. A changed prefix returns a missing cursor; newly appended subagent events can arrive as additions to that prefix. The phone joins additions by item identity and rebuilds the joined history so that a call and its result belong together across pages. Transcript reuse includes the subagents’ file metadata.
+History cursors also identify the prefix already read. A change in a running turn can invalidate the last cursor. When a
+replacement page starts at a cursor already held in the same conversation,
+the phone keeps the verified messages preceding it. Otherwise it asks
+for earlier pages up to the amount previously held when the replacement
+begins later. Newly appended subagent events can arrive as additions to
+the saved prefix. The phone joins additions by item identity and rebuilds the joined history so that a call and its result belong together across pages. Transcript reuse includes the subagents’ file metadata.
 
 Parts prefer complete turns and target at most 60 KiB compressed with
 Zstandard level 3, with a second bound of 512 KiB before compression.
@@ -1755,8 +1775,11 @@ runs. During a live turn it appears inside the running answer, using
 the same clock as the messages even after unlocking the phone.
 
 While earlier messages remain to load, cards older than the loaded
-conversation wait for their part. The last part reveals any remaining
-cards, including those from previous conversations. When a step turns
+conversation wait for their part. Scrolling up to the first message reads
+the next part even when cards fill the space above it. A missing start
+leaves a line above the available messages. Older cards stay in Media.
+A complete history shows the remaining cards, including those from
+previous conversations. When a step turns
 up later, the same card takes its place.
 
 A [notification](#phone-notifications) about a presentation opens the

@@ -494,6 +494,7 @@ export interface DrawTiming {
 }
 
 export interface Phone {
+  historyState?(read: import("./historyParts").HistoryRead, start: import("./historyParts").StartState): Promise<void>;
   conversationDrawn?(timing: DrawTiming): Promise<void>;
   /** Absent where messages are only sent directly. */
   mail?(ask: MailAsk): Promise<unknown>;
@@ -658,6 +659,7 @@ function scopedPhone(account: number | null): Phone {
   };
   return {
     ...tauriPhone,
+    historyState: (read, start) => ask<void>("history_state", { read, start }),
     conversationDrawn: (timing) => ask<void>("conversation_drawn", { timing }),
     presentedCache: (machine, token, id, preview, image) => ask("history_cache", { machine, token, history: null, picture: { id, full: true, presented: true, preview, image } }),
     pictureCache: (machine, token, id, full, image) => ask("history_cache", { machine, token, history: null, picture: { id, full, image } }),
