@@ -20,7 +20,7 @@ export interface FakeConversation {
   snapshot: IntegratedSnapshot | null;
   history: ReadHistory | null;
   journal?: ReadHistory["presentations"];
-  browser?: "direct" | "relay" | "closed" | "stalled";
+  browser?: "direct" | "relay" | "sticky" | "closed" | "stalled";
   media?: import("../../src/presentations").Presentation[];
   presented?: Record<string, import("../../src/presentations").Copy & { snapshot?: string }>;
   /** What a preview of a file is, where it is not the file itself. */
@@ -378,10 +378,13 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
         case "phone_browser": {
           if (params.stop) return null;
           if (!followed.browser) throw Error("Unknown method");
-          if (followed.browser === "closed" || followed.browser === "stalled") return {state:followed.browser};
-          if (!params.dy && heard.calls.filter(c => c.method === method && c.params.visit === params.visit).length > 1)
+          const calls = heard.calls.filter(c=>c.method===method);
+          if (followed.browser === "closed" || (followed.browser === "stalled" && calls.length === 1))
+            return {state:followed.browser};
+          if (followed.browser==="direct" && calls.length===1) throw Error("busy");
+          if (!params.offset && !params.dy && calls.filter(c => c.params.visit === params.visit).length > 1)
             return {state:"waiting"};
-          if (followed.browser === "relay" && params.dy)
+          if ((followed.browser === "relay" || followed.browser === "sticky") && params.dy)
             await new Promise<void>(resolve => window.addEventListener("refill", () => resolve(), { once:true }));
           const canvas = document.createElement("canvas");
           canvas.width = Number(params.width);
@@ -395,7 +398,11 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
             ctx.fillText(String(i%24).padStart(2,"0")+":15",20,92+i*60);
             ctx.fillText("Pier "+(i%4+1),canvas.width-84,92+i*60);
           }
-          return {state:"frame",jpeg:canvas.toDataURL("image/jpeg").split(",")[1],top:params.dy,tall:followed.browser==="relay",direct:followed.browser==="direct"};
+          const jpeg = canvas.toDataURL("image/jpeg").split(",")[1];
+          if (params.offset) return {state:"part",jpeg:jpeg.slice(Number(params.offset)),more:false};
+          const more = followed.browser === "relay";
+          return {state:"frame",address:"localhost:5173/new",bottom:!!params.dy,
+            jpeg:more ? jpeg.slice(0,512) : jpeg,more,top:params.dy,tall:more,direct:followed.browser==="direct"};
         }
         case "phone_presentations":
           if (followed.mediaError) throw Error();

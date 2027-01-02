@@ -2234,7 +2234,7 @@ test.describe("Android waiting film",()=>{
   });
 });
 
-for (const mode of ["direct", "relay", "closed", "stalled", undefined] as const) {
+for (const mode of ["direct", "relay", "sticky", "closed", "stalled", undefined] as const) {
   test(`shown browser page on ${mode ?? "older computer"}`, async ({page}) => {
     const row = {...rows[0],id:"browser", caption:"Ferries to Vinga",browser:"localhost:5173",files:[rows[0].files[0]]};
     await installFakePhone(page,{sessions:list(), conversations:{ferry:{snapshot:null,browser:mode,media:[row],
@@ -2260,10 +2260,30 @@ for (const mode of ["direct", "relay", "closed", "stalled", undefined] as const)
     await expect(view).toContainText("localhost:5173");
     const picture=page.getByTestId("browser-picture");
     await expect(picture).toBeVisible();
-    if(mode==="direct" || mode==="relay"){
+    if(mode==="direct" || mode==="relay" || mode==="sticky"){
       await expect(view).toContainText("Streaming from Studio");
+      await expect(view).toContainText("localhost:5173/new");
       await shot(mode);
+      if (mode === "direct" && test.info().project.name === "phone") {
+        const cdp = await page.context().newCDPSession(page);
+        const touch = (type:"touchStart"|"touchMove"|"touchEnd",y:number) =>
+          cdp.send("Input.dispatchTouchEvent",{type,touchPoints:type==="touchEnd"?[]:[{x:118,y}]});
+        const movement = async () => (await heard(page)).calls
+          .filter(c=>c.method==="phone_browser" && Number(c.params.x)===118)
+          .reduce((sum,c)=>sum+Number(c.params.dy ?? 0),0);
+        await touch("touchStart",430);
+        await touch("touchMove",390);
+        await touch("touchMove",330);
+        await touch("touchEnd",330);
+        await expect.poll(movement).toBeGreaterThan(100);
+      }
       await picture.dispatchEvent("wheel",{deltaY:90});
+      if (mode==="sticky") {
+        await expect(view).toContainText("Waiting for the computer");
+        await expect.poll(async()=> (await heard(page)).calls.some(c=>c.method==="phone_browser" && Number(c.params.dy)>0)).toBeTruthy();
+        await page.evaluate(() => window.dispatchEvent(new Event("refill")));
+        await expect(view).not.toContainText("Waiting for the computer");
+      }
       if(mode==="relay"){
         await expect.poll(async()=> (await picture.boundingBox())!.y).toBeLessThan(0);
         await picture.dispatchEvent("wheel",{deltaY:1800});
@@ -2272,12 +2292,17 @@ for (const mode of ["direct", "relay", "closed", "stalled", undefined] as const)
         await shot("waiting");
         await page.evaluate(() => window.dispatchEvent(new Event("refill")));
         await expect(view).not.toContainText("Waiting for the computer");
+        await picture.dispatchEvent("wheel",{deltaY:1800});
+        await expect(view).not.toContainText("Waiting for the computer");
+        const end=(await picture.boundingBox())!.y;
+        await picture.dispatchEvent("wheel",{deltaY:-90});
+        await expect.poll(async()=> (await picture.boundingBox())!.y).toBeGreaterThan(end);
       }
       await expect.poll(async()=> (await heard(page)).calls.some(c=>c.method==="phone_browser" && Number(c.params.dy)>0)).toBeTruthy();
     }else{
-      await expect(view).toContainText("From Studio,");
+      if(mode!=="stalled") await expect(view).toContainText("From Studio,");
       if(mode==="closed") {await expect(view).toContainText("closed on Studio"); await shot("closed");}
-      if(mode==="stalled") await expect(view).toContainText("stopped painting");
+      if(mode==="stalled") await expect(view).toContainText("Streaming from Studio");
     }
     await page.getByTestId("media-close").click();
     await expect.poll(async()=> (await heard(page)).calls.some(c=>c.method==="phone_browser" && c.params.stop)).toBeTruthy();

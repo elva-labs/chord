@@ -18,7 +18,15 @@
   let hidden = $state(document.hidden);
   let height = $state(0);
   let width = $state(0);
+  let address = $state("");
   let tall = false;
+  let bottom = false;
+  let relay = false;
+  let point = {x:0,y:0};
+  let wake = () => {};
+  let velocity = 0;
+  let lastMove = 0;
+  let momentum = 0;
   let top = 0;
   let dy = 0;
   let finger: number | null = null;
@@ -52,31 +60,53 @@
     let timer: ReturnType<typeof setTimeout>;
     let pending = 0;
     status = "opening";
-    dy = crop = top = 0;
-    live = "";
-    captured = undefined;
-    edge = tall = false;
+    dy = 0;
+    let backoff = 200;
+    let idle = 0;
+    let pulling = false;
+    wake = () => {
+      if (!here || pulling) return;
+      clearTimeout(timer);
+      timer = setTimeout(pull, 0);
+    };
+    edge = false;
 
     async function pull() {
-      if (!here) return;
+      if (!here || pulling) return;
+      pulling = true;
       const delta = Math.round(dy);
       dy -= delta;
       if (delta) pending = performance.now();
       try {
-        const reply = await source.browser({...request, dy:delta});
+        const reply = await source.browser({...request,...point,dy:delta});
         if (!here) return;
-        if (reply.state === "closed" || reply.state === "stalled") {
-          status = reply.state;
+        if (reply.state === "part") throw Error("Incomplete picture");
+        if (reply.state === "closed") {
+          status = "closed";
+          edge = false;
           return;
         }
+        if (reply.state === "stalled") throw Error("Capture interrupted");
         if (reply.state === "frame") {
+          let {jpeg,more} = reply;
+          while (more) {
+            const part = await source.browser({...request,offset:jpeg.length});
+            if (!here) return;
+            if (part.state !== "part" || !part.jpeg || jpeg.length > 256*1024)
+              throw Error("Incomplete picture");
+            jpeg += part.jpeg;
+            more = part.more;
+          }
           const image = new Image();
-          image.src = "data:image/jpeg;base64," + reply.jpeg;
+          image.src = "data:image/jpeg;base64," + jpeg;
           await image.decode();
           if (!here) return;
           const offset = top + crop - reply.top;
           crop = reply.tall && tall ? Math.max(0, Math.min(request.height, offset)) : 0;
           top = reply.top;
+          address = reply.address;
+          bottom = reply.bottom;
+          relay = !reply.direct;
           tall = reply.tall;
           live = image.src;
           captured = Date.now();
@@ -87,58 +117,105 @@
           edge = false;
           pending = 0;
         }
-        timer = setTimeout(pull, reply.state === "waiting" ? 30 : 0);
-      } catch {
-        if (here) status = "still";
+        idle = reply.state === "waiting" && !pending ? Math.min(idle+1,6) : 0;
+        if (reply.state === "frame") backoff = 200;
+        timer = setTimeout(pull, Math.round(dy) ? 0 : idle ? 20 * 2**idle : 16);
+      } catch (error) {
+        if (!here) return;
+        edge = false;
+        const reason = String((error as {message?:unknown})?.message ?? error);
+        if (/unknown method|no such method|unavailable on this computer|unsupported method/i.test(reason)) {
+          status = "still";
+          return;
+        }
+        status = "retry";
+        request.visit = crypto.getRandomValues(new Uint32Array(1))[0];
+        timer = setTimeout(pull,backoff);
+        backoff = Math.min(5000,backoff*2);
+      } finally {
+        pulling = false;
       }
     }
     untrack(() => void pull());
     return () => {
       here = false;
+      cancelAnimationFrame(momentum);
       clearTimeout(timer);
       void source.browser({...request, stop:true}).catch(() => {});
     };
   });
 
   function scroll(delta: number) {
-    if (!streaming || edge || !delta || !Number.isFinite(delta)) return;
+    if (!streaming || !delta || !Number.isFinite(delta)) return;
     if (!tall) {
       dy = Math.max(-height, Math.min(height, dy + delta));
+      edge = relay && !(bottom && delta > 0);
+      wake();
       return;
     }
     crop = Math.max(0, Math.min(height, crop + delta));
-    if (crop === height || (crop === 0 && delta < 0 && top > 0)) {
+    if (edge) return;
+    if ((crop === height && !bottom) || (crop === 0 && delta < 0 && top > 0)) {
       dy = crop === height ? height : -Math.min(height,top);
       edge = true;
+      wake();
     }
+  }
+
+  function locate(event: MouseEvent) {
+    const rect = stage.getBoundingClientRect();
+    point = {x:Math.max(0, Math.round(event.clientX-rect.left)),
+      y:Math.max(0, Math.round(event.clientY-rect.top+crop))};
   }
   function down(event: PointerEvent) {
     if (!event.isPrimary) return;
+    cancelAnimationFrame(momentum);
     stage.setPointerCapture(event.pointerId);
+    locate(event);
     finger = event.clientY;
+    velocity = 0;
+    lastMove = event.timeStamp;
   }
   function move(event: PointerEvent) {
     if (!event.isPrimary || finger === null) return;
-    scroll(finger - event.clientY);
+    const distance = finger - event.clientY;
+    velocity = distance / Math.max(8,event.timeStamp-lastMove);
+    lastMove = event.timeStamp;
+    scroll(distance);
     finger = event.clientY;
+  }
+  function up(event: PointerEvent) {
+    if (!event.isPrimary || finger === null) return;
+    finger = null;
+    if (event.pointerType !== "touch" || event.timeStamp-lastMove>100) return;
+    let then = performance.now();
+    function glide(now:number) {
+      const dt = Math.min(40,Math.max(0,now-then));
+      then = now;
+      velocity *= Math.exp(-dt/240);
+      if (Math.abs(velocity)<0.04 || !streaming || (edge && tall)) return;
+      scroll(velocity*dt);
+      momentum = requestAnimationFrame(glide);
+    }
+    momentum = requestAnimationFrame(glide);
   }
 </script>
 
 <svelte:document onvisibilitychange={() => hidden = document.hidden} />
-<MediaScreen title={row.browser ?? ""} subtitle={streaming ? "Streaming from " + place : "From " + place + ", " + time} {close}>
+<MediaScreen title={address || (row.browser ?? "")} subtitle={streaming ? "Streaming from " + place : "From " + place + ", " + time} {close}>
   <div class="page" role="group" aria-label="Browser page" bind:this={stage} bind:clientWidth={width} bind:clientHeight={height}
-    onpointerdown={down} onpointermove={move} onpointerup={() => finger = null} onpointercancel={() => finger = null}
-    onwheel={event => scroll(event.deltaY)}>
+    onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={() => finger = null}
+    onwheel={event => {locate(event); scroll(event.deltaY);}}>
     {#if live || still}
       <img data-testid="browser-picture" src={live || still} alt={row.caption ?? "Page"} onload={shown}
         draggable="false" style:transform={`translateY(${-crop}px)`} />
     {/if}
-    {#if edge || status === "opening" || status === "offline"}
+    {#if edge || status === "retry" || status === "opening" || status === "offline"}
       <span role="status">Waiting for the computer</span>
     {/if}
   </div>
-  {#if status === "closed" || status === "stalled" || status === "still"}
-    <footer role="status">{status === "closed" ? "This page is closed on " + place + "." : status === "stalled" ? place + " stopped painting this page." : "Live viewing is unavailable."}
+  {#if status === "closed" || status === "still"}
+    <footer role="status">{status === "closed" ? "This page is closed on " + place + "." : "Live viewing is unavailable."}
       {#if !live}This is how it looked at {time}.{/if}</footer>
   {/if}
 </MediaScreen>

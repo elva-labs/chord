@@ -432,9 +432,17 @@ export class Files {
 
   constructor(private phone: Phone, private machine: string, private token: string) {}
 
+  private browserQueue = Promise.resolve();
   browser(params: Record<string, unknown>) {
+    const next = this.browserQueue.then(() => this.readBrowser(params));
+    this.browserQueue = next.then(() => {}, () => {});
+    return next;
+  }
+
+  private readBrowser(params: Record<string, unknown>) {
     return this.phone.conversationCall<
-      { state: "frame"; jpeg: string; top: number; tall: boolean; direct: boolean } |
+      { state: "frame"; jpeg: string; top: number; tall: boolean; direct: boolean; bottom: boolean; address: string; more?: boolean } |
+      { state: "part"; jpeg:string; more:boolean } |
       { state: "waiting" | "stalled" | "closed" }
     >(this.machine, this.token, "phone_browser", params);
   }
