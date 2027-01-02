@@ -842,8 +842,10 @@ its first catch-up and keeps the messages together while it matches.
 Older computers may omit this confirmation.
 
 Even an empty catch-up can name the first retained item of a linked
-conversation in `start`. When that item starts the phone’s saved history,
-the phone offers earlier messages again. A new id with no recorded
+conversation in `start`, or of an unlinked conversation in `first`.
+When the saved part of that conversation begins later, the phone offers
+earlier messages again. It also offers them when the saved history begins
+at the start of a linked conversation. A new id with no recorded
 link gets the same retries as an empty read before replacing saved text.
 After a switch the phone keeps what it read, catches up to the end of
 that conversation and reads forward into the next. With an older phone
@@ -1755,8 +1757,11 @@ runs. During a live turn it appears inside the running answer, using
 the same clock as the messages even after unlocking the phone.
 
 While earlier messages remain to load, cards older than the loaded
-conversation wait for their part. The last part reveals any remaining
-cards, including those from previous conversations. When a step turns
+conversation wait for their part. Scrolling up to the first message reads
+the next part even when cards fill the space above it. A missing start
+leaves a line above the available messages. Older cards stay in Media.
+A complete history shows the remaining cards, including those from
+previous conversations. When a step turns
 up later, the same card takes its place.
 
 A [notification](#phone-notifications) about a presentation opens the

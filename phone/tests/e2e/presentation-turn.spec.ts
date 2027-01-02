@@ -112,10 +112,10 @@ test("a subagent's card stays outside closed work with a stale list and a change
   }
 });
 
-test("cold start places a previous conversation's card before the first loaded turn", async ({ page }) => {
+test("cold start with complete history places a previous conversation's card before the first turn", async ({ page }) => {
   const items = pictures("absent").map(item => ({ ...item, at: item.at + 100 }));
   await installFakePhone(page, { sessions: sessions(false), histories: { [STUDIO + "/guide"]: {
-    cut: true, items, presentations: [images], media: [images],
+    cut: false, items, presentations: [images], media: [images],
   } } });
   await page.goto("/");
   await page.getByTestId("session-row").first().click();
@@ -316,4 +316,83 @@ test("a missed subagent card follows its replayed answer without a conversation 
   await expect(reply).toHaveText("Pictures ready.");
   expect((await card.boundingBox())!.y).toBeGreaterThan((await reply.boundingBox())!.y);
   expect((await heard(page)).calls.filter(c => c.method === "integrated_history")).toHaveLength(1);
+});
+
+for (const cachedTail of [false, true]) test(`scrolling a split turn reaches messages across compaction, cached tail ${cachedTail}`, async ({ page }) => {
+  const whole = pagedConversation();
+  whole.items = whole.items.filter(({ event }, i) =>
+    (event.type !== "turnStarted" || i === 1) && (event.type !== "turnEnded" || i === 47));
+  for (const { event } of whole.items)
+    if (event.type === "message" && event.message !== "q0") event.state = "taken";
+  whole.items.splice(13, 0, { at: NOW + 550, event: {
+    type: "compacted", reason: "full", tokensBefore: 8000, tokensAfter: 900,
+  } });
+  whole.presentations = Array.from({ length: 10 }, (_, i) => ({
+    id: String(i), call: null, at: NOW + i * 100 + 1, caption: "Chart " + i,
+    files: [{ index: 0, name: "chart.md", size: 2, kind: "document" as const }],
+  }));
+  const items = whole.items.slice(-8);
+  const cached = { items, cut: true, presentations: whole.presentations, part: {
+    ids: items.map((_, i) => "item-" + (whole.items.length - items.length + i)),
+    before: false, after: false, missing: false, shortened: false,
+  } };
+  await installFakePhone(page, { sessions: sessions(), histories: cachedTail ? { [STUDIO + "/guide"]: cached } : undefined,
+    conversations: { guide: { history: whole, snapshot: null, partItems: 8 } } });
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  const thread = page.getByTestId("thread");
+  const cards = page.getByTestId("presentation-card");
+  await expect(page.getByText("Answer 11:", { exact: false })).toBeVisible();
+  await expect(page.getByTestId("show-earlier-messages")).toBeEnabled();
+  await expect(cards.filter({ hasText: "Chart 4" })).toHaveCount(0);
+  for (const i of [5, 1, 0]) {
+    await thread.evaluate(el => { el.scrollTop = 0; });
+    await expect(page.getByTestId("user-message").filter({ hasText: "Question " + i + ":" })).toBeVisible();
+  }
+  await expect(page.getByTestId("compaction")).toHaveCount(1);
+  await expect(cards).toHaveCount(10);
+  const y = async (id: string, text: string) => (await page.getByTestId(id).filter({ hasText: text }).boundingBox())!.y;
+  const chart = await y("presentation-card", "Chart 4");
+  expect(chart).toBeGreaterThan(await y("user-message", "Question 4:"));
+  expect(chart).toBeLessThan(await y("user-message", "Question 5:"));
+});
+
+test("an unreadable start leaves one line and only cards from the available time", async ({ page }) => {
+  const whole = pagedConversation();
+  whole.cut = true;
+  whole.presentations = [0, 9].map(i => ({
+    id: String(i), call: null, at: NOW + i * 100, caption: "Chart " + i,
+    files: [{ index: 0, name: "chart.md", size: 2, kind: "document" as const }],
+  }));
+  whole.items = whole.items.slice(-16);
+  await installFakePhone(page, { sessions: sessions(), conversations: { guide: { history: whole, snapshot: null } } });
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  await expect(page.getByTestId("earlier-cut")).toHaveCount(1);
+  await expect(page.getByTestId("presentation-card")).toHaveCount(1);
+  await expect(page.getByTestId("presentation-card")).toContainText("Chart 9");
+});
+
+test("scrolling into a tall first reply reads earlier messages above its cards", async ({ page }) => {
+  const whole = pagedConversation();
+  whole.items = whole.items.slice(0, 4);
+  whole.items.push(
+    { at: NOW + 100, event: { type: "turnStarted", messages: [] } },
+    { at: NOW + 101, event: { type: "text", block: "start", text: "First chart", parent: null, done: true } },
+    { at: NOW + 200, event: { type: "text", block: "end", text: "Last chart", parent: null, done: true } },
+    { at: NOW + 201, event: pictures("absent").at(-1)!.event },
+  );
+  whole.presentations = Array.from({ length: 24 }, (_, i) => ({
+    id: String(i), at: NOW + 110 + i, caption: "Chart " + i,
+    files: [{ index: 0, name: "chart.md", size: 2, kind: "document" as const }],
+  }));
+  await installFakePhone(page, { sessions: sessions(), conversations: { guide: { history: whole, snapshot: null, partItems: 4 } } });
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  const thread = page.getByTestId("thread");
+  await expect(page.getByText("Last chart", { exact: true })).toBeInViewport();
+  await expect(page.getByTestId("user-message")).toHaveCount(0);
+  await expect.poll(() => thread.evaluate(el => el.scrollTop)).toBeGreaterThan(400);
+  await thread.evaluate(el => { el.scrollTop = 350; });
+  await expect(page.getByTestId("user-message")).toContainText("Question 0:");
 });

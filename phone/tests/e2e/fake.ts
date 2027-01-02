@@ -473,7 +473,7 @@ export async function installFakePhone(page: Page, options: FakePhone = {}) {
             const end = request.before && !missing ? at : request.after && !missing ? Math.min(items.length, at + 1 + followed.partItems) : items.length;
             const start = request.after && !missing ? at + 1 : Math.max(0, end - followed.partItems);
             return { presentations: followed.history.presentations, items: items.slice(start, end), cut: followed.history.cut || start > 0, ...(followed.partPlan && !cursor ? { plan: followed.partPlan } : {}),
-              part: { ids: items.slice(start, end).map((_, i) => `item-${start + i}`), before: start > 0, after: end < items.length, missing, shortened: false } };
+              part: { first: items.length ? "item-0" : undefined, ids: items.slice(start, end).map((_, i) => `item-${start + i}`), before: start > 0, after: end < items.length, missing, shortened: false } };
           }
           return followed.history;
         }

@@ -481,3 +481,49 @@ fn a_single_structural_item_stays_within_the_byte_bound() {
     assert!(zstd::bulk::compress(&bytes, 3).unwrap().len() <= COMPRESSED_BYTES);
     assert_eq!(ids(&answer).len(), 1);
 }
+
+#[test]
+fn a_split_turn_keeps_its_first_cursor_through_compaction_and_reconnect() {
+    let mut history = long_turn(400, 200);
+    let mut taken = message("extra", "Check the other path too");
+    if let Event::Message { state, .. } = &mut taken {
+        *state = MessageState::Taken;
+    }
+    history.items.insert(
+        602,
+        said(
+            199000,
+            Event::Compacted {
+                reason: None,
+                tokens_before: None,
+                tokens_after: None,
+            },
+        ),
+    );
+    history.items.insert(603, said(199001, taken));
+    let tail = read(history.clone(), Read::default()).unwrap();
+    assert_eq!(tail["part"]["before"], true);
+    let quiet = read(history.clone(), after(ids(&tail).last().unwrap())).unwrap();
+    assert_eq!(quiet["items"], json!([]));
+    let mut page = tail;
+    let mut events = Vec::new();
+    loop {
+        let first = ids(&page)[0].clone();
+        let mut items = page["items"].as_array().unwrap().clone();
+        items.append(&mut events);
+        events = items;
+        if page["part"]["before"] != true {
+            assert_eq!(quiet["part"]["first"], first);
+            break;
+        }
+        page = read(history.clone(), before(&first)).unwrap();
+    }
+    assert_eq!(
+        events,
+        serde_json::to_value(history.items)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .clone()
+    );
+}

@@ -53,14 +53,25 @@ export function placeResults(entries: Entry[], results: TimedResult[], writtenAt
       rows.push({ ...result, kind: "result", key: "result-" + result.id });
     }
   }
-  for (const entry of entries) {
-    before(writtenAt(entry) ?? -Infinity);
+  for (const [index, entry] of entries.entries()) {
+    const at = writtenAt(entry) ?? -Infinity;
+    // Loading a predecessor can leave an unreadable interval between records.
+    if (entry.startCut) {
+      while (next < results.length && results[next].at < at) next++;
+    } else before(at);
     rows.push(entry);
     if (entry.kind !== "agent" || next === results.length) continue;
     // A card can be the final item, even in the same millisecond as the end.
     const end = endedAt?.(entry) ?? entry.parts.at(-1)?.at ?? -Infinity;
+    // A turn split across pages can end after the messages in its later
+    // fragment. Only the time up to the next dated row belongs here.
+    let until = Infinity;
+    for (let i = index + 1; i < entries.length; i++) {
+      const at = writtenAt(entries[i]);
+      if (at !== null) { until = at; break; }
+    }
     const start = next;
-    while (next < results.length && results[next].at <= end) next++;
+    while (next < results.length && results[next].at <= end && results[next].at < until) next++;
     if (next > start) within.set(entry.key, results.slice(start, next));
   }
   before(Infinity);

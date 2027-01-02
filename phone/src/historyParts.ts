@@ -33,7 +33,7 @@ export type ReadHistory = {
   /** The list of steps made before what this holds, from a computer that
       tells it. */
   plan?: import("./core").CurrentPlan;
-  part?: { head?: string; chain?: string[]; confirmedGaps?: string[]; start?: string; startCut?: boolean; unlinked?: boolean; cursor?: string; anchors?: (string | null)[]; keys?: string[]; edges?: boolean[]; ids: string[]; before: boolean; after: boolean; missing: boolean; shortened: boolean };
+  part?: { head?: string; first?: string; chain?: string[]; confirmedGaps?: string[]; start?: string; startCut?: boolean; unlinked?: boolean; cursor?: string; anchors?: (string | null)[]; keys?: string[]; edges?: boolean[]; ids: string[]; before: boolean; after: boolean; missing: boolean; shortened: boolean };
 };
 
 /** Joins only answers from the same cursor chain. A missing cursor replaces it,
@@ -87,9 +87,14 @@ export function joinHistory(kept: ReadHistory | null, read: ReadHistory, directi
   // A link may be recorded after the phone saved the first message.
   // An empty delta can still tell us that this item has a predecessor.
   const linked = read.part.start !== undefined && read.part.start === ids[0];
+  // A delta's before flag refers to the delta, not the saved prefix.
+  // Compare only within one transcript, including on an empty catch-up.
+  const first = read.part.start ?? read.part.first;
+  const scope = read.items[0]?.scope ?? kept.items.at(-1)?.scope;
+  const missingPrefix = first !== undefined && items[0]?.scope === scope && ids[0] !== first;
   if (linked) items[0] = { ...items[0], wentOn: true, startCut: read.part.startCut };
-  return { ...descriptions, items, models: kept.models ?? read.models, cut: kept.cut || linked, plan: kept.part.head === read.part.head ? kept.plan ?? read.plan : read.plan, part: { ...read.part, confirmedGaps: kept.part.confirmedGaps, cursor: read.part.cursor ?? kept.part.cursor, ids, keys, edges,
-    shortened: kept.part.shortened || read.part.shortened, before: kept.part.before || linked } };
+  return { ...descriptions, items, models: kept.models ?? read.models, cut: kept.cut || linked || missingPrefix, plan: kept.part.head === read.part.head ? kept.plan ?? read.plan : read.plan, part: { ...read.part, confirmedGaps: kept.part.confirmedGaps, cursor: read.part.cursor ?? kept.part.cursor, ids, keys, edges,
+    shortened: kept.part.shortened || read.part.shortened, before: kept.part.before || linked || missingPrefix } };
 }
 
 function gap(chain: string[] | undefined, older?: string, newer?: string) {

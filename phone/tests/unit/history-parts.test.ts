@@ -433,3 +433,18 @@ test("a crossing saved without confirmation can be paged again after an upgrade"
   await talk.earlier();
   expect(questions(talk)).toEqual(["Question 1", "Question 2"]);
 });
+
+test("an empty catch-up repairs a saved tail without its earlier flag", async () => {
+  const { fake, talk } = setup();
+  const saved = part(2, false);
+  saved.cut = true;
+  fake.phone.historyCache = async () => saved;
+  fake.answerCall("integrated_history", ({ part: request }) => {
+    if ((request as { before?: string }).before) return part(1);
+    return { items: [], cut: true, part: { first: "0:0", ids: [], before: true, after: false, missing: false, shortened: false } };
+  });
+  await talk.open();
+  expect(talk.hasEarlier).toBe(true);
+  await talk.earlier();
+  expect(questions(talk)).toEqual(["Question 1", "Question 2"]);
+});
