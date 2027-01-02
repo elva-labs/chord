@@ -427,3 +427,33 @@ test("unlocking into a plugin turn keeps the preceding reply and card when the l
   await expect(page.getByTestId("presentation-card")).toHaveCount(1);
   await expect(page.getByTestId("show-earlier-messages")).toBeEnabled();
 });
+
+test("one scroll during a held reconnect brings back the earlier reply with its card", async ({ page }) => {
+  const history = pagedConversation();
+  history.presentations = [2, 6].map(i => ({
+    id: String(i), at: NOW + i * 100 + 2, caption: "Chart " + i,
+    files: [{ index: 0, name: "chart.md", size: 2, kind: "document" as const }],
+  }));
+  const guide = { history, snapshot: null, partItems: 16 };
+  await installFakePhone(page, { sessions: sessions(), conversations: { guide } });
+  await page.goto("/");
+  await page.getByTestId("session-row").first().click();
+  const thread = page.getByTestId("thread");
+  const cards = page.getByTestId("presentation-card");
+  const more = page.getByTestId("show-earlier-messages");
+  const anchor = page.getByTestId("user-message").filter({ hasText: "Question 8:" });
+  await expect.poll(() => thread.evaluate(el => el.scrollTop)).toBeGreaterThan(200);
+  await setConversation(page, "guide", { ...guide, holdSnapshot: true });
+  await tellAgain(page);
+  await expect.poll(async () => (await heard(page)).calls.filter(c => c.method === "integrated_snapshot").length).toBe(2);
+  await thread.evaluate(el => { el.scrollTop = 0; });
+  await expect(more).toBeDisabled();
+  await expect(anchor).toBeInViewport();
+  await expect(cards).toHaveCount(0);
+  await endStarts(page);
+  await expect(more).toBeEnabled();
+  await expect(page.getByText("Answer 6:", { exact: false })).toBeVisible();
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toContainText("Chart 6");
+  await expect(anchor).toBeInViewport();
+});

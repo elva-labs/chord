@@ -729,8 +729,9 @@ text or images.
 
 A conversation opens on its last part. Scrolling near the top reads earlier
 turns above it while the visible message stays in place. Show earlier
-messages also reads the next part. A desktop without parts returns the
-whole conversation.
+messages also reads the next part. A scroll during reconnection waits for
+the refreshed history and continues from its first message. A desktop
+without parts returns the whole conversation.
 
 When a session [goes on from its notes](sessions.md#going-on-from-the-notes),
 scrolling up or tapping **Show earlier messages** continues into each

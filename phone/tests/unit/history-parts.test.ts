@@ -499,3 +499,55 @@ test("an unreadable reset probe keeps the new turn pageable without older cards"
   expect(questions(talk)).toEqual(["Question 1", "Question 2"]);
   expect(talk.timed).toHaveLength(1);
 });
+
+test("a reconnect overtaking a scroll retries the earlier cursor without another scroll", async () => {
+  const { fake, talk } = setup();
+  let release!: () => void;
+  let earlier = 0;
+  fake.answerCall("integrated_history", ({ part: request }) => {
+    const { before, after } = request as { before?: string; after?: string };
+    if (!before) return after ? part(3) : part(2);
+    if (++earlier === 1) return new Promise(resolve => { release = () => resolve(part(1)); });
+    return part(1);
+  });
+  await talk.open();
+  const scroll = talk.earlier();
+  await talk.retry();
+  expect(questions(talk)).toEqual(["Question 2", "Question 3"]);
+  release();
+  await scroll;
+  expect(questions(talk)).toEqual(["Question 1", "Question 2", "Question 3"]);
+  expect(talk.readingEarlier).toBe(false);
+});
+
+test("an earlier page arriving between two forward pages survives both", async () => {
+  const { fake, talk } = setup();
+  let giveEarlier!: () => void;
+  let giveLast!: () => void;
+  let ready!: () => void;
+  const waiting = new Promise<void>(resolve => { ready = resolve; });
+  let held = false;
+  fake.answerCall("integrated_history", ({ part: request }) => {
+    const { before, after } = request as { before?: string; after?: string };
+    if (before) return new Promise(resolve => { giveEarlier = () => resolve(part(1)); });
+    if (!after) return part(2);
+    if (after === "2:3") {
+      const next = part(3);
+      next.part!.after = true;
+      return next;
+    }
+    if (held) return part(4);
+    held = true;
+    return new Promise(resolve => { giveLast = () => resolve(part(4)); ready(); });
+  });
+  await talk.open();
+  const scroll = talk.earlier();
+  const refresh = talk.retry();
+  await waiting;
+  giveEarlier();
+  await scroll;
+  expect(questions(talk)).toEqual(["Question 1", "Question 2"]);
+  giveLast();
+  await refresh;
+  expect(questions(talk)).toEqual(["Question 1", "Question 2", "Question 3", "Question 4"]);
+});

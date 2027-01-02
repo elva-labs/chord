@@ -403,36 +403,44 @@ export class Talk {
 
   /** Rebuilds the joined history with its visible entry anchored. */
   async earlier(beforeLay?: () => void) {
-    const kept = this.#history;
-    const { before } = this.beginning;
-    if (Date.now() < this.#earlierRetryAt || !kept?.part || !before || this.readingEarlier || this.#reading || !this.#active || this.#closed) return;
-    const revision = this.#readingDescriptions();
-    const provisionalBefore = new Set(this.#provisional);
+    if (Date.now() < this.#earlierRetryAt || !this.hasEarlier || this.readingEarlier || !this.#active || this.#closed) return;
     this.readingEarlier = true;
     this.conversation.earlierMoreWhy = null;
     this.#earlierState();
     try {
-      const read = await this.#call<ReadHistory | null>("integrated_history", { part: { before } });
-      if (this.#closed || this.#history !== kept) return;
-      if (!read) throw new Error("Earlier messages are unavailable.");
-      if (read.part?.unlinked) { await this.#readAgain(); return; }
-      if (!read.part || read.part.missing) { this.#reset = true; await this.#readAgain(); return; }
-      if (read.part.before && (!read.part.ids.length || read.part.ids[0] === before))
-        throw new Error("Earlier messages are unavailable.");
-      const joined = joinHistory(kept, read, "before");
-      this.#dropProvisional(provisionalBefore);
-      beforeLay?.();
-      // The thread tells messages, replies and calls it has from new ones
-      // by their names. These have none, and stand there already.
-      const known = new Set(kept.items);
-      const unnamed = ["plan", "compacted", "notice", "goal", "reviewStarted", "reviewed"];
-      const items = joined.items.filter(item => !known.has(item) || !unnamed.includes(item.event.type));
-      this.conversation.lay(this.#thread(joined, items), null);
-      this.#hideRemoved(this.conversation);
-      if (joined.presentations) joined.presentations = this.#keepLiveTimes(joined.presentations);
-      this.#descriptions(joined, revision);
-      this.#accept(joined, "earlier");
-      this.#keepHistory();
+      // The scroll to the top may be the only one. Wait for a reconnect
+      // and use its cursor, even when it finishes during the earlier read.
+      while (this.#active && !this.#closed) {
+        if (this.#reading) { await this.#reading; continue; }
+        const kept = this.#history;
+        const { before } = this.beginning;
+        if (!kept?.part || !before) return;
+        const revision = this.#readingDescriptions();
+        const provisionalBefore = new Set(this.#provisional);
+        const read = await this.#call<ReadHistory | null>("integrated_history", { part: { before } });
+        if (this.#closed) return;
+        if (this.#history !== kept) continue;
+        if (!read) throw new Error("Earlier messages are unavailable.");
+        if (read.part?.unlinked) { await this.#readAgain(); return; }
+        if (!read.part || read.part.missing) { this.#reset = true; await this.#readAgain(); return; }
+        if (read.part.before && (!read.part.ids.length || read.part.ids[0] === before))
+          throw new Error("Earlier messages are unavailable.");
+        const joined = joinHistory(kept, read, "before");
+        this.#dropProvisional(provisionalBefore);
+        beforeLay?.();
+        // The thread tells messages, replies and calls it has from new ones
+        // by their names. These have none, and stand there already.
+        const known = new Set(kept.items);
+        const unnamed = ["plan", "compacted", "notice", "goal", "reviewStarted", "reviewed"];
+        const items = joined.items.filter(item => !known.has(item) || !unnamed.includes(item.event.type));
+        this.conversation.lay(this.#thread(joined, items), null);
+        this.#hideRemoved(this.conversation);
+        if (joined.presentations) joined.presentations = this.#keepLiveTimes(joined.presentations);
+        this.#descriptions(joined, revision);
+        this.#accept(joined, "earlier");
+        this.#keepHistory();
+        return;
+      }
     } catch (error) {
       this.#record("failed");
       this.conversation.earlierMoreWhy = words(error);
@@ -946,6 +954,7 @@ export class Talk {
     const waiting = snapshot?.messages ?? [];
     let readSince: IntegratedHistory["items"] = [];
     let completeSince = false;
+    let joinedFrom = this.#history;
     const collect = async (read: ReadHistory | null): Promise<ReadHistory | null> => {
       // The row can name a new run before the computer records its link.
       // Keep the old cursor through the empty-history retries. A recorded
@@ -956,7 +965,8 @@ export class Talk {
       }
       readSince = read?.items ?? [];
       completeSince = read?.part !== undefined && !read.part.missing && !read.part.shortened;
-      let combined = read === null ? null : await this.#joinRead(this.#history, read, this.#reset);
+      joinedFrom = this.#history;
+      let combined = read === null ? null : await this.#joinRead(joinedFrom, read, this.#reset);
       if (this.#closed || this.#again) return combined;
       while (combined?.part?.after) {
         const next = await this.#call<ReadHistory | null>("integrated_history", { part: { after: (combined.part.cursor ?? combined.part.ids.at(-1)) } });
@@ -985,6 +995,9 @@ export class Talk {
       if (this.#closed || this.#again) return;
     }
     if (earlier.why !== null && earlier.why !== NO_CONVERSATION) throw { message: earlier.why };
+    // An earlier page can land between two forward pages. A catch-up
+    // assembled without it would undo the scroll when it replaces the view.
+    if (this.#history !== joinedFrom) { this.#again = true; return; }
     const beforeGap = earlier.read;
     if (earlier.read) earlier.read = cutAtGap(earlier.read, this.canCutHistory);
     const reset = earlier.read?.part?.missing === true;

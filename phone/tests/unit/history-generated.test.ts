@@ -76,6 +76,12 @@ function check(talk: Talk, model: Model, first: number) {
   expect(talk.hasEarlier).toBe(first > 0);
 }
 
+function barrier() {
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  return { waiting, release };
+}
+
 async function exercise(seed: number) {
   let bits = seed;
   const random = (limit: number) => {
@@ -95,7 +101,19 @@ async function exercise(seed: number) {
       return saved ? structuredClone(saved) : null;
     };
     fake.answerCall("integrated_snapshot", () => { throw { message: NOT_RUNNING }; });
-    fake.answerCall("integrated_history", ({ part }) => {
+    let hold: ReturnType<typeof pause> | undefined;
+    function pause() {
+      const requested = barrier();
+      const reply = barrier();
+      return { requested, reply };
+    }
+    fake.answerCall("integrated_history", async ({ part }) => {
+      if (hold) {
+        const { requested, reply } = hold;
+        hold = undefined;
+        requested.release();
+        await reply.waiting;
+      }
       const { before, after } = part as { before?: string; after?: string };
       if (before && unreadable) throw new Error("Cannot read this part");
       const missing = reset && !!(before || after);
@@ -118,14 +136,22 @@ async function exercise(seed: number) {
       const scope = items[start]?.scope ?? items.at(-1)!.scope;
       const origin = items.findIndex(i => i.scope === scope);
       const slice = items.slice(start, end);
-      const more = start > 0 && !(replacement !== undefined && seed % 2);
+      const more = slice.length > 0 && start > 0 && !(replacement !== undefined && seed % 2);
       return { items: slice, presentations: cards.slice(), cut: more,
         part: { head: chain[0], chain, ids: slice.map((_, n) => String(start + n)),
           ...(replacement !== undefined && !more ? {} : origin ? { start: String(origin) } : { first: "0" }),
           before: more, after: end < items.length, missing, shortened: false } };
     });
     const talk = new Talk(fake.phone, "m", token);
-    return { fake, talk, check: () => check(talk, host, first), saved: () => structuredClone(saved!) };
+    return {
+      fake, talk, check: () => check(talk, host, first), saved: () => structuredClone(saved!),
+      pause: () => hold = pause(),
+      snapshot() {
+        const visible = { ...host, items: items.slice(), cards: cards.slice() };
+        const start = first;
+        return () => check(talk, visible, start);
+      },
+    };
   }
   let active = connection("active");
   try {
@@ -171,6 +197,7 @@ async function exercise(seed: number) {
           await talk.retry();
           active.check();
           fake.tell({ state: "locked", ask: false });
+          let previous = active.snapshot();
           const turn = items.length;
           host.message(true);
           const prompt = items[turn].event;
@@ -182,12 +209,54 @@ async function exercise(seed: number) {
             await talk.retry();
             active.check();
             fake.tell({ state: "locked", ask: false });
+            previous = active.snapshot();
             host.message();
           }
+          previous();
           reset = true;
           restart = turn;
+          const resetRead = active.pause();
           fake.tellItem({ again: "missed" }, true);
           fake.tell({ state: "open", ask: false });
+          await resetRead.requested.waiting;
+          previous();
+          // Hold a disjoint replacement until its predecessor is checked.
+          const probe = seed % 2 ? active.pause() : null;
+          resetRead.reply.release();
+          if (probe) {
+            await probe.requested.waiting;
+            previous();
+            probe.reply.release();
+          }
+          await vi.advanceTimersByTimeAsync(0);
+          expect(talk.caughtUp).toBe(true);
+          active.check();
+
+          // A quiet interval and a successful empty delta must not hide a
+          // broken intermediate state behind the next changed cursor.
+          const quiet = active.pause();
+          const refresh = talk.retry();
+          await quiet.requested.waiting;
+          active.check();
+          const cursor = talk.beginning.before;
+          const scrolling = talk.earlier();
+          active.check();
+          const paging = cursor ? active.pause() : null;
+          quiet.reply.release();
+          await refresh;
+          active.check();
+          if (paging) {
+            expect(talk.readingEarlier).toBe(true);
+            await paging.requested.waiting;
+            active.check();
+            paging.reply.release();
+          }
+          await scrolling;
+          if (cursor) expect(talk.beginning.before).not.toBe(cursor);
+          active.check();
+          host.message();
+          restart = turn;
+          reset = true;
           await talk.retry();
           break;
         }
