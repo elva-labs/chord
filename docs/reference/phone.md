@@ -1832,9 +1832,14 @@ can also request it with `play()`, `load()` or `autoplay`. A `preload`
 hint alone leaves the file on the computer. For a list of sources the
 phone asks for the first whose declared type it can play, accepting a
 source without a type. The player shows progress or an error, including
-when an older computer refuses the file. A sound with no visible player
-reports a failure in the line below the page. A page’s error handler
-can supply a fallback after the transfer fails.
+when an older computer refuses the file. When the page places its own
+button over the player, progress and errors appear above the button.
+A failure with no visible place to show it counts in the line below
+the page.
+
+For local media the page’s error handler can supply a fallback after
+the transfer fails. Network addresses stay blocked. The browser reports
+the error to the page and the phone counts the failure below it.
 
 The Play button takes its name from the player’s label or title.
 Pressing it moves keyboard focus to the player. Screen readers announce
