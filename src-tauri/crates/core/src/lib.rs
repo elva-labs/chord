@@ -55,6 +55,7 @@ pub mod antigravity_records;
 pub mod api;
 pub mod briefings;
 pub mod browser;
+pub mod browser_stream;
 pub mod caller;
 pub mod carry;
 mod carry_files;

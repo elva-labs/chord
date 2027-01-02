@@ -2063,6 +2063,7 @@ fn run(
         "phone_approvals_waive" => core.phone_decide(parse(params)?, true),
         "phone_project" => core.phone_project(params),
         "phone_projects" => core.phone_projects(),
+        "phone_browser" => core.streams.pull(core, parse(params)?),
         "phone_presentation_follow" => crate::presentations::follow(core, parse(params)?),
         "phone_presentations" => crate::presentations::list(core, parse(params)?),
         "phone_presented_file" => core.presentations.read(core, parse(params)?),

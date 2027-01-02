@@ -225,6 +225,7 @@ pub const PHONE_METHODS: &[&str] = &[
     "phone_approvals",
     "phone_approvals_allow_round",
     "phone_approvals_waive",
+    "phone_browser",
     "phone_presentation_follow",
     "phone_presentations",
     "phone_presented_file",

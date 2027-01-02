@@ -45,7 +45,7 @@ struct Presented {
     copy: Option<(PathBuf, SystemTime)>,
 }
 
-fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     URL_SAFE_NO_PAD.encode(Sha256::digest(bytes))
 }
@@ -266,7 +266,10 @@ impl Core {
         source: &str,
     ) -> Result<(), String> {
         let home = self.home().ok_or(UNAVAILABLE)?;
-        let folder = journal(home, token).with_extension("pages");
+        // The media reader opens each component without following links.
+        // On macOS even the supplied home can start under /var.
+        let root = dunce::canonicalize(home).map_err(|_| INVALID)?;
+        let folder = journal(&root, token).with_extension("pages");
 
         let id = uuid::Uuid::new_v4().to_string();
         let path = folder.join(format!("{id}.png"));
@@ -328,6 +331,15 @@ fn insert(home: &Path, token: &str, call: Call) -> Result<(), String> {
             id: calls[0].id.clone(),
         },
     )
+}
+
+pub(crate) fn browser(core: &Core, token: &str, id: &str) -> Result<String, String> {
+    load(&authorized(core, token)?)?
+        .into_iter()
+        .find(|row| row.id == id)
+        .and_then(|row| row.browser)
+        .map(|p| p.source)
+        .ok_or_else(|| UNAVAILABLE.into())
 }
 
 fn authorized(core: &Core, token: &str) -> Result<PathBuf, String> {

@@ -85,6 +85,7 @@ path_rename
 phone_approvals
 phone_approvals_allow_round
 phone_approvals_waive
+phone_browser
 phone_command_offers
 phone_command_run
 phone_command_state

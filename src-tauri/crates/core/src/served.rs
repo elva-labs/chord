@@ -588,7 +588,7 @@ impl Served {
         // including those blocked on the disk or the client's answer queue.
         let slot = if matches!(
             request.method.as_str(),
-            "phone_presentations" | "phone_presented_file"
+            "phone_browser" | "phone_presentations" | "phone_presented_file"
         ) {
             // Two disk readers. Each can queue one small continuation
             // without admitting more concurrent journals or full file reads.

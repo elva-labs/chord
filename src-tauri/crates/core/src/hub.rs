@@ -1446,8 +1446,11 @@ impl Hub {
     }
 
     fn dispatch(&self, core: &Core, client: ClientId, mut request: Request) {
-        let picture = request.method == "phone_presented_file"
-            || request.method == "history_images" && request.params.get("picture").is_some();
+        let picture = matches!(
+            request.method.as_str(),
+            "phone_presented_file" | "phone_browser"
+        ) || request.method == "history_images"
+            && request.params.get("picture").is_some();
         let answering = CONDUCT_ANSWERS.contains(&request.method.as_str());
         let refusal = if answering {
             self.not_conductor(client, &request.params)
@@ -1547,15 +1550,23 @@ impl Hub {
                         result = crate::presentations::since(core, &token, &cursor);
                     }
                 }
-            } else if request.method == "phone_presented_file" {
+            } else if matches!(
+                request.method.as_str(),
+                "phone_presented_file" | "phone_browser"
+            ) {
+                let streams = core.streams.clone();
                 let transfers = core.presentations.clone();
                 let mut state = self.lock();
                 if let Some(connection) = state.clients.get_mut(&client) {
-                    connection
-                        .end_media
-                        .get_or_insert_with(|| Box::new(move || transfers.disconnect(&named)));
+                    connection.end_media.get_or_insert_with(|| {
+                        Box::new(move || {
+                            streams.disconnect(client);
+                            transfers.disconnect(&named)
+                        })
+                    });
                 } else {
                     drop(state);
+                    streams.disconnect(client);
                     transfers.disconnect(&named);
                 }
             } else if request.method == "plugin_projects" && result.is_ok() {
